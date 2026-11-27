@@ -1,0 +1,459 @@
+Number of temperatures: 1
+Number of runs: 10
+Array task ID: 1
+Running job in /home/user/qligfep/2cb_2ch_AMBER14sb/4_fep/2.protein/FEP_2cb_2ch/FEP1/298/1
+Parameters T=298, replicate=1, seed=2924
+
+=== Process Binding Information ===
+slurm tasks per node: 8
+slurm cpus per node: 16
+
+
+=== CPU Model Information ===
+Architecture:        x86_64
+CPU op-mode(s):      32-bit, 64-bit
+Thread(s) per core:  2
+Core(s) per socket:  24
+Socket(s):           2
+NUMA node(s):        2
+Model name:          AMD EPYC 7443 24-Core Processor
+NUMA node0 CPU(s):   0-23,48-71
+NUMA node1 CPU(s):   24-47,72-95
+
+
+=== Available CPU List ===
+CPU list: 10-17,58-65
+
+
+real	1m8.149s
+user	8m47.579s
+sys	0m12.495s
+
+real	0m54.331s
+user	6m58.781s
+sys	0m11.719s
+
+real	0m54.304s
+user	7m0.173s
+sys	0m10.248s
+
+real	0m54.161s
+user	6m58.074s
+sys	0m11.178s
+
+real	9m1.965s
+user	69m58.065s
+sys	1m46.827s
+
+real	0m54.823s
+user	7m1.583s
+sys	0m11.166s
+
+real	0m54.969s
+user	7m1.755s
+sys	0m11.069s
+
+real	0m55.054s
+user	7m4.092s
+sys	0m11.459s
+
+real	0m55.266s
+user	7m4.490s
+sys	0m11.194s
+
+real	0m53.838s
+user	6m54.728s
+sys	0m11.330s
+
+real	0m54.361s
+user	6m59.099s
+sys	0m10.414s
+
+real	0m54.324s
+user	6m58.773s
+sys	0m10.974s
+
+real	0m55.296s
+user	7m6.132s
+sys	0m10.433s
+
+real	0m55.653s
+user	7m9.608s
+sys	0m10.545s
+
+real	0m53.532s
+user	6m53.412s
+sys	0m10.241s
+
+real	0m53.552s
+user	6m53.040s
+sys	0m10.886s
+
+real	0m55.097s
+user	7m5.968s
+sys	0m10.466s
+
+real	0m54.296s
+user	6m59.951s
+sys	0m9.914s
+
+real	0m52.490s
+user	6m44.615s
+sys	0m10.930s
+
+real	0m53.343s
+user	6m51.524s
+sys	0m10.056s
+
+real	0m53.692s
+user	6m54.443s
+sys	0m10.500s
+
+real	0m52.980s
+user	6m48.623s
+sys	0m10.600s
+
+real	0m54.102s
+user	6m57.702s
+sys	0m10.520s
+
+real	0m54.442s
+user	7m0.419s
+sys	0m10.510s
+
+real	0m54.359s
+user	6m59.716s
+sys	0m10.346s
+
+real	0m54.239s
+user	6m58.246s
+sys	0m10.799s
+
+real	0m55.610s
+user	7m8.262s
+sys	0m10.790s
+
+real	0m55.706s
+user	7m10.149s
+sys	0m10.911s
+
+real	0m53.701s
+user	6m54.368s
+sys	0m10.726s
+
+real	0m54.349s
+user	6m59.103s
+sys	0m11.145s
+
+real	0m54.768s
+user	7m2.536s
+sys	0m10.746s
+
+real	0m54.457s
+user	7m0.747s
+sys	0m10.414s
+
+real	0m54.252s
+user	6m58.802s
+sys	0m10.683s
+
+real	0m53.848s
+user	6m56.187s
+sys	0m10.357s
+
+real	0m54.600s
+user	7m4.280s
+sys	0m8.928s
+
+real	0m53.024s
+user	6m50.641s
+sys	0m9.300s
+
+real	0m54.731s
+user	7m2.934s
+sys	0m10.104s
+
+real	0m52.740s
+user	6m47.891s
+sys	0m9.859s
+
+real	0m54.499s
+user	7m3.222s
+sys	0m8.770s
+
+real	0m55.342s
+user	7m7.706s
+sys	0m10.333s
+
+real	0m53.442s
+user	6m52.103s
+sys	0m10.148s
+
+real	0m54.448s
+user	7m0.436s
+sys	0m10.594s
+
+real	0m53.360s
+user	6m51.945s
+sys	0m10.624s
+
+real	0m54.594s
+user	7m2.087s
+sys	0m10.167s
+
+real	0m54.968s
+user	7m4.899s
+sys	0m10.415s
+
+real	0m54.382s
+user	6m59.417s
+sys	0m10.918s
+
+real	0m54.167s
+user	6m57.816s
+sys	0m10.496s
+
+real	0m53.606s
+user	6m53.156s
+sys	0m10.631s
+
+real	0m55.805s
+user	7m10.248s
+sys	0m10.624s
+
+real	0m53.569s
+user	6m53.396s
+sys	0m10.719s
+
+real	0m54.734s
+user	7m2.648s
+sys	0m10.539s
+
+real	0m55.476s
+user	7m7.569s
+sys	0m10.759s
+
+real	0m55.415s
+user	7m7.402s
+sys	0m10.591s
+
+real	0m53.466s
+user	6m52.768s
+sys	0m9.748s
+
+real	0m55.111s
+user	7m5.198s
+sys	0m10.581s
+
+real	0m54.863s
+user	7m2.443s
+sys	0m10.579s
+
+real	0m54.367s
+user	6m58.701s
+sys	0m10.858s
+
+real	0m54.131s
+user	6m57.052s
+sys	0m11.055s
+
+real	0m55.076s
+user	7m4.544s
+sys	0m10.864s
+
+real	0m57.795s
+user	7m9.741s
+sys	0m9.916s
+
+real	0m55.073s
+user	7m1.285s
+sys	0m10.782s
+
+real	0m54.778s
+user	7m2.582s
+sys	0m10.645s
+
+real	0m54.440s
+user	6m59.706s
+sys	0m10.444s
+
+real	0m54.255s
+user	6m58.611s
+sys	0m10.563s
+
+real	0m54.731s
+user	7m1.873s
+sys	0m11.044s
+
+real	0m54.429s
+user	7m0.684s
+sys	0m10.036s
+
+real	0m53.969s
+user	6m56.477s
+sys	0m10.833s
+
+real	0m54.330s
+user	6m59.626s
+sys	0m10.472s
+
+real	0m53.996s
+user	6m56.196s
+sys	0m10.732s
+
+real	0m55.655s
+user	7m9.461s
+sys	0m10.988s
+
+real	0m55.425s
+user	7m7.777s
+sys	0m11.018s
+
+real	0m54.681s
+user	7m1.781s
+sys	0m11.074s
+
+real	0m54.750s
+user	7m1.534s
+sys	0m11.374s
+
+real	0m55.193s
+user	7m5.736s
+sys	0m10.789s
+
+real	0m53.892s
+user	6m55.347s
+sys	0m11.154s
+
+real	0m56.280s
+user	7m14.018s
+sys	0m11.083s
+
+real	0m54.730s
+user	7m2.311s
+sys	0m10.917s
+
+real	0m52.852s
+user	6m46.881s
+sys	0m11.230s
+
+real	0m54.294s
+user	6m59.232s
+sys	0m10.424s
+
+real	0m55.014s
+user	7m4.322s
+sys	0m10.614s
+
+real	0m53.681s
+user	6m53.948s
+sys	0m11.128s
+
+real	0m54.259s
+user	6m59.073s
+sys	0m10.281s
+
+real	0m55.007s
+user	7m4.527s
+sys	0m10.742s
+
+real	0m53.897s
+user	6m55.294s
+sys	0m10.793s
+
+real	0m54.236s
+user	6m58.399s
+sys	0m10.818s
+
+real	0m54.255s
+user	6m58.855s
+sys	0m10.528s
+
+real	0m54.757s
+user	7m2.748s
+sys	0m10.773s
+
+real	0m53.327s
+user	6m50.897s
+sys	0m11.166s
+
+real	0m54.646s
+user	7m1.276s
+sys	0m10.813s
+
+real	0m55.343s
+user	7m7.252s
+sys	0m10.819s
+
+real	0m53.733s
+user	6m54.606s
+sys	0m10.808s
+
+real	0m53.714s
+user	6m54.637s
+sys	0m10.126s
+
+real	0m53.351s
+user	6m51.016s
+sys	0m11.155s
+
+real	0m54.737s
+user	7m3.205s
+sys	0m10.070s
+
+real	0m53.965s
+user	6m56.201s
+sys	0m10.634s
+
+real	0m53.772s
+user	6m54.255s
+sys	0m11.103s
+
+real	0m53.398s
+user	6m52.378s
+sys	0m10.441s
+
+real	0m54.716s
+user	7m1.859s
+sys	0m10.917s
+
+real	0m53.892s
+user	6m53.571s
+sys	0m10.923s
+
+real	0m55.212s
+user	7m5.661s
+sys	0m10.853s
+
+real	0m54.597s
+user	7m1.863s
+sys	0m10.416s
+
+real	0m55.168s
+user	7m6.133s
+sys	0m10.608s
+
+real	0m54.426s
+user	6m59.487s
+sys	0m10.844s
+
+real	0m53.744s
+user	6m54.486s
+sys	0m10.939s
+
+real	0m53.563s
+user	6m53.331s
+sys	0m10.701s
+
+real	0m55.719s
+user	7m9.907s
+sys	0m11.195s
+#    EXPRESS LOG for jobid: 497362
+#    Slurm tasks: 8
+#    Starttime: Thu Oct 29 23:04:54 CET 2026
+#    Endtime: Fri Oct 30 00:49:29 CET 2026
+#    Runtime: 1h:44m:35s
+#    Random seed: 2924
+#    Replicate Number: 1
+#    Working Directory: /home/user/qligfep/2cb_2ch_AMBER14sb/4_fep/2.protein/FEP_2cb_2ch
+#    Exit status: 0

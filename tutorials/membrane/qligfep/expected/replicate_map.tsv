@@ -1,0 +1,7 @@
+leg	perturbation	analysis_replicate	original_replicate	jobid	seed
+2.protein	FEP_2cb_2ch	1	1	497362	2924
+2.protein	FEP_2cb_2ch	2	2	497583	25360
+2.protein	FEP_2cb_2ch	3	3	497373	21448
+1.water	FEP_2cb_2ch	1	1	497365	2924
+1.water	FEP_2cb_2ch	2	2	497369	25360
+1.water	FEP_2cb_2ch	3	3	497406	21448

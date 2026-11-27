@@ -1,0 +1,3 @@
+name,leg,n_reps,n_no_data,dG_mean_reps,dG_sem_reps,dG_sd_reps,dG_median_reps,dGf_mean,dGr_mean,flagged,notes
+FEP_LEU39ALA,protein,3,0,-5.0180,0.3964,0.6866,-4.7240,-4.9326,5.0435,,1(bad_windows:2[FEP2:0.015-0.000]) 2(bad_windows:1[FEP2:0.015-0.007])
+FEP_LEU39ALA,tripeptide,3,0,-7.1348,0.4631,0.8022,-7.2442,-6.9627,7.2146,,1(bad_windows:1[FEP2:0.024-0.015])

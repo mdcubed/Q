@@ -1,0 +1,2 @@
+mutation,wild_type,position,mutant,dG_protein,dG_protein_sem,n_protein,dG_tripeptide,dG_tripeptide_sem,n_tripeptide,ddG_fold,ddG_fold_sem,crashes
+LEU39ALA,LEU,39,ALA,-5.018000000000001,0.3965984535185849,3,-7.135000000000001,0.46307774725201334,3,2.117,0.6096977393211597,0

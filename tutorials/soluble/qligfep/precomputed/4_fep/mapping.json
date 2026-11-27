@@ -1,0 +1,22 @@
+{
+  "nodes": {
+    "benzene": {
+      "smiles": "c1ccccc1",
+      "formal_charge": 0,
+      "dg_value": -5.19
+    },
+    "toluene": {
+      "smiles": "Cc1ccccc1",
+      "formal_charge": 0,
+      "dg_value": -5.52
+    }
+  },
+  "edges": [
+    {
+      "from": "benzene",
+      "to": "toluene",
+      "same_charge": true,
+      "ddg_value": -0.3299999999999992
+    }
+  ]
+}

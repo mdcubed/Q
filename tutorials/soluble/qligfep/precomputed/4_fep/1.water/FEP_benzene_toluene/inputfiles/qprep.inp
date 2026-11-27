@@ -1,0 +1,19 @@
+rl /home/user/software/Q/src/QligFEP/FF/AMBER14sb.lib
+rl benzene.lib
+rl toluene_renumber.lib
+rprm AMBER14sb_benzene_toluene_merged.prm
+! TO DO Change if protein system is used
+rp benzene_toluene.pdb
+! solvation - density adapted to membrane proteins
+set solvent_pack 2.3
+set solute_density 0.05794
+boundary 1 27.281 6.207 4.097 25
+solvate 27.281 6.207 4.097 25 1 HOH
+maketop MKC_p
+writetop dualtop.top
+wp top_p.pdb y
+rt dualtop.top
+mask none
+mask not excluded
+wp complexnotexcluded.pdb y
+q

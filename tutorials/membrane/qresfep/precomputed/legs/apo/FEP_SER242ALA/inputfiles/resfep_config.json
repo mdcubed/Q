@@ -1,0 +1,48 @@
+{
+    "mutation": "SER242ALA",
+    "wild_type": "SER",
+    "position": 242,
+    "mutant": "ALA",
+    "chain": "R",
+    "system": "protein",
+    "force_field": "OPLSAAM",
+    "cluster": "ILF",
+    "windows": 25,
+    "sampling": "exponential",
+    "start": "1",
+    "timestep": "2fs",
+    "temperature": "298",
+    "replicates": 10,
+    "tripeptide_flanks": "A",
+    "eq5_steps": null,
+    "production_steps": 10000,
+    "cofactors": [],
+    "to_clean": [
+        "dcd"
+    ],
+    "write_trajectories": true,
+    "separate_scaling": true,
+    "seeds": [
+        8373,
+        9993,
+        6244,
+        1084,
+        892,
+        9194,
+        3361,
+        4332,
+        2451,
+        5754
+    ],
+    "manuscript_settings": false,
+    "q_position": 175,
+    "hybrid_residue": "S2A",
+    "sphere_radius": 25.0,
+    "sphere_center": [
+        -2.061,
+        2.551,
+        10.682
+    ],
+    "time": "2026-10-31 12:54:54",
+    "QligFEP_version": "2.3.1.dev16+g2219c536b.d20261029"
+}

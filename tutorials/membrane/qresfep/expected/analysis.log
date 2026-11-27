@@ -1,0 +1,38 @@
+
+$ qfep_workflow <copy>/precomputed/legs --check --min-replicates 3
+directory                                    usable    failed    active   not-run
+precomputed/legs/holo/FEP_SER242ALA               3         .         .         .
+precomputed/legs/apo/FEP_SER242ALA                3         .         .         .
+precomputed/legs/tripeptide/FEP_SER242ALA         3         .         .         .
+
+perturbation                 usable per leg             verdict        detail
+FEP_SER242ALA                holo 3, apo 3, tripeptide 3 ready          
+
+1/1 perturbation(s) ready for analysis (at least 3 usable replicates per leg)
+
+$ qfep_workflow <copy>/precomputed/legs --stage <copy>/precomputed/analysis --min-replicates 3
+directory                                    usable    failed    active   not-run
+precomputed/legs/holo/FEP_SER242ALA               3         .         .         .
+precomputed/legs/apo/FEP_SER242ALA                3         .         .         .
+precomputed/legs/tripeptide/FEP_SER242ALA         3         .         .         .
+
+perturbation                 usable per leg             verdict        detail
+FEP_SER242ALA                holo 3, apo 3, tripeptide 3 ready          
+
+1/1 perturbation(s) ready for analysis (at least 3 usable replicates per leg)
+
+staged 1 perturbation(s), 9 replicate link(s) in <copy>/precomputed/analysis
+  replicate numbering: <copy>/precomputed/analysis/replicate_map.tsv
+  analyse with (or use qfep_analysis, which runs check, stage and the analyser in one go):
+    cd <copy>/precomputed/analysis && qresfep_analyze -p protein -t tripeptide -T 298 -o resfep_results.csv
+
+$ qresfep_analyze -p holo -t apo -T 298 -e dG_bar -o ddG_bind.csv   (in <copy>/precomputed/analysis)
+[32m2026-11-27 14:56:17[0m | [1mINFO    [0m | [36mQligFEP.analyze_resfep[0m:[36mmain[0m:[36m430[0m - [1m1 mutation(s) written to ddG_bind.csv[0m
+
+$ qresfep_analyze -p apo -t tripeptide -T 298 -e dG_bar -o ddG_fold.csv   (in <copy>/precomputed/analysis)
+[32m2026-11-27 14:56:18[0m | [1mINFO    [0m | [36mQligFEP.analyze_resfep[0m:[36mmain[0m:[36m430[0m - [1m1 mutation(s) written to ddG_fold.csv[0m
+
+== summary (<copy>/precomputed/analysis; kcal/mol, mean ± SEM over replicates)
+  SER242ALA    ddG_bind -2.10 ± 0.92   ddG_fold +0.64 ± 0.77   (replicates: holo 3 apo 3 tripeptide 3)
+
+files: <copy>/precomputed/analysis  (analysis_summary.csv, ddG_*.csv, windowed_convergence/)

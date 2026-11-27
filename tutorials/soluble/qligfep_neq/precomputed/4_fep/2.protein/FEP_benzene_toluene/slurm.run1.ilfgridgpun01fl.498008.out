@@ -1,0 +1,84 @@
+Number of temperatures: 1
+Number of runs: 3
+Array task ID: 1
+Cores available: 10
+Running NEQ in /home/user/qligfep/benchmarks/soluble/T4L_L99A/bnz_tol_AMBER14sb_neq_v2/4_fep/2.protein/FEP_benzene_toluene/298/1
+Parameters T=298, replicate=1, seed=2924, neq_reps=5
+
+
+real	0m34.218s
+user	5m19.522s
+sys	0m7.939s
+
+real	0m31.397s
+user	4m50.944s
+sys	0m6.602s
+
+real	0m29.641s
+user	4m40.444s
+sys	0m6.688s
+
+real	0m30.277s
+user	4m45.618s
+sys	0m6.885s
+
+real	7m2.490s
+user	66m21.349s
+sys	0m59.377s
+
+real	0m28.899s
+user	4m28.061s
+sys	0m6.609s
+
+real	0m36.148s
+user	5m26.980s
+sys	0m6.502s
+
+real	0m10.037s
+user	1m5.662s
+sys	0m1.769s
+
+real	0m9.162s
+user	1m6.144s
+sys	0m1.705s
+
+real	0m15.021s
+user	1m27.805s
+sys	0m2.075s
+
+real	1m22.012s
+user	1m15.079s
+sys	0m1.385s
+
+real	0m7.635s
+user	1m5.977s
+sys	0m1.600s
+
+real	0m6.382s
+user	0m59.125s
+sys	0m1.657s
+
+real	0m5.934s
+user	0m53.257s
+sys	0m1.471s
+
+real	0m6.266s
+user	0m57.971s
+sys	0m1.691s
+qdyn terminated abnormally
+Note: The following floating-point exceptions are signalling: IEEE_INVALID_FLAG IEEE_OVERFLOW_FLAG
+STOP 255
+
+real	49m3.557s
+user	264m35.490s
+sys	0m3.655s
+WARNING: replicate 1: 1/10 switches lost (tolerated).
+#    EXPRESS LOG for jobid: 498008
+#    Slurm tasks: 10
+#    Starttime: Mon Nov  2 18:27:23 CET 2026
+#    Endtime: Mon Nov  2 19:29:37 CET 2026
+#    Runtime: 1h:2m:14s
+#    Random seed: 2924
+#    Replicate Number: 1
+#    Working Directory: /home/user/qligfep/benchmarks/soluble/T4L_L99A/bnz_tol_AMBER14sb_neq_v2/4_fep/2.protein/FEP_benzene_toluene
+#    Exit status: 0

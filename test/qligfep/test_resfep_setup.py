@@ -29,7 +29,7 @@ from QligFEP.sphere_prep import SpherePrep
 
 PROJECT_ROOT = Path(__file__).parent.parent.parent
 Q6_BIN = PROJECT_ROOT / "src" / "q6" / "bin" / "q6"
-T4L_TUTORIAL = PROJECT_ROOT / "tutorials" / "T4L"
+T4L_TUTORIAL = PROJECT_ROOT / "tutorials" / "soluble" / "inputs"  # 2LZM_prep.pdb (QresFEP tutorial)
 T4L_STRUCTURE = T4L_TUTORIAL / "2LZM_prep.pdb"
 
 #: CB of LEU39 chain A -- the sphere centre the QresFEP tutorial uses.

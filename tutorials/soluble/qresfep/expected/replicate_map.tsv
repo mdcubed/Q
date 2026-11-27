@@ -1,0 +1,7 @@
+leg	perturbation	analysis_replicate	original_replicate	jobid	seed
+protein	FEP_LEU39ALA	1	1	497572	6755
+protein	FEP_LEU39ALA	2	2	497501	4127
+protein	FEP_LEU39ALA	3	3	497327	6396
+tripeptide	FEP_LEU39ALA	1	1	497524	9460
+tripeptide	FEP_LEU39ALA	2	2	497537	7028
+tripeptide	FEP_LEU39ALA	3	3	497330	5989

@@ -1,0 +1,34 @@
+
+$ qfep_workflow <copy>/precomputed/4_fep --check --min-replicates 3 --mapping <copy>/precomputed/4_fep/mapping.json
+directory                                  usable    failed    active   not-run
+precomputed/4_fep/2.protein/FEP_2cb_2ch         3         .         .         .
+precomputed/4_fep/1.water/FEP_2cb_2ch           3         .         .         .
+
+perturbation                 usable per leg             verdict        detail
+FEP_2cb_2ch                  2.protein 3, 1.water 3     ready          
+
+1/1 perturbation(s) ready for analysis (at least 3 usable replicates per leg)
+
+$ qfep_workflow <copy>/precomputed/4_fep --stage <copy>/precomputed/5_analysis/windowed --min-replicates 3 --mapping <copy>/precomputed/4_fep/mapping.json
+directory                                  usable    failed    active   not-run
+precomputed/4_fep/2.protein/FEP_2cb_2ch         3         .         .         .
+precomputed/4_fep/1.water/FEP_2cb_2ch           3         .         .         .
+
+perturbation                 usable per leg             verdict        detail
+FEP_2cb_2ch                  2.protein 3, 1.water 3     ready          
+
+1/1 perturbation(s) ready for analysis (at least 3 usable replicates per leg)
+
+staged 1 perturbation(s), 6 replicate link(s) in <copy>/precomputed/5_analysis/windowed
+  replicate numbering: <copy>/precomputed/5_analysis/windowed/replicate_map.tsv
+  analyse with (or use qfep_analysis, which runs check, stage and the analyser in one go):
+    cd <copy>/precomputed/5_analysis/windowed && qligfep_analyze -t mapping -j mapping.json -m ddGbar --qc -log info
+
+$ qligfep_analyze -t 2cb_2ch -j mapping.json -m ddGbar --qc   (in <copy>/precomputed/5_analysis/windowed)
+[32m2026-11-27 14:56:03[0m | [1mINFO    [0m | [36mQligFEP.analyze_FEP[0m:[36mread_perturbations[0m:[36m239[0m - [1mReading FEP: FEP_2cb_2ch[0m
+[32m2026-11-27 14:56:03[0m | [1mINFO    [0m | [36mQligFEP.analyze_FEP[0m:[36mread_perturbations[0m:[36m239[0m - [1mReading FEP: FEP_2cb_2ch[0m
+
+== summary (<copy>/precomputed/5_analysis/windowed; ddG(ddGbar) kcal/mol, mean ± SEM over replicates)
+  FEP_2cb_2ch                  +4.51 ± 0.19
+
+files: <copy>/precomputed/5_analysis/windowed  (analysis_summary.csv, 2cb_2ch_*, windowed_convergence/)

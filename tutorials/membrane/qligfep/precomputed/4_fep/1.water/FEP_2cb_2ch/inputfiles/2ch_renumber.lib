@@ -1,0 +1,74 @@
+{LID}    ! atoms no 29   total charge 1.000 
+
+[info] 
+ SYBYLtype RESIDUE 
+
+[atoms] 
+   1   C1        Xc1              0.120
+   2   C2        Xc2             -0.033
+   3   C3        Xc3              0.127
+   4   C4        Xc4              0.106
+   5   C5        Xc5             -0.135
+   6   C6        Xc6             -0.144
+   7   C7        Xc7              0.121
+   8   C8        Xc8             -0.139
+   9   C9        Xc9             -0.124
+  10   C10       Xc10             0.099
+  11   N11       Xn11            -0.837
+  12   O12       Xo12            -0.343
+  13   O13       Xo13            -0.310
+  14   H14       Xh14             0.052
+  15   H15       Xh15             0.052
+  16   H16       Xh16             0.051
+  17   H17       Xh17             0.075
+  18   H18       Xh18             0.075
+  19   H19       Xh19             0.051
+  20   H20       Xh20             0.051
+  21   H21       Xh21             0.051
+  22   H22       Xh22             0.153
+  23   H23       Xh23             0.129
+  24   H24       Xh24             0.114
+  25   H25       Xh25             0.114
+  26   H26       Xh26             0.459
+  27   H27       Xh27             0.459
+  28   H28       Xh28             0.459
+  29   H29       Xh29             0.147
+
+[bonds]
+C1        O13
+C1        H14
+C1        H15
+C1        H16
+C2        C9
+C2        C10
+C2        H17
+C2        H18
+C3        O12
+C3        H19
+C3        H20
+C3        H21
+C4        C5
+C4        C9
+C4        O12
+C5        C6
+C5        H22
+C6        C7
+C6        H29
+C7        C8
+C7        O13
+C8        C9
+C8        H23
+C10       N11
+C10       H24
+C10       H25
+N11       H26
+N11       H27
+N11       H28
+
+[impropers]
+C2        C9        C4        C8
+C4        C5        C6        H22
+C5        C4        C9        O12
+C5        C6        C7        H29
+C6        C7        C8        O13
+C7        C8        C9        H23

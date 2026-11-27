@@ -1,0 +1,62 @@
+{L2A}
+
+    [atoms]
+     1 N         N238      -0.500    
+     2 H         H241      0.300     
+     3 CA        C224      0.140     
+     4 HA        H140      0.060     
+     5 CB        C136      -0.120    
+     6 HB2       H140      0.060     
+     7 HB3       H140      0.060     
+     8 CG        C137      -0.060    
+     9 HG        H140      0.060     
+    10 CD1       C135      -0.180    
+    11 HD11      H140      0.060     
+    12 HD12      H140      0.060     
+    13 HD13      H140      0.060     
+    14 CD2       C135      -0.180    
+    15 HD21      H140      0.060     
+    16 HD22      H140      0.060     
+    17 HD23      H140      0.060     
+    18 C         C235      0.500     
+    19 O         O236      -0.500    
+    20 cb        C135      -0.180    
+    21 hb1       H140      0.060     
+    22 hb2       H140      0.060     
+    23 hb3       H140      0.060     
+
+    [bonds]
+        CB    CA    
+        CG    CB    
+        CD1   CG    
+        CD2   CG    
+        N     H     
+        N     CA    
+        C     CA    
+        CA    HA    
+        CB    HB2   
+        CB    HB3   
+        CG    HG    
+        CD1   HD11  
+        CD1   HD12  
+        CD1   HD13  
+        CD2   HD21  
+        CD2   HD22  
+        CD2   HD23  
+        O     C     
+	CA    cb
+        cb    hb1   
+        cb    hb2   
+        cb    hb3   
+
+    [connections]
+        head  N     
+        tail  C     
+
+    [impropers]
+        H     N     -C    CA    
+        O     C     CA    +N    
+
+    [info]
+
+    [charge_groups]

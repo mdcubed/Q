@@ -1,0 +1,54 @@
+
+$ qfep_workflow <copy>/precomputed/4_fep --check --min-replicates 3 --mapping <copy>/precomputed/4_fep/mapping.json
+directory                                  usable    failed    active   not-run
+precomputed/4_fep/2.protein/FEP_2cb_2ch         3         .         .         .
+precomputed/4_fep/1.water/FEP_2cb_2ch           3         .         .         .
+
+perturbation                 usable per leg             verdict        detail
+FEP_2cb_2ch                  2.protein 3, 1.water 3     ready          
+
+1/1 perturbation(s) ready for analysis (at least 3 usable replicates per leg)
+
+$ qfep_workflow <copy>/precomputed/4_fep --stage <copy>/precomputed/5_analysis/neq --min-replicates 3 --mapping <copy>/precomputed/4_fep/mapping.json
+directory                                  usable    failed    active   not-run
+precomputed/4_fep/2.protein/FEP_2cb_2ch         3         .         .         .
+precomputed/4_fep/1.water/FEP_2cb_2ch           3         .         .         .
+
+perturbation                 usable per leg             verdict        detail
+FEP_2cb_2ch                  2.protein 3, 1.water 3     ready          
+
+1/1 perturbation(s) ready for analysis (at least 3 usable replicates per leg)
+
+staged 1 perturbation(s), 6 replicate link(s) in <copy>/precomputed/5_analysis/neq
+  replicate numbering: <copy>/precomputed/5_analysis/neq/replicate_map.tsv
+  analyse with (or use qfep_analysis, which runs check, stage and the analyser in one go):
+    cd <copy>/precomputed/5_analysis/neq && qligfep_neq_analyze -p 2.protein -w 1.water -T 298 -u kcal -j mapping.json -o neq_results.csv
+
+$ qligfep_neq_analyze -p 2.protein -w 1.water -T 298 -u kcal -j mapping.json -o neq_results.csv   (in <copy>/precomputed/5_analysis/neq)
+[32m2026-11-27 14:56:10[0m | [1mINFO    [0m | [36mQligFEP.analyze_neq[0m:[36mpopulate_mapping_json[0m:[36m573[0m - [1mInjected NEQ ddG into 1 edge(s); wrote mapping_ddG.json[0m
+[32m2026-11-27 14:56:10[0m | [1mINFO    [0m | [36mQligFEP.analyze_neq[0m:[36mmain[0m:[36m541[0m - [1mWrote 1 edge(s) to neq_results.csv
+       edge  ddG_kcal  ddG_sem_kcal  ddG_std_kcal  n_replicates  dF_protein_kcal  dF_water_kcal  overlap_protein  overlap_water  n_forward_protein  n_reverse_protein  n_failed_protein  n_forward_water  n_reverse_water  n_failed_water
+FEP_2cb_2ch   3.85586      0.550626      0.953712             3         0.049654      -3.806206         0.260186       0.254552                 15                 15                 0               15               15               0[0m
+[32m2026-11-27 14:56:10[0m | [1mINFO    [0m | [36mQligFEP.analyze_neq[0m:[36mwrite_run_diagnostics[0m:[36m628[0m - [1mWrote run diagnostics for 6 replicate(s) to neq_results_run_data.csv[0m
+
+$ qfep_convergence neq <copy>/precomputed/5_analysis/neq -T 298
+<copy>/precomputed/5_analysis/neq: 2 leg(s) 1.water, 2.protein, 1 edge(s) -> <copy>/precomputed/5_analysis/neq/neq_convergence
+
+== FEP_2cb_2ch
+  1.water      mean of 3 reps   -3.81 ± 0.39 | pooled BAR   -4.01 ± 0.16 | Gaussian   -3.94 | overlap 0.25 | lost 0
+     rep 1      -3.03 ± 0.28  dev  +1.14  z   +nan  overlap  0.03  dissipation  2.11  low_overlap
+     rep 2      -4.22 ± 0.16  dev  -0.05  z   +nan  overlap  0.24  dissipation  1.07  ok
+     rep 3      -4.17 ± 0.30  dev  +0.00  z   +nan  overlap  0.38  dissipation  1.38  ok start_jump:rev0(3.5)
+  2.protein    mean of 3 reps    0.05 ± 0.19 | pooled BAR    0.01 ± 0.31 | Gaussian    0.16 | overlap 0.26 | lost 0
+     rep 1      -0.26 ± 0.51  dev  -0.26  z   +nan  overlap  0.53  dissipation  1.27  ok
+     rep 2       0.00 ± 0.44  dev  +0.00  z   +nan  overlap  0.10  dissipation  2.70  ok
+     rep 3       0.41 ± 0.31  dev  +0.40  z   +nan  overlap  0.16  dissipation  1.93  ok
+  ddG (protein - water) 3.86 ± 0.55 (3 pairs); without flagged reps [1]: 4.40 ± 0.18 (2 pairs)
+
+wrote <copy>/precomputed/5_analysis/neq/neq_convergence
+
+== summary (<copy>/precomputed/5_analysis/neq; ddG kcal/mol, mean ± SEM over replicates)
+  FEP_2cb_2ch                  +3.86 ± 0.55  (3 reps; overlap 0.26/0.25; lost switches 0/0)
+                               without flagged reps [1]: +4.40 ± 0.18
+
+files: <copy>/precomputed/5_analysis/neq  (analysis_summary.csv, neq_results.csv, neq_convergence/)

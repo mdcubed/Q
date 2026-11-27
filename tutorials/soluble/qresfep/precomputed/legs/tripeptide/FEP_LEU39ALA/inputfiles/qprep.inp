@@ -1,0 +1,16 @@
+rl L2A.lib
+rl OPLSAAM.lib
+rprm OPLSAAM_merged.prm
+rp complex.pdb
+set solvent_pack 2.5
+set solute_density 0.05794
+boundary 1 41.088 31.308 21.828 25.0
+solvate 41.088 31.308 21.828 25.0 1 HOH
+maketop MKC_p
+writetop dualtop.top
+wp top_p.pdb y
+rt dualtop.top
+mask none
+mask not excluded
+wp complexnotexcluded.pdb y
+q

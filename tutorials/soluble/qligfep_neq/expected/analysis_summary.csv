@@ -1,0 +1,2 @@
+edge,ddG,ddG_sem,n_replicates,overlap_protein,overlap_water,lost_switches_protein,lost_switches_water,ddG_unflagged,ddG_unflagged_sem,flagged_replicates
+FEP_benzene_toluene,0.9680189772239763,0.10496723171452824,3,0.5273369636354966,0.27804444110673265,1,0,0.8724,0.0750,1

@@ -1,0 +1,459 @@
+Number of temperatures: 1
+Number of runs: 10
+Array task ID: 1
+Running job in /home/user/qligfep/2cb_2ch_AMBER14sb/4_fep/1.water/FEP_2cb_2ch/FEP1/298/1
+Parameters T=298, replicate=1, seed=2924
+
+=== Process Binding Information ===
+slurm tasks per node: 8
+slurm cpus per node: 16
+
+
+=== CPU Model Information ===
+Architecture:        x86_64
+CPU op-mode(s):      32-bit, 64-bit
+Thread(s) per core:  2
+Core(s) per socket:  24
+Socket(s):           2
+NUMA node(s):        2
+Model name:          Intel(R) Xeon(R) Gold 6442Y
+NUMA node0 CPU(s):   0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,40,42,44,46,48,50,52,54,56,58,60,62,64,66,68,70,72,74,76,78,80,82,84,86,88,90,92,94
+NUMA node1 CPU(s):   1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31,33,35,37,39,41,43,45,47,49,51,53,55,57,59,61,63,65,67,69,71,73,75,77,79,81,83,85,87,89,91,93,95
+
+
+=== Available CPU List ===
+CPU list: 11,13,15,33,35,37,39,41,57,59,61,63,81,83,85,87
+
+
+real	0m33.253s
+user	4m19.350s
+sys	0m3.786s
+
+real	0m31.616s
+user	4m7.401s
+sys	0m3.118s
+
+real	0m28.730s
+user	3m44.493s
+sys	0m3.101s
+
+real	0m32.022s
+user	4m10.542s
+sys	0m3.244s
+
+real	5m16.970s
+user	41m36.818s
+sys	0m28.015s
+
+real	0m31.303s
+user	4m4.157s
+sys	0m3.426s
+
+real	0m31.348s
+user	4m5.035s
+sys	0m3.218s
+
+real	0m31.523s
+user	4m6.181s
+sys	0m3.316s
+
+real	0m31.810s
+user	4m8.100s
+sys	0m3.144s
+
+real	0m30.626s
+user	3m59.204s
+sys	0m3.333s
+
+real	0m30.440s
+user	3m57.988s
+sys	0m3.203s
+
+real	0m30.574s
+user	3m58.865s
+sys	0m3.228s
+
+real	0m30.347s
+user	3m56.896s
+sys	0m3.184s
+
+real	0m30.406s
+user	3m57.401s
+sys	0m3.387s
+
+real	0m30.255s
+user	3m56.167s
+sys	0m2.989s
+
+real	0m30.175s
+user	3m55.520s
+sys	0m3.247s
+
+real	0m30.438s
+user	3m57.025s
+sys	0m3.327s
+
+real	0m30.577s
+user	3m59.090s
+sys	0m3.002s
+
+real	0m30.534s
+user	3m58.414s
+sys	0m3.173s
+
+real	0m30.828s
+user	4m0.896s
+sys	0m3.004s
+
+real	0m30.590s
+user	3m58.789s
+sys	0m3.116s
+
+real	0m30.721s
+user	4m0.493s
+sys	0m2.698s
+
+real	0m30.863s
+user	4m0.453s
+sys	0m3.192s
+
+real	0m30.828s
+user	4m0.707s
+sys	0m3.200s
+
+real	0m30.459s
+user	3m57.344s
+sys	0m3.255s
+
+real	0m30.632s
+user	3m59.424s
+sys	0m3.074s
+
+real	0m30.528s
+user	3m58.390s
+sys	0m3.039s
+
+real	0m31.170s
+user	4m3.342s
+sys	0m3.278s
+
+real	0m31.199s
+user	4m3.129s
+sys	0m3.269s
+
+real	0m31.106s
+user	4m3.231s
+sys	0m2.619s
+
+real	0m30.861s
+user	4m1.307s
+sys	0m3.151s
+
+real	0m31.072s
+user	4m3.022s
+sys	0m2.970s
+
+real	0m31.067s
+user	4m2.498s
+sys	0m3.252s
+
+real	0m31.159s
+user	4m3.790s
+sys	0m2.931s
+
+real	0m30.862s
+user	4m1.104s
+sys	0m3.003s
+
+real	0m30.962s
+user	4m2.179s
+sys	0m3.142s
+
+real	0m30.858s
+user	4m0.671s
+sys	0m3.282s
+
+real	0m30.791s
+user	4m0.498s
+sys	0m3.210s
+
+real	0m31.003s
+user	4m2.196s
+sys	0m3.126s
+
+real	0m30.858s
+user	4m1.434s
+sys	0m2.936s
+
+real	0m30.827s
+user	4m0.645s
+sys	0m3.267s
+
+real	0m30.773s
+user	4m0.613s
+sys	0m3.000s
+
+real	0m30.259s
+user	3m55.988s
+sys	0m3.336s
+
+real	0m30.235s
+user	3m56.367s
+sys	0m3.176s
+
+real	0m30.052s
+user	3m54.795s
+sys	0m2.968s
+
+real	0m30.384s
+user	3m57.392s
+sys	0m2.988s
+
+real	0m30.245s
+user	3m55.950s
+sys	0m3.112s
+
+real	0m30.336s
+user	3m57.231s
+sys	0m2.936s
+
+real	0m30.063s
+user	3m55.140s
+sys	0m3.011s
+
+real	0m30.133s
+user	3m55.617s
+sys	0m3.106s
+
+real	0m30.535s
+user	3m58.271s
+sys	0m3.148s
+
+real	0m30.583s
+user	3m59.052s
+sys	0m3.097s
+
+real	0m30.376s
+user	3m57.502s
+sys	0m2.848s
+
+real	0m30.509s
+user	3m58.380s
+sys	0m3.178s
+
+real	0m30.491s
+user	3m58.154s
+sys	0m3.207s
+
+real	0m30.242s
+user	3m56.510s
+sys	0m2.999s
+
+real	0m30.381s
+user	3m57.576s
+sys	0m2.992s
+
+real	0m30.463s
+user	3m58.169s
+sys	0m3.135s
+
+real	0m30.140s
+user	3m54.936s
+sys	0m3.265s
+
+real	0m30.396s
+user	3m57.363s
+sys	0m3.296s
+
+real	0m30.238s
+user	3m56.315s
+sys	0m2.870s
+
+real	0m30.839s
+user	4m0.921s
+sys	0m3.147s
+
+real	0m30.680s
+user	3m59.611s
+sys	0m2.959s
+
+real	0m30.908s
+user	4m1.651s
+sys	0m3.108s
+
+real	0m30.925s
+user	4m0.664s
+sys	0m3.141s
+
+real	0m30.615s
+user	3m59.301s
+sys	0m3.120s
+
+real	0m30.416s
+user	3m57.505s
+sys	0m3.023s
+
+real	0m30.210s
+user	3m55.779s
+sys	0m3.288s
+
+real	0m30.686s
+user	3m59.672s
+sys	0m3.146s
+
+real	0m30.435s
+user	3m57.817s
+sys	0m3.351s
+
+real	0m30.626s
+user	3m58.954s
+sys	0m3.436s
+
+real	0m30.193s
+user	3m55.965s
+sys	0m3.039s
+
+real	0m30.082s
+user	3m55.318s
+sys	0m2.576s
+
+real	0m31.628s
+user	4m6.957s
+sys	0m3.162s
+
+real	0m30.422s
+user	3m57.027s
+sys	0m3.008s
+
+real	0m30.437s
+user	3m57.573s
+sys	0m3.369s
+
+real	0m30.541s
+user	3m58.392s
+sys	0m3.184s
+
+real	0m30.140s
+user	3m55.424s
+sys	0m3.305s
+
+real	0m30.391s
+user	3m57.103s
+sys	0m3.206s
+
+real	0m30.320s
+user	3m56.890s
+sys	0m3.074s
+
+real	0m30.675s
+user	3m59.401s
+sys	0m3.188s
+
+real	0m30.434s
+user	3m57.885s
+sys	0m3.043s
+
+real	0m30.354s
+user	3m56.821s
+sys	0m3.284s
+
+real	0m30.271s
+user	3m56.512s
+sys	0m3.050s
+
+real	0m30.441s
+user	3m57.836s
+sys	0m2.911s
+
+real	0m30.243s
+user	3m56.420s
+sys	0m3.017s
+
+real	0m30.051s
+user	3m54.392s
+sys	0m3.212s
+
+real	0m30.506s
+user	3m58.256s
+sys	0m3.115s
+
+real	0m30.835s
+user	4m0.059s
+sys	0m3.069s
+
+real	0m30.351s
+user	3m56.933s
+sys	0m3.273s
+
+real	0m29.956s
+user	3m54.447s
+sys	0m2.436s
+
+real	0m29.965s
+user	3m54.424s
+sys	0m2.810s
+
+real	0m30.359s
+user	3m57.264s
+sys	0m3.128s
+
+real	0m30.051s
+user	3m54.753s
+sys	0m3.195s
+
+real	0m29.682s
+user	3m51.779s
+sys	0m3.128s
+
+real	0m30.348s
+user	3m57.424s
+sys	0m2.809s
+
+real	0m30.289s
+user	3m56.710s
+sys	0m2.926s
+
+real	0m30.359s
+user	3m57.061s
+sys	0m3.149s
+
+real	0m30.410s
+user	3m57.230s
+sys	0m3.103s
+
+real	0m30.233s
+user	3m56.231s
+sys	0m3.018s
+
+real	0m30.516s
+user	3m58.138s
+sys	0m3.207s
+
+real	0m30.287s
+user	3m56.823s
+sys	0m3.070s
+
+real	0m30.603s
+user	3m59.103s
+sys	0m3.013s
+
+real	0m30.264s
+user	3m57.006s
+sys	0m2.863s
+
+real	0m30.683s
+user	3m58.568s
+sys	0m3.216s
+
+real	0m30.436s
+user	3m57.950s
+sys	0m3.156s
+#    EXPRESS LOG for jobid: 497365
+#    Slurm tasks: 8
+#    Starttime: Thu Oct 29 23:25:23 CET 2026
+#    Endtime: Fri Oct 30 00:24:16 CET 2026
+#    Runtime: 0h:58m:53s
+#    Random seed: 2924
+#    Replicate Number: 1
+#    Working Directory: /home/user/qligfep/2cb_2ch_AMBER14sb/4_fep/1.water/FEP_2cb_2ch
+#    Exit status: 0

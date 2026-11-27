@@ -1,0 +1,48 @@
+{
+    "mutation": "LEU39ALA",
+    "wild_type": "LEU",
+    "position": 39,
+    "mutant": "ALA",
+    "chain": "A",
+    "system": "protein",
+    "force_field": "OPLSAAM",
+    "cluster": "ILF",
+    "windows": 25,
+    "sampling": "exponential",
+    "start": "1",
+    "timestep": "2fs",
+    "temperature": "298",
+    "replicates": 10,
+    "tripeptide_flanks": "A",
+    "eq5_steps": null,
+    "production_steps": 10000,
+    "cofactors": [],
+    "to_clean": [
+        "dcd"
+    ],
+    "write_trajectories": true,
+    "separate_scaling": true,
+    "seeds": [
+        6755,
+        4127,
+        6396,
+        9213,
+        7803,
+        4439,
+        4879,
+        9166,
+        7597,
+        7128
+    ],
+    "manuscript_settings": false,
+    "q_position": 39,
+    "hybrid_residue": "L2A",
+    "sphere_radius": 25.0,
+    "sphere_center": [
+        41.088,
+        31.308,
+        21.828
+    ],
+    "time": "2026-10-29 21:05:51",
+    "QligFEP_version": "2.3.1.dev16+g2219c536b.d20261029"
+}

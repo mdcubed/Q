@@ -1,0 +1,33 @@
+{
+    "lig1": "2cb",
+    "lig2": "2ch",
+    "FF": "AMBER14sb",
+    "system": "water",
+    "cluster": "ILF",
+    "sphereradius": "25",
+    "cysbond": "auto",
+    "start": "0.5",
+    "temperature": "298",
+    "replicates": "10",
+    "sampling": "sigmoidal",
+    "timestep": "2fs",
+    "to_clean": [
+        "dcd"
+    ],
+    "water_thresh": 1.4,
+    "dr_force": 0.5,
+    "random_state": 42,
+    "wath_ligand_only": false,
+    "neq": false,
+    "neq_reps": 5,
+    "neq_steps": 50000,
+    "neq_eq_steps": 1000,
+    "neq_relax_steps": 5000,
+    "neq_L": 8.0,
+    "neq_schedule": "sigmoidal",
+    "charge_method": "ion_match",
+    "softcore_method": "standard",
+    "time": "2026-10-29 22:02:42",
+    "command_str": "qligfep --lig1 2cb --lig2 2ch -FF AMBER14sb --system water --cluster ILF --sphereradius 25 --cysbond auto --start 0.5 --temperature 298 --replicates 10 --sampling sigmoidal --timestep 2fs --files-to-clean dcd --water-thresh 1.4 --distance_restraint_force 0.5 --random_state 42 --neq-reps 5 --neq-steps 50000 --neq-eq-steps 1000 --neq-relax-steps 5000 --neq-steepness 8.0 --neq-schedule sigmoidal --restraint_method heavyatom_p",
+    "QligFEP_version": "2.3.1.dev16+g2219c536b.d20261029"
+}

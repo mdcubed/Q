@@ -1,0 +1,7 @@
+name,leg,replicate,flags,notes,dG_bar,block_sem,dev_from_median,robust_z,loo_shift,dGf,dGr,hysteresis,dG_first_half,dG_second_half,drift,n_samples
+FEP_benzene_toluene,1.water,1,,bad_windows:1[FEP1:1.000-0.999],-4.2163,0.1186,0.5156,,0.2316,-4.0016,4.8026,0.8010,-4.3621,-4.0255,0.3366,399
+FEP_benzene_toluene,1.water,2,,,-5.0902,0.3076,-0.3583,,-0.2054,-4.9087,5.3653,0.4566,-5.0949,-5.0529,0.0419,399
+FEP_benzene_toluene,1.water,3,,bad_windows:1[FEP1:1.000-0.999],-4.7319,0.2032,0.0000,,-0.0262,-4.4987,5.2564,0.7576,-4.4964,-4.9197,-0.4233,399
+FEP_benzene_toluene,2.protein,1,,bad_windows:1[FEP1:0.001-0.000],-3.4710,0.1982,-0.6433,,-0.2209,-3.0161,3.7877,0.7716,-3.7799,-3.1783,0.6017,399
+FEP_benzene_toluene,2.protein,2,,bad_windows:1[FEP1:1.000-0.999],-2.8277,0.2544,0.0000,,0.1007,-2.6243,3.3290,0.7047,-3.1700,-2.4456,0.7244,399
+FEP_benzene_toluene,2.protein,3,,,-2.7887,0.1935,0.0391,,0.1202,-2.8738,3.0124,0.1386,-2.9323,-2.6458,0.2865,399

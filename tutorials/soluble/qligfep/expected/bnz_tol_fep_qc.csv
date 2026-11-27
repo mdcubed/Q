@@ -1,0 +1,2 @@
+fep,from,to,ddg,ddg_sem,ddg_std,protein_n_valid,protein_n_failed,protein_std,protein_range,water_n_valid,water_n_failed,water_std,water_range,fep_stage_match,temperature_match,lambda_sum_match,protein_input_n_lambdas,water_input_n_lambdas,consistent,consistency_status,total_failed,max_leg_std,max_leg_range
+FEP_benzene_toluene,benzene,toluene,1.65,0.275,0.476,3,0,0.313,0.682,3,0,0.359,0.874,True,True,True,100,100,True,consistent,0,0.359,0.874

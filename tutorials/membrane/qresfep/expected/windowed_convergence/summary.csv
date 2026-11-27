@@ -1,0 +1,4 @@
+name,leg,n_reps,n_no_data,dG_mean_reps,dG_sem_reps,dG_sd_reps,dG_median_reps,dGf_mean,dGr_mean,flagged,notes
+FEP_SER242ALA,apo,3,0,-6.2960,0.5293,0.9168,-6.8231,-6.1084,6.4899,,
+FEP_SER242ALA,holo,3,0,-8.3991,0.7502,1.2993,-8.9235,-8.2145,8.5878,,2(bad_windows:1[FEP1:0.665-0.614]) 3(bad_windows:1[FEP1:0.124-0.000])
+FEP_SER242ALA,tripeptide,3,0,-6.9395,0.5614,0.9724,-6.4496,-6.8084,7.0782,,

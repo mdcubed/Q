@@ -1,0 +1,58 @@
+[MD]
+steps                     5000
+stepsize                  2.0
+temperature               T_VAR
+bath_coupling             10.0
+shake_solvent             on
+shake_hydrogens           on
+shake_solute              on
+lrf                       on
+separate_scaling          on
+
+[cut-offs]
+solute_solvent            10
+solute_solute             10
+solvent_solvent           10
+q_atom                    99
+lrf                       99
+
+[sphere]
+shell_force               10.0
+shell_radius              25
+
+[solvent]
+radial_force              60.0
+polarization              on
+polarization_force        20.0
+
+[intervals]
+output                    10
+trajectory                100000000
+non_bond                  25
+
+[files]
+topology                  dualtop.top
+trajectory                neq.dcd
+restart                   RESTARTFILE
+final                     FINALFILE
+fep                       FEP_VAR
+
+[trajectory_atoms]
+not excluded
+
+[lambdas]
+1.000 0.000
+
+[sequence_restraints]
+
+
+[distance_restraints]
+2609 2625 0.0 0.1 0.5 0
+2610 2624 0.0 0.1 0.5 0
+2611 2623 0.0 0.1 0.5 0
+2612 2622 0.0 0.1 0.5 0
+2613 2627 0.0 0.1 0.5 0
+2614 2626 0.0 0.1 0.5 0
+
+[wall_restraints]
+

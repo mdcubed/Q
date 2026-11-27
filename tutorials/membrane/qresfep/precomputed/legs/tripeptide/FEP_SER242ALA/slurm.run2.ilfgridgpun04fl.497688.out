@@ -1,0 +1,283 @@
+Running FEP stage 1 in /home/user/qligfep/S242A_OPLSAAM/legs/tripeptide/FEP_SER242ALA/FEP1/298/2
+Parameters T=298, replicate=2, seed=7003
+
+real	0m42.596s
+user	5m31.858s
+sys	0m5.884s
+
+real	0m50.596s
+user	6m35.678s
+sys	0m6.469s
+
+real	0m50.410s
+user	6m33.854s
+sys	0m6.274s
+
+real	0m49.701s
+user	6m28.869s
+sys	0m6.018s
+
+real	110m9.388s
+user	865m46.759s
+sys	12m46.324s
+md_1_1000_0000
+
+real	0m51.331s
+user	6m40.293s
+sys	0m6.872s
+md_1_0993_0007
+
+real	0m50.940s
+user	6m38.145s
+sys	0m6.406s
+md_1_0985_0015
+
+real	0m51.105s
+user	6m38.926s
+sys	0m6.688s
+md_1_0976_0024
+
+real	0m50.595s
+user	6m35.296s
+sys	0m6.560s
+md_1_0966_0034
+
+real	0m50.627s
+user	6m35.253s
+sys	0m6.692s
+md_1_0955_0045
+
+real	0m50.981s
+user	6m38.230s
+sys	0m6.784s
+md_1_0941_0059
+
+real	0m50.946s
+user	6m38.244s
+sys	0m6.456s
+md_1_0927_0073
+
+real	0m51.887s
+user	6m45.253s
+sys	0m6.379s
+md_1_0910_0090
+
+real	0m50.967s
+user	6m37.871s
+sys	0m6.646s
+md_1_0891_0109
+
+real	0m50.689s
+user	6m36.230s
+sys	0m6.458s
+md_1_0870_0130
+
+real	0m50.532s
+user	6m34.273s
+sys	0m6.703s
+md_1_0845_0155
+
+real	0m50.408s
+user	6m33.945s
+sys	0m6.556s
+md_1_0818_0182
+
+real	0m50.502s
+user	6m34.500s
+sys	0m6.313s
+md_1_0786_0214
+
+real	0m50.771s
+user	6m36.694s
+sys	0m6.499s
+md_1_0751_0249
+
+real	0m50.684s
+user	6m35.491s
+sys	0m6.897s
+md_1_0711_0289
+
+real	0m50.593s
+user	6m35.744s
+sys	0m6.237s
+md_1_0665_0335
+
+real	0m50.775s
+user	6m36.849s
+sys	0m6.082s
+md_1_0614_0386
+
+real	0m50.795s
+user	6m36.891s
+sys	0m6.643s
+md_1_0555_0445
+
+real	0m51.122s
+user	6m40.595s
+sys	0m5.382s
+md_1_0489_0511
+
+real	0m50.822s
+user	6m37.678s
+sys	0m6.177s
+md_1_0414_0586
+
+real	0m50.844s
+user	6m37.465s
+sys	0m6.441s
+md_1_0329_0671
+
+real	0m51.118s
+user	6m39.074s
+sys	0m6.679s
+md_1_0233_0767
+
+real	0m50.523s
+user	6m35.103s
+sys	0m6.219s
+md_1_0124_0876
+
+real	0m50.264s
+user	6m32.921s
+sys	0m6.337s
+md_1_0000_1000
+
+real	0m50.802s
+user	6m36.873s
+sys	0m6.491s
+Running FEP stage 2 in /home/user/qligfep/S242A_OPLSAAM/legs/tripeptide/FEP_SER242ALA/FEP2/298/2
+Parameters T=298, replicate=2, seed=7003
+md_2_1000_0000
+
+real	0m50.911s
+user	6m38.329s
+sys	0m6.119s
+md_2_0876_0124
+
+real	0m50.786s
+user	6m36.448s
+sys	0m6.636s
+md_2_0767_0233
+
+real	0m50.705s
+user	6m36.532s
+sys	0m6.266s
+md_2_0671_0329
+
+real	0m50.917s
+user	6m37.732s
+sys	0m6.549s
+md_2_0586_0414
+
+real	0m50.900s
+user	6m38.133s
+sys	0m6.282s
+md_2_0511_0489
+
+real	0m50.837s
+user	6m37.544s
+sys	0m5.986s
+md_2_0445_0555
+
+real	0m50.957s
+user	6m38.004s
+sys	0m6.632s
+md_2_0386_0614
+
+real	0m51.219s
+user	6m39.412s
+sys	0m6.385s
+md_2_0335_0665
+
+real	0m50.651s
+user	6m36.018s
+sys	0m6.423s
+md_2_0289_0711
+
+real	0m50.637s
+user	6m35.566s
+sys	0m6.553s
+md_2_0249_0751
+
+real	0m50.979s
+user	6m38.593s
+sys	0m6.166s
+md_2_0214_0786
+
+real	0m50.784s
+user	6m36.762s
+sys	0m6.229s
+md_2_0182_0818
+
+real	0m50.607s
+user	6m35.491s
+sys	0m6.491s
+md_2_0155_0845
+
+real	0m50.635s
+user	6m35.489s
+sys	0m6.525s
+md_2_0130_0870
+
+real	0m53.006s
+user	6m35.895s
+sys	0m6.520s
+md_2_0109_0891
+
+real	0m50.564s
+user	6m34.628s
+sys	0m6.611s
+md_2_0090_0910
+
+real	0m50.750s
+user	6m36.763s
+sys	0m6.174s
+md_2_0073_0927
+
+real	0m52.176s
+user	6m46.450s
+sys	0m6.438s
+md_2_0059_0941
+
+real	0m50.914s
+user	6m38.420s
+sys	0m6.187s
+md_2_0045_0955
+
+real	0m50.589s
+user	6m35.584s
+sys	0m6.306s
+md_2_0034_0966
+
+real	0m50.409s
+user	6m33.979s
+sys	0m6.522s
+md_2_0024_0976
+
+real	0m50.517s
+user	6m34.907s
+sys	0m6.530s
+md_2_0015_0985
+
+real	0m50.517s
+user	6m35.340s
+sys	0m6.136s
+md_2_0007_0993
+
+real	0m50.751s
+user	6m36.734s
+sys	0m6.649s
+md_2_0000_1000
+
+real	0m51.595s
+user	6m43.917s
+sys	0m5.463s
+#    EXPRESS LOG for jobid: 497688
+#    Slurm tasks: 8
+#    Starttime: Sun Nov  1 12:25:32 CET 2026
+#    Endtime: Sun Nov  1 15:01:23 CET 2026
+#    Runtime: 2h:35m:51s
+#    Random seed: 7003
+#    Replicate Number: 2
+#    Working Directory: /home/user/qligfep/S242A_OPLSAAM/legs/tripeptide/FEP_SER242ALA
+#    Exit status: 0

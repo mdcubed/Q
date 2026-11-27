@@ -1,0 +1,19 @@
+{
+  "nodes": {
+    "2cb": {
+      "smiles": "COc1cc(CC[NH3+])c(OC)cc1Br",
+      "formal_charge": 1
+    },
+    "2ch": {
+      "smiles": "COc1ccc(OC)c(CC[NH3+])c1",
+      "formal_charge": 1
+    }
+  },
+  "edges": [
+    {
+      "from": "2cb",
+      "to": "2ch",
+      "same_charge": true
+    }
+  ]
+}

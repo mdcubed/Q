@@ -1,0 +1,80 @@
+Number of temperatures: 1
+Number of runs: 3
+Array task ID: 3
+Cores available: 10
+Running NEQ in /home/user/qligfep/benchmarks/soluble/T4L_L99A/bnz_tol_AMBER14sb_neq_v2/4_fep/2.protein/FEP_benzene_toluene/298/3
+Parameters T=298, replicate=3, seed=21448, neq_reps=5
+
+
+real	0m33.573s
+user	5m13.984s
+sys	0m12.507s
+
+real	0m35.530s
+user	5m13.768s
+sys	0m10.339s
+
+real	1m1.684s
+user	8m7.942s
+sys	0m10.550s
+
+real	2m2.997s
+user	11m28.478s
+sys	0m13.386s
+
+real	8m8.658s
+user	73m30.930s
+sys	1m49.121s
+
+real	0m32.886s
+user	5m0.900s
+sys	0m10.498s
+
+real	0m32.682s
+user	5m1.612s
+sys	0m11.508s
+
+real	0m7.141s
+user	1m1.308s
+sys	0m2.652s
+
+real	0m6.883s
+user	1m1.362s
+sys	0m2.790s
+
+real	0m7.048s
+user	1m2.151s
+sys	0m2.590s
+
+real	0m7.571s
+user	1m3.691s
+sys	0m2.572s
+
+real	0m8.585s
+user	1m6.465s
+sys	0m2.708s
+
+real	0m7.002s
+user	1m3.862s
+sys	0m2.389s
+
+real	0m7.169s
+user	1m3.711s
+sys	0m2.518s
+
+real	0m7.151s
+user	1m4.854s
+sys	0m2.288s
+
+real	47m45.100s
+user	293m55.847s
+sys	0m5.591s
+#    EXPRESS LOG for jobid: 497808
+#    Slurm tasks: 10
+#    Starttime: Mon Nov  2 19:37:51 CET 2026
+#    Endtime: Mon Nov  2 20:40:21 CET 2026
+#    Runtime: 1h:2m:30s
+#    Random seed: 21448
+#    Replicate Number: 3
+#    Working Directory: /home/user/qligfep/benchmarks/soluble/T4L_L99A/bnz_tol_AMBER14sb_neq_v2/4_fep/2.protein/FEP_benzene_toluene
+#    Exit status: 0

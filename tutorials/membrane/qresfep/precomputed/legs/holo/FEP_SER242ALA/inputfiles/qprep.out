@@ -1,0 +1,386 @@
+--------------------------------------------------------------------------------
+Welcome to qprep version: 6.0.1
+ 
+This version was compiled using: GCC version 8.5.0 20210514 (Red Hat 8.5.0-30)
+ 
+And using the following compiler options: 
+-mtune=generic -march=x86-64 -O3 -w -std=legacy -funroll-all-loops -ffree-line-length-none -fcray-pointer -fall-intrinsics -fstack-protector
+
+ 
+For command line options type qprep --help  or qprep -h at the terminal.
+ 
+If you are using the interactive mode you can type "help"
+at the prompt. To quit type "quit".
+--------------------------------------------------------------------------------
+
+------------------------- Reading input from qprep.inp ------------------------
+
+Reading molecular library S2A.lib
+
+name  atoms  net Q  bonds  rules   imps Q-grps
+S2A      15  -0.00     14      0      2    none, creating default
+
+Accumulated no. of library entries loaded =   1
+
+
+Reading molecular library OPLSAAM.lib
+
+name  atoms  net Q  bonds  rules   imps Q-grps
+ALA      10   0.00      9      0      2      3
+ARG      24   1.00     23      0      6      4
+ARN      23   0.00     22      0      4      4
+ASN      14   0.00     13      0      4      5
+ASP      12  -1.00     11      0      3      3
+ASH      13   0.00     12      0      3      3
+CYS      11   0.00     10      0      2      3
+CYX      10   0.00      9      0      2      3
+GLN      17   0.00     16      0      4      6
+GLU      15  -1.00     14      0      3      4
+GLH      16   0.00     15      0      3      4
+GLY       7   0.00      6      0      2      2
+HID      17  -0.00     17      0      6      3
+HIE      17  -0.00     17      0      6      3
+HIP      18   1.00     18      0      7      3
+ILE      19   0.00     18      0      2      6
+LEU      19   0.00     18      0      2      6
+LYS      22   1.00     21      0      2      6
+LYN      21   0.00     20      0      2      6
+MET      17   0.00     16      0      2      4
+PHE      20   0.00     20      0      8      8
+PRO      14   0.00     14      0      2      4
+SER      11   0.00     10      0      2      3
+THR      14   0.00     13      0      2      4
+TRP      24   0.00     25      0     11      8
+TYR      21   0.00     21      0      8      8
+VAL      16   0.00     15      0      2      5
+ACE       6  -0.00      5      0      1      2
+NMA       6   0.00      5      0      1      1
+NALA     12   1.00     11      0      1      3
+NARG     26   2.00     25      0      5      4
+NARN     25   1.00     24      0      5      4
+NASN     16   1.00     15      0      3      5
+NASP     14   0.00     13      0      2      3
+NASH     15   1.00     14      0      2      3
+NCYS     13   1.00     12      0      1      3
+NCYX     12   1.00     11      0      1      3
+NGLN     19   1.00     18      0      3      6
+NGLU     17   0.00     16      0      2      4
+NGLH     18   1.00     17      0      2      4
+NGLY      9   1.00      8      0      1      2
+NHID     19   1.00     19      0      5      3
+NHIE     19   1.00     19      0      5      3
+NHIP     20   2.00     20      0      6      3
+NILE     21   1.00     20      0      1      6
+NLEU     21   1.00     20      0      1      6
+NLYS     24   2.00     23      0      1      6
+NLYN     23   1.00     22      0      1      6
+NMET     19   1.00     18      0      1      4
+NPHE     22   1.00     22      0      7      8
+NPRO     16   1.00     16      0      1      4
+NSER     13   1.00     12      0      1      3
+NTHR     16   1.00     15      0      1      4
+NTRP     26   1.00     27      0     10      8
+NTYR     23   1.00     23      0      7      8
+NVAL     18   1.00     17      0      1      5
+CALA     11  -1.00     10      0      2      2
+CARG     25  -0.00     24      0      6      3
+CARN     24  -1.00     23      0      5      3
+CASN     15  -1.00     14      0      4      4
+CASP     13  -2.00     12      0      3      2
+CASH     14  -1.00     13      0      3      2
+CCYS     12  -1.00     11      0      2      2
+CCYX     11  -1.00     10      0      2      2
+CGLN     18  -1.00     17      0      4      5
+CGLU     16  -2.00     15      0      3      3
+CGLH     17  -1.00     16      0      3      3
+CGLY      8  -1.00      7      0      2      1
+CHID     18  -1.00     18      0      6      2
+CHIE     18  -1.00     18      0      6      2
+CHIP     19  -0.00     19      0      7      2
+CILE     20  -1.00     19      0      2      5
+CLEU     20  -1.00     19      0      2      5
+CLYS     23   0.00     22      0      2      5
+CLYN     22  -1.00     21      0      2      5
+CMET     18  -1.00     17      0      2      3
+CPHE     21  -1.00     21      0      8      7
+CPRO     15  -1.00     15      0      2      3
+CSER     12  -1.00     11      0      2      2
+CTHR     15  -1.00     14      0      2      3
+CTRP     25  -1.00     26      0     11      7
+CTYR     22  -1.00     22      0      8      7
+CVAL     17  -1.00     16      0      2      4
+TIP3      3   0.00      3      0      0      1
+HOH       3   0.00      3      0      0      1
+WAT       3   0.00      3      0      0      1
+SOL       3   0.00      3      0      0      1
+Na+       1   1.00      0      0      0      1
+SOD       1   1.00      0      0      0      1
+Cl-       1  -1.00      0      0      0      1
+CLA       1  -1.00      0      0      0      1
+ZN        1   2.00      0      0      0      1
+MG2       7   2.00     18      0      0      1
+PO4       6  -2.00      5      0      0      1
+POPC     52   0.00     51      0      3     18
+DUM       1   0.00      0      0      0      1
+
+Accumulated no. of library entries loaded =  97
+
+
+Reading molecular library 2cb.lib
+
+name  atoms  net Q  bonds  rules   imps Q-grps
+LIG      29   1.00     29      0      6     14
+>>> Warning: fractional charge =  0.20000 on group no.  1
+>>> Warning: fractional charge =  0.11500 on group no.  2
+>>> Warning: fractional charge =  0.20000 on group no.  3
+>>> Warning: fractional charge =  0.08500 on group no.  4
+>>> Warning: fractional charge =  0.20000 on group no.  6
+>>> Warning: fractional charge =  0.08500 on group no.  7
+>>> Warning: fractional charge = -0.11500 on group no.  9
+>>> Warning: fractional charge =  0.31000 on group no. 10
+>>> Warning: fractional charge =  0.69000 on group no. 11
+>>> Warning: fractional charge = -0.28500 on group no. 12
+>>> Warning: fractional charge = -0.28500 on group no. 13
+>>> Warning: fractional charge = -0.20000 on group no. 14
+
+Accumulated no. of library entries loaded =  98
+
+
+Reading force field parameter file.
+Forcefield type:               AMBER
+Lennard-Jones combination rule:GEOMETRIC
+Scaling of 1-4 electrostatics: 0.500
+Cut-off rule:                  switching atoms
+Improper potential:            PERIODIC
+Improper generation:           EXPLICIT
+Coulomb constant:              332.0716
+Read  125 atom types
+>>>>> WARNING: No SYBYL name for one or more atom types.
+Read    0 atom type alias names
+Read    0 LJ type 2 pairs
+Read  206 bond types
+Read   48 unique bond parameters
+>>>>> WARNING: No SYBYL bond type for one or more bond types.
+Read  513 angle types
+Read   81  unique angle parameters
+Read 1539 torsion types
+Read  224 unique torsion parameters
+Read  113 improper types
+Force field parameters successfully read.
+
+
+PDB file contains  7662 atoms.
+The number of atoms in the topology will be  7671
+molecule    1: ACE     1 - NMA   298
+molecule    2: POPC  299
+molecule    3: POPC  300
+molecule    4: POPC  301
+molecule    5: POPC  302
+molecule    6: POPC  303
+molecule    7: POPC  304
+molecule    8: POPC  305
+molecule    9: SOD   306
+molecule   10: POPC  307
+molecule   11: POPC  308
+molecule   12: POPC  309
+molecule   13: POPC  310
+molecule   14: POPC  311
+molecule   15: POPC  312
+molecule   16: POPC  313
+molecule   17: POPC  314
+molecule   18: POPC  315
+molecule   19: POPC  316
+molecule   20: POPC  317
+molecule   21: POPC  318
+molecule   22: POPC  319
+molecule   23: POPC  320
+molecule   24: POPC  321
+molecule   25: POPC  322
+molecule   26: POPC  323
+molecule   27: POPC  324
+molecule   28: POPC  325
+molecule   29: POPC  326
+molecule   30: POPC  327
+molecule   31: POPC  328
+molecule   32: POPC  329
+molecule   33: POPC  330
+molecule   34: POPC  331
+molecule   35: POPC  332
+molecule   36: POPC  333
+molecule   37: POPC  334
+molecule   38: POPC  335
+molecule   39: POPC  336
+molecule   40: POPC  337
+molecule   41: POPC  338
+molecule   42: POPC  339
+molecule   43: POPC  340
+molecule   44: POPC  341
+molecule   45: POPC  342
+molecule   46: POPC  343
+molecule   47: POPC  344
+molecule   48: POPC  345
+molecule   49: POPC  346
+molecule   50: POPC  347
+molecule   51: POPC  348
+molecule   52: POPC  349
+molecule   53: POPC  350
+molecule   54: POPC  351
+molecule   55: POPC  352
+molecule   56: POPC  353
+molecule   57: POPC  354
+molecule   58: LIG   355
+
+Successfully read PDB file with   58 molecules,
+  355 residues total (  355 in solute).
+ 7671 atoms total ( 7671 in solute).
+
+Sequence listing:
+
+ACE  LEU  HIE  LEU  GLN  GLH  LYN  ASN  TRP  SER  ALA  LEU  LEU  THR  ALA  VAL 
+VAL  ILE  ILE  LEU  THR  ILE  ALA  GLY  ASN  ILE  LEU  VAL  ILE  MET  ALA  VAL 
+SER  LEU  GLH  LYN  LYN  LEU  GLN  ASN  ALA  THR  ASN  TYR  PHE  LEU  MET  SER 
+LEU  ALA  ILE  ALA  ASH  MET  LEU  LEU  GLY  PHE  LEU  VAL  MET  PRO  VAL  SER 
+MET  LEU  THR  ILE  LEU  TYR  GLY  TYR  ARN  TRP  PRO  LEU  PRO  SER  LYN  LEU 
+CYX  ALA  VAL  TRP  ILE  TYR  LEU  ASP  VAL  LEU  PHE  SER  THR  ALA  SER  ILE 
+MET  HID  LEU  CYS  ALA  ILE  SER  LEU  ASH  ARN  TYR  VAL  ALA  ILE  GLN  ASN 
+PRO  ILE  HIE  HIE  SER  ARN  PHE  ASN  SER  ARN  THR  LYN  ALA  PHE  LEU  LYN 
+ILE  ILE  ALA  VAL  TRP  THR  ILE  SER  VAL  GLY  ILE  SER  MET  PRO  ILE  PRO 
+VAL  PHE  GLY  LEU  GLN  ASP  ASP  SER  LYS  VAL  PHE  LYS  GLU  GLY  SER  CYX 
+LEU  LEU  ALA  ASP  ASP  ASN  PHE  VAL  LEU  ILE  GLY  SER  PHE  VAL  S2A  PHE 
+PHE  ILE  PRO  LEU  THR  ILE  MET  VAL  ILE  THR  TYR  PHE  LEU  THR  ILE  LYN 
+SER  LEU  GLN  LYN  GLH  ALA  THR  LEU  CYS  VAL  SER  ASH  LEU  GLY  THR  THR 
+MET  GLN  SER  ILE  SER  ASN  GLH  GLN  LYN  ALA  CYS  LYN  VAL  LEU  GLY  ILE 
+VAL  PHE  PHE  LEU  PHE  VAL  VAL  MET  TRP  CYS  PRO  PHE  PHE  ILE  THR  ASN 
+ILE  MET  ALA  VAL  ILE  CYX  LYS  GLH  SER  CYX  ASN  GLH  ASH  VAL  ILE  GLY 
+ALA  LEU  LEU  ASN  VAL  PHE  VAL  TRP  ILE  GLY  TYR  LEU  SER  SER  ALA  VAL 
+ASN  PRO  LEU  VAL  TYR  THR  LEU  PHE  ASN  LYN  THR  TYR  ARN  SER  ALA  PHE 
+SER  ARN  TYR  ILE  GLN  CYS  GLN  TYR  LYN  NMA  POPC POPC POPC POPC POPC POPC
+POPC SOD  POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC
+POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC
+POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC POPC
+POPC POPC LIG 
+
+
+Simulation sphere center                =     -2.061   2.551  10.682
+Simulation radius                       =     25.000
+
+Solvation sphere center                 =     -2.061   2.551  10.682
+Radius of sphere in solvent file        =     25.000
+Library entry used to generate solvent  =       HOH 
+No. of molecules in solvent file           =        444
+No. of solvent molecules in the sphere:******
+Minimum distance to solute heavy atoms (solvent_pack):  2.50 A
+No. of solvent molecules to add to the system:   440
+
+unrecognized command "y" (type ? for help)
+
+
+unrecognized command "y" (type ? for help)
+
+Assigned  8991 atom types.
+Assigned  8991 atomic charges.
+Made      7670 solute bonds.
+Made         2 extra bonds.
+Made      1320 solvent bonds.
+Made     12055 solute angles.
+Made       440 solvent angles.
+Made     23415 solute torsions.
+Made         0 solvent torsions.
+Made      1093 solute impropers.
+Made         0 solvent impropers.
+Made     15788 entries in the 1-4 neighbour list.
+Made        20 entries in the long-range 1-4 neighbour list.
+Made     21481 entries in list of excluded neighbours.
+Made         6 entries in list of long-range excluded neighbours.
+Made         9 solute hydrogens.
+Made         0 solvent hydrogens.
+Made     1405 solute  charge groups comprising a total of   4126 atoms.
+Made      440 solvent charge groups comprising a total of   1320 atoms.
+Skipped  1068excluded charge groups comprising a total of   3545 atoms.
+Effective water radius                     : 24.39
+Topology successfully generated.
+
+---------------------------- Writing topology file ---------------------------
+solute atoms                :   7671
+solvent atoms               :   1320
+coordinates                 :  26973
+integer atom codes          :   8991
+solute bonds                :   7672
+solvent bonds               :   1320
+bond parameters             :     45
+solute angles               :  12055
+solvent angles              :    440
+angle parameters            :     76
+torsions                    :  23415
+torsion parameters          :    209
+impropers                   :   1093
+improper parameters         :     40
+charges                     :   8991
+total charge of not excluded:  -1.00
+charge groups               :   1845
+atom type parameters        :    125
+polar LJ pairs              :      0
+neighbour list              :  15788
+long-range neighbour list   :     20
+neighbour exclusion list    :  21481
+long-range exclusions       :      6
+residues                    :    795
+molecules                   :    498
+Atom type names             :    125
+SYBYL type information      :    125
+excluded atom list          :   3545
+
+
+
+PDB file successfully written.
+
+---------------------------- Reading topology file ---------------------------
+MKC_p                                                                           
+
+No. of solute atoms     =       7671
+No. of solvent atoms    =       1320
+No. of coordinates      =      26973
+No. of atom type codes  =       8991
+No. of solute bonds     =       7672
+No. of solvent bonds    =       1320
+No. of solute angles    =      12055
+No. of solvent angles   =        440
+No. of solute torsions  =      23415
+No. of solvent torsions =          0
+No. of solute impropers =       1093
+No. of solvent impropers=          0
+No. of atomic charges   =       8991
+No. of solute chargegrps=       1405
+No. of solvent chargegps=        440
+Charge group cut-off    : Switching atoms
+vdW  rule [ 1=G / 2=A ] =          1
+El-static 1-4 damping   =      0.500
+Coulomb constant        =   332.0716
+No. of atom types       =        125
+No. of LJ type 2 pairs  =          0
+No. of heavy atoms      =       5662
+No. of 1-4 neighbours   =      15788
+No. long-range 1-4 nbrs =         20
+No. of nbor exclusions  =      21481
+No. of long-range excls =          6
+No. of residues         =        795
+No of solute residues   =        355
+No. of molecules        =        498
+Atom type names         =        125
+SYBYL atom types        =        125
+Boundary: sphere
+Exclusion radius        =     25.000
+Eff. solvent radius     =     24.390
+Solute center           =     -2.061     2.551    10.682
+Solvent center          =     -2.061     2.551    10.682
+No. of excluded atoms   =       3545
+Molecular topology read successfully.
+
+The current mask contains  8991 atoms.
+Mask cleared.
+The current mask contains     0 atoms.
+  5446 atoms added to mask which now contains  5446 atoms.
+
+
+PDB file successfully written.
+

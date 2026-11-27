@@ -1,0 +1,80 @@
+Number of temperatures: 1
+Number of runs: 10
+Array task ID: 3
+Cores available: 10
+Running NEQ in /home/user/qligfep/2cb_2ch_AMBER14sb_neq/4_fep/2.protein/FEP_2cb_2ch/298/3
+Parameters T=298, replicate=3, seed=21448, neq_reps=5
+
+
+real	1m9.385s
+user	10m59.313s
+sys	0m27.100s
+
+real	0m52.952s
+user	8m22.932s
+sys	0m21.106s
+
+real	0m52.858s
+user	8m22.199s
+sys	0m21.107s
+
+real	0m53.040s
+user	8m20.642s
+sys	0m24.116s
+
+real	8m40.190s
+user	82m53.210s
+sys	3m12.470s
+
+real	0m56.491s
+user	8m53.438s
+sys	0m25.170s
+
+real	0m56.202s
+user	8m50.752s
+sys	0m24.547s
+
+real	0m11.853s
+user	1m49.805s
+sys	0m5.525s
+
+real	0m11.760s
+user	1m49.749s
+sys	0m5.119s
+
+real	0m11.774s
+user	1m49.133s
+sys	0m5.710s
+
+real	0m11.633s
+user	1m48.340s
+sys	0m5.209s
+
+real	0m11.711s
+user	1m48.388s
+sys	0m5.667s
+
+real	0m11.753s
+user	1m48.781s
+sys	0m5.642s
+
+real	0m12.083s
+user	1m50.541s
+sys	0m5.488s
+
+real	0m11.923s
+user	1m50.583s
+sys	0m5.378s
+
+real	54m21.612s
+user	527m21.804s
+sys	0m20.643s
+#    EXPRESS LOG for jobid: 497605
+#    Slurm tasks: 10
+#    Starttime: Sat Oct 31 14:36:09 CET 2026
+#    Endtime: Sat Oct 31 15:46:28 CET 2026
+#    Runtime: 1h:10m:19s
+#    Random seed: 21448
+#    Replicate Number: 3
+#    Working Directory: /home/user/qligfep/2cb_2ch_AMBER14sb_neq/4_fep/2.protein/FEP_2cb_2ch
+#    Exit status: 0

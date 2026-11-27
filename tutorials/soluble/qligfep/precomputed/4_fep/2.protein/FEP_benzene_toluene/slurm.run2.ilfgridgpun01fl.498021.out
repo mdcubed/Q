@@ -1,0 +1,459 @@
+Number of temperatures: 1
+Number of runs: 3
+Array task ID: 2
+Running job in /home/user/qligfep/benchmarks/soluble/T4L_L99A/bnz_tol_AMBER14sb_v2/4_fep/2.protein/FEP_benzene_toluene/FEP1/298/2
+Parameters T=298, replicate=2, seed=25360
+
+=== Process Binding Information ===
+slurm tasks per node: 8
+slurm cpus per node: 16
+
+
+=== CPU Model Information ===
+Architecture:        x86_64
+CPU op-mode(s):      32-bit, 64-bit
+Thread(s) per core:  2
+Core(s) per socket:  24
+Socket(s):           2
+NUMA node(s):        2
+Model name:          AMD EPYC 7443 24-Core Processor
+NUMA node0 CPU(s):   0-23,48-71
+NUMA node1 CPU(s):   24-47,72-95
+
+
+=== Available CPU List ===
+CPU list: 26-33,74-81
+
+
+real	0m38.266s
+user	4m52.729s
+sys	0m6.019s
+
+real	0m36.419s
+user	4m32.455s
+sys	0m5.093s
+
+real	0m35.909s
+user	4m26.426s
+sys	0m4.920s
+
+real	0m35.799s
+user	4m21.506s
+sys	0m4.794s
+
+real	11m1.155s
+user	81m18.433s
+sys	0m41.552s
+
+real	0m35.263s
+user	4m21.521s
+sys	0m4.589s
+
+real	0m36.038s
+user	4m28.321s
+sys	0m4.101s
+
+real	0m35.873s
+user	4m26.965s
+sys	0m4.132s
+
+real	0m33.076s
+user	4m14.506s
+sys	0m4.297s
+
+real	0m31.701s
+user	4m5.354s
+sys	0m4.206s
+
+real	0m33.353s
+user	4m18.335s
+sys	0m4.376s
+
+real	0m33.102s
+user	4m15.665s
+sys	0m4.274s
+
+real	0m32.211s
+user	4m10.011s
+sys	0m4.335s
+
+real	0m32.075s
+user	4m8.752s
+sys	0m4.292s
+
+real	0m31.247s
+user	4m2.633s
+sys	0m4.160s
+
+real	0m32.664s
+user	4m10.103s
+sys	0m4.109s
+
+real	0m37.778s
+user	4m39.978s
+sys	0m4.387s
+
+real	0m35.375s
+user	4m24.487s
+sys	0m4.457s
+
+real	0m35.764s
+user	4m33.215s
+sys	0m4.191s
+
+real	0m41.578s
+user	4m53.208s
+sys	0m4.033s
+
+real	1m1.194s
+user	5m55.123s
+sys	0m4.281s
+
+real	2m7.134s
+user	12m16.960s
+sys	0m4.489s
+
+real	2m25.314s
+user	9m45.939s
+sys	0m4.151s
+
+real	0m34.385s
+user	4m19.516s
+sys	0m3.892s
+
+real	0m56.343s
+user	6m54.644s
+sys	0m4.050s
+
+real	4m3.763s
+user	21m36.545s
+sys	0m7.080s
+
+real	0m38.495s
+user	4m28.977s
+sys	0m4.253s
+
+real	0m35.003s
+user	4m29.633s
+sys	0m4.553s
+
+real	0m32.330s
+user	4m9.762s
+sys	0m3.552s
+
+real	0m31.726s
+user	4m2.750s
+sys	0m4.233s
+
+real	0m38.823s
+user	4m41.437s
+sys	0m3.971s
+
+real	4m26.941s
+user	31m11.865s
+sys	0m4.025s
+
+real	0m36.121s
+user	4m27.793s
+sys	0m3.930s
+
+real	0m33.117s
+user	4m11.639s
+sys	0m4.054s
+
+real	0m33.837s
+user	4m12.174s
+sys	0m4.075s
+
+real	0m35.807s
+user	4m23.871s
+sys	0m3.910s
+
+real	1m4.473s
+user	7m27.159s
+sys	0m3.992s
+
+real	0m53.028s
+user	5m31.819s
+sys	0m4.225s
+
+real	3m12.208s
+user	4m39.520s
+sys	0m4.243s
+
+real	0m33.844s
+user	4m19.219s
+sys	0m3.983s
+
+real	0m34.403s
+user	4m19.030s
+sys	0m3.903s
+
+real	0m35.059s
+user	4m19.172s
+sys	0m3.948s
+
+real	0m35.247s
+user	4m21.446s
+sys	0m4.074s
+
+real	0m34.912s
+user	4m24.141s
+sys	0m4.070s
+
+real	0m55.415s
+user	5m19.215s
+sys	0m4.109s
+
+real	2m48.523s
+user	19m28.514s
+sys	0m4.223s
+
+real	0m35.382s
+user	4m20.933s
+sys	0m3.858s
+
+real	0m40.338s
+user	4m38.156s
+sys	0m4.056s
+
+real	0m35.316s
+user	4m23.452s
+sys	0m4.221s
+
+real	0m34.181s
+user	4m20.836s
+sys	0m3.932s
+
+real	0m34.945s
+user	4m19.546s
+sys	0m4.509s
+
+real	4m29.963s
+user	23m41.623s
+sys	0m6.609s
+
+real	0m38.963s
+user	4m32.537s
+sys	0m4.044s
+
+real	0m36.066s
+user	4m26.992s
+sys	0m3.962s
+
+real	0m36.587s
+user	4m17.698s
+sys	0m4.294s
+
+real	0m32.910s
+user	4m9.121s
+sys	0m4.152s
+
+real	0m38.535s
+user	4m29.403s
+sys	0m4.320s
+
+real	1m6.622s
+user	7m26.466s
+sys	0m3.962s
+
+real	1m59.136s
+user	12m55.391s
+sys	0m4.059s
+
+real	0m44.907s
+user	4m28.110s
+sys	0m4.063s
+
+real	0m41.440s
+user	5m12.599s
+sys	0m4.109s
+
+real	0m32.088s
+user	4m7.205s
+sys	0m4.121s
+
+real	0m33.955s
+user	4m19.764s
+sys	0m3.940s
+
+real	0m36.359s
+user	4m31.390s
+sys	0m4.125s
+
+real	2m58.021s
+user	20m51.266s
+sys	0m4.585s
+
+real	0m46.445s
+user	5m32.991s
+sys	0m3.937s
+
+real	0m40.157s
+user	4m47.557s
+sys	0m3.427s
+
+real	0m38.857s
+user	4m28.066s
+sys	0m4.171s
+
+real	0m35.739s
+user	4m28.216s
+sys	0m4.168s
+
+real	0m37.023s
+user	4m30.495s
+sys	0m4.118s
+
+real	0m32.898s
+user	4m9.430s
+sys	0m4.247s
+
+real	0m33.672s
+user	4m8.309s
+sys	0m4.055s
+
+real	0m33.152s
+user	4m10.381s
+sys	0m4.043s
+
+real	0m35.559s
+user	4m18.937s
+sys	0m3.916s
+
+real	0m39.460s
+user	4m39.723s
+sys	0m4.410s
+
+real	0m37.957s
+user	4m20.261s
+sys	0m3.941s
+
+real	0m43.662s
+user	4m38.284s
+sys	0m4.105s
+
+real	0m36.528s
+user	4m26.318s
+sys	0m3.942s
+
+real	0m38.342s
+user	4m38.423s
+sys	0m4.321s
+
+real	0m37.645s
+user	4m42.654s
+sys	0m4.296s
+
+real	0m32.724s
+user	4m11.569s
+sys	0m4.157s
+
+real	0m35.568s
+user	4m28.631s
+sys	0m3.846s
+
+real	4m38.217s
+user	32m32.917s
+sys	0m4.039s
+
+real	0m39.149s
+user	4m32.234s
+sys	0m4.340s
+
+real	0m43.652s
+user	5m17.600s
+sys	0m4.125s
+
+real	5m5.196s
+user	35m34.750s
+sys	0m4.369s
+
+real	0m33.666s
+user	4m16.646s
+sys	0m4.210s
+
+real	0m32.617s
+user	4m6.248s
+sys	0m4.221s
+
+real	0m34.933s
+user	4m24.121s
+sys	0m4.159s
+
+real	0m33.398s
+user	4m14.654s
+sys	0m3.940s
+
+real	0m39.172s
+user	4m28.917s
+sys	0m4.315s
+
+real	3m46.290s
+user	26m40.003s
+sys	0m4.003s
+
+real	0m34.172s
+user	4m12.950s
+sys	0m4.085s
+
+real	0m39.935s
+user	4m33.796s
+sys	0m4.158s
+
+real	0m53.619s
+user	4m47.735s
+sys	0m4.284s
+
+real	0m36.907s
+user	4m31.325s
+sys	0m4.125s
+
+real	1m13.779s
+user	8m10.875s
+sys	0m3.952s
+
+real	0m38.083s
+user	4m36.245s
+sys	0m4.014s
+
+real	1m49.803s
+user	11m40.311s
+sys	0m4.425s
+
+real	0m47.951s
+user	4m36.149s
+sys	0m4.147s
+
+real	0m34.396s
+user	4m22.800s
+sys	0m4.037s
+
+real	0m35.284s
+user	4m10.531s
+sys	0m3.951s
+
+real	0m36.662s
+user	4m36.367s
+sys	0m4.355s
+
+real	0m43.188s
+user	4m52.620s
+sys	0m3.859s
+
+real	0m39.951s
+user	4m53.943s
+sys	0m4.025s
+
+real	0m37.496s
+user	4m32.684s
+sys	0m3.973s
+#    EXPRESS LOG for jobid: 498021
+#    Slurm tasks: 8
+#    Starttime: Mon Nov  2 18:30:26 CET 2026
+#    Endtime: Mon Nov  2 20:31:36 CET 2026
+#    Runtime: 2h:1m:10s
+#    Random seed: 25360
+#    Replicate Number: 2
+#    Working Directory: /home/user/qligfep/benchmarks/soluble/T4L_L99A/bnz_tol_AMBER14sb_v2/4_fep/2.protein/FEP_benzene_toluene
+#    Exit status: 0

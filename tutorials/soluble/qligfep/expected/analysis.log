@@ -1,0 +1,37 @@
+
+$ qfep_workflow <copy>/precomputed/4_fep --check --min-replicates 3 --mapping <copy>/precomputed/4_fep/mapping.json
+directory                                          usable    failed    active   not-run
+precomputed/4_fep/2.protein/FEP_benzene_toluene         3         .         .         .
+precomputed/4_fep/1.water/FEP_benzene_toluene           3         .         .         .
+
+perturbation                 usable per leg             verdict        detail
+FEP_benzene_toluene          2.protein 3, 1.water 3     ready          
+
+1/1 perturbation(s) ready for analysis (at least 3 usable replicates per leg)
+
+$ qfep_workflow <copy>/precomputed/4_fep --stage <copy>/precomputed/5_analysis/windowed --min-replicates 3 --mapping <copy>/precomputed/4_fep/mapping.json
+directory                                          usable    failed    active   not-run
+precomputed/4_fep/2.protein/FEP_benzene_toluene         3         .         .         .
+precomputed/4_fep/1.water/FEP_benzene_toluene           3         .         .         .
+
+perturbation                 usable per leg             verdict        detail
+FEP_benzene_toluene          2.protein 3, 1.water 3     ready          
+
+1/1 perturbation(s) ready for analysis (at least 3 usable replicates per leg)
+
+staged 1 perturbation(s), 6 replicate link(s) in <copy>/precomputed/5_analysis/windowed
+  replicate numbering: <copy>/precomputed/5_analysis/windowed/replicate_map.tsv
+  analyse with (or use qfep_analysis, which runs check, stage and the analyser in one go):
+    cd <copy>/precomputed/5_analysis/windowed && qligfep_analyze -t mapping -j mapping.json -m ddGbar --qc -log info
+
+$ qligfep_analyze -t bnz_tol -j mapping.json -m ddGbar --qc -exp ddg_value   (in <copy>/precomputed/5_analysis/windowed)
+[32m2026-11-27 14:55:39[0m | [1mINFO    [0m | [36mQligFEP.analyze_FEP[0m:[36mread_perturbations[0m:[36m239[0m - [1mReading FEP: FEP_benzene_toluene[0m
+[32m2026-11-27 14:55:39[0m | [1mINFO    [0m | [36mQligFEP.analyze_FEP[0m:[36mread_perturbations[0m:[36m239[0m - [1mReading FEP: FEP_benzene_toluene[0m
+src/QligFEP/analysis_plotting.py:60: SmallSampleWarning: One or more sample arguments is too small; all returned values will be NaN. See documentation for sample size requirements.
+  "KTAU": lambda a, b: float(kendalltau(a, b)[0]),
+[32m2026-11-27 14:55:40[0m | [1mINFO    [0m | [36mQligFEP.analysis_plotting[0m:[36mcreate_ddG_plot[0m:[36m233[0m - [1mStats: $\tau = nan_{nan}^{nan}$ RMSE = $1.98_{1.98}^{1.98}  \frac{kcal}{mol}$ MUE = $1.98_{1.98}^{1.98}  \frac{kcal}{mol}$[0m
+
+== summary (<copy>/precomputed/5_analysis/windowed; ddG(ddGbar) kcal/mol, mean ± SEM over replicates)
+  FEP_benzene_toluene          +1.65 ± 0.27
+
+files: <copy>/precomputed/5_analysis/windowed  (analysis_summary.csv, bnz_tol_*, windowed_convergence/)

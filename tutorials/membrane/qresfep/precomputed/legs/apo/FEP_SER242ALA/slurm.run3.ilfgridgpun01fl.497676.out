@@ -1,0 +1,283 @@
+Running FEP stage 1 in /home/user/qligfep/S242A_OPLSAAM/legs/apo/FEP_SER242ALA/FEP1/298/3
+Parameters T=298, replicate=3, seed=6244
+
+real	1m21.996s
+user	10m32.024s
+sys	0m16.546s
+
+real	1m21.846s
+user	10m32.282s
+sys	0m16.876s
+
+real	1m22.433s
+user	10m36.906s
+sys	0m16.980s
+
+real	1m22.516s
+user	10m37.375s
+sys	0m16.840s
+
+real	171m22.046s
+user	1334m47.248s
+sys	28m53.844s
+md_1_1000_0000
+
+real	1m23.694s
+user	10m46.492s
+sys	0m16.917s
+md_1_0993_0007
+
+real	1m22.764s
+user	10m39.872s
+sys	0m16.759s
+md_1_0985_0015
+
+real	1m24.260s
+user	10m50.516s
+sys	0m17.994s
+md_1_0976_0024
+
+real	1m22.546s
+user	10m38.562s
+sys	0m16.398s
+md_1_0966_0034
+
+real	1m22.547s
+user	10m38.591s
+sys	0m16.396s
+md_1_0955_0045
+
+real	1m22.813s
+user	10m40.688s
+sys	0m16.271s
+md_1_0941_0059
+
+real	1m22.028s
+user	10m35.108s
+sys	0m15.315s
+md_1_0927_0073
+
+real	1m22.919s
+user	10m40.694s
+sys	0m17.115s
+md_1_0910_0090
+
+real	1m22.924s
+user	10m40.753s
+sys	0m17.231s
+md_1_0891_0109
+
+real	1m23.051s
+user	10m42.372s
+sys	0m16.557s
+md_1_0870_0130
+
+real	1m23.039s
+user	10m41.411s
+sys	0m17.506s
+md_1_0845_0155
+
+real	1m27.297s
+user	11m12.120s
+sys	0m16.155s
+md_1_0818_0182
+
+real	1m22.327s
+user	10m37.072s
+sys	0m16.152s
+md_1_0786_0214
+
+real	1m22.460s
+user	10m37.478s
+sys	0m16.764s
+md_1_0751_0249
+
+real	1m22.029s
+user	10m36.686s
+sys	0m14.220s
+md_1_0711_0289
+
+real	1m22.415s
+user	10m36.744s
+sys	0m17.064s
+md_1_0665_0335
+
+real	1m22.621s
+user	10m38.649s
+sys	0m16.501s
+md_1_0614_0386
+
+real	1m22.813s
+user	10m39.101s
+sys	0m17.879s
+md_1_0555_0445
+
+real	1m22.340s
+user	10m37.810s
+sys	0m15.660s
+md_1_0489_0511
+
+real	1m22.386s
+user	10m36.808s
+sys	0m16.792s
+md_1_0414_0586
+
+real	1m22.666s
+user	10m39.361s
+sys	0m16.298s
+md_1_0329_0671
+
+real	1m22.384s
+user	10m38.025s
+sys	0m15.640s
+md_1_0233_0767
+
+real	1m22.472s
+user	10m37.812s
+sys	0m16.463s
+md_1_0124_0876
+
+real	1m22.850s
+user	10m41.480s
+sys	0m15.797s
+md_1_0000_1000
+
+real	1m22.804s
+user	10m40.102s
+sys	0m16.888s
+Running FEP stage 2 in /home/user/qligfep/S242A_OPLSAAM/legs/apo/FEP_SER242ALA/FEP2/298/3
+Parameters T=298, replicate=3, seed=6244
+md_2_1000_0000
+
+real	1m24.140s
+user	10m50.076s
+sys	0m17.287s
+md_2_0876_0124
+
+real	1m22.962s
+user	10m41.944s
+sys	0m16.258s
+md_2_0767_0233
+
+real	1m22.930s
+user	10m41.558s
+sys	0m16.396s
+md_2_0671_0329
+
+real	1m22.979s
+user	10m41.739s
+sys	0m16.639s
+md_2_0586_0414
+
+real	1m22.844s
+user	10m40.598s
+sys	0m16.503s
+md_2_0511_0489
+
+real	1m22.610s
+user	10m38.831s
+sys	0m16.161s
+md_2_0445_0555
+
+real	1m22.694s
+user	10m39.461s
+sys	0m16.321s
+md_2_0386_0614
+
+real	1m22.620s
+user	10m41.096s
+sys	0m14.179s
+md_2_0335_0665
+
+real	1m23.336s
+user	10m43.746s
+sys	0m17.126s
+md_2_0289_0711
+
+real	1m22.728s
+user	10m39.831s
+sys	0m16.574s
+md_2_0249_0751
+
+real	1m22.896s
+user	10m41.190s
+sys	0m16.446s
+md_2_0214_0786
+
+real	1m22.560s
+user	10m38.271s
+sys	0m16.724s
+md_2_0182_0818
+
+real	1m23.218s
+user	10m42.357s
+sys	0m17.726s
+md_2_0155_0845
+
+real	1m22.668s
+user	10m39.294s
+sys	0m16.549s
+md_2_0130_0870
+
+real	1m22.793s
+user	10m41.380s
+sys	0m15.711s
+md_2_0109_0891
+
+real	1m22.436s
+user	10m37.919s
+sys	0m15.876s
+md_2_0090_0910
+
+real	1m23.817s
+user	10m47.752s
+sys	0m17.047s
+md_2_0073_0927
+
+real	1m23.245s
+user	10m43.384s
+sys	0m17.277s
+md_2_0059_0941
+
+real	1m23.248s
+user	10m43.599s
+sys	0m16.221s
+md_2_0045_0955
+
+real	1m23.864s
+user	10m46.648s
+sys	0m17.701s
+md_2_0034_0966
+
+real	1m23.221s
+user	10m43.236s
+sys	0m16.548s
+md_2_0024_0976
+
+real	1m22.584s
+user	10m39.505s
+sys	0m16.108s
+md_2_0015_0985
+
+real	1m22.889s
+user	10m41.355s
+sys	0m16.364s
+md_2_0007_0993
+
+real	1m23.848s
+user	10m46.794s
+sys	0m18.257s
+md_2_0000_1000
+
+real	1m22.998s
+user	10m42.548s
+sys	0m15.989s
+#    EXPRESS LOG for jobid: 497676
+#    Slurm tasks: 8
+#    Starttime: Sun Nov  1 12:12:32 CET 2026
+#    Endtime: Sun Nov  1 16:18:34 CET 2026
+#    Runtime: 4h:6m:2s
+#    Random seed: 6244
+#    Replicate Number: 3
+#    Working Directory: /home/user/qligfep/S242A_OPLSAAM/legs/apo/FEP_SER242ALA
+#    Exit status: 0

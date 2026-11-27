@@ -1,0 +1,179 @@
+{
+    "1.water": {
+        "FEP_benzene_toluene": {
+            "root": "<copy>/precomputed/5_analysis/windowed/1.water/FEP_benzene_toluene",
+            "lambda_sum": 100,
+            "input_n_lambdas": 100,
+            "fep_stage": "FEP1",
+            "temperature": "298",
+            "replicates": 3,
+            "from": "benzene",
+            "to": "toluene",
+            "CrashedReplicates": [],
+            "FEP_result": {
+                "dG": {
+                    "energies": [
+                        -4.402,
+                        -5.137,
+                        -4.878
+                    ],
+                    "avg": -4.805666666666666,
+                    "sem": 0.17573991725990562,
+                    "std": 0.3043904656121072
+                },
+                "dGf": {
+                    "energies": [
+                        -4.002,
+                        -4.909,
+                        -4.499
+                    ],
+                    "avg": -4.47,
+                    "sem": 0.2141095254510852,
+                    "std": 0.37084857646574115
+                },
+                "dGr": {
+                    "energies": [
+                        4.803,
+                        5.365,
+                        5.256
+                    ],
+                    "avg": 5.141333333333333,
+                    "sem": 0.14049304714574426,
+                    "std": 0.24334109576659868
+                },
+                "dGos": {
+                    "energies": [
+                        -4.213,
+                        -5.063,
+                        -4.727
+                    ],
+                    "avg": -4.667666666666666,
+                    "sem": 0.20180592070013606,
+                    "std": 0.34953810792085144
+                },
+                "dGbar": {
+                    "energies": [
+                        -4.216,
+                        -5.09,
+                        -4.732
+                    ],
+                    "avg": -4.679333333333333,
+                    "sem": 0.2071227941387713,
+                    "std": 0.35874720285398115
+                }
+            }
+        }
+    },
+    "2.protein": {
+        "FEP_benzene_toluene": {
+            "root": "<copy>/precomputed/5_analysis/windowed/2.protein/FEP_benzene_toluene",
+            "lambda_sum": 100,
+            "input_n_lambdas": 100,
+            "fep_stage": "FEP1",
+            "temperature": "298",
+            "replicates": 3,
+            "from": "benzene",
+            "to": "toluene",
+            "CrashedReplicates": [],
+            "FEP_result": {
+                "dG": {
+                    "energies": [
+                        -3.402,
+                        -2.977,
+                        -2.943
+                    ],
+                    "avg": -3.107333333333333,
+                    "sem": 0.12056379900131566,
+                    "std": 0.20882262542380056
+                },
+                "dGf": {
+                    "energies": [
+                        -3.016,
+                        -2.624,
+                        -2.874
+                    ],
+                    "avg": -2.8380000000000005,
+                    "sem": 0.09355687515564469,
+                    "std": 0.162045261166955
+                },
+                "dGr": {
+                    "energies": [
+                        3.788,
+                        3.329,
+                        3.012
+                    ],
+                    "avg": 3.376333333333333,
+                    "sem": 0.18392289044496232,
+                    "std": 0.3185637909255991
+                },
+                "dGos": {
+                    "energies": [
+                        -3.446,
+                        -2.816,
+                        -2.799
+                    ],
+                    "avg": -3.0203333333333333,
+                    "sem": 0.1738238785113851,
+                    "std": 0.30107178915039895
+                },
+                "dGbar": {
+                    "energies": [
+                        -3.471,
+                        -2.828,
+                        -2.789
+                    ],
+                    "avg": -3.029333333333333,
+                    "sem": 0.18054382867900548,
+                    "std": 0.31271108426504846
+                }
+            }
+        }
+    },
+    "result": {
+        "ddG": {
+            "FEP_benzene_toluene": {
+                "ddG_avg": 1.6983333333333333,
+                "ddG_sem": 0.21312003225447418,
+                "ddG_std": 0.3691347239754672,
+                "from": "benzene",
+                "to": "toluene"
+            }
+        },
+        "ddGf": {
+            "FEP_benzene_toluene": {
+                "ddGf_avg": 1.6319999999999992,
+                "ddGf_sem": 0.23365739401477922,
+                "ddGf_std": 0.4047064779977377,
+                "from": "benzene",
+                "to": "toluene"
+            }
+        },
+        "ddGr": {
+            "FEP_benzene_toluene": {
+                "ddGr_avg": -1.7649999999999997,
+                "ddGr_sem": 0.23144313756498794,
+                "ddGr_std": 0.4008712733257121,
+                "from": "benzene",
+                "to": "toluene"
+            }
+        },
+        "ddGos": {
+            "FEP_benzene_toluene": {
+                "ddGos_avg": 1.647333333333333,
+                "ddGos_sem": 0.26634633538002805,
+                "ddGos_std": 0.46132538528798855,
+                "from": "benzene",
+                "to": "toluene"
+            }
+        },
+        "ddGbar": {
+            "FEP_benzene_toluene": {
+                "ddGbar_avg": 1.65,
+                "ddGbar_sem": 0.2747652196438369,
+                "ddGbar_std": 0.4759073205759476,
+                "from": "benzene",
+                "to": "toluene"
+            }
+        }
+    }
+}

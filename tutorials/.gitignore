@@ -1,0 +1,16 @@
+# The tutorial data use file types the repository ignores elsewhere (logs, Q outputs, tables, structures)
+!*.log
+!*.out
+!*.csv
+!*.json
+!*.pdb
+# Analysis outputs written next to the precomputed data when a tutorial is run inside the checkout
+**/precomputed/5_analysis/
+**/precomputed/analysis/
+# The unzipped membrane frame (the tracked file is system.pdb.gz)
+membrane/inputs/system.pdb
+# Preparation outputs of the tutorial commands
+**/bnz_tol*/
+**/2cb_2ch*/
+**/L39A/
+**/S242A/

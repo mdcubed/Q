@@ -1,0 +1,261 @@
+--------------------------------------------------------------------------------
+Welcome to Q
+This version was compiled using: GCC version 8.5.0 20210514 (Red Hat 8.5.0-30)
+And the following compiler options: 
+-cpp -D G95=1 -mtune=generic -march=x86-64 -O3 -w -std=legacy -funroll-all-loops -ffree-line-length-none -fcray-pointer -fall-intrinsics -fstack-protector
+
+qdyn version 6.0.1 initializing
+--------------------------------------------------------------------------------
+Current date 2026-11- 2 and time 18:50:20
+---------------------- Reading input from neq_0_run3.inp ---------------------
+Boundary: sphere
+Using non-equilibrium lambda scaling
+Number of MD steps  =     50000
+Stepsize (fs)       =     2.000
+Target temperature  =    298.00
+T-relax time        =     10.00
+Solute and solvent atoms coupled separately to heat bath.
+Initial velocities will be generated from Maxwells distribution
+SHAKE all solvent bonds        = on 
+SHAKE all solute bonds         = on 
+SHAKE all bonds to hydrogen    = on 
+Nonbonded method    = LRF Taylor expansion outside cut-off
+Cut-off radii for non-bonded interactions:
+Solute-solute       =     10.00
+Solvent-solvent     =     10.00
+Solute-solvent      =     10.00
+Q-atom-non-Q-atom   =     99.00
+LRF                 =     99.00
+Radius of inner restrained shell       =   25.00
+Shell restraint force constant         =   10.00
+temperature print-out interval set to default.
+Non-bonded pair list update interval   =      25
+Energy summary print-out interval      =      10
+Temperature print-out interval         =      10
+Trajectory write interval              =********
+No energy file written.
+Topology file      = dualtop.top
+Initial coord. file= eq6_0_3.re
+Final coord. file  = neq_0_3.re
+Trajectory file    = neq.dcd
+FEP input file     = FEP1.fep
+
+lambda-values      =  0.00000 1.00000
+
+Listing of restraining data:
+
+No. of sequence restraints =         1
+  atom_i  atom_j      fc  H-flag to_center
+       1      27    1.00       0         1
+
+No. of distance restraints =         6
+atom_i atom_j   dist1   dist2   fc        state
+     1     17    0.00    0.10    0.50       0
+     2     16    0.00    0.10    0.50       0
+     3     15    0.00    0.10    0.50       0
+     4     14    0.00    0.10    0.50       0
+     5     19    0.00    0.10    0.50       0
+     6     18    0.00    0.10    0.50       0
+---------------------------- Reading topology file ---------------------------
+MKC_p                                                                           
+At step 0, work accumulated was   0.0000000000000000E+00 and dU and dlambda were   0.1777516761939034E+02  0.1073487112535076E-06
+At step 10, work accumulated was   0.1708185687282785E-04 and dU and dlambda were   0.1567985955973246E+02  0.1076981561709545E-06
+At step 20, work accumulated was   0.3220417292681418E-04 and dU and dlambda were   0.1367820072197317E+02  0.1080477431969484E-06
+At step 30, work accumulated was   0.4729953943044548E-04 and dU and dlambda were   0.1218767551726425E+02  0.1083972165361047E-06
+At step 40, work accumulated was   0.5907334365602231E-04 and dU and dlambda were   0.8613658410145458E+01  0.1087464625015855E-06
+At step 50, work accumulated was   0.6949358892053864E-04 and dU and dlambda were   0.9348576038728705E+01  0.1092712409445085E-06
+At step 60, work accumulated was   0.8015985264407618E-04 and dU and dlambda were   0.1010721919017268E+02  0.1094163053494412E-06
+At step 70, work accumulated was   0.9268839095878157E-04 and dU and dlambda were   0.1197596707028248E+02  0.1097664608096238E-06
+At step 80, work accumulated was   0.1082180570646436E-03 and dU and dlambda were   0.1480181065864008E+02  0.1101161615224555E-06
+At step 90, work accumulated was   0.1270389500857178E-03 and dU and dlambda were   0.2261532409227252E+02  0.1104644979932345E-06
+At step 100, work accumulated was   0.1608475962972124E-03 and dU and dlambda were   0.4137401446157175E+02  0.1108437572838739E-06
+At step 110, work accumulated was   0.2045347241797838E-03 and dU and dlambda were   0.3699563261251484E+02  0.1111930032493547E-06
+At step 120, work accumulated was   0.2873478143438212E-03 and dU and dlambda were   0.1504190583062259E+03  0.1115713530452922E-06
+At step 130, work accumulated was   0.4746384403455020E-03 and dU and dlambda were   0.1398945428804323E+03  0.1119205990107730E-06
+At step 140, work accumulated was   0.6184691073332070E-03 and dU and dlambda were   0.1556627069084406E+03  0.1124171831179410E-06
+At step 150, work accumulated was   0.9200330386165411E-03 and dU and dlambda were   0.3546587577490369E+03  0.1126190909417346E-06
+At step 160, work accumulated was   0.1475366314629422E-02 and dU and dlambda were   0.5330061346165578E+03  0.1129974407376722E-06
+At step 170, work accumulated was   0.1843826281982440E-02 and dU and dlambda were   0.3917665083654597E+03  0.1133485056925565E-06
+At step 180, work accumulated was   0.2828525500381034E-02 and dU and dlambda were   0.1061224379943506E+04  0.1136977516580373E-06
+At step 190, work accumulated was   0.3472406370417020E-02 and dU and dlambda were   0.3218850595002148E+03  0.1140761014539748E-06
+At step 200, work accumulated was   0.3758559129210775E-02 and dU and dlambda were   0.2700977188549313E+03  0.1144253474194556E-06
+At step 500, work accumulated was   0.8802490420814324E-02 and dU and dlambda were   0.1137765497852153E+03  0.1259868440683931E-06
+At step 1000, work accumulated was   0.1549846607858785E-01 and dU and dlambda were   0.6153365230141208E+02  0.1478038029745221E-06
+At step 1500, work accumulated was   0.7710779965158331E-01 and dU and dlambda were   0.5842719065625414E+03  0.1734006218612194E-06
+At step 2000, work accumulated was   0.1186175829489239E+00 and dU and dlambda were   0.1272980914801505E+04  0.2034648787230253E-06
+At step 2500, work accumulated was   0.1559967676216393E+00 and dU and dlambda were   0.2388708130761940E+03  0.2387678250670433E-06
+At step 3000, work accumulated was   0.2095943221798486E+00 and dU and dlambda were   0.1119892581316875E+02  0.2800370566546917E-06
+At step 3500, work accumulated was   0.2346361595615750E+00 and dU and dlambda were   0.2045489018666902E+02  0.3285822458565235E-06
+At step 4000, work accumulated was   0.2424537036241432E+00 and dU and dlambda were   0.1492296142566204E+02  0.3860332071781158E-06
+At step 4500, work accumulated was   0.2774345293956547E+00 and dU and dlambda were   0.1087079189131254E+03  0.4520406946539879E-06
+At step 5000, work accumulated was   0.3072661398067921E+00 and dU and dlambda were   0.8071686781545212E+02  0.5303882062435150E-06
+At step 5500, work accumulated was   0.3371314852493336E+00 and dU and dlambda were   0.1100994206409688E+03  0.6209593266248703E-06
+At step 6000, work accumulated was   0.3755357458619960E+00 and dU and dlambda were   0.1741802671105816E+02  0.7292255759239197E-06
+At step 6500, work accumulated was   0.4173127481950363E+00 and dU and dlambda were   0.1163101224598775E+02  0.8551869541406631E-06
+At step 7000, work accumulated was   0.4240175323098291E+00 and dU and dlambda were   0.1269122766024961E+02  0.1004198566079140E-05
+At step 7500, work accumulated was   0.4500376055059418E+00 and dU and dlambda were   0.1553029012108187E+02  0.1175329089164734E-05
+At step 8000, work accumulated was   0.4894133230545644E+00 and dU and dlambda were   0.1349132626517371E+03  0.1377426087856293E-05
+At step 8500, work accumulated was   0.5277655762362259E+00 and dU and dlambda were   0.6121696463805821E+02  0.1611653715372086E-05
+At step 9000, work accumulated was   0.5637395068413533E+00 and dU and dlambda were   0.2459387948609233E+02  0.1891050487756729E-05
+At step 9500, work accumulated was   0.6190071660620673E+00 and dU and dlambda were   0.2957169388764817E+02  0.2215150743722916E-05
+At step 10000, work accumulated was   0.6857026277200663E+00 and dU and dlambda were   0.1482205661361456E+03  0.2596527338027954E-05
+At step 10500, work accumulated was   0.7478993676911380E+00 and dU and dlambda were   0.7494946145936325E+01  0.3037974238395691E-05
+At step 11000, work accumulated was   0.8397408450220211E+00 and dU and dlambda were   0.1661254016597004E+02  0.3547407686710358E-05
+At step 11500, work accumulated was   0.9339070979861330E+00 and dU and dlambda were   0.2633186038952449E+02  0.4142522811889648E-05
+At step 12000, work accumulated was   0.9987573235786398E+00 and dU and dlambda were   0.1926547064628030E+02  0.4845671355724335E-05
+At step 12500, work accumulated was   0.1112431881392723E+01 and dU and dlambda were   0.5266934228543967E+02  0.5654990673065186E-05
+At step 13000, work accumulated was   0.1226417316062806E+01 and dU and dlambda were   0.2693519267603904E+02  0.6597489118576050E-05
+At step 13500, work accumulated was   0.1323297934739128E+01 and dU and dlambda were   0.2124406873792627E+02  0.7683411240577698E-05
+At step 14000, work accumulated was   0.1427164096024134E+01 and dU and dlambda were   0.9820595116733873E+01  0.8942559361457825E-05
+At step 14500, work accumulated was   0.1580954401192109E+01 and dU and dlambda were   0.1511343970028508E+02  0.1038610935211182E-04
+At step 15000, work accumulated was   0.1668337402246916E+01 and dU and dlambda were   0.1721745965152127E+02  0.1205131411552429E-04
+At step 15500, work accumulated was   0.1796143124989920E+01 and dU and dlambda were   0.1330270865786534E+02  0.1395121216773987E-04
+At step 16000, work accumulated was   0.1913649042443960E+01 and dU and dlambda were   0.1599104869242349E+02  0.1611560583114624E-04
+At step 16500, work accumulated was   0.2055056125389774E+01 and dU and dlambda were   0.1530280949207243E+02  0.1856684684753418E-04
+At step 17000, work accumulated was   0.2200528945869563E+01 and dU and dlambda were   0.4218572572907951E+02  0.2133101224899292E-04
+At step 17500, work accumulated was   0.2362194845279958E+01 and dU and dlambda were   0.2122708060632008E+02  0.2442300319671631E-04
+At step 18000, work accumulated was   0.2567832440438850E+01 and dU and dlambda were   0.1710417367441836E+02  0.2784281969070435E-04
+At step 18500, work accumulated was   0.2780276486542772E+01 and dU and dlambda were   0.1678135246297451E+02  0.3161281347274780E-04
+At step 19000, work accumulated was   0.2990676915636768E+01 and dU and dlambda were   0.1205709996329407E+02  0.3570318222045898E-04
+At step 19500, work accumulated was   0.3220845207448962E+01 and dU and dlambda were   0.1193076632467263E+02  0.4017353057861328E-04
+At step 20000, work accumulated was   0.3498677199969766E+01 and dU and dlambda were   0.7010301540226895E+01  0.4477798938751221E-04
+At step 20500, work accumulated was   0.3738853917845815E+01 and dU and dlambda were   0.9114289777700353E+01  0.4959106445312500E-04
+At step 21000, work accumulated was   0.3989625325174753E+01 and dU and dlambda were   0.8713611935351542E+01  0.5458295345306396E-04
+At step 21500, work accumulated was   0.4287128906393298E+01 and dU and dlambda were   0.1101569888159122E+02  0.5938112735748291E-04
+At step 22000, work accumulated was   0.4574747799729747E+01 and dU and dlambda were   0.7690918471162518E+01  0.6413459777832031E-04
+At step 22500, work accumulated was   0.4871005658480844E+01 and dU and dlambda were   0.7737012620579961E+01  0.6845593452453613E-04
+At step 23000, work accumulated was   0.5167558509296780E+01 and dU and dlambda were   0.9308909421485010E+01  0.7238984107971191E-04
+At step 23500, work accumulated was   0.5506102278789471E+01 and dU and dlambda were   0.1174265105449945E+02  0.7560849189758301E-04
+At step 24000, work accumulated was   0.5848591699400704E+01 and dU and dlambda were   0.5927575716946015E+01  0.7802248001098633E-04
+At step 24500, work accumulated was   0.6110911011100074E+01 and dU and dlambda were   0.8923295490184836E+01  0.7954239845275879E-04
+At step 25000, work accumulated was   0.6420519305094940E+01 and dU and dlambda were   0.6973223606236652E+01  0.8016824722290039E-04
+At step 25500, work accumulated was   0.6727648639834764E+01 and dU and dlambda were   0.6047158140922964E+01  0.7963180541992188E-04
+At step 26000, work accumulated was   0.6971597812865378E+01 and dU and dlambda were   0.5270019363381924E+01  0.7814168930053711E-04
+At step 26500, work accumulated was   0.7175146326835990E+01 and dU and dlambda were   0.5378329365791807E+01  0.7569789886474609E-04
+At step 27000, work accumulated was   0.7295030984418099E+01 and dU and dlambda were   0.6087154249036148E+01  0.7224082946777344E-04
+At step 27500, work accumulated was   0.7493411694431557E+01 and dU and dlambda were   0.4336488741039942E+01  0.6836652755737305E-04
+At step 28000, work accumulated was   0.7629482535131578E+01 and dU and dlambda were   0.5606251038589924E+01  0.6419420242309570E-04
+At step 28500, work accumulated was   0.7678749020611658E+01 and dU and dlambda were   0.5407265688356041E+01  0.5942583084106445E-04
+At step 29000, work accumulated was   0.7771032458433355E+01 and dU and dlambda were   0.3581399620665274E+01  0.5459785461425781E-04
+At step 29500, work accumulated was   0.7839849263019566E+01 and dU and dlambda were  -0.4273231809601699E+01  0.4971027374267578E-04
+At step 30000, work accumulated was   0.7816143918125703E+01 and dU and dlambda were   0.1948664265236343E+01  0.4470348358154297E-04
+At step 30500, work accumulated was   0.7869206566480845E+01 and dU and dlambda were  -0.1890563001460603E+01  0.3999471664428711E-04
+At step 31000, work accumulated was   0.7887159006853104E+01 and dU and dlambda were   0.4052070106887950E+01  0.3570318222045898E-04
+At step 31500, work accumulated was   0.7931796397186789E+01 and dU and dlambda were   0.3762196970839858E+01  0.3170967102050781E-04
+At step 32000, work accumulated was   0.7938484463187418E+01 and dU and dlambda were  -0.7001543954864029E+01  0.2789497375488281E-04
+At step 32500, work accumulated was   0.7847514728554455E+01 and dU and dlambda were   0.1126914066793159E+01  0.2449750900268555E-04
+At step 33000, work accumulated was   0.7799804286703654E+01 and dU and dlambda were   0.2193162941796376E+01  0.2127885818481445E-04
+At step 33500, work accumulated was   0.7754903479789417E+01 and dU and dlambda were  -0.4607428333244118E+01  0.1853704452514648E-04
+At step 34000, work accumulated was   0.7673783179476009E+01 and dU and dlambda were  -0.2081434626673650E+02  0.1609325408935547E-04
+At step 34500, work accumulated was   0.7636976263357756E+01 and dU and dlambda were   0.3800507534788187E+01  0.1400709152221680E-04
+At step 35000, work accumulated was   0.7614834867138190E+01 and dU and dlambda were  -0.2086366724102660E+01  0.1204013824462891E-04
+At step 35500, work accumulated was   0.7579113343376121E+01 and dU and dlambda were  -0.5514723029392055E+01  0.1037120819091797E-04
+At step 36000, work accumulated was   0.7511280349388080E+01 and dU and dlambda were   0.1024840022183074E+01  0.8940696716308594E-05
+At step 36500, work accumulated was   0.7423372503994320E+01 and dU and dlambda were  -0.7110086559840302E+02  0.7629394531250000E-05
+At step 37000, work accumulated was   0.7291125370814894E+01 and dU and dlambda were  -0.3002474466849138E+02  0.6556510925292969E-05
+At step 37500, work accumulated was   0.7260494869039460E+01 and dU and dlambda were  -0.3462438933519110E+02  0.5662441253662109E-05
+At step 38000, work accumulated was   0.7203796288396283E+01 and dU and dlambda were  -0.2991478603245903E+02  0.4827976226806641E-05
+At step 38500, work accumulated was   0.7096086038634563E+01 and dU and dlambda were  -0.4206649869259996E+02  0.4112720489501953E-05
+At step 39000, work accumulated was   0.6965464088434768E+01 and dU and dlambda were  -0.7117313701708763E+02  0.3516674041748047E-05
+At step 39500, work accumulated was   0.6881148841271657E+01 and dU and dlambda were  -0.7993157925693636E+02  0.2980232238769531E-05
+At step 40000, work accumulated was   0.6777002900712493E+01 and dU and dlambda were  -0.8321954967445734E+02  0.2562999725341797E-05
+At step 40500, work accumulated was   0.6729794029389596E+01 and dU and dlambda were  -0.4882391496490483E+02  0.2205371856689453E-05
+At step 41000, work accumulated was   0.6639987646837360E+01 and dU and dlambda were  -0.1717348646646292E+03  0.1847743988037109E-05
+At step 41500, work accumulated was   0.6559134868897289E+01 and dU and dlambda were  -0.7404553830340016E+02  0.1609325408935547E-05
+At step 42000, work accumulated was   0.6455453477625513E+01 and dU and dlambda were  -0.2055788536156003E+03  0.1370906829833984E-05
+At step 42500, work accumulated was   0.6387323589261682E+01 and dU and dlambda were  -0.2290425633510305E+02  0.1132488250732422E-05
+At step 43000, work accumulated was   0.6345354956281653E+01 and dU and dlambda were  -0.4201104270956895E+02  0.1013278961181641E-05
+At step 43500, work accumulated was   0.6308571506259182E+01 and dU and dlambda were  -0.4952602491940307E+02  0.8940696716308594E-06
+At step 44000, work accumulated was   0.6258321053400895E+01 and dU and dlambda were  -0.1437894288203433E+03  0.7748603820800781E-06
+At step 44500, work accumulated was   0.6150691633490517E+01 and dU and dlambda were  -0.3204597757386323E+03  0.5960464477539062E-06
+At step 45000, work accumulated was   0.6103280277176212E+01 and dU and dlambda were   0.6337790444500513E-01  0.5364418029785156E-06
+At step 45500, work accumulated was   0.6040993870127619E+01 and dU and dlambda were  -0.1840877077812404E+03  0.4768371582031250E-06
+At step 46000, work accumulated was   0.5977227277971353E+01 and dU and dlambda were  -0.1300602502715700E+02  0.3576278686523438E-06
+At step 46500, work accumulated was   0.5905166707390213E+01 and dU and dlambda were  -0.1606662666684850E+03  0.3576278686523438E-06
+At step 47000, work accumulated was   0.5823186234997225E+01 and dU and dlambda were  -0.2619214441292016E+03  0.2980232238769531E-06
+At step 47500, work accumulated was   0.5789900667136055E+01 and dU and dlambda were  -0.7546887547150146E+01  0.2384185791015625E-06
+At step 48000, work accumulated was   0.5775263105328759E+01 and dU and dlambda were  -0.9288084056735535E+01  0.2384185791015625E-06
+At step 48500, work accumulated was   0.5756037185799453E+01 and dU and dlambda were  -0.5026683893676078E+02  0.1788139343261719E-06
+At step 49000, work accumulated was   0.5718887984144848E+01 and dU and dlambda were  -0.6024250276104630E+02  0.1192092895507812E-06
+At step 49500, work accumulated was   0.5677561115285437E+01 and dU and dlambda were  -0.1591689861964496E+04  0.1192092895507812E-06
+... [thinned for the wiki tutorial: work every 500 steps after step 200; energies removed] ...
+Q-SUM   2 0.0000     40.65      4.94
+===============================================================================
+At step 49980, work accumulated was   0.5649591312531187E+01 and dU and dlambda were  -0.4585417833417127E+02  0.5960464477539062E-07
+Temperature at step   49980:         T_tot=     299.3         T_free=     299.3
+                             T_free_solute=     305.7 T_free_solvent=     299.3
+=======================  Energy summary at step  49990 ========================
+                        el       vdW      bond     angle   torsion  improper
+solute                0.00      0.00      0.00     11.28      3.92      1.63
+solvent          -22074.81   3116.52      0.00      0.00      0.00      0.00
+solute-solvent        0.00      0.00
+LRF                -140.41
+Q-atom               -5.22     -4.31      0.00      0.00      0.00      0.00
+
+                     total       fix slvnt_rad slvnt_pol     shell    solute
+restraints         -558.95      0.00   -593.09     29.26      0.00      4.88
+
+                     total potential   kinetic
+SUM              -15904.68 -19650.36   3745.68
+======================= Q-atom energies at step  49990 ========================
+type   st lambda        el       vdW      bond     angle   torsion  improper
+Q-Q     1 1.0000      2.51      6.90
+Q-Q     2 0.0000     -1.20      7.82
+
+Q-wat   1 1.0000     -7.73    -11.22
+Q-wat   2 0.0000     -3.46     10.21
+
+Q-surr. 1 1.0000     -7.73    -11.22
+Q-surr. 2 0.0000     -3.46     10.21
+
+Q-any   1 1.0000     -5.22     -4.31      0.00      0.00      0.00      0.00
+Q-any   2 0.0000     -4.66     18.03      0.00      0.00      0.00      0.00
+
+type   st lambda     total restraint
+Q-SUM   1 1.0000     -4.85      4.68
+Q-SUM   2 0.0000     18.05      4.68
+===============================================================================
+At step 49990, work accumulated was   0.5649538269966518E+01 and dU and dlambda were  -0.2290275054153862E+02  0.1192092895507812E-06
+Temperature at step   49990:         T_tot=     297.7         T_free=     297.7
+                             T_free_solute=     306.5 T_free_solvent=     297.6
+---------------------- Water polarization restraint data ---------------------
+shell    <n>    <theta>    theta_0 theta_corr
+    1  131.4     90.396     90.000      0.030
+    2  244.3     89.658     90.000      2.291
+    3  309.8     89.617     90.000      1.424
+
+=========================== FINAL  Energy summary =============================
+                        el       vdW      bond     angle   torsion  improper
+solute                0.00      0.00      0.00     10.75      2.61      1.53
+solvent          -22066.90   3132.04      0.00      0.00      0.00      0.00
+solute-solvent        0.00      0.00
+LRF                -130.70
+Q-atom               -0.79     -4.03      0.00      0.00      0.00      0.00
+
+                     total       fix slvnt_rad slvnt_pol     shell    solute
+restraints         -576.45      0.00   -596.15     15.11      0.00      4.59
+
+                     total potential   kinetic
+SUM              -15890.98 -19631.93   3740.96
+=========================== FINAL Q-atom energies =============================
+type   st lambda        el       vdW      bond     angle   torsion  improper
+Q-Q     1 1.0000      2.51      6.92
+Q-Q     2 0.0000     -1.21      7.80
+
+Q-wat   1 1.0000     -3.29    -10.95
+Q-wat   2 0.0000      0.63     16.98
+
+Q-surr. 1 1.0000     -3.29    -10.95
+Q-surr. 2 0.0000      0.63     16.98
+
+Q-any   1 1.0000     -0.79     -4.03      0.00      0.00      0.00      0.00
+Q-any   2 0.0000     -0.58     24.77      0.00      0.00      0.00      0.00
+
+type   st lambda     total restraint
+Q-SUM   1 1.0000     -0.43      4.38
+Q-SUM   2 0.0000     28.58      4.38
+===============================================================================
+At step 50000, work accumulated was   0.5649518301131586E+01 and dU and dlambda were  -0.2900772281511152E+02  0.1192092895507812E-06
+Total time of main loop:                              2815.8(s)
+ qdyn version 6.0.1 terminated normally.
+================================================================================

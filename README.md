@@ -228,17 +228,46 @@ The package provides these shared preparation tools:
 - `qresfep_analyze` combines the protein and reference-peptide legs into
   mutation-induced folding free energy changes.
 
+### Workflow tools
+
+These commands wrap the tools above into one command per step, check each step,
+and are what the tutorials use (`src/QligFEP/pipeline`):
+
+- `qligfep_setup` prepares a ligand FEP series (windowed, or NEQ² with `--neq`)
+  from one full-system PDB (Maestro, Desmond, GROMACS or CHARMM-GUI naming,
+  recognised by bond graph) and a ligand SDF: name conversion, sphere, ligand
+  parameters, network and `setupFEP`, with a report of every step.
+- `qresfep_setup` prepares QresFEP mutation legs from the same inputs:
+  protein/tripeptide, or holo/apo/tripeptide with a bound ligand.
+- `qfep_workflow` submits the prepared FEP directories, reports their state
+  (`--status`), diagnoses every replicate from its logs (`--check`), builds a
+  folder of the usable replicates for the analysers (`--stage`) and resubmits
+  failed replicates (`--retry`, optionally `--reseed`).
+- `qfep_analysis windowed|neq|resfep` runs check, stage, the analyser and the
+  convergence analysis in one go and writes a summary table.
+- `qfep_convergence windowed|neq` draws per-replicate and per-window
+  convergence figures and flags outlier or unconverged replicates.
+- `qparams_ffld` writes OPLS_2005 ligand parameters from Schrödinger's
+  `ffld_server`; `qpick_frame` picks the MD frame closest to the mean ligand pose.
+
 Run any Python command with `--help` to see its required inputs and available
 protocol settings.
 
 ## Tutorials
 
-- The [Tyk2 tutorial](/tutorials/Tyk2/README.md) covers the standard windowed
-  ligand FEP workflow.
-- The [Tyk2 NEQ² tutorial](/tutorials/Tyk2/neq2/README.md) covers the
-  non-equilibrium workflow.
-- The [T4 lysozyme QresFEP tutorial](/tutorials/T4L/README.md) covers
-  mutation-induced changes in protein folding stability.
+The [FEP with Q tutorials](/tutorials/README.md) go from a prepared structure to
+a defended free energy in two branches, each for a soluble protein (T4 lysozyme)
+and a membrane receptor (5-HT2A in POPC). Every tutorial ships a finished
+3-replicate run, so all analysis steps work without submitting jobs.
+
+| | Ligand FEP (QligFEP), windowed | Ligand FEP, NEQ² | Mutation (QresFEP) |
+| --- | --- | --- | --- |
+| Soluble | [benzene → toluene in T4L L99A](/tutorials/soluble/qligfep/README.md) | [same edge](/tutorials/soluble/qligfep_neq/README.md) | [T4L L39A stability](/tutorials/soluble/qresfep/README.md) |
+| Membrane | [2C-B → 2C-H at 5-HT2A](/tutorials/membrane/qligfep/README.md) | [same edge](/tutorials/membrane/qligfep_neq/README.md) | [S242A: stability and 2C-B binding](/tutorials/membrane/qresfep/README.md) |
+
+The [Tyk2 tutorial](/tutorials/Tyk2/README.md) (windowed and
+[NEQ²](/tutorials/Tyk2/neq2/README.md)) sets up a ligand series with
+the underlying tools step by step.
 
 ### Protein thermostability with QresFEP
 
@@ -284,8 +313,12 @@ After the cluster jobs finish, combine both legs with:
 qresfep_analyze -p protein -t tripeptide -T 298
 ```
 
-See the [T4 lysozyme tutorial](/tutorials/T4L/README.md) for mutant preparation,
-single-mutation setup, batch setup, submission, and analysis.
+With a bound ligand passed as a cofactor (`-cof`), the same machinery gives the
+mutation's effect on binding (holo − apo), and `-FF AMBER14sb` runs mutations in
+the AMBER14sb force field of the ligand FEP. See the
+[soluble QresFEP tutorial](/tutorials/soluble/qresfep/README.md) for a stability
+calculation and the [membrane QresFEP tutorial](/tutorials/membrane/qresfep/README.md)
+for a mutation next to a bound ligand.
 
 <a id="non-equilibrium-fep-neq2"></a>
 
@@ -302,7 +335,8 @@ To set up a non-equilibrium calculation, pass `--neq` to `setupFEP`. Analyze the
 switching work with `qligfep_neq_analyze`. The serial `qdyn` engine selects
 non-equilibrium mode when its input contains a `[lambda_scaling]` section. The
 `make all` command builds this engine with the other Q binaries in `src/q6`.
-See the [Tyk2 NEQ² tutorial](/tutorials/Tyk2/neq2/README.md) for the complete
+See the [NEQ² tutorials](/tutorials/soluble/qligfep_neq/README.md) and the
+[Tyk2 NEQ² tutorial](/tutorials/Tyk2/neq2/README.md) for the complete
 workflow.
 
 # 📊 Benchmarking

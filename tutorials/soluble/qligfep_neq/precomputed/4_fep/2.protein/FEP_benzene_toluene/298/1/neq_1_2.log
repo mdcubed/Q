@@ -1,0 +1,141 @@
+--------------------------------------------------------------------------------
+Welcome to Q
+This version was compiled using: GCC version 8.5.0 20210514 (Red Hat 8.5.0-30)
+And the following compiler options: 
+-cpp -D G95=1 -mtune=generic -march=x86-64 -O3 -w -std=legacy -funroll-all-loops -ffree-line-length-none -fcray-pointer -fall-intrinsics -fstack-protector
+
+qdyn version 6.0.1 initializing
+--------------------------------------------------------------------------------
+Current date 2026-11- 2 and time 18:40:27
+---------------------- Reading input from neq_1_run2.inp ---------------------
+Boundary: sphere
+Using non-equilibrium lambda scaling
+Number of MD steps  =     50000
+Stepsize (fs)       =     2.000
+Target temperature  =    298.00
+T-relax time        =     10.00
+Solute and solvent atoms coupled separately to heat bath.
+Initial velocities will be generated from Maxwells distribution
+SHAKE all solvent bonds        = on 
+SHAKE all solute bonds         = on 
+SHAKE all bonds to hydrogen    = on 
+Nonbonded method    = LRF Taylor expansion outside cut-off
+Cut-off radii for non-bonded interactions:
+Solute-solute       =     10.00
+Solvent-solvent     =     10.00
+Solute-solvent      =     10.00
+Q-atom-non-Q-atom   =     99.00
+LRF                 =     99.00
+Radius of inner restrained shell       =   25.00
+Shell restraint force constant         =   10.00
+temperature print-out interval set to default.
+Non-bonded pair list update interval   =      25
+Energy summary print-out interval      =      10
+Temperature print-out interval         =      10
+Trajectory write interval              =********
+No energy file written.
+Topology file      = dualtop.top
+Initial coord. file= eq6_1_2.re
+Final coord. file  = neq_1_2.re
+Trajectory file    = neq.dcd
+FEP input file     = FEP1.fep
+
+lambda-values      =  1.00000 0.00000
+
+Listing of restraining data:
+
+No. of distance restraints =         6
+atom_i atom_j   dist1   dist2   fc        state
+  2609   2625    0.00    0.10    0.50       0
+  2610   2624    0.00    0.10    0.50       0
+  2611   2623    0.00    0.10    0.50       0
+  2612   2622    0.00    0.10    0.50       0
+  2613   2627    0.00    0.10    0.50       0
+  2614   2626    0.00    0.10    0.50       0
+---------------------------- Reading topology file ---------------------------
+MKC_p                                                                           
+
+No. of solute atoms     =       2635
+No. of solvent atoms    =       3972
+No. of coordinates      =      19821
+... [thinned for the wiki tutorial: work every 500 steps after step 200; energies removed] ...
+Q-any   1 1.0000      0.93    -12.51      0.00      0.00      0.00      0.00
+Q-any   2 0.0000     -3.59**********      0.00      0.00      0.00      0.00
+
+type   st lambda     total restraint
+Q-SUM   1 1.0000     -9.62      1.96
+Q-SUM   2 0.0000**********      1.96
+===============================================================================
+At step 0, work accumulated was   0.0000000000000000E+00 and dU and dlambda were  -0.3851883136069458E+11 -0.1192092895507812E-06
+>>> Shake failed, i,j,d,d0 =   1543  1545   1.44902   1.44900
+>>> Shake failed, i,j,d,d0 =   1545  1546   1.09001   1.09000
+>>> Shake failed, i,j,d,d0 =   1545  1551   1.52203   1.52200
+>>> Shake failed, i,j,d,d0 =   1551  1552   1.22901   1.22900
+>>> Shake failed, i,j,d,d0 =   1551  1553   1.33501   1.33500
+>>> Shake failed, i,j,d,d0 =   1553  1554   1.01001   1.01000
+>>> Shake failed, i,j,d,d0 =   1553  1555   1.44900   1.44900
+>>> Shake failed, i,j,d,d0 =   1555  1556   1.09002   1.09000
+>>> Shake failed, i,j,d,d0 =   1555  1557   1.52602   1.52600
+>>> Shake failed, i,j,d,d0 =   1555  1561   1.52202   1.52200
+>>> Shake failed, i,j,d,d0 =   1561  1562   1.22901   1.22900
+>>> Shake failed, i,j,d,d0 =   1561  1563   1.33500   1.33500
+>>> Shake failed, i,j,d,d0 =   1563  1564   1.01003   1.01000
+>>> Shake failed, i,j,d,d0 =   1563  1565   1.44902   1.44900
+>>> Shake failed, i,j,d,d0 =   1565  1566   1.09001   1.09000
+>>> Shake failed, i,j,d,d0 =   1565  1567   1.52601   1.52600
+>>> Shake failed, i,j,d,d0 =   1565  1571   1.52255   1.52200
+>>> Shake failed, i,j,d,d0 =   1567  1568   1.09000   1.09000
+>>> Shake failed, i,j,d,d0 =   1567  1569   1.09000   1.09000
+>>> Shake failed, i,j,d,d0 =   1567  1570   1.09000   1.09000
+>>> Shake failed, i,j,d,d0 =   1571  1572   1.22901   1.22900
+>>> Shake failed, i,j,d,d0 =   1571  1573   1.33502   1.33500
+>>> Shake failed, i,j,d,d0 =   1573  1574   1.01002   1.01000
+>>> Shake failed, i,j,d,d0 =   1573  1575   1.44903   1.44900
+>>> Shake failed, i,j,d,d0 =   1575  1576   1.09002   1.09000
+>>> Shake failed, i,j,d,d0 =   1575  1577   1.52602   1.52600
+>>> Shake failed, i,j,d,d0 =   1575  1590   1.52200   1.52200
+>>> Shake failed, i,j,d,d0 =   1577  1578   1.09000   1.09000
+>>> Shake failed, i,j,d,d0 =   1577  1579   1.52604   1.52600
+>>> Shake failed, i,j,d,d0 =   1577  1583   1.52603   1.52600
+>>> Shake failed, i,j,d,d0 =   1579  1580   1.09000   1.09000
+>>> Shake failed, i,j,d,d0 =   1579  1581   1.09001   1.09000
+>>> Shake failed, i,j,d,d0 =   1579  1582   1.09001   1.09000
+>>> Shake failed, i,j,d,d0 =   1583  1584   1.09001   1.09000
+>>> Shake failed, i,j,d,d0 =   1583  1585   1.09001   1.09000
+>>> Shake failed, i,j,d,d0 =   1583  1586   1.52601   1.52600
+>>> Shake failed, i,j,d,d0 =   1586  1587   1.09000   1.09000
+>>> Shake failed, i,j,d,d0 =   1586  1588   1.09000   1.09000
+>>> Shake failed, i,j,d,d0 =   1586  1589   1.09000   1.09000
+>>> Shake failed, i,j,d,d0 =   1590  1591   1.22902   1.22900
+>>> Shake failed, i,j,d,d0 =   1590  1592   1.33502   1.33500
+>>> Shake failed, i,j,d,d0 =   1592  1593   1.01001   1.01000
+>>> Shake failed, i,j,d,d0 =   1592  1594   1.44900   1.44900
+>>> Shake failed, i,j,d,d0 =   1594  1595   1.09001   1.09000
+>>> Shake failed, i,j,d,d0 =   1594  1596   1.52600   1.52600
+>>> Shake failed, i,j,d,d0 =   1594  1604   1.52201   1.52200
+>>> Shake failed, i,j,d,d0 =   1596  1597   1.08999   1.09000
+>>> Shake failed, i,j,d,d0 =   1596  1598   1.08999   1.09000
+>>> Shake failed, i,j,d,d0 =   1596  1599   1.52198   1.52200
+>>> Shake failed, i,j,d,d0 =   1599  1600   1.22899   1.22900
+>>> Shake failed, i,j,d,d0 =   1599  1601   1.33500   1.33500
+>>> Shake failed, i,j,d,d0 =   1601  1602   1.00999   1.01000
+>>> Shake failed, i,j,d,d0 =   1601  1603   1.00999   1.01000
+>>> Shake failed, i,j,d,d0 =   1604  1605   1.22999   1.22900
+>>> Shake failed, i,j,d,d0 =   1604  1606   1.33500   1.33500
+>>> Shake failed, i,j,d,d0 =   1606  1607   1.01000   1.01000
+>>> Shake failed, i,j,d,d0 =   1606  1608   1.44905   1.44900
+>>> Shake failed, i,j,d,d0 =   1608  1609   1.09003   1.09000
+>>> Shake failed, i,j,d,d0 =   1608  1610   1.52603   1.52600
+>>> Shake failed, i,j,d,d0 =   1608  1621   1.52201   1.52200
+>>> Shake failed, i,j,d,d0 =   1610  1612   1.09001   1.09000
+>>> Shake failed, i,j,d,d0 =   1621  1622   1.22900   1.22900
+>>> Shake failed, i,j,d,d0 =   1621  1623   1.33502   1.33500
+>>> Shake failed, i,j,d,d0 =   1623  1624   1.01000   1.01000
+>>> Shake failed, i,j,d,d0 =   1623  1625   1.44912   1.44900
+
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!! ABNORMAL TERMINATION !!!!!!!!!!!!!!!!!!!!!!!!!!!!
+ restart file written at step           1
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+ABNORMAL TERMINATION of qdyn
+Terminating due to shake failure
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!

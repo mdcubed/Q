@@ -1,0 +1,2 @@
+mutation,wild_type,position,mutant,dG_protein,dG_protein_sem,n_protein,dG_tripeptide,dG_tripeptide_sem,n_tripeptide,ddG_fold,ddG_fold_sem,crashes
+SER242ALA,SER,242,ALA,-6.295999999999999,0.5295007082148241,3,-6.939,0.561456439390745,3,0.6430000000000007,0.771754062725512,0

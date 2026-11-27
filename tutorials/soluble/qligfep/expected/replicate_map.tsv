@@ -1,0 +1,7 @@
+leg	perturbation	analysis_replicate	original_replicate	jobid	seed
+2.protein	FEP_benzene_toluene	1	1	497810	2924
+2.protein	FEP_benzene_toluene	2	2	498021	25360
+2.protein	FEP_benzene_toluene	3	3	497806	21448
+1.water	FEP_benzene_toluene	1	1	497994	2924
+1.water	FEP_benzene_toluene	2	2	498022	25360
+1.water	FEP_benzene_toluene	3	3	497807	21448

@@ -1,0 +1,146 @@
+--------------------------------------------------------------------------------
+Welcome to Q
+This version was compiled using: GCC version 8.5.0 20210514 (Red Hat 8.5.0-30)
+And the following compiler options: 
+-cpp -I /opt/software/openmpi/4.1.0/include -I /opt/software/openmpi/4.1.0/lib -D_REENTRANT -D G95=1 -D USE_MPI -mtune=generic -march=x86-64 -auxbase-strip qdyn_mpi.o -O3 -w -std=legacy -funroll-all-loops -ffree-line-length-none -fcray-pointer -fall-intrinsics -fstack-protector
+
+qdyn version 6.0.1_parallel initializing
+--------------------------------------------------------------------------------
+Current date 2026-11- 2 and time 18:38: 6
+---------------------- Reading input from eq6_1_run1.inp ---------------------
+Boundary: sphere
+Number of MD steps  =      1000
+Stepsize (fs)       =     2.000
+Target temperature  =    298.00
+T-relax time        =     10.00
+Solute and solvent atoms coupled separately to heat bath.
+Initial velocities will be generated from Maxwells distribution
+SHAKE all solvent bonds        = on 
+SHAKE all solute bonds         = on 
+SHAKE all bonds to hydrogen    = on 
+Nonbonded method    = LRF Taylor expansion outside cut-off
+Cut-off radii for non-bonded interactions:
+Solute-solute       =     10.00
+Solvent-solvent     =     10.00
+Solute-solvent      =     10.00
+Q-atom-non-Q-atom   =     99.00
+LRF                 =     99.00
+Radius of inner restrained shell       =   25.00
+Shell restraint force constant         =   10.00
+temperature print-out interval set to default.
+Non-bonded pair list update interval   =      25
+Energy summary print-out interval      =      10
+Temperature print-out interval         =      10
+Trajectory write interval              =********
+No energy file written.
+Topology file      = dualtop.top
+Initial coord. file= eq6_1_prev.re
+Final coord. file  = eq6_1_1.re
+Trajectory file    = neq.dcd
+FEP input file     = FEP1.fep
+
+lambda-values      =  1.00000 0.00000
+
+Listing of restraining data:
+
+No. of distance restraints =         6
+atom_i atom_j   dist1   dist2   fc        state
+  2609   2625    0.00    0.10    0.50       0
+  2610   2624    0.00    0.10    0.50       0
+  2611   2623    0.00    0.10    0.50       0
+  2612   2622    0.00    0.10    0.50       0
+  2613   2627    0.00    0.10    0.50       0
+  2614   2626    0.00    0.10    0.50       0
+---------------------------- Reading topology file ---------------------------
+MKC_p                                                                           
+
+No. of solute atoms     =       2635
+No. of solvent atoms    =       3972
+No. of coordinates      =      19821
+No. of atom type codes  =       6607
+No. of excluded atoms   =        625
+Number of shake constraints             =       6627
+Excluded atoms frozen (ILFGrid patch; Q_INTEGRATE_EXCLUDED=1 disables)
+
+... [4002 lines removed for the wiki tutorial: trimmed copy, see slim_manifest.json] ...
+
+                             T_free_solute=     302.2 T_free_solvent=     297.8
+=======================  Energy summary at step    990 ========================
+                        el       vdW      bond     angle   torsion  improper
+solute            -4544.53   -467.96      0.00   1375.73   1997.02     64.68
+solvent          -12348.63   1928.81      0.00      0.00      0.00      0.00
+solute-solvent    -2868.22   -190.04
+LRF                -202.66
+Q-atom                0.88    -11.76      0.00      0.00      0.00      0.00
+
+                     total       fix slvnt_rad slvnt_pol     shell    solute
+restraints         -190.99    280.13   -484.78     13.04      0.00      0.62
+
+                     total potential   kinetic
+SUM              -11906.41 -15457.66   3551.25
+======================= Q-atom energies at step    990 ========================
+type   st lambda        el       vdW      bond     angle   torsion  improper
+Q-Q     1 1.0000      2.54      7.35
+Q-Q     2 0.0000     -1.20      7.77
+
+Q-prot  1 1.0000     -1.89    -18.84
+Q-prot  2 0.0000     -0.86     24.38
+
+Q-wat   1 1.0000      0.23     -0.27
+Q-wat   2 0.0000      0.48     -0.34
+
+Q-surr. 1 1.0000     -1.66    -19.11
+Q-surr. 2 0.0000     -0.38     24.04
+
+Q-any   1 1.0000      0.88    -11.76      0.00      0.00      0.00      0.00
+Q-any   2 0.0000     -1.58     31.81      0.00      0.00      0.00      0.00
+
+type   st lambda     total restraint
+Q-SUM   1 1.0000    -10.26      0.62
+Q-SUM   2 0.0000     30.85      0.62
+===============================================================================
+Temperature at step     990:         T_tot=     271.1         T_free=     299.3
+                             T_free_solute=     303.2 T_free_solvent=     297.4
+---------------------- Water polarization restraint data ---------------------
+shell    <n>    <theta>    theta_0 theta_corr
+    1  126.1     88.707     90.000     -2.484
+    2  203.8     90.486     90.000      0.195
+    3  257.5     89.680     90.000     -0.134
+
+=========================== FINAL  Energy summary =============================
+                        el       vdW      bond     angle   torsion  improper
+solute            -4556.62   -462.64      0.00   1390.43   2005.20     72.44
+solvent          -12379.92   1921.73      0.00      0.00      0.00      0.00
+solute-solvent    -2816.34   -202.27
+LRF                -199.27
+Q-atom                0.76    -12.17      0.00      0.00      0.00      0.00
+
+                     total       fix slvnt_rad slvnt_pol     shell    solute
+restraints         -185.44    280.35   -487.42     21.02      0.00      0.61
+
+                     total potential   kinetic
+SUM              -11883.28 -15424.11   3540.84
+=========================== FINAL Q-atom energies =============================
+type   st lambda        el       vdW      bond     angle   torsion  improper
+Q-Q     1 1.0000      2.58      7.00
+Q-Q     2 0.0000     -1.28      8.55
+
+Q-prot  1 1.0000     -2.15    -18.90
+Q-prot  2 0.0000     -0.88     48.79
+
+Q-wat   1 1.0000      0.34     -0.28
+Q-wat   2 0.0000      0.18     -0.34
+
+Q-surr. 1 1.0000     -1.81    -19.18
+Q-surr. 2 0.0000     -0.70     48.45
+
+Q-any   1 1.0000      0.76    -12.17      0.00      0.00      0.00      0.00
+Q-any   2 0.0000     -1.98     57.00      0.00      0.00      0.00      0.00
+
+type   st lambda     total restraint
+Q-SUM   1 1.0000    -10.80      0.61
+Q-SUM   2 0.0000     55.63      0.61
+===============================================================================
+Total time of main loop:                                 6.6(s)
+ qdyn version 6.0.1_parallel terminated normally.
+================================================================================

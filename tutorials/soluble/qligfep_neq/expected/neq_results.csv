@@ -1,0 +1,2 @@
+edge,ddG_kcal,ddG_sem_kcal,ddG_std_kcal,n_replicates,dF_protein_kcal,dF_water_kcal,overlap_protein,overlap_water,n_forward_protein,n_reverse_protein,n_failed_protein,n_forward_water,n_reverse_water,n_failed_water
+FEP_benzene_toluene,0.9680189772239763,0.10496723171452824,0.18180857845941809,3,-2.7311464572562687,-3.699165434480245,0.5273369636354966,0.27804444110673265,14,15,1,15,15,0

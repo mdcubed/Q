@@ -1,0 +1,19 @@
+rl S2A.lib
+rl OPLSAAM.lib
+rl 2cb.lib
+rprm OPLSAAM_merged.prm
+rp complex.pdb
+set solvent_pack 2.5
+set solute_density 0.04957
+boundary 1 -2.061 2.551 10.682 25.0
+solvate -2.061 2.551 10.682 25.0 4 water.pdb
+addbond 81:SG 160:SG y
+addbond 246:SG 250:SG y
+maketop MKC_p
+writetop dualtop.top
+wp top_p.pdb y
+rt dualtop.top
+mask none
+mask not excluded
+wp complexnotexcluded.pdb y
+q

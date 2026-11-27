@@ -1,0 +1,2 @@
+edge,ddG_kcal,ddG_sem_kcal,ddG_std_kcal,n_replicates,dF_protein_kcal,dF_water_kcal,overlap_protein,overlap_water,n_forward_protein,n_reverse_protein,n_failed_protein,n_forward_water,n_reverse_water,n_failed_water
+FEP_2cb_2ch,3.8558595433488043,0.5506261026243849,0.9537123857190695,3,0.04965363218206927,-3.8062059111667352,0.2601861040983066,0.2545521709067937,15,15,0,15,15,0

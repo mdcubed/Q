@@ -1,0 +1,389 @@
+--------------------------------------------------------------------------------
+Welcome to qprep version: 6.0.1
+ 
+This version was compiled using: GCC version 8.5.0 20210514 (Red Hat 8.5.0-30)
+ 
+And using the following compiler options: 
+-mtune=generic -march=x86-64 -O3 -w -std=legacy -funroll-all-loops -ffree-line-length-none -fcray-pointer -fall-intrinsics -fstack-protector
+
+ 
+For command line options type qprep --help  or qprep -h at the terminal.
+ 
+If you are using the interactive mode you can type "help"
+at the prompt. To quit type "quit".
+--------------------------------------------------------------------------------
+
+------------------------- Reading input from qprep.inp ------------------------
+
+Reading molecular library /home/user/software/Q/src/QligFEP/FF/AMBER14sb.lib
+
+name  atoms  net Q  bonds  rules   imps Q-grps
+ACE       6   0.00      5      0      1    none, creating default
+NHE       3   0.00      2      0      1    none, creating default
+NME       6  -0.00      5      0      1    none, creating default
+ALA      10   0.00      9      0      2    none, creating default
+ARG      24   1.00     23      0      6    none, creating default
+ARN      23   0.00     22      0      5    none, creating default
+ASH      13  -0.00     12      0      3    none, creating default
+ASN      14   0.00     13      0      4    none, creating default
+ASP      12  -1.00     11      0      3    none, creating default
+CYM      10  -1.00      9      0      2    none, creating default
+CYS      11   0.00     10      0      2    none, creating default
+CYX      10   0.00      9      0      2    none, creating default
+GLH      16   0.00     15      0      3    none, creating default
+GLN      17   0.00     16      0      4    none, creating default
+GLU      15  -1.00     14      0      3    none, creating default
+GLY       7   0.00      6      0      2    none, creating default
+HID      17  -0.00     17      0      6    none, creating default
+HIE      17  -0.00     17      0      6    none, creating default
+HIP      18   1.00     18      0      7    none, creating default
+HYP      15   0.00     15      0      2    none, creating default
+ILE      19   0.00     18      0      2    none, creating default
+LEU      19   0.00     18      0      2    none, creating default
+LYN      21   0.00     20      0      2    none, creating default
+LYS      22   1.00     21      0      2    none, creating default
+MET      17   0.00     16      0      2    none, creating default
+PHE      20   0.00     20      0      8    none, creating default
+PRO      14   0.00     14      0      2    none, creating default
+SER      11   0.00     10      0      2    none, creating default
+THR      14  -0.00     13      0      2    none, creating default
+TRP      24   0.00     25      0      9    none, creating default
+TYR      21   0.00     21      0      8    none, creating default
+VAL      16  -0.00     15      0      2    none, creating default
+NALA     12   1.00     11      0      1    none, creating default
+NARG     26   2.00     25      0      5    none, creating default
+NASN     16   1.00     15      0      3    none, creating default
+NASP     14   0.00     13      0      2    none, creating default
+NCYS     13   1.00     12      0      1    none, creating default
+NCYX     12   1.00     11      0      1    none, creating default
+NGLN     19   1.00     18      0      3    none, creating default
+NGLU     17   0.00     16      0      2    none, creating default
+NGLY      9   1.00      8      0      1    none, creating default
+NHID     19   1.00     19      0      5    none, creating default
+NHIE     19   1.00     19      0      5    none, creating default
+NHIP     20   2.00     20      0      6    none, creating default
+NILE     21   1.00     20      0      1    none, creating default
+NLEU     21   1.00     20      0      1    none, creating default
+NLYS     24   2.00     23      0      1    none, creating default
+NMET     19   1.00     18      0      1    none, creating default
+NPHE     22   1.00     22      0      7    none, creating default
+NPRO     16   1.00     16      0      1    none, creating default
+NSER     13   1.00     12      0      1    none, creating default
+NTHR     16   1.00     15      0      1    none, creating default
+NTRP     26   1.00     27      0      8    none, creating default
+NTYR     23   1.00     23      0      7    none, creating default
+NVAL     18   1.00     17      0      1    none, creating default
+CALA     11  -1.00     10      0      2    none, creating default
+CARG     25  -0.00     24      0      6    none, creating default
+CASN     15  -1.00     14      0      4    none, creating default
+CASP     13  -2.00     12      0      3    none, creating default
+CCYS     12  -1.00     11      0      2    none, creating default
+CCYX     11  -1.00     10      0      2    none, creating default
+CGLN     18  -1.00     17      0      4    none, creating default
+CGLU     16  -2.00     15      0      3    none, creating default
+CGLY      8  -1.00      7      0      2    none, creating default
+CHID     18  -1.00     18      0      6    none, creating default
+CHIE     18  -1.00     18      0      6    none, creating default
+CHIP     19   0.00     19      0      7    none, creating default
+CHYP     16  -1.00     16      0      2    none, creating default
+CILE     20  -1.00     19      0      2    none, creating default
+CLEU     20  -1.00     19      0      2    none, creating default
+CLYS     23  -0.00     22      0      2    none, creating default
+CMET     18  -1.00     17      0      2    none, creating default
+CPHE     21  -1.00     21      0      8    none, creating default
+CPRO     15  -1.00     15      0      2    none, creating default
+CSER     12  -1.00     11      0      2    none, creating default
+CTHR     15  -1.00     14      0      2    none, creating default
+CTRP     25  -1.00     26      0      9    none, creating default
+CTYR     22  -1.00     22      0      8    none, creating default
+CVAL     17  -1.00     16      0      2    none, creating default
+TPO      17  -2.00     16      0      2    none, creating default
+SEP      14  -2.00     13      0      2    none, creating default
+POP     134  -0.00    133      0      2      3
+DA       32  -1.00     34      0      4    none, creating default
+DA3      33  -0.69     35      0      4    none, creating default
+DA5      30  -0.31     32      0      4    none, creating default
+DAN      31   0.00     33      0      4    none, creating default
+DC       30  -1.00     31      0      6    none, creating default
+DC3      31  -0.69     32      0      6    none, creating default
+DC5      28  -0.31     29      0      6    none, creating default
+DCN      29   0.00     30      0      6    none, creating default
+DG       33  -1.00     35      0      5    none, creating default
+DG3      34  -0.69     36      0      5    none, creating default
+DG5      31  -0.31     33      0      5    none, creating default
+DGN      32   0.00     34      0      5    none, creating default
+DT       32  -1.00     33      0      6    none, creating default
+DT3      33  -0.69     34      0      6    none, creating default
+DT5      30  -0.31     31      0      6    none, creating default
+DTN      31   0.00     32      0      6    none, creating default
+HOH       3   0.00      3      0      0    none, creating default
+CWT       3   0.00      3      0      0    none, creating default
+SOD       1   1.00      0      0      0      1
+MAG       1   2.00      0      0      0      1
+CHL       1  -1.00      0      0      0      1
+ZIN       1   2.00      0      0      0      1
+CAL       1   2.00      0      0      0      1
+
+Accumulated no. of library entries loaded = 105
+
+
+Reading molecular library 2cb.lib
+
+name  atoms  net Q  bonds  rules   imps Q-grps
+LIG      29   1.00     29      0      6    none, creating default
+
+Accumulated no. of library entries loaded = 106
+
+
+Reading molecular library 2ch_renumber.lib
+
+name  atoms  net Q  bonds  rules   imps Q-grps
+LID      29   1.00     29      0      6    none, creating default
+
+Accumulated no. of library entries loaded = 107
+
+
+Reading force field parameter file.
+Forcefield name:               Q-Amber14SB
+Forcefield type:               AMBER
+Lennard-Jones combination rule:ARITHMETIC
+Scaling of 1-4 electrostatics: 0.833
+Cut-off rule:                  any atoms
+Improper potential:            PERIODIC
+Improper generation:           EXPLICIT
+Coulomb constant is set to the default value of 332.
+Read  158 atom types
+>>>>> WARNING: No SYBYL name for one or more atom types.
+Read    0 atom type alias names
+Read    0 LJ type 2 pairs
+Read  297 bond types
+Read  103 unique bond parameters
+>>>>> WARNING: No SYBYL bond type for one or more bond types.
+Read  740 angle types
+Read  191  unique angle parameters
+Read 1112 torsion types
+Read  450 unique torsion parameters
+Read   92 improper types
+Force field parameters successfully read.
+
+
+PDB file contains 12733 atoms.
+The number of atoms in the topology will be 12743
+molecule    1: ACE     1 - NME   298
+molecule    2: POP   299
+molecule    3: POP   300
+molecule    4: POP   301
+molecule    5: POP   302
+molecule    6: POP   303
+molecule    7: POP   304
+molecule    8: POP   305
+molecule    9: SOD   306
+molecule   10: POP   307
+molecule   11: POP   308
+molecule   12: POP   309
+molecule   13: POP   310
+molecule   14: POP   311
+molecule   15: POP   312
+molecule   16: POP   313
+molecule   17: POP   314
+molecule   18: POP   315
+molecule   19: POP   316
+molecule   20: POP   317
+molecule   21: POP   318
+molecule   22: POP   319
+molecule   23: POP   320
+molecule   24: POP   321
+molecule   25: POP   322
+molecule   26: POP   323
+molecule   27: POP   324
+molecule   28: POP   325
+molecule   29: POP   326
+molecule   30: POP   327
+molecule   31: POP   328
+molecule   32: POP   329
+molecule   33: POP   330
+molecule   34: POP   331
+molecule   35: POP   332
+molecule   36: POP   333
+molecule   37: POP   334
+molecule   38: POP   335
+molecule   39: POP   336
+molecule   40: POP   337
+molecule   41: POP   338
+molecule   42: POP   339
+molecule   43: POP   340
+molecule   44: POP   341
+molecule   45: POP   342
+molecule   46: POP   343
+molecule   47: POP   344
+molecule   48: POP   345
+molecule   49: POP   346
+molecule   50: POP   347
+molecule   51: POP   348
+molecule   52: POP   349
+molecule   53: POP   350
+molecule   54: POP   351
+molecule   55: POP   352
+molecule   56: POP   353
+molecule   57: POP   354
+molecule   58: POP   355
+molecule   59: POP   356
+molecule   60: POP   357
+molecule   61: POP   358
+molecule   62: LIG   359
+molecule   63: LID   360
+
+Successfully read PDB file with   63 molecules,
+  360 residues total (  360 in solute).
+12743 atoms total (12743 in solute).
+
+Sequence listing:
+
+ACE  LEU  HIE  LEU  GLN  GLH  LYN  ASN  TRP  SER  ALA  LEU  LEU  THR  ALA  VAL 
+VAL  ILE  ILE  LEU  THR  ILE  ALA  GLY  ASN  ILE  LEU  VAL  ILE  MET  ALA  VAL 
+SER  LEU  GLH  LYN  LYN  LEU  GLN  ASN  ALA  THR  ASN  TYR  PHE  LEU  MET  SER 
+LEU  ALA  ILE  ALA  ASH  MET  LEU  LEU  GLY  PHE  LEU  VAL  MET  PRO  VAL  SER 
+MET  LEU  THR  ILE  LEU  TYR  GLY  TYR  ARN  TRP  PRO  LEU  PRO  SER  LYN  LEU 
+CYX  ALA  VAL  TRP  ILE  TYR  LEU  ASP  VAL  LEU  PHE  SER  THR  ALA  SER  ILE 
+MET  HID  LEU  CYS  ALA  ILE  SER  LEU  ASH  ARN  TYR  VAL  ALA  ILE  GLN  ASN 
+PRO  ILE  HIE  HIE  SER  ARN  PHE  ASN  SER  ARN  THR  LYN  ALA  PHE  LEU  LYN 
+ILE  ILE  ALA  VAL  TRP  THR  ILE  SER  VAL  GLY  ILE  SER  MET  PRO  ILE  PRO 
+VAL  PHE  GLY  LEU  GLN  ASP  ASH  SER  LYS  VAL  PHE  LYS  GLU  GLY  SER  CYX 
+LEU  LEU  ALA  ASP  ASP  ASN  PHE  VAL  LEU  ILE  GLY  SER  PHE  VAL  SER  PHE 
+PHE  ILE  PRO  LEU  THR  ILE  MET  VAL  ILE  THR  TYR  PHE  LEU  THR  ILE  LYN 
+SER  LEU  GLN  LYN  GLH  ALA  THR  LEU  CYS  VAL  SER  ASH  LEU  GLY  THR  THR 
+MET  GLN  SER  ILE  SER  ASN  GLH  GLN  LYN  ALA  CYS  LYN  VAL  LEU  GLY  ILE 
+VAL  PHE  PHE  LEU  PHE  VAL  VAL  MET  TRP  CYS  PRO  PHE  PHE  ILE  THR  ASN 
+ILE  MET  ALA  VAL  ILE  CYX  LYS  GLH  SER  CYX  ASN  GLH  ASH  VAL  ILE  GLY 
+ALA  LEU  LEU  ASN  VAL  PHE  VAL  TRP  ILE  GLY  TYR  LEU  SER  SER  ALA  VAL 
+ASN  PRO  LEU  VAL  TYR  THR  LEU  PHE  ASN  LYN  THR  TYR  ARN  SER  ALA  PHE 
+SER  ARN  TYR  ILE  GLN  CYS  GLN  TYR  LYN  NME  POP  POP  POP  POP  POP  POP 
+POP  SOD  POP  POP  POP  POP  POP  POP  POP  POP  POP  POP  POP  POP  POP  POP 
+POP  POP  POP  POP  POP  POP  POP  POP  POP  POP  POP  POP  POP  POP  POP  POP 
+POP  POP  POP  POP  POP  POP  POP  POP  POP  POP  POP  POP  POP  POP  POP  POP 
+POP  POP  POP  POP  POP  POP  LIG  LID 
+
+
+Simulation sphere center                =     -2.061   2.551  10.682
+Simulation radius                       =     25.000
+
+Solvation sphere center                 =     -2.061   2.551  10.682
+Radius of sphere in solvent file        =     25.000
+Library entry used to generate solvent  =       HOH 
+No. of molecules in solvent file           =        329
+No. of solvent molecules in the sphere:******
+Minimum distance to solute heavy atoms (solvent_pack):  2.30 A
+No. of solvent molecules to add to the system:   329
+
+unrecognized command "y" (type ? for help)
+
+
+unrecognized command "y" (type ? for help)
+
+Assigned 13730 atom types.
+Assigned 13730 atomic charges.
+Made     12738 solute bonds.
+Made         2 extra bonds.
+Made       987 solvent bonds.
+Made     23955 solute angles.
+Made       987 solvent angles.
+Made     58940 solute torsions.
+Made         0 solvent torsions.
+Made      1046 solute impropers.
+Made         0 solvent impropers.
+Made     32093 entries in the 1-4 neighbour list.
+Made      1732 entries in the long-range 1-4 neighbour list.
+Made     37660 entries in list of excluded neighbours.
+Made      1009 entries in list of long-range excluded neighbours.
+Made        10 solute hydrogens.
+Made         0 solvent hydrogens.
+Made      258 solute  charge groups comprising a total of   5983 atoms.
+Made      329 solvent charge groups comprising a total of    987 atoms.
+Skipped   220excluded charge groups comprising a total of   6760 atoms.
+Effective water radius                     : 23.02
+Topology successfully generated.
+
+---------------------------- Writing topology file ---------------------------
+solute atoms                :  12743
+solvent atoms               :    987
+coordinates                 :  41190
+integer atom codes          :  13730
+solute bonds                :  12740
+solvent bonds               :    987
+bond parameters             :     61
+solute angles               :  23955
+solvent angles              :    987
+angle parameters            :     81
+torsions                    :  58940
+torsion parameters          :    276
+impropers                   :   1046
+improper parameters         :     33
+charges                     :  13730
+total charge of not excluded:   1.00
+charge groups               :    587
+atom type parameters        :    158
+polar LJ pairs              :      0
+neighbour list              :  32093
+long-range neighbour list   :   1732
+neighbour exclusion list    :  37660
+long-range exclusions       :   1009
+residues                    :    689
+molecules                   :    392
+Atom type names             :    158
+SYBYL type information      :    158
+excluded atom list          :   6760
+
+
+
+PDB file successfully written.
+
+---------------------------- Reading topology file ---------------------------
+MKC_p                                                                           
+
+No. of solute atoms     =      12743
+No. of solvent atoms    =        987
+No. of coordinates      =      41190
+No. of atom type codes  =      13730
+No. of solute bonds     =      12740
+No. of solvent bonds    =        987
+No. of solute angles    =      23955
+No. of solvent angles   =        987
+No. of solute torsions  =      58940
+No. of solvent torsions =          0
+No. of solute impropers =       1046
+No. of solvent impropers=          0
+No. of atomic charges   =      13730
+No. of solute chargegrps=        258
+No. of solvent chargegps=        329
+Charge group cut-off    : Any atoms
+vdW  rule [ 1=G / 2=A ] =          2
+El-static 1-4 damping   =      0.833
+Coulomb constant        =   332.0000
+No. of atom types       =        158
+No. of LJ type 2 pairs  =          0
+No. of heavy atoms      =       5771
+No. of 1-4 neighbours   =      32093
+No. long-range 1-4 nbrs =       1732
+No. of nbor exclusions  =      37660
+No. of long-range excls =       1009
+No. of residues         =        689
+No of solute residues   =        360
+No. of molecules        =        392
+Atom type names         =        158
+SYBYL atom types        =        158
+Boundary: sphere
+Exclusion radius        =     25.000
+Eff. solvent radius     =     23.020
+Solute center           =     -2.061     2.551    10.682
+Solvent center          =     -2.061     2.551    10.682
+No. of excluded atoms   =       6760
+Molecular topology read successfully.
+
+The current mask contains 13730 atoms.
+Mask cleared.
+The current mask contains     0 atoms.
+  6970 atoms added to mask which now contains  6970 atoms.
+
+
+PDB file successfully written.
+

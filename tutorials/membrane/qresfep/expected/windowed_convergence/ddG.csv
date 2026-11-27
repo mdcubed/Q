@@ -1,0 +1,3 @@
+name,quantity,legs,ddG,ddG_sem,ddG_unflagged,ddG_unflagged_sem,excluded
+FEP_SER242ALA,ddG_bind,holo - apo,-2.1031,0.9181,-2.1031,0.9181,
+FEP_SER242ALA,ddG_fold,apo - tripeptide,0.6436,0.7716,0.6436,0.7716,

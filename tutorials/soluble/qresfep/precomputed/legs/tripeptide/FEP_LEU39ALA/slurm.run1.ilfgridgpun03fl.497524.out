@@ -1,0 +1,283 @@
+Running FEP stage 1 in /home/user/qligfep/tutorials/T4L/tripeptide/FEP_LEU39ALA/FEP1/298/1
+Parameters T=298, replicate=1, seed=9460
+
+real	0m48.450s
+user	6m13.211s
+sys	0m9.975s
+
+real	0m54.421s
+user	7m0.772s
+sys	0m10.701s
+
+real	0m54.936s
+user	7m4.461s
+sys	0m10.638s
+
+real	0m54.509s
+user	7m0.546s
+sys	0m11.092s
+
+real	117m46.190s
+user	913m53.862s
+sys	21m1.978s
+md_1_1000_0000
+
+real	0m55.516s
+user	7m8.024s
+sys	0m11.746s
+md_1_0993_0007
+
+real	0m55.119s
+user	7m5.962s
+sys	0m11.392s
+md_1_0985_0015
+
+real	0m54.499s
+user	7m0.256s
+sys	0m11.714s
+md_1_0976_0024
+
+real	0m55.532s
+user	7m9.371s
+sys	0m11.045s
+md_1_0966_0034
+
+real	0m55.341s
+user	7m7.882s
+sys	0m10.751s
+md_1_0955_0045
+
+real	0m54.242s
+user	6m59.082s
+sys	0m11.045s
+md_1_0941_0059
+
+real	0m54.297s
+user	6m59.516s
+sys	0m10.910s
+md_1_0927_0073
+
+real	0m52.689s
+user	6m47.653s
+sys	0m10.326s
+md_1_0910_0090
+
+real	0m53.853s
+user	6m55.932s
+sys	0m11.125s
+md_1_0891_0109
+
+real	0m53.874s
+user	6m57.042s
+sys	0m10.215s
+md_1_0870_0130
+
+real	0m53.860s
+user	6m56.529s
+sys	0m10.414s
+md_1_0845_0155
+
+real	0m53.483s
+user	6m53.615s
+sys	0m10.640s
+md_1_0818_0182
+
+real	0m53.565s
+user	6m54.386s
+sys	0m10.428s
+md_1_0786_0214
+
+real	0m53.706s
+user	6m54.992s
+sys	0m10.685s
+md_1_0751_0249
+
+real	0m54.106s
+user	6m59.067s
+sys	0m10.043s
+md_1_0711_0289
+
+real	0m53.609s
+user	6m54.815s
+sys	0m10.188s
+md_1_0665_0335
+
+real	0m53.574s
+user	6m54.625s
+sys	0m10.385s
+md_1_0614_0386
+
+real	0m53.743s
+user	6m55.547s
+sys	0m10.596s
+md_1_0555_0445
+
+real	0m53.878s
+user	6m56.495s
+sys	0m10.724s
+md_1_0489_0511
+
+real	0m53.734s
+user	6m55.531s
+sys	0m10.431s
+md_1_0414_0586
+
+real	0m53.452s
+user	6m52.940s
+sys	0m10.382s
+md_1_0329_0671
+
+real	0m54.911s
+user	7m4.296s
+sys	0m11.127s
+md_1_0233_0767
+
+real	0m54.046s
+user	6m57.493s
+sys	0m10.983s
+md_1_0124_0876
+
+real	0m53.633s
+user	6m54.692s
+sys	0m10.786s
+md_1_0000_1000
+
+real	0m53.800s
+user	6m56.327s
+sys	0m10.407s
+Running FEP stage 2 in /home/user/qligfep/tutorials/T4L/tripeptide/FEP_LEU39ALA/FEP2/298/1
+Parameters T=298, replicate=1, seed=9460
+md_2_1000_0000
+
+real	0m54.785s
+user	7m2.523s
+sys	0m11.602s
+md_2_0876_0124
+
+real	0m53.887s
+user	6m56.213s
+sys	0m11.412s
+md_2_0767_0233
+
+real	0m54.203s
+user	6m57.872s
+sys	0m11.678s
+md_2_0671_0329
+
+real	0m54.349s
+user	6m59.109s
+sys	0m11.453s
+md_2_0586_0414
+
+real	0m53.722s
+user	6m54.743s
+sys	0m11.329s
+md_2_0511_0489
+
+real	0m53.928s
+user	6m56.364s
+sys	0m11.166s
+md_2_0445_0555
+
+real	0m54.029s
+user	6m56.366s
+sys	0m11.972s
+md_2_0386_0614
+
+real	0m53.705s
+user	6m54.768s
+sys	0m11.265s
+md_2_0335_0665
+
+real	0m54.108s
+user	6m58.321s
+sys	0m10.924s
+md_2_0289_0711
+
+real	0m54.047s
+user	6m58.018s
+sys	0m10.891s
+md_2_0249_0751
+
+real	0m53.775s
+user	6m55.422s
+sys	0m11.011s
+md_2_0214_0786
+
+real	0m54.173s
+user	6m59.515s
+sys	0m10.404s
+md_2_0182_0818
+
+real	0m54.346s
+user	7m0.056s
+sys	0m10.798s
+md_2_0155_0845
+
+real	0m53.785s
+user	6m56.213s
+sys	0m10.436s
+md_2_0130_0870
+
+real	0m53.945s
+user	6m57.256s
+sys	0m10.402s
+md_2_0109_0891
+
+real	0m53.734s
+user	6m56.041s
+sys	0m10.328s
+md_2_0090_0910
+
+real	0m54.935s
+user	7m4.210s
+sys	0m11.190s
+md_2_0073_0927
+
+real	0m53.672s
+user	6m54.931s
+sys	0m10.957s
+md_2_0059_0941
+
+real	0m53.796s
+user	6m56.708s
+sys	0m10.072s
+md_2_0045_0955
+
+real	0m54.128s
+user	6m57.981s
+sys	0m11.405s
+md_2_0034_0966
+
+real	0m53.954s
+user	6m57.474s
+sys	0m10.567s
+md_2_0024_0976
+
+real	0m53.322s
+user	6m52.780s
+sys	0m10.445s
+md_2_0015_0985
+
+real	0m53.630s
+user	6m55.251s
+sys	0m10.119s
+md_2_0007_0993
+
+real	0m53.642s
+user	6m54.980s
+sys	0m10.613s
+md_2_0000_1000
+
+real	0m54.137s
+user	6m59.034s
+sys	0m10.646s
+#    EXPRESS LOG for jobid: 497524
+#    Slurm tasks: 8
+#    Starttime: Fri Oct 30 16:33:07 CET 2026
+#    Endtime: Fri Oct 30 19:19:30 CET 2026
+#    Runtime: 2h:46m:23s
+#    Random seed: 9460
+#    Replicate Number: 1
+#    Working Directory: /home/user/qligfep/tutorials/T4L/tripeptide/FEP_LEU39ALA
+#    Exit status: 0
