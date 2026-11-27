@@ -181,6 +181,25 @@ HABROK = {
     **Q_PATHS,
 }
 
+ILF = {
+    # ILFGrid (University of Copenhagen). cpu_jobs has no time limit (MaxTime=UNLIMITED); the run templates
+    # only expose TIME on the `#SBATCH --time=TIME` line, so the partition and QoS directives are appended here.
+    # Slurm here counts hardware threads as CPUs (CR_CPU_MEMORY): 8 tasks would land on 4 physical cores and the
+    # templates' `mpirun --map-by core --bind-to core` aborts, so 2 CPUs per task give one core per rank.
+    "NODES": "1",
+    "NTASKS": "8",
+    "TIME": nljoin(
+        ["UNLIMITED", "#SBATCH --partition=cpu_jobs", "#SBATCH --qos=cpu", "#SBATCH --cpus-per-task=2"]
+    ).rstrip("\n"),
+    "MODULES": nljoin(
+        [
+            "module purge",
+            "module load openmpi/4.1.0",
+        ]
+    ),
+    **Q_PATHS,
+}
+
 LOCAL = {
     "NODES": "1",
     "NTASKS": "1",
@@ -210,6 +229,7 @@ CLUSTER_DICT = {
     "TETRA": TETRA,
     "DARDEL": DARDEL,
     "HABROK": HABROK,
+    "ILF": ILF,
     "LOCAL": LOCAL,
     "LOCALP": LOCALP,
 }
