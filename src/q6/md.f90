@@ -27,6 +27,7 @@ module md
   use lincs_mpi
 #endif
   use settle
+  use boresch
   use boundary_corrections, only: born_coefficient, born_self_energy
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 
@@ -238,6 +239,7 @@ module md
   ! --- Restraints
   integer                   :: implicit_rstr_from_file
   integer                   :: nrstr_seq, nrstr_pos, nrstr_dist, nrstr_angl, nrstr_wall
+  integer                   :: nrstr_boresch = 0
 
   type rstrseq_type
     integer(AI)            :: i,j
@@ -280,6 +282,7 @@ module md
   type(rstrdis_type), allocatable:: rstdis(:)
   type(rstrang_type), allocatable:: rstang(:)
   type(rstrwal_type), allocatable:: rstwal(:)
+  type(boresch_restraint_type), allocatable :: rstboresch(:)
 
 
   !-----------------------------------------------------------------------
@@ -718,6 +721,7 @@ subroutine md_deallocate
   deallocate(rstdis, stat=alloc_status)
   deallocate(rstang, stat=alloc_status)
   deallocate(rstwal, stat=alloc_status)
+  deallocate(rstboresch, stat=alloc_status)
 
 #if defined (USE_MPI)
   !MPI arrays
@@ -1717,6 +1721,7 @@ subroutine close_output_files
     if ( itrj_cycle .gt. 0 ) close (10)
     if ( iene_cycle .gt. 0 ) close (11)
     if ( n_foreign_lambda .gt. 0 ) close (17)
+    if ( nrstr_boresch .gt. 0 .and. iene_cycle .gt. 0 ) close (18)
 end subroutine close_output_files
 
 
@@ -1738,6 +1743,10 @@ subroutine open_files
       open(unit=17, file=trim(ene_file)//'.fhe', status='replace', form='formatted', &
            action='write', err=17)
     end if
+    if ( nrstr_boresch .gt. 0 .and. iene_cycle .gt. 0 ) then
+      open(unit=18, file=trim(ene_file)//'.boresch', status='replace', form='formatted', &
+           action='write', err=18)
+    end if
 
     ! --> external file for implicit position restraints (12)
     if ( implicit_rstr_from_file .eq. 1 ) then
@@ -1752,6 +1761,7 @@ subroutine open_files
 11  call die('error opening energy output file.')
 12  call die('error opening position restraints file.')
 17  call die('error opening foreign Hamiltonian output file.')
+18  call die('error opening boresch restraint output file.')
 
 end subroutine open_files
 
@@ -1836,7 +1846,15 @@ subroutine get_fep
         call die('nonlinear softcore lambda weights must be in [0,1] and sum to one')
       end if
     else if(n_foreign_lambda > 0) then
-      call die('[foreign_lambdas] currently requires nonlinear softcore')
+      if(nrstr_boresch == 0) then
+        call die('[foreign_lambdas] currently requires nonlinear softcore or Boresch restraints')
+      end if
+      if(nstates /= 2 .or. size(EQ) /= 2) call die('[foreign_lambdas] requires two FEP states and two lambda weights')
+      if(.not. all(ieee_is_finite(EQ%lambda))) call die('[foreign_lambdas] requires finite lambda weights')
+      if(any(EQ%lambda < 0.0_8) .or. any(EQ%lambda > 1.0_8) .or. &
+         abs(sum(EQ%lambda)-1.0_8) > 1.0e-12_8) then
+        call die('[foreign_lambdas] lambda weights must be in [0,1] and sum to one')
+      end if
     end if
 
     ! set flags
@@ -2715,6 +2733,8 @@ subroutine init_nodes
   ! target re-evaluation follows the ordinary distributed pot_energy path.
   call MPI_Bcast(n_foreign_lambda, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast n_foreign_lambda')
+  call MPI_Bcast(nrstr_boresch, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast nrstr_boresch')
   call MPI_Bcast(foreign_hamiltonian_mode, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast foreign_hamiltonian_mode')
   call MPI_Bcast(iene_cycle, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
@@ -3412,6 +3432,7 @@ end subroutine initial_shaking
 logical function initialize()                  
     ! local variables
     character                                       :: text*80
+    character(len=500)                              :: boresch_line
     integer                                         :: i,j,length
     real(8)                                         :: stepsize
     real(8)                                         :: lamda_tmp(max_states)
@@ -4234,6 +4255,10 @@ logical function initialize()
         write(*,'(a)') '>>> ERROR: [foreign_lambdas] requires energy output in [intervals]/[files]'
         initialize = .false.
       end if
+      if(nstates /= 2) then
+        write(*,'(a)') '>>> ERROR: [foreign_lambdas] requires two FEP states in [lambdas]'
+        initialize = .false.
+      end if
       allocate(foreign_lambda(n_foreign_lambda), stat=alloc_status)
       call check_alloc('foreign lambda array')
       do i = 1, n_foreign_lambda
@@ -4411,6 +4436,33 @@ logical function initialize()
       end if
     end if
 
+    ! --- nrstr_boresch, [rstboresch]
+    nrstr_boresch = prm_count('boresch_restraints')
+    if ( nrstr_boresch .gt. 0 ) then
+      write (*,'(/,a,i10)') 'No. of Boresch restraints =', nrstr_boresch
+      allocate(rstboresch(nrstr_boresch), stat=alloc_status)
+      call check_alloc('boresch restraint list')
+      write (*,'(a)') '    iA    iB    iC    ia    ib    ic      r0    thA0    thB0    phA0    phB0    phC0   state  lambda'
+      do i = 1, nrstr_boresch
+        yes = prm_get_line(boresch_line)
+        if (.not. yes) then
+          write(*,'(a)') '>>> ERROR: Unexpected end of [boresch_restraints] section.'
+          initialize = .false.
+          exit
+        end if
+        call parse_boresch_line(boresch_line, rstboresch(i), deg2rad, nstates, fstat)
+        if (fstat /= 0) then
+          initialize = .false.
+          exit
+        end if
+        write (*,'(6i6,6f8.2,i8,f8.4)') rstboresch(i)%iA, rstboresch(i)%iB, rstboresch(i)%iC, &
+          rstboresch(i)%ja, rstboresch(i)%jb, rstboresch(i)%jc, rstboresch(i)%r0, &
+          rstboresch(i)%thA0/deg2rad, rstboresch(i)%thB0/deg2rad, &
+          rstboresch(i)%phA0/deg2rad, rstboresch(i)%phB0/deg2rad, rstboresch(i)%phC0/deg2rad, &
+          rstboresch(i)%ipsi, rstboresch(i)%lambda_restr
+      end do
+    end if
+
     call prm_close
 end function initialize
 
@@ -4463,7 +4515,8 @@ logical function old_initialize(fu)
       '             to read version 2 input file.',/,&
       '             New features unavailable.')
 
-    old_initialize = .true. 
+    old_initialize = .true.
+    nrstr_boresch = 0 
 
     !use default values for new features not in old kind of input.
     RcLRF = 999.
@@ -5859,39 +5912,43 @@ subroutine evaluate_foreign_correction_work(source_lambda,work)
   real(8) :: state_lambda,decoupling
   integer :: istate,k
 
-  do istate = 1, nstates
-    state_lambda = source_lambda(istate)
-    decoupling = max(0.0_8,1.0_8-state_lambda)
-    source_lj_scale(istate) = nonlinear_lj_radius(1.0_8,decoupling)
-    source_q_scale(istate) = nonlinear_coulomb_radius(0.0_8,0.0_8,decoupling)
-    do k = 1, n_foreign_lambda
-      if(istate == 1) then
-        state_lambda = 1.0_8-foreign_lambda(k)
-      else
-        state_lambda = foreign_lambda(k)
-      end if
+  if (lambda_dependent_softcore()) then
+    do istate = 1, nstates
+      state_lambda = source_lambda(istate)
       decoupling = max(0.0_8,1.0_8-state_lambda)
-      target_lj_scale(k,istate) = nonlinear_lj_radius(1.0_8,decoupling)
-      target_q_scale(k,istate) = nonlinear_coulomb_radius(0.0_8,0.0_8,decoupling)
+      source_lj_scale(istate) = nonlinear_lj_radius(1.0_8,decoupling)
+      source_q_scale(istate) = nonlinear_coulomb_radius(0.0_8,0.0_8,decoupling)
+      do k = 1, n_foreign_lambda
+        if(istate == 1) then
+          state_lambda = 1.0_8-foreign_lambda(k)
+        else
+          state_lambda = foreign_lambda(k)
+        end if
+        decoupling = max(0.0_8,1.0_8-state_lambda)
+        target_lj_scale(k,istate) = nonlinear_lj_radius(1.0_8,decoupling)
+        target_q_scale(k,istate) = nonlinear_coulomb_radius(0.0_8,0.0_8,decoupling)
+      end do
     end do
-  end do
 
-  local_correction = 0.0_8
-  if(nodeid == 0) then
-    call foreign_shape_qq(source_lj_scale,source_q_scale,target_lj_scale,target_q_scale, &
+    local_correction = 0.0_8
+    if(nodeid == 0) then
+      call foreign_shape_qq(source_lj_scale,source_q_scale,target_lj_scale,target_q_scale, &
+                            local_correction)
+    end if
+    call foreign_shape_qp(source_lj_scale,source_q_scale,target_lj_scale,target_q_scale, &
                           local_correction)
-  end if
-  call foreign_shape_qp(source_lj_scale,source_q_scale,target_lj_scale,target_q_scale, &
-                        local_correction)
-  call foreign_shape_qw(source_lj_scale,source_q_scale,target_lj_scale,target_q_scale, &
-                        local_correction)
+    call foreign_shape_qw(source_lj_scale,source_q_scale,target_lj_scale,target_q_scale, &
+                          local_correction)
 #if defined(USE_MPI)
-  call MPI_Reduce(local_correction,correction,n_foreign_lambda,MPI_REAL8,MPI_SUM,0, &
-                  MPI_COMM_WORLD,ierr)
-  if(ierr /= 0) call die('evaluate_foreign_correction_work/MPI_Reduce')
+    call MPI_Reduce(local_correction,correction,n_foreign_lambda,MPI_REAL8,MPI_SUM,0, &
+                    MPI_COMM_WORLD,ierr)
+    if(ierr /= 0) call die('evaluate_foreign_correction_work/MPI_Reduce')
 #else
-  correction = local_correction
+    correction = local_correction
 #endif
+  else
+    correction = 0.0_8
+  end if
 
   if(nodeid == 0) then
     do k = 1, n_foreign_lambda
@@ -5937,7 +5994,7 @@ subroutine write_foreign_hamiltonians
   integer :: k
   logical, save :: header_written = .false.
 
-  if(.not. lambda_dependent_softcore() .or. n_foreign_lambda == 0) return
+  if((.not. lambda_dependent_softcore() .and. nrstr_boresch == 0) .or. n_foreign_lambda == 0) return
   source_lambda = EQ(1:2)%lambda
   source_h = E%potential
 
@@ -5976,10 +6033,12 @@ subroutine write_foreign_hamiltonians
     if(softcore_method == SC_BEUTLER) then
       write(17,'(a)') '# method beutler'
       write(17,'(a,2(1x,es24.16))') '# softcore_parameters',beutler_alpha_lj,beutler_alpha_c
-    else
+    else if(softcore_method == SC_GAPSYS) then
       write(17,'(a)') '# method gapsys'
       write(17,'(a,3(1x,es24.16))') '# softcore_parameters', &
                                    gapsys_alpha_lj,gapsys_alpha_q,gapsys_sigma_q
+    else
+      write(17,'(a)') '# method linear'
     end if
     write(17,'(a,*(1x,es24.16))') '# target_state2_weights',foreign_lambda
     write(17,'(a)') '# columns frame source_lambda1 source_lambda2 W(source_to_target_1) ...'
@@ -6376,6 +6435,11 @@ subroutine md_run
     ! so each .fhe row represents exactly the same configuration as its .en row.
     if(mod(istep,iene_cycle) == 0 .and. istep > 0 .and. n_foreign_lambda > 0) then
       call write_foreign_hamiltonians
+    end if
+    if (nodeid .eq. 0 .and. nrstr_boresch .gt. 0 .and. iene_cycle .gt. 0) then
+      if (mod(istep, iene_cycle) == 0 .and. istep > 0) then
+        call write_boresch_log
+      end if
     end if
 
     ! NEQ work integral. NOTE: the window (istep in [2, nsteps-2]) drops the first two
@@ -15666,6 +15730,10 @@ subroutine p_restrain
   real(8) :: fk,r2,erst,Edum,x2,y2,z2,wgt,b,db,dv,totmass,theta,rij,r2ij,rjk,r2jk,scp,scp_force,f1
   real(8) :: dr(3), dr2(3), ctr(3), di(3), dk(3)
   real(8) :: fexp
+  real(8) :: b_xA(3), b_xB(3), b_xC(3), b_x_a(3), b_x_b(3), b_x_c(3)
+  real(8) :: fb_A(3), fb_B(3), fb_C(3), fb_al(3), fb_bl(3), fb_cl(3)
+  real(8) :: b_vals(6), b_frc(3,6), energy_raw
+  integer :: b_idx(6)
 
   ! global variables used:
   !  E, nstates, EQ, nrstr_seq, rstseq, heavy, x, xtop, d, nrstr_pos, rstpos, nrstr_dist,
@@ -15988,6 +16056,47 @@ subroutine p_restrain
       end do
     end do
   end if
+
+  ! 6-DOF Boresch orientational restraints (Q-state dependent)
+  do ir = 1, nrstr_boresch
+    istate = rstboresch(ir)%ipsi
+    call boresch_atom_coords(ir, b_xA, b_xB, b_xC, b_x_a, b_x_b, b_x_c)
+    call eval_boresch(b_xA, b_xB, b_xC, b_x_a, b_x_b, b_x_c, &
+                      rstboresch(ir)%r0, rstboresch(ir)%thA0, rstboresch(ir)%thB0, &
+                      rstboresch(ir)%phA0, rstboresch(ir)%phB0, rstboresch(ir)%phC0, &
+                      rstboresch(ir)%kr, rstboresch(ir)%kthA, rstboresch(ir)%kthB, &
+                      rstboresch(ir)%kphA, rstboresch(ir)%kphB, rstboresch(ir)%kphC, &
+                      rstboresch(ir)%lambda_restr, energy_raw, &
+                      fb_A, fb_B, fb_C, fb_al, fb_bl, fb_cl, b_vals)
+
+    if ( istate .ne. 0 ) then
+      wgt = EQ(istate)%lambda
+    else
+      wgt = 1.0_8
+    end if
+
+    b_idx = (/ rstboresch(ir)%iA, rstboresch(ir)%iB, rstboresch(ir)%iC, &
+               rstboresch(ir)%ja, rstboresch(ir)%jb, rstboresch(ir)%jc /)
+    b_frc(:,1) = fb_A
+    b_frc(:,2) = fb_B
+    b_frc(:,3) = fb_C
+    b_frc(:,4) = fb_al
+    b_frc(:,5) = fb_bl
+    b_frc(:,6) = fb_cl
+    do k = 1, 6
+      i3 = b_idx(k) * 3 - 3
+      d(i3+1:i3+3) = d(i3+1:i3+3) - wgt * b_frc(:,k)
+    end do
+
+    if ( istate .eq. 0 ) then
+      do k = 1, nstates
+        EQ(k)%restraint = EQ(k)%restraint + energy_raw
+      end do
+      if ( nstates .eq. 0 ) E%restraint%protein = E%restraint%protein + energy_raw
+    else
+      EQ(istate)%restraint = EQ(istate)%restraint + energy_raw
+    end if
+  end do
 
 end subroutine p_restrain
 
@@ -16420,6 +16529,20 @@ subroutine prep_coord
       else
         read(rstdis(i)%jtext,*) rstdis(i)%j
       end if
+    end if
+  end do
+
+  ! Validate [boresch_restraints] atom indices against nat_pro
+  do i = 1, nrstr_boresch
+    if (rstboresch(i)%iA < 1 .or. rstboresch(i)%iA > nat_pro .or. &
+        rstboresch(i)%iB < 1 .or. rstboresch(i)%iB > nat_pro .or. &
+        rstboresch(i)%iC < 1 .or. rstboresch(i)%iC > nat_pro .or. &
+        rstboresch(i)%ja < 1 .or. rstboresch(i)%ja > nat_pro .or. &
+        rstboresch(i)%jb < 1 .or. rstboresch(i)%jb > nat_pro .or. &
+        rstboresch(i)%jc < 1 .or. rstboresch(i)%jc > nat_pro) then
+      write(*,'(a,i0,a,i0)') '>>> ERROR: Boresch restraint ', i, &
+        ' atom index out of range 1..', nat_pro
+      call die('invalid atom index in [boresch_restraints]')
     end if
   end do
 
@@ -19067,6 +19190,156 @@ integer function get_atom_from_resnum_atnum(aid)
 
 120 format('>>>>> ERROR: There is no atom number ',i4,' in residue ',i4,'.')
 end function get_atom_from_resnum_atnum
+
+
+subroutine parse_boresch_line(line, item, deg2rad_val, max_st, fstat)
+  character(*), intent(in)                  :: line
+  type(boresch_restraint_type), intent(out) :: item
+  real(8), intent(in)                       :: deg2rad_val
+  integer, intent(in)                       :: max_st
+  integer, intent(out)                      :: fstat
+
+  integer          :: i, n, ntok
+  logical          :: in_tok
+  character(len=1) :: ch
+  real(8)          :: thA0_deg, thB0_deg, phA0_deg, phB0_deg, phC0_deg
+
+  ntok = 0
+  in_tok = .false.
+  n = len_trim(line)
+  do i = 1, n
+    ch = line(i:i)
+    if (ch /= ' ' .and. ch /= char(9)) then
+      if (.not. in_tok) then
+        ntok = ntok + 1
+        in_tok = .true.
+      end if
+    else
+      in_tok = .false.
+    end if
+  end do
+
+  item%ipsi = 0
+  item%lambda_restr = 1.0_8
+  fstat = 1
+
+  if (ntok == 18) then
+    read(line, *, iostat=fstat) item%iA, item%iB, item%iC, item%ja, item%jb, item%jc, &
+      item%r0, thA0_deg, thB0_deg, phA0_deg, phB0_deg, phC0_deg, &
+      item%kr, item%kthA, item%kthB, item%kphA, item%kphB, item%kphC
+  else if (ntok == 19) then
+    read(line, *, iostat=fstat) item%iA, item%iB, item%iC, item%ja, item%jb, item%jc, &
+      item%r0, thA0_deg, thB0_deg, phA0_deg, phB0_deg, phC0_deg, &
+      item%kr, item%kthA, item%kthB, item%kphA, item%kphB, item%kphC, item%ipsi
+  else if (ntok == 20) then
+    read(line, *, iostat=fstat) item%iA, item%iB, item%iC, item%ja, item%jb, item%jc, &
+      item%r0, thA0_deg, thB0_deg, phA0_deg, phB0_deg, phC0_deg, &
+      item%kr, item%kthA, item%kthB, item%kphA, item%kphB, item%kphC, item%ipsi, item%lambda_restr
+  else
+    write(*,'(a,i0)') '>>> ERROR: [boresch_restraints] expected 18..20 fields, got ', ntok
+    return
+  end if
+
+  if (fstat /= 0) then
+    write(*,'(a)') '>>> ERROR: Invalid [boresch_restraints] data.'
+    return
+  end if
+
+  if (item%ipsi < 0 .or. item%ipsi > max_st) then
+    write(*,'(a,i0,a,i0)') '>>> ERROR: [boresch_restraints] state ipsi=', item%ipsi, &
+      ' out of range 0..', max_st
+    fstat = 1
+    return
+  end if
+
+  if (.not. ieee_is_finite(item%lambda_restr)) then
+    write(*,'(a)') '>>> ERROR: [boresch_restraints] non-finite lambda_restr.'
+    fstat = 1
+    return
+  end if
+
+  item%thA0 = thA0_deg * deg2rad_val
+  item%thB0 = thB0_deg * deg2rad_val
+  item%phA0 = phA0_deg * deg2rad_val
+  item%phB0 = phB0_deg * deg2rad_val
+  item%phC0 = phC0_deg * deg2rad_val
+end subroutine parse_boresch_line
+
+
+subroutine boresch_atom_coords(ir, xA, xB, xC, x_a, x_b, x_c)
+  integer, intent(in)  :: ir
+  real(8), intent(out) :: xA(3), xB(3), xC(3), x_a(3), x_b(3), x_c(3)
+  integer :: iA3, iB3, iC3, ja3, jb3, jc3
+  real(8) :: dr(3)
+
+  iA3 = rstboresch(ir)%iA * 3 - 3
+  iB3 = rstboresch(ir)%iB * 3 - 3
+  iC3 = rstboresch(ir)%iC * 3 - 3
+  ja3 = rstboresch(ir)%ja * 3 - 3
+  jb3 = rstboresch(ir)%jb * 3 - 3
+  jc3 = rstboresch(ir)%jc * 3 - 3
+
+  xA  = x(iA3+1:iA3+3)
+  xB  = x(iB3+1:iB3+3)
+  xC  = x(iC3+1:iC3+3)
+  x_a = x(ja3+1:ja3+3)
+  x_b = x(jb3+1:jb3+3)
+  x_c = x(jc3+1:jc3+3)
+
+  if (use_PBC) then
+    dr  = xB - xA
+    xB  = xA + dr - boxlength * nint(dr * inv_boxl)
+    dr  = xC - xB
+    xC  = xB + dr - boxlength * nint(dr * inv_boxl)
+    dr  = x_a - xA
+    x_a = xA + dr - boxlength * nint(dr * inv_boxl)
+    dr  = x_b - x_a
+    x_b = x_a + dr - boxlength * nint(dr * inv_boxl)
+    dr  = x_c - x_b
+    x_c = x_b + dr - boxlength * nint(dr * inv_boxl)
+  end if
+end subroutine boresch_atom_coords
+
+
+subroutine write_boresch_log
+  logical, save :: header_written = .false.
+  integer :: ir, istate
+  real(8) :: xA(3), xB(3), xC(3), x_a(3), x_b(3), x_c(3)
+  real(8) :: fA(3), fB(3), fC(3), f_a(3), f_b(3), f_c(3), vals(6)
+  real(8) :: u_raw, lambda_eff, u_scaled, neq_lam(2)
+
+  if (.not. header_written) then
+    write(18,'(a)') '# istep idx r thA_deg thB_deg phA_deg phB_deg phC_deg U_raw lambda_eff U_scaled'
+    header_written = .true.
+  end if
+
+  if (.not. equilibrium_simulation) then
+    call schedule_lambda(istep, EQ(1)%lambda, neq_lam)
+  end if
+
+  do ir = 1, nrstr_boresch
+    call boresch_atom_coords(ir, xA, xB, xC, x_a, x_b, x_c)
+    call eval_boresch(xA, xB, xC, x_a, x_b, x_c, &
+                      rstboresch(ir)%r0, rstboresch(ir)%thA0, rstboresch(ir)%thB0, &
+                      rstboresch(ir)%phA0, rstboresch(ir)%phB0, rstboresch(ir)%phC0, &
+                      rstboresch(ir)%kr, rstboresch(ir)%kthA, rstboresch(ir)%kthB, &
+                      rstboresch(ir)%kphA, rstboresch(ir)%kphB, rstboresch(ir)%kphC, &
+                      1.0_8, u_raw, fA, fB, fC, f_a, f_b, f_c, vals)
+    istate = rstboresch(ir)%ipsi
+    if (istate == 0) then
+      lambda_eff = rstboresch(ir)%lambda_restr
+    else if (.not. equilibrium_simulation) then
+      lambda_eff = neq_lam(istate) * rstboresch(ir)%lambda_restr
+    else
+      lambda_eff = EQ(istate)%lambda * rstboresch(ir)%lambda_restr
+    end if
+    u_scaled = lambda_eff * u_raw
+    write(18,'(i10,1x,i6,9(1x,es20.12))') istep, ir, vals(1), &
+      vals(2)/deg2rad, vals(3)/deg2rad, vals(4)/deg2rad, vals(5)/deg2rad, vals(6)/deg2rad, &
+      u_raw, lambda_eff, u_scaled
+  end do
+  flush(18)
+end subroutine write_boresch_log
 
 
 end module md
