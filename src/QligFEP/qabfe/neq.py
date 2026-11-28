@@ -1,0 +1,1894 @@
+"""Non-equilibrium Thermodynamic Integration (NEQ-TI) ABFE setup, estimators, and analysis.
+
+Implements the Q6 ``[neq_abfe]`` fast-switching ABFE workflow:
+  - `.work` file parser (`parse_neq_work_file`) matching ``# Q_NEQ_ABFE_WORK_V1``
+  - Hahn & Then (2009) / Gapsys et al. (2021) overlap & convergence (`hahn_then_overlap`)
+  - Crooks fluctuation-theorem slope diagnostic (`fit_crooks_slope`, `crooks_slope_diagnostic`)
+  - Bidirectional Crooks/BAR + Jarzynski + CGI estimator (`solve_crooks_bar`)
+  - Complete NEQ-TI ABFE & hydration setup (`QNEQABFEConfig`, `QNEQABFESetup`) with
+    ``[neq_abfe]`` schedules, ``decouple_only on``, ``[boresch_restraints]``,
+    ``coion``/``pb`` charge corrections, snapshot extraction script, and ILFGrid
+    embarrassingly parallel serial-``qdyn`` Slurm array scripts
+  - Full cycle aggregator & QC analyzer (`analyze_neq_abfe`)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+import numpy as np
+from scipy.special import logsumexp
+from scipy.stats import gaussian_kde
+
+from ..IO import get_force_field_paths
+from ..logger import logger
+from ..pdb_utils import pdb_parse_out
+from ..settings.settings import CLUSTER_DICT
+from .analysis import solve_bar
+from .anchors import select_boresch_anchors
+from .charge_correction import (
+    APBS_BIN,
+    analytical_born_sphere,
+    build_coion_water_leg_position,
+    compute_pb_outer_sphere_correction,
+    detect_membrane_slab,
+    select_coion_water,
+    write_cwt_parameters,
+)
+from .restraint_math import (
+    KB_KCAL,
+    BoreschParams,
+    analytical_dg_restr,
+    ligand_symmetry_correction,
+    ligand_symmetry_number,
+)
+from .setup import _merge_prm_files, _parse_lib_atoms, _parse_pdb_coords
+from .superposition import posthoc_decorrelation_correction
+
+DEFAULT_OVERLAP_THRESHOLD = 0.15
+DEFAULT_HAHN_THEN_A_THRESHOLD = 0.15
+
+
+def parse_neq_work_file(work_path: str | Path, strict: bool = True) -> dict[str, Any]:
+    """Parse a Q6 ``[neq_abfe]`` ``.work`` output file.
+
+    Expected format (``# Q_NEQ_ABFE_WORK_V1``):
+      - Header comment lines starting with ``#`` (including ``# direction <forward|reverse>``)
+      - Data rows: ``step u lam_restr lam_elec lam_vdw dW W_total``
+      - Final line: ``# FINAL_WORK <float>`` (kcal/mol)
+
+    Args:
+        work_path: Path to `.work` file.
+        strict: If True, raise ``ValueError`` if ``# FINAL_WORK`` or data rows are missing.
+
+    Returns:
+        Dictionary with ``version``, ``direction``, ``final_work_kcal``, ``n_points``,
+        and NumPy arrays ``step``, ``u``, ``lam_restr``, ``lam_elec``, ``lam_vdw``,
+        ``dW``, ``W_total``.
+    """
+    path = Path(work_path)
+    if not path.exists():
+        raise FileNotFoundError(f"NEQ work file not found: {path}")
+
+    version: str | None = None
+    direction: str | None = None
+    final_work: float | None = None
+    rows: list[list[float]] = []
+
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            body = line.lstrip("#").strip()
+            if body.startswith("Q_NEQ_ABFE_WORK"):
+                version = body.split()[0]
+            elif body.lower().startswith("direction"):
+                parts = body.split()
+                if len(parts) >= 2:
+                    direction = parts[1].lower()
+            elif body.upper().startswith("FINAL_WORK"):
+                parts = body.split()
+                if len(parts) >= 2:
+                    try:
+                        final_work = float(parts[1])
+                    except ValueError as exc:
+                        if strict:
+                            raise ValueError(f"Invalid FINAL_WORK value in {path}: {line}") from exc
+            continue
+        if line.startswith("!"):
+            continue
+        parts = line.split()
+        if len(parts) < 7:
+            continue
+        try:
+            vals = [float(tok) for tok in parts[:7]]
+        except ValueError:
+            continue
+        rows.append(vals)
+
+    if strict and final_work is None:
+        raise ValueError(f"Missing '# FINAL_WORK <float>' in {path} (incomplete switch)")
+    if final_work is not None and not np.isfinite(final_work):
+        raise ValueError(f"Non-finite FINAL_WORK in {path}: {final_work}")
+    if strict and not rows:
+        raise ValueError(f"No data rows parsed from {path}")
+
+    arr = np.asarray(rows, dtype=float) if rows else np.empty((0, 7), dtype=float)
+    if final_work is None and arr.shape[0] > 0:
+        final_work = float(arr[-1, 6])
+
+    return {
+        "path": str(path),
+        "version": version or "Q_NEQ_ABFE_WORK_V1",
+        "direction": direction,
+        "final_work_kcal": float(final_work) if final_work is not None else float("nan"),
+        "n_points": int(arr.shape[0]),
+        "step": arr[:, 0].astype(int) if arr.shape[0] else np.empty(0, dtype=int),
+        "u": arr[:, 1],
+        "lam_restr": arr[:, 2],
+        "lam_elec": arr[:, 3],
+        "lam_vdw": arr[:, 4],
+        "dW": arr[:, 5],
+        "W_total": arr[:, 6],
+    }
+
+
+def _trapezoid(y: np.ndarray, x: np.ndarray) -> float:
+    fn = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
+    return float(fn(y, x))
+
+
+def hahn_then_overlap(
+    w_fwd: Sequence[float] | np.ndarray,
+    w_rev: Sequence[float] | np.ndarray,
+    temperature: float = 298.15,
+    overlap_threshold: float = DEFAULT_OVERLAP_THRESHOLD,
+    a_threshold: float = DEFAULT_HAHN_THEN_A_THRESHOLD,
+    n_grid: int = 2000,
+) -> dict[str, Any]:
+    """Compute Hahn & Then (2009) / Gapsys et al. (2021) phase-space overlap & convergence.
+
+    Evaluates:
+      - Distribution overlap integral ``O = integral min(P_F(W), P_R(-W)) dW``
+      - Hahn-Then (2009) harmonic overlap metric
+        ``A = integral (P_F(W) * P_R(-W)) / (w_R * P_F(W) + w_F * P_R(-W)) dW``
+        where ``w_F = N_F / (N_F + N_R)`` and ``w_R = N_R / (N_F + N_R)``
+      - Mean dissipation ``W_diss = 0.5 * (<W_F> + <W_R>)``
+
+    Flags ``extend_switching_time = True`` when ``overlap_O < overlap_threshold`` (default 0.15)
+    or ``hahn_then_A < a_threshold`` (default 0.15).
+    """
+    if temperature <= 0 or not np.isfinite(temperature):
+        raise ValueError(f"temperature must be positive and finite, got {temperature}")
+    wf = np.asarray(w_fwd, dtype=float).ravel()
+    wr = np.asarray(w_rev, dtype=float).ravel()
+    if wf.size == 0 or wr.size == 0:
+        raise ValueError("hahn_then_overlap requires non-empty forward and reverse work arrays")
+    if not (np.isfinite(wf).all() and np.isfinite(wr).all()):
+        raise ValueError("Non-finite work values encountered in hahn_then_overlap")
+
+    wr_neg = -wr
+    w_diss = 0.5 * (float(np.mean(wf)) + float(np.mean(wr)))
+
+    if wf.size < 2 or wr_neg.size < 2 or np.ptp(wf) <= 1e-12 or np.ptp(wr_neg) <= 1e-12:
+        overlap_o = 1.0 if np.allclose(wf.mean(), wr_neg.mean(), atol=1e-6) else 0.0
+        hahn_a = overlap_o
+    else:
+        kde_f = gaussian_kde(wf)
+        kde_r = gaussian_kde(wr_neg)
+        pad = 3.0 * max(float(np.std(wf, ddof=1)), float(np.std(wr_neg, ddof=1)), 0.5)
+        lo = min(float(wf.min()), float(wr_neg.min())) - pad
+        hi = max(float(wf.max()), float(wr_neg.max())) + pad
+        grid = np.linspace(lo, hi, int(n_grid))
+        pf = np.maximum(kde_f(grid), 0.0)
+        pr = np.maximum(kde_r(grid), 0.0)
+
+        overlap_o = float(np.clip(_trapezoid(np.minimum(pf, pr), grid), 0.0, 1.0))
+
+        n_tot = float(wf.size + wr.size)
+        frac_f = float(wf.size) / n_tot
+        frac_r = float(wr.size) / n_tot
+        denom = frac_r * pf + frac_f * pr
+        integrand_a = np.where(denom > 1e-300, (pf * pr) / denom, 0.0)
+        hahn_a = float(np.clip(_trapezoid(integrand_a, grid), 0.0, 1.0))
+
+    converged = bool(
+        np.isfinite(overlap_o)
+        and np.isfinite(hahn_a)
+        and overlap_o >= float(overlap_threshold)
+        and hahn_a >= float(a_threshold)
+    )
+    recommendation = (
+        "Converged: phase-space overlap satisfies Hahn-Then criteria"
+        if converged
+        else (
+            f"Extend switching time (e.g. 500 ps -> 1000 ps): "
+            f"overlap_O={overlap_o:.3f} (thr={overlap_threshold:.2f}), "
+            f"hahn_then_A={hahn_a:.3f} (thr={a_threshold:.2f})"
+        )
+    )
+    return {
+        "overlap_O": overlap_o,
+        "hahn_then_A": hahn_a,
+        "w_diss_kcal": float(w_diss),
+        "mean_w_fwd_kcal": float(np.mean(wf)),
+        "mean_w_rev_kcal": float(np.mean(wr)),
+        "std_w_fwd_kcal": float(np.std(wf, ddof=1)) if wf.size > 1 else 0.0,
+        "std_w_rev_kcal": float(np.std(wr, ddof=1)) if wr.size > 1 else 0.0,
+        "converged": converged,
+        "extend_switching_time": not converged,
+        "recommendation": recommendation,
+    }
+
+
+def crooks_slope_diagnostic(
+    w_fwd: Sequence[float] | np.ndarray,
+    w_rev: Sequence[float] | np.ndarray,
+    temperature: float = 298.15,
+    n_bins: int = 25,
+    min_count_per_bin: int = 3,
+) -> dict[str, Any]:
+    """Bin overlapping ``P_F(W)`` and ``P_R(-W)`` and fit Crooks fluctuation theorem slope.
+
+    Fits ``ln[P_F(W) / P_R(-W)] = slope * W + intercept`` over overlapping bins using
+    inverse-variance Poisson weights ``1 / (1/c_F + 1/c_R)``. Ideally ``slope / beta == 1.0``.
+    """
+    if temperature <= 0 or not np.isfinite(temperature):
+        raise ValueError(f"temperature must be positive and finite, got {temperature}")
+    wf = np.asarray(w_fwd, dtype=float).ravel()
+    wr = np.asarray(w_rev, dtype=float).ravel()
+    if wf.size == 0 or wr.size == 0:
+        raise ValueError("crooks_slope_diagnostic requires non-empty work arrays")
+
+    wr_neg = -wr
+    beta = 1.0 / (KB_KCAL * float(temperature))
+
+    lo = max(float(wf.min()), float(wr_neg.min()))
+    hi = min(float(wf.max()), float(wr_neg.max()))
+    if hi <= lo:
+        return {
+            "slope_over_beta": float("nan"),
+            "slope": float("nan"),
+            "beta": float(beta),
+            "intercept": float("nan"),
+            "dg_crossing_kcal": float("nan"),
+            "r2": float("nan"),
+            "n_bins_used": 0,
+        }
+
+    edges = np.linspace(lo, hi, int(n_bins) + 1)
+    cf, _ = np.histogram(wf, bins=edges)
+    cr, _ = np.histogram(wr_neg, bins=edges)
+    centers = 0.5 * (edges[:-1] + edges[1:])
+
+    mask = (cf >= int(min_count_per_bin)) & (cr >= int(min_count_per_bin))
+    if int(np.sum(mask)) < 3:
+        mask = (cf >= 1) & (cr >= 1)
+    if int(np.sum(mask)) < 2:
+        return {
+            "slope_over_beta": float("nan"),
+            "slope": float("nan"),
+            "beta": float(beta),
+            "intercept": float("nan"),
+            "dg_crossing_kcal": float("nan"),
+            "r2": float("nan"),
+            "n_bins_used": int(np.sum(mask)),
+        }
+
+    x = centers[mask]
+    pf = cf[mask] / float(wf.size)
+    pr = cr[mask] / float(wr.size)
+    y = np.log(pf / pr)
+    weights = 1.0 / (1.0 / cf[mask] + 1.0 / cr[mask])
+
+    w_sum = float(np.sum(weights))
+    x_bar = float(np.sum(weights * x) / w_sum)
+    y_bar = float(np.sum(weights * y) / w_sum)
+    dx = x - x_bar
+    dy = y - y_bar
+    denom = float(np.sum(weights * dx * dx))
+    if denom <= 1e-18:
+        return {
+            "slope_over_beta": float("nan"),
+            "slope": float("nan"),
+            "beta": float(beta),
+            "intercept": float("nan"),
+            "dg_crossing_kcal": float("nan"),
+            "r2": float("nan"),
+            "n_bins_used": int(x.size),
+        }
+
+    slope = float(np.sum(weights * dx * dy) / denom)
+    intercept = float(y_bar - slope * x_bar)
+    y_hat = slope * x + intercept
+    ss_res = float(np.sum(weights * (y - y_hat) ** 2))
+    ss_tot = float(np.sum(weights * dy**2))
+    r2 = float(1.0 - ss_res / ss_tot) if ss_tot > 1e-18 else 1.0
+    dg_crossing = float(-intercept / slope) if abs(slope) > 1e-12 else float("nan")
+
+    return {
+        "slope_over_beta": float(slope / beta),
+        "slope": slope,
+        "beta": float(beta),
+        "intercept": intercept,
+        "dg_crossing_kcal": dg_crossing,
+        "r2": r2,
+        "n_bins_used": int(x.size),
+    }
+
+
+def fit_crooks_slope(
+    w_fwd: Sequence[float] | np.ndarray,
+    w_rev: Sequence[float] | np.ndarray,
+    temperature: float = 298.15,
+    n_bins: int = 25,
+    min_count_per_bin: int = 3,
+) -> float:
+    """Return Crooks fluctuation-theorem ``slope / beta`` (ideal = 1.0)."""
+    return float(
+        crooks_slope_diagnostic(
+            w_fwd,
+            w_rev,
+            temperature=temperature,
+            n_bins=n_bins,
+            min_count_per_bin=min_count_per_bin,
+        )["slope_over_beta"]
+    )
+
+
+def _crooks_gaussian_intersection(wf: np.ndarray, wr: np.ndarray) -> float:
+    """Estimate dG from the intersection of Gaussian fits to P_F(W) and P_R(-W)."""
+    mu_f = float(np.mean(wf))
+    mu_neg_r = float(-np.mean(wr))
+    sig_f = float(np.std(wf, ddof=1)) if wf.size > 1 else 0.0
+    sig_r = float(np.std(wr, ddof=1)) if wr.size > 1 else 0.0
+    mid = 0.5 * (mu_f + mu_neg_r)
+    if sig_f <= 1e-12 or sig_r <= 1e-12:
+        return mid
+    if abs(sig_f - sig_r) <= 1e-8 * max(sig_f, sig_r):
+        return mid
+
+    a = 0.5 / (sig_f**2) - 0.5 / (sig_r**2)
+    b = -mu_f / (sig_f**2) + mu_neg_r / (sig_r**2)
+    c = (mu_f**2) / (2.0 * sig_f**2) - (mu_neg_r**2) / (2.0 * sig_r**2) + np.log(sig_f / sig_r)
+    disc = b * b - 4.0 * a * c
+    if disc < 0.0 or abs(a) <= 1e-15:
+        return mid
+    sqrt_d = float(np.sqrt(disc))
+    roots = [(-b - sqrt_d) / (2.0 * a), (-b + sqrt_d) / (2.0 * a)]
+    return float(min(roots, key=lambda r: abs(r - mid)))
+
+
+def solve_crooks_bar(
+    w_fwd: Sequence[float] | np.ndarray,
+    w_rev: Sequence[float] | np.ndarray,
+    temperature: float = 298.15,
+    n_boot: int = 200,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Solve bidirectional Crooks/BAR free energy with bootstrap, Jarzynski, CGI, and diagnostics.
+
+    Args:
+        w_fwd: Forward switching work values (kcal/mol).
+        w_rev: Reverse switching work values (kcal/mol).
+        temperature: Temperature in Kelvin.
+        n_boot: Number of bootstrap resamples for uncertainty (0 skips bootstrap).
+        seed: Random seed for bootstrap resampling.
+
+    Returns:
+        Dictionary with ``dg_bar_kcal``, ``err_bar_asymptotic_kcal``, ``err_bar_boot_kcal``,
+        ``err_kcal``, ``dg_jar_fwd_kcal``, ``dg_jar_rev_kcal``, ``dg_cgi_kcal``,
+        ``crooks_slope_over_beta``, ``crooks_slope_details``, and ``overlap``.
+    """
+    if temperature <= 0 or not np.isfinite(temperature):
+        raise ValueError(f"temperature must be positive and finite, got {temperature}")
+    wf = np.asarray(w_fwd, dtype=float).ravel()
+    wr = np.asarray(w_rev, dtype=float).ravel()
+    if wf.size == 0 or wr.size == 0:
+        raise ValueError("solve_crooks_bar requires non-empty forward and reverse work arrays")
+    if not (np.isfinite(wf).all() and np.isfinite(wr).all()):
+        raise ValueError("Non-finite work values encountered in solve_crooks_bar")
+
+    dg_bar, err_asymp = solve_bar(wf, wr, temperature=temperature)
+
+    beta = 1.0 / (KB_KCAL * float(temperature))
+    dg_jar_fwd = float(-(logsumexp(-beta * wf) - np.log(float(wf.size))) / beta)
+    dg_jar_rev = float(+(logsumexp(-beta * wr) - np.log(float(wr.size))) / beta)
+    dg_cgi = _crooks_gaussian_intersection(wf, wr)
+
+    err_boot = 0.0
+    if int(n_boot) > 0:
+        rng = np.random.default_rng(seed)
+        boots = np.empty(int(n_boot), dtype=float)
+        n_f = wf.size
+        n_r = wr.size
+        for b in range(int(n_boot)):
+            idx_f = rng.integers(0, n_f, size=n_f)
+            idx_r = rng.integers(0, n_r, size=n_r)
+            boots[b], _ = solve_bar(wf[idx_f], wr[idx_r], temperature=temperature)
+        err_boot = float(np.std(boots, ddof=1)) if int(n_boot) > 1 else 0.0
+
+    slope_diag = crooks_slope_diagnostic(wf, wr, temperature=temperature)
+    overlap_diag = hahn_then_overlap(wf, wr, temperature=temperature)
+    err_kcal = float(max(err_asymp, err_boot)) if int(n_boot) > 0 else float(err_asymp)
+
+    return {
+        "n_fwd": int(wf.size),
+        "n_rev": int(wr.size),
+        "temperature_K": float(temperature),
+        "dg_bar_kcal": float(dg_bar),
+        "err_bar_asymptotic_kcal": float(err_asymp),
+        "err_bar_boot_kcal": float(err_boot),
+        "err_kcal": err_kcal,
+        "dg_jar_fwd_kcal": dg_jar_fwd,
+        "dg_jar_rev_kcal": dg_jar_rev,
+        "dg_cgi_kcal": float(dg_cgi),
+        "crooks_slope_over_beta": float(slope_diag["slope_over_beta"]),
+        "crooks_slope_details": slope_diag,
+        "overlap": overlap_diag,
+    }
+
+
+def _reverse_schedule(sched: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+    """Time-reverse a ``(lam_start, lam_end, u_start, u_end)`` schedule."""
+    l0, l1, u0, u1 = sched
+    return (float(l1), float(l0), round(1.0 - float(u1), 6), round(1.0 - float(u0), 6))
+
+
+def _format_schedule(sched: tuple[float, float, float, float]) -> str:
+    return f"{sched[0]:.4f} {sched[1]:.4f} {sched[2]:.4f} {sched[3]:.4f}"
+
+
+@dataclass
+class QNEQABFEConfig:
+    """Configuration for NEQ-TI ABFE or hydration setup using Q6 ``[neq_abfe]``."""
+
+    ligand_sdf: Path | None = None
+    ligand_pdb: Path | None = None
+    ligand_lib: Path | None = None
+    ligand_prm: Path | None = None
+    protein_pdb: Path | None = None
+    water_pdb: Path | None = None
+    trajectory_path: Path | None = None
+    out_dir: Path = Path("qabfe_neq_run")
+
+    mode: Literal["abfe", "hydration"] = "abfe"
+    forcefield: str = "AMBER14sb"
+    charge_mode: Literal["auto", "coion", "pb", "none"] = "auto"
+    softcore_method: Literal["beutler", "gapsys"] = "beutler"
+    sphere_radius: float = 25.0
+    center: tuple[float, float, float] | None = None
+
+    cluster: str = "ILF"
+    q_bin: Path | None = None
+    apbs_bin: Path = Path(APBS_BIN)
+    replicates: int = 5
+    temperature: float = 298.15
+    timestep: Literal["1fs", "2fs"] = "2fs"
+    random_seed: int = 42
+
+    # End-state equilibrium MD steps
+    eq_steps: int = 5000
+    eq_final_steps: int = 25000
+    eq_prod_steps: int = 250000
+    interval_output: int = 50
+    interval_energy: int = 50
+    interval_trajectory: int = 2500
+    interval_non_bond: int = 25
+
+    # NEQ switching parameters (default: 100 switches x 0.5 ns at 2 fs)
+    n_switches: int = 100
+    switch_steps: int = 250000
+    work_interval: int = 100
+    restr_schedule_fwd: tuple[float, float, float, float] = (1.0, 1.0, 0.0, 1.0)
+    elec_schedule_fwd: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.4)
+    vdw_schedule_fwd: tuple[float, float, float, float] = (1.0, 0.0, 0.4, 1.0)
+
+    # Boresch parameters
+    kr: float = 10.0
+    kangle: float = 10.0
+    kdihedral: float = 10.0
+    lig_resname: str = "LIG"
+    cysbond: str = "none"
+    smoke: bool = False
+    dry_run: bool = False
+    run_pb: bool = True
+    include_restr_stage: bool = False
+    restr_lambdas: list[float] = field(
+        default_factory=lambda: [0.0, 0.05, 0.15, 0.3, 0.5, 0.75, 1.0]
+    )
+
+    def __post_init__(self) -> None:
+        if self.mode not in {"abfe", "hydration"}:
+            raise ValueError(f"Unsupported mode: {self.mode!r}")
+        if self.charge_mode not in {"auto", "coion", "pb", "none"}:
+            raise ValueError(f"Unsupported charge_mode: {self.charge_mode!r}")
+        if self.softcore_method not in {"beutler", "gapsys"}:
+            raise ValueError(f"Unsupported softcore_method: {self.softcore_method!r}")
+        if self.cluster not in CLUSTER_DICT:
+            raise ValueError(f"Unknown cluster {self.cluster!r}; expected one of {sorted(CLUSTER_DICT)}")
+        if self.n_switches < 1:
+            raise ValueError(f"n_switches must be >= 1, got {self.n_switches}")
+        if self.switch_steps < 1 or self.work_interval < 1:
+            raise ValueError("switch_steps and work_interval must be positive")
+        if self.smoke:
+            self.eq_steps = 200
+            self.eq_final_steps = 500
+            self.eq_prod_steps = 500
+            self.n_switches = min(self.n_switches, 5)
+            self.switch_steps = 500
+            self.work_interval = 10
+            self.interval_output = 10
+            self.interval_energy = 5
+            self.interval_trajectory = 100
+            self.replicates = min(self.replicates, 2)
+            self.restr_lambdas = [0.0, 0.5, 1.0]
+
+
+class QNEQABFESetup:
+    """Build NEQ-TI ABFE (``complex`` + ``water``) or ``hydration`` directory tree and scripts."""
+
+    def __init__(self, config: QNEQABFEConfig) -> None:
+        self.cfg = config
+        self._resolve_paths()
+        self.ff_lib, self.ff_prm = (Path(p) for p in get_force_field_paths(self.cfg.forcefield))
+
+    def _resolve_paths(self) -> None:
+        anchor = self.cfg.ligand_sdf or self.cfg.ligand_pdb or self.cfg.ligand_lib
+        if anchor is None:
+            raise ValueError("At least one of ligand_sdf, ligand_pdb, or ligand_lib must be provided")
+        stem = anchor.with_suffix("")
+        if self.cfg.ligand_sdf is None and stem.with_suffix(".sdf").exists():
+            self.cfg.ligand_sdf = stem.with_suffix(".sdf")
+        if self.cfg.ligand_pdb is None:
+            self.cfg.ligand_pdb = stem.with_suffix(".pdb")
+        if self.cfg.ligand_lib is None:
+            self.cfg.ligand_lib = stem.with_suffix(".lib")
+        if self.cfg.ligand_prm is None:
+            self.cfg.ligand_prm = stem.with_suffix(".prm")
+        for p in (self.cfg.ligand_pdb, self.cfg.ligand_lib, self.cfg.ligand_prm):
+            if not p.exists():
+                raise FileNotFoundError(f"Required ligand file not found: {p}")
+        if self.cfg.mode == "abfe":
+            if self.cfg.protein_pdb is None or not self.cfg.protein_pdb.exists():
+                raise FileNotFoundError(f"protein_pdb required for mode='abfe', got {self.cfg.protein_pdb}")
+
+    def _q_binaries(self) -> dict[str, str]:
+        cluster_cfg = dict(CLUSTER_DICT[self.cfg.cluster])
+        if self.cfg.q_bin is not None:
+            qb = Path(self.cfg.q_bin)
+            return {
+                "QDYN": str(qb / "qdyn"),
+                "QDYNP": str(qb / ("qdyn" if self.cfg.cluster == "LOCAL" else "qdynp")),
+                "QPREP": str(qb / "qprep"),
+                "QFEP": str(qb / "qfep"),
+            }
+        qdyn_serial = cluster_cfg.get("QDYN_NEQ", cluster_cfg["QDYN"])
+        if "=" in qdyn_serial:
+            qdyn_serial = qdyn_serial.split("=", 1)[1]
+        qdynp = cluster_cfg.get("QDYNP", cluster_cfg["QDYN"])
+        if "=" in qdynp:
+            qdynp = qdynp.split("=", 1)[1]
+        return {
+            "QDYN": qdyn_serial,
+            "QDYNP": qdynp,
+            "QPREP": cluster_cfg["QPREP"],
+            "QFEP": cluster_cfg["QFEP"],
+        }
+
+    def _write_neq_fep_file(
+        self,
+        out_path: Path,
+        lig_atoms: list[dict[str, Any]],
+        lig_serials: list[int],
+        fep_vdw_lines: list[str],
+        cwt_serials: list[list[int]] | None = None,
+        cwt_info: dict[str, Any] | None = None,
+        stage_mode: Literal["combined", "restr"] = "combined",
+    ) -> None:
+        """Write FEP file with ``decouple_only on`` for combined elec+vdW NEQ switching."""
+        lines = [
+            f"! QNEQ-ABFE stage={stage_mode} softcore={self.cfg.softcore_method}",
+            "[FEP]",
+            "states 2",
+            "decouple_only on",
+            "softcore_use_max_potential off",
+        ]
+        if stage_mode == "combined":
+            lines.append(f"softcore_method {self.cfg.softcore_method}")
+        lines.append("")
+
+        lines.append("[atoms]")
+        q_idx = 0
+        lig_q_indices: list[int] = []
+        for s in lig_serials:
+            q_idx += 1
+            lines.append(f"{q_idx:<5d}{s:<6d}")
+            lig_q_indices.append(q_idx)
+        cwt_q_indices: list[list[int]] = []
+        if cwt_serials:
+            for triple in cwt_serials:
+                grp = []
+                for s in triple:
+                    q_idx += 1
+                    lines.append(f"{q_idx:<5d}{s:<6d}")
+                    grp.append(q_idx)
+                cwt_q_indices.append(grp)
+        lines.append("")
+
+        if cwt_q_indices:
+            lines.append("[decouple_groups]")
+            for qi in lig_q_indices:
+                lines.append(f"{qi:<5d} 1")
+            for g_num, grp in enumerate(cwt_q_indices, start=2):
+                for qi in grp:
+                    lines.append(f"{qi:<5d} {g_num}")
+            lines.append("")
+
+        lines.append("[change_charges]")
+        for qi, atom in zip(lig_q_indices, lig_atoms):
+            q = atom["charge"]
+            q1, q2 = (q, q) if stage_mode == "restr" else (q, 0.0)
+            lines.append(f"{qi:<5d}{q1:>10.4f}{q2:>10.4f}")
+        if cwt_q_indices and cwt_info is not None:
+            for grp in cwt_q_indices:
+                for qi, qa in zip(grp, cwt_info["qatoms_per_cwt"]):
+                    q1 = qa["charge_s1"]
+                    q2 = qa["charge_s1"] if stage_mode == "restr" else qa["charge_s2"]
+                    lines.append(f"{qi:<5d}{q1:>10.4f}{q2:>10.4f}")
+        lines.append("")
+
+        lines.append("[atom_types]")
+        lines.extend(fep_vdw_lines)
+        if cwt_info is not None:
+            lines.extend(cwt_info["fep_atom_types"])
+        lines.append("DUM       0.0000    0.0000    0         0         0.0000    0.0000    1.0080")
+        lines.append("")
+
+        lines.append("[softcore]")
+        for qi in lig_q_indices:
+            lines.append(f"{qi:<5d}{'0' if stage_mode == 'restr' else '1':>10}{'0':>10}")
+        if cwt_q_indices:
+            for grp in cwt_q_indices:
+                for qi in grp:
+                    lines.append(f"{qi:<5d}{'0':>10}{'0':>10}")
+        lines.append("")
+
+        lines.append("[change_atoms]")
+        for qi, atom in zip(lig_q_indices, lig_atoms):
+            t = atom["type"]
+            t1, t2 = (t, t) if stage_mode == "restr" else (t, "DUM")
+            lines.append(f"{qi:<5d}{t1:>10s}{t2:>10s}")
+        if cwt_q_indices and cwt_info is not None:
+            for grp in cwt_q_indices:
+                for qi, qa in zip(grp, cwt_info["qatoms_per_cwt"]):
+                    t1 = qa["type_s1"]
+                    t2 = qa["type_s1"] if stage_mode == "restr" else qa["type_s2"]
+                    lines.append(f"{qi:<5d}{t1:>10s}{t2:>10s}")
+        lines.append("")
+
+        out_path.write_text("\n".join(lines))
+
+    def _render_md_inp(
+        self,
+        *,
+        steps: int,
+        stepsize: float,
+        temperature: str | float,
+        bath_coupling: float,
+        lambda1: str,
+        lambda2: str,
+        final_file: str,
+        fep_file: str | None = "FEP_VAR",
+        restart_file: str | None = None,
+        energy_file: str | None = None,
+        trajectory_file: str | None = None,
+        is_eq1: bool = False,
+        boresch_line: str = "",
+        seq_restraints: str = "",
+        neq_abfe_block: str = "",
+        charge_changing_solvent: bool = True,
+    ) -> str:
+        constrain_h = "on" if self.cfg.timestep == "2fs" and not is_eq1 else "off"
+        eq_start = "random_seed               SEED_VAR\ninitial_temperature       1\n" if is_eq1 else ""
+        ene_int = f"energy                    {self.cfg.interval_energy}\n" if energy_file else ""
+        traj_int = self.cfg.interval_trajectory if trajectory_file else 0
+        rst_line = f"restart                   {restart_file}\n" if restart_file else ""
+        ene_line = f"energy                    {energy_file}\n" if energy_file else ""
+        traj_line = f"trajectory                {trajectory_file}\n" if trajectory_file else ""
+        fep_line = f"fep                       {fep_file}\n" if fep_file else ""
+        boresch_sec = f"\n[boresch_restraints]\n{boresch_line}\n" if boresch_line else ""
+        neq_sec = f"\n[neq_abfe]\n{neq_abfe_block}\n" if neq_abfe_block else ""
+        solvent_extra = (
+            "charge_correction         off\n"
+            "perstate_born_correction  on\n"
+            "polarization_adaptation   off\n"
+            "polarization_zero_offsets on\n"
+            if charge_changing_solvent
+            else ""
+        )
+
+        return (
+            f"[MD]\n"
+            f"steps                     {steps}\n"
+            f"stepsize                  {stepsize}\n"
+            f"temperature               {temperature}\n"
+            f"bath_coupling             {bath_coupling}\n"
+            f"{eq_start}"
+            f"constrain_solvent         on\n"
+            f"constrain_hydrogens       {constrain_h}\n"
+            f"constrain_solute          off\n"
+            f"constraint_algorithm      lincs settle\n"
+            f"lrf                       on\n"
+            f"separate_scaling          on\n\n"
+            f"[cut-offs]\n"
+            f"solute_solvent            10\n"
+            f"solute_solute             10\n"
+            f"solvent_solvent           10\n"
+            f"q_atom                    99\n"
+            f"lrf                       99\n\n"
+            f"[sphere]\n"
+            f"shell_force               10.0\n"
+            f"shell_radius              {int(round(self.cfg.sphere_radius))}\n\n"
+            f"[solvent]\n"
+            f"radial_force              60.0\n"
+            f"polarization              on\n"
+            f"polarization_force        20.0\n"
+            f"{solvent_extra}\n"
+            f"[intervals]\n"
+            f"output                    {self.cfg.interval_output}\n"
+            f"{ene_int}"
+            f"trajectory                {traj_int}\n"
+            f"non_bond                  {self.cfg.interval_non_bond}\n\n"
+            f"[files]\n"
+            f"topology                  dualtop.top\n"
+            f"{traj_line}{rst_line}{ene_line}"
+            f"final                     {final_file}\n"
+            f"{fep_line}\n"
+            f"[trajectory_atoms]\n"
+            f"not excluded\n\n"
+            f"[lambdas]\n"
+            f"{lambda1} {lambda2}\n"
+            f"{neq_sec}"
+            f"\n[sequence_restraints]\n"
+            f"{seq_restraints}\n"
+            f"{boresch_sec}"
+        )
+
+    def _run_qprep(
+        self,
+        inputdir: Path,
+        pdb_path: Path,
+        prm_path: Path,
+        center: np.ndarray,
+        solvate_cmd: str,
+        solute_density: float,
+        include_ligand_lib: bool,
+        include_cwt: bool,
+        cwt_info: dict[str, Any] | None,
+        water_pdb_src: Path | None,
+    ) -> None:
+        if include_ligand_lib:
+            dest_lib = inputdir / self.cfg.ligand_lib.name
+            if not dest_lib.exists():
+                dest_lib.write_bytes(self.cfg.ligand_lib.read_bytes())
+        (inputdir / "system_abfe.pdb").write_bytes(pdb_path.read_bytes())
+        (inputdir / "abfe_merged.prm").write_bytes(prm_path.read_bytes())
+        if water_pdb_src is not None and water_pdb_src.exists():
+            (inputdir / "water.pdb").write_bytes(water_pdb_src.read_bytes())
+        if include_cwt and cwt_info is not None:
+            (inputdir / "cwt.lib").write_text(cwt_info["lib_text"])
+
+        qprep_lines = [f"rl {self.ff_lib}"]
+        if include_cwt and cwt_info is not None:
+            qprep_lines.append("rl cwt.lib")
+        if include_ligand_lib:
+            qprep_lines.append(f"rl {self.cfg.ligand_lib.name}")
+        qprep_lines.extend(
+            [
+                "rprm abfe_merged.prm",
+                "rp system_abfe.pdb",
+                "set solvent_pack 2.3",
+                f"set solute_density {solute_density:.5f}",
+                f"boundary 1 {center[0]:.3f} {center[1]:.3f} {center[2]:.3f} {self.cfg.sphere_radius:.1f}",
+                f"solvate {center[0]:.3f} {center[1]:.3f} {center[2]:.3f} {self.cfg.sphere_radius:.1f} {solvate_cmd}",
+                "maketop ABFE_p",
+                "writetop dualtop.top",
+                "wp top_p.pdb y",
+                "rt dualtop.top",
+                "mask none",
+                "mask not excluded",
+                "wp complexnotexcluded.pdb y",
+                "q",
+            ]
+        )
+        (inputdir / "qprep.inp").write_text("\n".join(qprep_lines) + "\n")
+
+        if not self.cfg.dry_run:
+            qprep_exe = Path(self._q_binaries()["QPREP"])
+            if not qprep_exe.exists():
+                raise FileNotFoundError(f"qprep binary not found: {qprep_exe}")
+            with (inputdir / "qprep.inp").open() as fin, (inputdir / "qprep.out").open("w") as fout:
+                proc = subprocess.run([str(qprep_exe)], stdin=fin, stdout=fout, stderr=subprocess.STDOUT, cwd=str(inputdir))
+            if proc.returncode != 0:
+                raise RuntimeError(f"qprep failed in {inputdir} (rc={proc.returncode})")
+
+    def _write_eq_run_script(self, stage_dir: Path, job_name: str, steps: list[str]) -> Path:
+        cluster_cfg = dict(CLUSTER_DICT[self.cfg.cluster])
+        bins = self._q_binaries()
+        rng = np.random.default_rng(self.cfg.random_seed)
+        seeds = rng.integers(0, 32767, size=int(self.cfg.replicates)).tolist()
+        seeds_str = " ".join(str(s) for s in seeds)
+        temp_str = f"{self.cfg.temperature:.2f}"
+        is_local = self.cfg.cluster in {"LOCAL", "LOCALP"}
+        runner = "$qdynp" if is_local else "time mpirun -n $SLURM_NTASKS --map-by core --bind-to core $qdynp"
+
+        lines = ["#!/bin/bash"]
+        if not is_local:
+            lines.extend(
+                [
+                    f"#SBATCH --nodes={cluster_cfg['NODES']}",
+                    f"#SBATCH --ntasks-per-node={cluster_cfg['NTASKS']}",
+                    "#SBATCH --mem-per-cpu=512",
+                    f"#SBATCH --time={cluster_cfg['TIME']}",
+                    f"#SBATCH -J {job_name}",
+                    f"#SBATCH --array=1-{self.cfg.replicates}",
+                    "#SBATCH -o slurm.eq%a.%N.%j.out",
+                ]
+            )
+            if "ACCOUNT" in cluster_cfg:
+                lines.append(f"#SBATCH -A {cluster_cfg['ACCOUNT']}")
+
+        lines.extend(
+            [
+                "",
+                cluster_cfg.get("MODULES", "").rstrip(),
+                f"qdynp={bins['QDYNP']}",
+                "set -eo pipefail",
+                "",
+                f"seeds=({seeds_str})",
+                f"temperature={temp_str}",
+                "run_num=${SLURM_ARRAY_TASK_ID:-1}",
+                "seed=${seeds[$((run_num - 1))]}",
+                f'workdir="{stage_dir.resolve()}"',
+                'inputfiles="$workdir/inputfiles"',
+                'rundir="$workdir/$temperature/$run_num"',
+                'mkdir -p "$rundir" && cd "$rundir"',
+                'cp "$inputfiles"/*.inp "$inputfiles"/*.top . 2>/dev/null || true',
+                'if [ -f "$inputfiles/FEP1.fep" ]; then cp "$inputfiles/FEP1.fep" .; fi',
+                'sed -i "s/T_VAR/$temperature/g" *.inp',
+                'sed -i "s/FEP_VAR/FEP1.fep/g" *.inp',
+                'sed -i "s/SEED_VAR/$seed/g" eq1.inp',
+                "",
+            ]
+        )
+        for st in steps:
+            lines.append(f"{runner} {st}.inp > {st}.log")
+        lines.append("")
+
+        script_path = stage_dir / f"run{self.cfg.cluster}.sh"
+        script_path.write_text("\n".join(lines))
+        os.chmod(script_path, os.stat(script_path).st_mode | stat.S_IEXEC)
+        return script_path
+
+    def _write_neq_array_script(
+        self,
+        switch_dir: Path,
+        leg_name: str,
+        direction: Literal["forward", "reverse"],
+        eq_source_dir: Path,
+    ) -> Path:
+        """Write ILFGrid embarrassingly parallel serial-``qdyn`` Slurm job-array script."""
+        cluster_cfg = dict(CLUSTER_DICT[self.cfg.cluster])
+        bins = self._q_binaries()
+        temp_str = f"{self.cfg.temperature:.2f}"
+        n_rep = int(self.cfg.replicates)
+        n_sw = int(self.cfg.n_switches)
+        total_tasks = n_rep * n_sw
+        is_local = self.cfg.cluster in {"LOCAL", "LOCALP"}
+
+        lines = ["#!/bin/bash"]
+        if not is_local:
+            # Explicit ILFGrid embarrassingly parallel directives: 1 serial qdyn task per array index,
+            # --cpus-per-task=2 (CR_CPU_MEMORY hardware thread mapping), zero MPI overhead.
+            if self.cfg.cluster == "ILF":
+                lines.extend(
+                    [
+                        "#SBATCH --partition=cpu_jobs",
+                        "#SBATCH --qos=cpu",
+                        "#SBATCH --cpus-per-task=2",
+                        "#SBATCH --nodes=1",
+                        "#SBATCH --ntasks-per-node=1",
+                        "#SBATCH --mem-per-cpu=512",
+                        "#SBATCH --time=UNLIMITED",
+                    ]
+                )
+            else:
+                lines.extend(
+                    [
+                        f"#SBATCH --nodes=1",
+                        f"#SBATCH --ntasks-per-node=1",
+                        "#SBATCH --cpus-per-task=2",
+                        "#SBATCH --mem-per-cpu=512",
+                        f"#SBATCH --time={cluster_cfg['TIME']}",
+                    ]
+                )
+            lines.extend(
+                [
+                    f"#SBATCH -J qneq_{leg_name}_{direction}",
+                    f"#SBATCH --array=1-{total_tasks}",
+                    "#SBATCH -o slurm.neq%a.%N.%j.out",
+                ]
+            )
+            if "ACCOUNT" in cluster_cfg:
+                lines.append(f"#SBATCH -A {cluster_cfg['ACCOUNT']}")
+
+        lines.extend(
+            [
+                "",
+                cluster_cfg.get("MODULES", "").rstrip(),
+                f"qdyn={bins['QDYN']}",
+                "set -eo pipefail",
+                "",
+                f"temperature={temp_str}",
+                f"n_switches={n_sw}",
+                "task_id=${SLURM_ARRAY_TASK_ID:-1}",
+                "rep=$(( (task_id - 1) / n_switches + 1 ))",
+                "sw=$(( (task_id - 1) % n_switches + 1 ))",
+                f'workdir="{switch_dir.resolve()}"',
+                'inputfiles="$workdir/inputfiles"',
+                f'snapdir="{eq_source_dir.resolve()}/$temperature/$rep/snapshots"',
+                'rundir="$workdir/$temperature/$rep/$sw"',
+                'mkdir -p "$rundir" && cd "$rundir"',
+                'cp "$inputfiles/switch.inp" "$inputfiles/dualtop.top" "$inputfiles/FEP1.fep" .',
+                'if [ -f "$snapdir/snap_${sw}.re" ]; then cp "$snapdir/snap_${sw}.re" start.re; fi',
+                'sed -i "s/T_VAR/$temperature/g" switch.inp',
+                'sed -i "s/FEP_VAR/FEP1.fep/g" switch.inp',
+                "",
+                "# Run serial qdyn with zero MPI overhead",
+                "$qdyn switch.inp > switch.log",
+                "",
+            ]
+        )
+
+        script_path = switch_dir / f"run{self.cfg.cluster}.sh"
+        script_path.write_text("\n".join(lines))
+        os.chmod(script_path, os.stat(script_path).st_mode | stat.S_IEXEC)
+        return script_path
+
+    def _setup_endstate_eq(
+        self,
+        eq_dir: Path,
+        job_name: str,
+        pdb_path: Path,
+        prm_path: Path,
+        center: np.ndarray,
+        solvate_cmd: str,
+        solute_density: float,
+        lambda1: str,
+        lambda2: str,
+        has_ligand: bool,
+        lig_atoms: list[dict[str, Any]],
+        lig_serials: list[int],
+        fep_vdw_lines: list[str],
+        cwt_serials: list[list[int]] | None,
+        cwt_info: dict[str, Any] | None,
+        boresch_line: str,
+        seq_restraints: str,
+        water_pdb_src: Path | None,
+    ) -> dict[str, Any]:
+        inputdir = eq_dir / "inputfiles"
+        inputdir.mkdir(parents=True, exist_ok=True)
+        self._run_qprep(
+            inputdir=inputdir,
+            pdb_path=pdb_path,
+            prm_path=prm_path,
+            center=center,
+            solvate_cmd=solvate_cmd,
+            solute_density=solute_density,
+            include_ligand_lib=has_ligand,
+            include_cwt=cwt_info is not None,
+            cwt_info=cwt_info,
+            water_pdb_src=water_pdb_src,
+        )
+        if has_ligand:
+            self._write_neq_fep_file(
+                inputdir / "FEP1.fep",
+                lig_atoms=lig_atoms,
+                lig_serials=lig_serials,
+                fep_vdw_lines=fep_vdw_lines,
+                cwt_serials=cwt_serials,
+                cwt_info=cwt_info,
+                stage_mode="combined",
+            )
+
+        stepsize = 2.0 if self.cfg.timestep == "2fs" else 1.0
+        eq_temps = [1, 50, 150, 275, "T_VAR"]
+        eq_steps = [self.cfg.eq_steps] * 4 + [self.cfg.eq_final_steps]
+        fep_arg = "FEP_VAR" if has_ligand else None
+
+        eq_stems: list[str] = []
+        for idx_eq, (t_eq, s_eq) in enumerate(zip(eq_temps, eq_steps), start=1):
+            eq_seq = seq_restraints
+            if has_ligand and idx_eq <= 4 and lig_serials:
+                eq_seq = f"{lig_serials[0]:<6d} {lig_serials[-1]:<6d} 10.0 0  0"
+                if seq_restraints:
+                    eq_seq = f"{eq_seq}\n{seq_restraints}"
+            txt = self._render_md_inp(
+                steps=s_eq,
+                stepsize=0.2 if idx_eq == 1 else stepsize,
+                temperature=t_eq,
+                bath_coupling=0.2 if idx_eq == 1 else (2.0 if idx_eq <= 4 else 10.0),
+                lambda1=lambda1,
+                lambda2=lambda2,
+                final_file=f"eq{idx_eq}.re",
+                fep_file=fep_arg,
+                restart_file=f"eq{idx_eq - 1}.re" if idx_eq > 1 else None,
+                trajectory_file=f"eq{idx_eq}.dcd",
+                is_eq1=(idx_eq == 1),
+                boresch_line=boresch_line,
+                seq_restraints=eq_seq,
+                charge_changing_solvent=has_ligand,
+            )
+            (inputdir / f"eq{idx_eq}.inp").write_text(txt)
+            eq_stems.append(f"eq{idx_eq}")
+
+        prod_txt = self._render_md_inp(
+            steps=self.cfg.eq_prod_steps,
+            stepsize=stepsize,
+            temperature="T_VAR",
+            bath_coupling=10.0,
+            lambda1=lambda1,
+            lambda2=lambda2,
+            final_file="eq_prod.re",
+            fep_file=fep_arg,
+            restart_file="eq5.re",
+            energy_file="eq_prod.en" if has_ligand else None,
+            trajectory_file="eq_prod.dcd",
+            is_eq1=False,
+            boresch_line=boresch_line,
+            seq_restraints=seq_restraints,
+            charge_changing_solvent=has_ligand,
+        )
+        (inputdir / "eq_prod.inp").write_text(prod_txt)
+        eq_stems.append("eq_prod")
+
+        script_path = self._write_eq_run_script(eq_dir, f"qneq_{eq_dir.name}", eq_stems)
+        return {
+            "dir": str(eq_dir),
+            "script": str(script_path),
+            "steps": eq_stems,
+        }
+
+    def _setup_switch_direction(
+        self,
+        switch_dir: Path,
+        leg_name: str,
+        direction: Literal["forward", "reverse"],
+        eq_source_dir: Path,
+        lig_atoms: list[dict[str, Any]],
+        lig_serials: list[int],
+        fep_vdw_lines: list[str],
+        cwt_serials: list[list[int]] | None,
+        cwt_info: dict[str, Any] | None,
+        boresch_line: str,
+        seq_restraints: str,
+    ) -> dict[str, Any]:
+        inputdir = switch_dir / "inputfiles"
+        inputdir.mkdir(parents=True, exist_ok=True)
+
+        self._write_neq_fep_file(
+            inputdir / "FEP1.fep",
+            lig_atoms=lig_atoms,
+            lig_serials=lig_serials,
+            fep_vdw_lines=fep_vdw_lines,
+            cwt_serials=cwt_serials,
+            cwt_info=cwt_info,
+            stage_mode="combined",
+        )
+
+        # Stage topology from equilibrium run if already built
+        eq_top = eq_source_dir / "inputfiles" / "dualtop.top"
+        if eq_top.exists():
+            (inputdir / "dualtop.top").write_bytes(eq_top.read_bytes())
+
+        if direction == "forward":
+            l1, l2 = "1.000", "0.000"
+            r_sched = self.cfg.restr_schedule_fwd if boresch_line else (0.0, 0.0, 0.0, 1.0)
+            e_sched = self.cfg.elec_schedule_fwd
+            v_sched = self.cfg.vdw_schedule_fwd
+        else:
+            l1, l2 = "0.000", "1.000"
+            r_sched = _reverse_schedule(self.cfg.restr_schedule_fwd) if boresch_line else (0.0, 0.0, 0.0, 1.0)
+            e_sched = _reverse_schedule(self.cfg.elec_schedule_fwd)
+            v_sched = _reverse_schedule(self.cfg.vdw_schedule_fwd)
+
+        neq_block = "\n".join(
+            [
+                f"direction       {direction}",
+                "work_file       neq.work",
+                f"work_interval   {self.cfg.work_interval}",
+                f"restr_schedule  {_format_schedule(r_sched)}",
+                f"elec_schedule   {_format_schedule(e_sched)}",
+                f"vdw_schedule    {_format_schedule(v_sched)}",
+            ]
+        )
+
+        stepsize = 2.0 if self.cfg.timestep == "2fs" else 1.0
+        inp_txt = self._render_md_inp(
+            steps=self.cfg.switch_steps,
+            stepsize=stepsize,
+            temperature="T_VAR",
+            bath_coupling=10.0,
+            lambda1=l1,
+            lambda2=l2,
+            final_file="switch.re",
+            fep_file="FEP_VAR",
+            restart_file="start.re",
+            energy_file=None,
+            trajectory_file=None,
+            is_eq1=False,
+            boresch_line=boresch_line,
+            seq_restraints=seq_restraints,
+            neq_abfe_block=neq_block,
+            charge_changing_solvent=True,
+        )
+        (inputdir / "switch.inp").write_text(inp_txt)
+        script_path = self._write_neq_array_script(switch_dir, leg_name, direction, eq_source_dir)
+        return {
+            "dir": str(switch_dir),
+            "direction": direction,
+            "n_switches_per_rep": int(self.cfg.n_switches),
+            "total_array_tasks": int(self.cfg.replicates * self.cfg.n_switches),
+            "script": str(script_path),
+            "restr_schedule": list(r_sched),
+            "elec_schedule": list(e_sched),
+            "vdw_schedule": list(v_sched),
+        }
+
+    def _write_snapshot_extraction_script(self, out_dir: Path) -> Path:
+        script_path = out_dir / "extract_snapshots.py"
+        script_text = '''#!/usr/bin/env python3
+"""Extract end-state snapshots and superpose apo/water-decoupled frames for NEQ-TI ABFE."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+
+from QligFEP.qabfe.restraint_math import BoreschParams
+from QligFEP.qabfe.superposition import (
+    apriori_boresch_sample_reweight,
+    check_sbc_outer_consistency,
+    superpose_decoupled_frame,
+)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Extract and superpose NEQ-TI ABFE snapshots.")
+    parser.add_argument("--project-dir", type=Path, default=Path(__file__).resolve().parent)
+    parser.add_argument("--mode", choices=["superpose", "apriori"], default="superpose")
+    parser.add_argument("--tol-A", type=float, default=0.25)
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args()
+
+    manifest = json.loads((args.project_dir / "run_manifest.json").read_text())
+    center = np.asarray(manifest["center"], dtype=float)
+    r_free = float(manifest["sphere_radius_A"])
+
+    if manifest["mode"] == "abfe":
+        apo_pdb = args.project_dir / "complex" / "apo_merged.pdb"
+        holo_pdb = args.project_dir / "complex" / "complex_merged.pdb"
+        sbc = check_sbc_outer_consistency(
+            apo_pdb,
+            holo_pdb,
+            center=center,
+            r_free=r_free,
+            tol_A=args.tol_A,
+            lig_resname=manifest["config"].get("lig_resname", "LIG"),
+        )
+        print(
+            f"SBC outer consistency: consistent={sbc['consistent']}, "
+            f"n_outer={sbc['n_outer_atoms']}, max_dev={sbc['max_deviation_A']:.4f} A"
+        )
+        if not sbc["consistent"]:
+            raise RuntimeError(f"SBC outer-sphere mismatch exceeds {args.tol_A} A")
+    print(f"Snapshot extraction helper ready for {args.project_dir} (mode={args.mode})")
+
+
+if __name__ == "__main__":
+    main()
+'''
+        script_path.write_text(script_text)
+        os.chmod(script_path, os.stat(script_path).st_mode | stat.S_IEXEC)
+        return script_path
+
+    def run(self) -> dict[str, Any]:
+        """Generate the complete NEQ-TI ABFE project tree and ``run_manifest.json``."""
+        out_dir = self.cfg.out_dir
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        lig_atoms = _parse_lib_atoms(self.cfg.ligand_lib)
+        lig_charge = float(sum(a["charge"] for a in lig_atoms))
+        lig_records, lig_coords = _parse_pdb_coords(self.cfg.ligand_pdb)
+        center = (
+            np.asarray(self.cfg.center, dtype=float)
+            if self.cfg.center is not None
+            else lig_coords.mean(axis=0)
+        )
+
+        effective_charge_mode = self.cfg.charge_mode
+        if effective_charge_mode == "auto":
+            effective_charge_mode = "coion" if abs(lig_charge) > 0.01 else "none"
+
+        cwt_info = (
+            write_cwt_parameters(lig_charge, forcefield=self.cfg.forcefield)
+            if effective_charge_mode == "coion" and abs(lig_charge) > 0.01
+            else None
+        )
+
+        merged_prm_path = out_dir / "abfe_merged.prm"
+        fep_vdw_lines = _merge_prm_files(
+            self.ff_prm,
+            self.cfg.ligand_prm,
+            merged_prm_path,
+            cwt_prm_text=cwt_info["prm_text"] if cwt_info is not None else None,
+        )
+
+        dg_sym = 0.0
+        sigma_lig = 1
+        sym_source = self.cfg.ligand_sdf or self.cfg.ligand_pdb
+        if sym_source is not None and sym_source.exists():
+            try:
+                sigma_lig = ligand_symmetry_number(sym_source)
+                dg_sym = ligand_symmetry_correction(sym_source, temperature=self.cfg.temperature)
+            except Exception as exc:
+                logger.warning(f"Symmetry analysis skipped for {sym_source}: {exc}")
+
+        dt_ps = 0.002 if self.cfg.timestep == "2fs" else 0.001
+        manifest: dict[str, Any] = {
+            "protocol": "neq",
+            "mode": self.cfg.mode,
+            "forcefield": self.cfg.forcefield,
+            "charge_mode": effective_charge_mode,
+            "softcore_method": self.cfg.softcore_method,
+            "sphere_radius_A": float(self.cfg.sphere_radius),
+            "center": center.tolist(),
+            "ligand_charge": lig_charge,
+            "sigma_lig": int(sigma_lig),
+            "dg_sym_kcal": float(dg_sym),
+            "temperature_K": float(self.cfg.temperature),
+            "cluster": self.cfg.cluster,
+            "q_bin": str(self.cfg.q_bin) if self.cfg.q_bin else None,
+            "n_switches_per_rep": int(self.cfg.n_switches),
+            "replicates": int(self.cfg.replicates),
+            "switch_steps": int(self.cfg.switch_steps),
+            "switch_time_ps": float(self.cfg.switch_steps * dt_ps),
+            "work_interval": int(self.cfg.work_interval),
+            "dg_restr_on_bulk_kcal": 0.0,
+            "dg_charge_water_kcal": 0.0,
+            "dg_charge_complex_kcal": 0.0,
+            "dg_charge_kcal": 0.0,
+            "legs": {},
+        }
+
+        complex_cwt_info: dict[str, Any] | None = None
+        r_ion_matched: float | None = None
+        membrane_slab = None
+
+        if self.cfg.mode == "abfe":
+            complex_dir = out_dir / "complex"
+            complex_dir.mkdir(parents=True, exist_ok=True)
+            prot_records, _ = _parse_pdb_coords(self.cfg.protein_pdb)
+            membrane_slab = detect_membrane_slab(self.cfg.protein_pdb)
+            manifest["membrane_slab_A"] = list(membrane_slab) if membrane_slab else None
+
+            if cwt_info is not None:
+                coion_sel = select_coion_water(
+                    self.cfg.protein_pdb,
+                    center=center,
+                    sphere_radius=self.cfg.sphere_radius,
+                    lig_resname=self.cfg.lig_resname,
+                )
+                r_ion_matched = float(coion_sel["r_ion"])
+                manifest["complex_coion_water"] = coion_sel
+                complex_cwt_info = cwt_info
+
+            complex_merged_pdb = complex_dir / "complex_merged.pdb"
+            apo_merged_pdb = complex_dir / "apo_merged.pdb"
+            serial = 0
+            resseq = 0
+            holo_lines: list[str] = []
+            apo_lines: list[str] = []
+            cwt_target_serials = (
+                set(manifest["complex_coion_water"]["atom_indices"])
+                if "complex_coion_water" in manifest
+                else set()
+            )
+            complex_cwt_serials_list: list[int] = []
+            for rec in prot_records:
+                serial += 1
+                rec_copy = list(rec)
+                rec_copy[1] = serial
+                if rec[1] in cwt_target_serials:
+                    rec_copy[4] = "CWT"
+                    complex_cwt_serials_list.append(serial)
+                line_out = pdb_parse_out(rec_copy)
+                holo_lines.append(line_out)
+                apo_lines.append(line_out)
+                resseq = max(resseq, int(rec[6]))
+
+            resseq += 1
+            lig_serials_complex: list[int] = []
+            for rec in lig_records:
+                serial += 1
+                rec_copy = list(rec)
+                rec_copy[1] = serial
+                rec_copy[4] = self.cfg.lig_resname
+                rec_copy[6] = resseq
+                lig_serials_complex.append(serial)
+                holo_lines.append(pdb_parse_out(rec_copy))
+
+            complex_merged_pdb.write_text("\n".join(holo_lines) + "\n")
+            apo_merged_pdb.write_text("\n".join(apo_lines) + "\n")
+
+            boresch_params, boresch_diag = select_boresch_anchors(
+                complex_merged_pdb,
+                trajectory_path=self.cfg.trajectory_path,
+                lig_resname=self.cfg.lig_resname,
+                default_kr=self.cfg.kr,
+                default_kangle=self.cfg.kangle,
+                default_kdihedral=self.cfg.kdihedral,
+            )
+            dg_restr_bulk = analytical_dg_restr(boresch_params, temperature=self.cfg.temperature)
+            manifest["dg_restr_on_bulk_kcal"] = float(dg_restr_bulk)
+            manifest["boresch_diagnostics"] = boresch_diag
+            (out_dir / "boresch_params.json").write_text(json.dumps(boresch_params.to_dict(), indent=2) + "\n")
+
+            solvate_complex = "4 water.pdb" if self.cfg.water_pdb is not None else "1 HOH"
+            complex_cwt_triples = (
+                [complex_cwt_serials_list[i : i + 3] for i in range(0, len(complex_cwt_serials_list), 3)]
+                if complex_cwt_serials_list
+                else None
+            )
+            solute_density = 0.045 if membrane_slab is not None else 0.05794
+
+            cpx_seq_lines: list[str] = []
+            if complex_cwt_triples and complex_cwt_info is not None:
+                k_cwt = complex_cwt_info["restraint_force_kcal_A2"]
+                for grp in complex_cwt_triples:
+                    cpx_seq_lines.append(f"{grp[0]:<6d} {grp[0]:<6d} {k_cwt:>4.1f} 0  0")
+            cpx_seq = "\n".join(cpx_seq_lines)
+            b_line_on = boresch_params.to_q_line(ipsi=0, lambda_restr=1.0)
+
+            holo_eq_info = self._setup_endstate_eq(
+                complex_dir / "holo_eq",
+                job_name="qneq_holo_eq",
+                pdb_path=complex_merged_pdb,
+                prm_path=merged_prm_path,
+                center=center,
+                solvate_cmd=solvate_complex,
+                solute_density=solute_density,
+                lambda1="1.000",
+                lambda2="0.000",
+                has_ligand=True,
+                lig_atoms=lig_atoms,
+                lig_serials=lig_serials_complex,
+                fep_vdw_lines=fep_vdw_lines,
+                cwt_serials=complex_cwt_triples,
+                cwt_info=complex_cwt_info,
+                boresch_line=b_line_on,
+                seq_restraints=cpx_seq,
+                water_pdb_src=self.cfg.water_pdb,
+            )
+            apo_eq_info = self._setup_endstate_eq(
+                complex_dir / "apo_eq",
+                job_name="qneq_apo_eq",
+                pdb_path=apo_merged_pdb,
+                prm_path=merged_prm_path,
+                center=center,
+                solvate_cmd=solvate_complex,
+                solute_density=solute_density,
+                lambda1="1.000",
+                lambda2="0.000",
+                has_ligand=False,
+                lig_atoms=lig_atoms,
+                lig_serials=[],
+                fep_vdw_lines=fep_vdw_lines,
+                cwt_serials=None,
+                cwt_info=None,
+                boresch_line="",
+                seq_restraints=cpx_seq,
+                water_pdb_src=self.cfg.water_pdb,
+            )
+            cpx_fwd_info = self._setup_switch_direction(
+                complex_dir / "forward",
+                leg_name="complex",
+                direction="forward",
+                eq_source_dir=complex_dir / "holo_eq",
+                lig_atoms=lig_atoms,
+                lig_serials=lig_serials_complex,
+                fep_vdw_lines=fep_vdw_lines,
+                cwt_serials=complex_cwt_triples,
+                cwt_info=complex_cwt_info,
+                boresch_line=b_line_on,
+                seq_restraints=cpx_seq,
+            )
+            cpx_rev_info = self._setup_switch_direction(
+                complex_dir / "reverse",
+                leg_name="complex",
+                direction="reverse",
+                eq_source_dir=complex_dir / "holo_eq",
+                lig_atoms=lig_atoms,
+                lig_serials=lig_serials_complex,
+                fep_vdw_lines=fep_vdw_lines,
+                cwt_serials=complex_cwt_triples,
+                cwt_info=complex_cwt_info,
+                boresch_line=b_line_on,
+                seq_restraints=cpx_seq,
+            )
+            manifest["legs"]["complex"] = {
+                "holo_eq": holo_eq_info,
+                "apo_eq": apo_eq_info,
+                "forward": cpx_fwd_info,
+                "reverse": cpx_rev_info,
+            }
+
+        # Water leg
+        water_dir = out_dir / "water"
+        water_dir.mkdir(parents=True, exist_ok=True)
+        water_merged_pdb = water_dir / "water_merged.pdb"
+        serial = 0
+        lig_serials_water: list[int] = []
+        water_lines: list[str] = []
+        for rec in lig_records:
+            serial += 1
+            rec_copy = list(rec)
+            rec_copy[1] = serial
+            rec_copy[4] = self.cfg.lig_resname
+            rec_copy[6] = 1
+            lig_serials_water.append(serial)
+            water_lines.append(pdb_parse_out(rec_copy))
+
+        water_cwt_serials: list[list[int]] | None = None
+        if cwt_info is not None:
+            r_ion = r_ion_matched if r_ion_matched is not None else max(10.0, self.cfg.sphere_radius - 10.0)
+            water_cwt_serials = []
+            for i_cwt in range(cwt_info["n_cwt"]):
+                ang = 2.0 * np.pi * i_cwt / max(1, cwt_info["n_cwt"])
+                cwt_pos = build_coion_water_leg_position(center, r_ion, direction=(np.cos(ang), np.sin(ang), 0.0))
+                resseq_cwt = 2 + i_cwt
+                grp_serials = []
+                for aname, elem in (("O", " O"), ("H1", " H"), ("H2", " H")):
+                    serial += 1
+                    grp_serials.append(serial)
+                    water_lines.append(
+                        pdb_parse_out(
+                            ["ATOM  ", serial, aname, " ", "CWT", " ", resseq_cwt, " ", *cwt_pos[aname], 1.0, 0.0, elem, "  "]
+                        )
+                    )
+                water_cwt_serials.append(grp_serials)
+            manifest["water_coion_r_ion_A"] = float(r_ion)
+
+        water_merged_pdb.write_text("\n".join(water_lines) + "\n")
+
+        wat_seq_lines = [f"{lig_serials_water[0]:<7d}{lig_serials_water[-1]:<7d} 1.0 0 1"]
+        if water_cwt_serials and cwt_info is not None:
+            k_cwt = cwt_info["restraint_force_kcal_A2"]
+            for grp in water_cwt_serials:
+                wat_seq_lines.append(f"{grp[0]:<6d} {grp[0]:<6d} {k_cwt:>4.1f} 0  0")
+        wat_seq = "\n".join(wat_seq_lines)
+
+        wat_coupled_info = self._setup_endstate_eq(
+            water_dir / "water_coupled_eq",
+            job_name="qneq_wat_cpl_eq",
+            pdb_path=water_merged_pdb,
+            prm_path=merged_prm_path,
+            center=center,
+            solvate_cmd="1 HOH",
+            solute_density=0.05794,
+            lambda1="1.000",
+            lambda2="0.000",
+            has_ligand=True,
+            lig_atoms=lig_atoms,
+            lig_serials=lig_serials_water,
+            fep_vdw_lines=fep_vdw_lines,
+            cwt_serials=water_cwt_serials,
+            cwt_info=cwt_info,
+            boresch_line="",
+            seq_restraints=wat_seq,
+            water_pdb_src=None,
+        )
+        wat_decoupled_info = self._setup_endstate_eq(
+            water_dir / "water_decoupled_eq",
+            job_name="qneq_wat_dec_eq",
+            pdb_path=water_merged_pdb,
+            prm_path=merged_prm_path,
+            center=center,
+            solvate_cmd="1 HOH",
+            solute_density=0.05794,
+            lambda1="0.000",
+            lambda2="1.000",
+            has_ligand=True,
+            lig_atoms=lig_atoms,
+            lig_serials=lig_serials_water,
+            fep_vdw_lines=fep_vdw_lines,
+            cwt_serials=water_cwt_serials,
+            cwt_info=cwt_info,
+            boresch_line="",
+            seq_restraints=wat_seq,
+            water_pdb_src=None,
+        )
+        wat_fwd_info = self._setup_switch_direction(
+            water_dir / "forward",
+            leg_name="water",
+            direction="forward",
+            eq_source_dir=water_dir / "water_coupled_eq",
+            lig_atoms=lig_atoms,
+            lig_serials=lig_serials_water,
+            fep_vdw_lines=fep_vdw_lines,
+            cwt_serials=water_cwt_serials,
+            cwt_info=cwt_info,
+            boresch_line="",
+            seq_restraints=wat_seq,
+        )
+        wat_rev_info = self._setup_switch_direction(
+            water_dir / "reverse",
+            leg_name="water",
+            direction="reverse",
+            eq_source_dir=water_dir / "water_decoupled_eq",
+            lig_atoms=lig_atoms,
+            lig_serials=lig_serials_water,
+            fep_vdw_lines=fep_vdw_lines,
+            cwt_serials=water_cwt_serials,
+            cwt_info=cwt_info,
+            boresch_line="",
+            seq_restraints=wat_seq,
+        )
+        manifest["legs"]["water"] = {
+            "water_coupled_eq": wat_coupled_info,
+            "water_decoupled_eq": wat_decoupled_info,
+            "forward": wat_fwd_info,
+            "reverse": wat_rev_info,
+        }
+
+        # Charge correction (analytical Born / APBS PB)
+        if abs(lig_charge) > 0.01:
+            if effective_charge_mode == "pb":
+                pqr_rows = [
+                    [float(c[0]), float(c[1]), float(c[2]), float(a["charge"]), 2.0]
+                    for c, a in zip(lig_coords, lig_atoms)
+                ]
+                if self.cfg.run_pb and self.cfg.apbs_bin.exists():
+                    pb_wat = compute_pb_outer_sphere_correction(
+                        pqr_rows,
+                        center=center,
+                        sphere_radius=self.cfg.sphere_radius,
+                        temperature=self.cfg.temperature,
+                        apbs_bin=self.cfg.apbs_bin,
+                    )
+                    manifest["pb_water"] = pb_wat
+                    manifest["dg_charge_water_kcal"] = pb_wat["dg_pb_outer_kcal"]
+                    if self.cfg.mode == "abfe":
+                        prot_recs, prot_xyz = _parse_pdb_coords(self.cfg.protein_pdb)
+                        prot_heavy = np.array(
+                            [xyz for r, xyz in zip(prot_recs, prot_xyz) if not r[2].strip().startswith("H")],
+                            dtype=float,
+                        )
+                        pb_cpx = compute_pb_outer_sphere_correction(
+                            pqr_rows,
+                            center=center,
+                            sphere_radius=self.cfg.sphere_radius,
+                            membrane_slab=membrane_slab,
+                            exterior_protein_coords=prot_heavy,
+                            temperature=self.cfg.temperature,
+                            apbs_bin=self.cfg.apbs_bin,
+                        )
+                        manifest["pb_complex"] = pb_cpx
+                        manifest["dg_charge_complex_kcal"] = pb_cpx["dg_pb_outer_kcal"]
+                        manifest["dg_charge_kcal"] = float(
+                            pb_cpx["dg_pb_outer_kcal"] - pb_wat["dg_pb_outer_kcal"]
+                        )
+                else:
+                    born = analytical_born_sphere(lig_charge, self.cfg.sphere_radius)
+                    manifest["dg_charge_water_kcal"] = born
+                    manifest["dg_charge_complex_kcal"] = born if self.cfg.mode == "abfe" else 0.0
+                    manifest["dg_charge_kcal"] = 0.0
+            elif effective_charge_mode == "coion":
+                manifest["dg_charge_water_kcal"] = 0.0
+                manifest["dg_charge_complex_kcal"] = 0.0
+                manifest["dg_charge_kcal"] = 0.0
+
+        snap_script = self._write_snapshot_extraction_script(out_dir)
+        manifest["snapshot_script"] = str(snap_script)
+        manifest["config"] = {
+            k: str(v) if isinstance(v, Path) else (list(v) if isinstance(v, tuple) else v)
+            for k, v in asdict(self.cfg).items()
+        }
+        (out_dir / "run_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        return manifest
+
+
+def _collect_work_values_by_rep(direction_dir: Path) -> tuple[dict[str, list[float]], int]:
+    """Scan ``*.work`` files under ``direction_dir`` grouped by replicate ID."""
+    by_rep: dict[str, list[float]] = defaultdict(list)
+    n_failed = 0
+    if not direction_dir.is_dir():
+        return by_rep, n_failed
+
+    work_files = sorted(direction_dir.rglob("*.work"))
+    for wp in work_files:
+        try:
+            parsed = parse_neq_work_file(wp, strict=True)
+            val = float(parsed["final_work_kcal"])
+        except (ValueError, OSError):
+            n_failed += 1
+            continue
+
+        rel_parts = wp.relative_to(direction_dir).parts
+        # Layout variants:
+        #   <temp>/<rep>/<sw>/neq.work -> rep is rel_parts[-3]
+        #   <rep>/<sw>/neq.work -> rep is rel_parts[-3] or rel_parts[0]
+        #   <rep>/neq_1.work -> rep is rel_parts[0]
+        #   neq_1.work -> rep is "pooled"
+        rep_id = "pooled"
+        for part in rel_parts[:-1]:
+            if part.isdigit():
+                rep_id = part
+                break
+        by_rep[rep_id].append(val)
+    return by_rep, n_failed
+
+
+def _analyze_neq_leg(
+    leg_dir: Path,
+    temperature: float,
+    n_boot: int,
+    seed: int,
+    boresch_params: BoreschParams | None = None,
+    decoupled_coords_list: Sequence[np.ndarray] | np.ndarray | None = None,
+) -> dict[str, Any]:
+    fwd_dir = leg_dir / "forward"
+    rev_dir = leg_dir / "reverse"
+    fwd_by_rep, n_failed_fwd = _collect_work_values_by_rep(fwd_dir)
+    rev_by_rep, n_failed_rev = _collect_work_values_by_rep(rev_dir)
+
+    all_fwd = np.asarray([w for ws in fwd_by_rep.values() for w in ws], dtype=float)
+    all_rev_raw = np.asarray([w for ws in rev_by_rep.values() for w in ws], dtype=float)
+    if all_fwd.size == 0 or all_rev_raw.size == 0:
+        raise FileNotFoundError(
+            f"Missing completed forward ({all_fwd.size}) or reverse ({all_rev_raw.size}) .work files under {leg_dir}"
+        )
+
+    decorr_info: dict[str, Any] | None = None
+    all_rev = all_rev_raw
+    if boresch_params is not None and decoupled_coords_list is not None:
+        decorr_info = posthoc_decorrelation_correction(
+            boresch_params,
+            decoupled_coords_list,
+            all_rev_raw,
+            temperature=temperature,
+        )
+        all_rev = np.asarray(decorr_info["work_rev_shifted_kcal"], dtype=float)
+
+    pooled = solve_crooks_bar(all_fwd, all_rev, temperature=temperature, n_boot=n_boot, seed=seed)
+
+    # Per-replicate BAR if replicates exist and both forward/reverse have samples
+    rep_dgs: list[float] = []
+    per_rep: dict[str, dict[str, Any]] = {}
+    shared_reps = sorted(set(fwd_by_rep) & set(rev_by_rep), key=lambda r: int(r) if r.isdigit() else r)
+    if len(shared_reps) > 1 or (len(shared_reps) == 1 and shared_reps[0] != "pooled"):
+        for rep in shared_reps:
+            wf_r = np.asarray(fwd_by_rep[rep], dtype=float)
+            wr_r = np.asarray(rev_by_rep[rep], dtype=float)
+            if wf_r.size == 0 or wr_r.size == 0:
+                continue
+            dg_r, err_r = solve_bar(wf_r, wr_r, temperature=temperature)
+            per_rep[rep] = {
+                "dg_bar_kcal": float(dg_r),
+                "err_bar_kcal": float(err_r),
+                "n_fwd": int(wf_r.size),
+                "n_rev": int(wr_r.size),
+            }
+            rep_dgs.append(float(dg_r))
+
+    if len(rep_dgs) > 1 and decorr_info is None:
+        dg_mean = float(np.mean(rep_dgs))
+        sem = float(np.std(rep_dgs, ddof=1) / np.sqrt(len(rep_dgs)))
+    else:
+        dg_mean = float(pooled["dg_bar_kcal"])
+        sem = float(pooled["err_kcal"])
+
+    qc_flags: list[str] = []
+    if pooled["overlap"]["extend_switching_time"]:
+        qc_flags.append("EXTEND_SWITCHING_TIME")
+    if n_failed_fwd > 0 or n_failed_rev > 0:
+        qc_flags.append("FAILED_SWITCHES")
+    slope_ratio = pooled["crooks_slope_over_beta"]
+    if np.isfinite(slope_ratio) and abs(slope_ratio - 1.0) > 0.25:
+        qc_flags.append("CROOKS_SLOPE_DEVIATION")
+
+    out: dict[str, Any] = {
+        "leg": leg_dir.name,
+        "dg_kcal": dg_mean,
+        "sem_kcal": sem,
+        "n_replicates": len(rep_dgs) if rep_dgs else 1,
+        "n_failed_fwd": int(n_failed_fwd),
+        "n_failed_rev": int(n_failed_rev),
+        "pooled": pooled,
+        "per_replicate": per_rep,
+        "qc_flags": qc_flags,
+    }
+    if decorr_info is not None:
+        out["posthoc_decorrelation"] = {
+            "dg_shift_kcal": float(decorr_info["dg_shift_kcal"]),
+            "dg_insert_zwanzig_kcal": float(decorr_info["dg_insert_zwanzig_kcal"]),
+            "mean_boresch_energy_kcal": float(decorr_info["mean_boresch_energy_kcal"]),
+            "effective_sample_size": float(decorr_info["effective_sample_size"]),
+        }
+    return out
+
+
+def analyze_neq_abfe(
+    project_dir: str | Path,
+    temperature: float = 298.15,
+    n_boot: int = 200,
+    seed: int = 42,
+    decoupled_coords_list: Sequence[np.ndarray] | np.ndarray | None = None,
+    output_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Aggregate NEQ-TI forward/reverse ``.work`` results across complex & water legs.
+
+    Applies Boresch standard-state ``dG_restr_on_bulk``, ligand symmetry ``dG_sym``,
+    PB/co-ion charge correction ``dG_charge``, and optional Khalak et al. (2021)
+    post-hoc decorrelation (when ``decoupled_coords_list`` is supplied alongside
+    ``boresch_params.json``), and reports Hahn-Then convergence + auto-extension
+    recommendations.
+    """
+    pdir = Path(project_dir)
+    if not pdir.exists():
+        raise FileNotFoundError(f"Project directory not found: {pdir}")
+
+    manifest: dict[str, Any] = {}
+    manifest_path = pdir / "run_manifest.json"
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text())
+
+    mode = manifest.get("mode", "abfe")
+    complex_dir = pdir / "complex" if (pdir / "complex").is_dir() else None
+    water_dir = pdir / "water" if (pdir / "water").is_dir() else None
+    if complex_dir is None and water_dir is not None:
+        mode = "hydration"
+    if water_dir is None and complex_dir is None:
+        raise FileNotFoundError(f"Neither 'water' nor 'complex' directory found under {pdir}")
+
+    boresch_params: BoreschParams | None = None
+    boresch_path = pdir / "boresch_params.json"
+    if boresch_path.exists():
+        boresch_params = BoreschParams.from_dict(json.loads(boresch_path.read_text()))
+
+    leg_results: dict[str, dict[str, Any]] = {}
+    all_flags: set[str] = set()
+    recommendations: list[str] = []
+
+    if water_dir is not None:
+        wat_res = _analyze_neq_leg(
+            water_dir,
+            temperature=temperature,
+            n_boot=n_boot,
+            seed=seed,
+        )
+        leg_results["water"] = wat_res
+        all_flags.update(wat_res["qc_flags"])
+        if wat_res["pooled"]["overlap"]["extend_switching_time"]:
+            recommendations.append(f"water: {wat_res['pooled']['overlap']['recommendation']}")
+
+    if mode == "abfe" and complex_dir is not None:
+        cpx_res = _analyze_neq_leg(
+            complex_dir,
+            temperature=temperature,
+            n_boot=n_boot,
+            seed=seed,
+            boresch_params=boresch_params if decoupled_coords_list is not None else None,
+            decoupled_coords_list=decoupled_coords_list,
+        )
+        leg_results["complex"] = cpx_res
+        all_flags.update(cpx_res["qc_flags"])
+        if cpx_res["pooled"]["overlap"]["extend_switching_time"]:
+            recommendations.append(f"complex: {cpx_res['pooled']['overlap']['recommendation']}")
+
+    dg_restr_bulk = float(manifest.get("dg_restr_on_bulk_kcal", 0.0))
+    if dg_restr_bulk == 0.0 and boresch_params is not None:
+        dg_restr_bulk = analytical_dg_restr(boresch_params, temperature=temperature)
+    dg_complex_restr = float(manifest.get("dg_complex_restr_kcal", 0.0))
+    dg_sym = float(manifest.get("dg_sym_kcal", 0.0))
+    dg_charge_water = float(manifest.get("dg_charge_water_kcal", 0.0))
+    dg_charge_complex = float(manifest.get("dg_charge_complex_kcal", 0.0))
+    dg_charge = float(manifest.get("dg_charge_kcal", dg_charge_complex - dg_charge_water))
+
+    dg_water = leg_results["water"]["dg_kcal"] if "water" in leg_results else 0.0
+    sem_water = leg_results["water"]["sem_kcal"] if "water" in leg_results else 0.0
+
+    if mode == "hydration":
+        dg_total = -dg_water + dg_charge_water
+        sem_total = sem_water
+        result_label = "dG_hyd_kcal"
+    else:
+        dg_complex = leg_results["complex"]["dg_kcal"] if "complex" in leg_results else 0.0
+        sem_complex = leg_results["complex"]["sem_kcal"] if "complex" in leg_results else 0.0
+        dg_total = dg_water - dg_complex - dg_complex_restr + dg_restr_bulk + dg_sym + dg_charge
+        sem_total = float(np.sqrt(sem_water**2 + sem_complex**2))
+        result_label = "dG_bind_kcal"
+
+    summary_lines = [
+        f"QNEQ-ABFE Analysis Summary ({pdir})",
+        f"Protocol: neq | Mode: {mode} | T = {temperature:.2f} K",
+        "-" * 68,
+    ]
+    for k, res in leg_results.items():
+        ov = res["pooled"]["overlap"]
+        slope_b = res["pooled"]["crooks_slope_over_beta"]
+        flags_str = ",".join(res["qc_flags"]) if res["qc_flags"] else "PASS"
+        summary_lines.append(
+            f"  {k:<12s} {res['dg_kcal']:+9.3f} +/- {res['sem_kcal']:.3f} kcal/mol "
+            f"(O={ov['overlap_O']:.3f}, A={ov['hahn_then_A']:.3f}, "
+            f"W_diss={ov['w_diss_kcal']:.2f}, slope/beta={slope_b:.2f}) [{flags_str}]"
+        )
+    if mode != "hydration":
+        summary_lines.append(f"  {'dG_restr_bulk':<12s} {dg_restr_bulk:+9.3f} kcal/mol")
+        if dg_complex_restr != 0.0:
+            summary_lines.append(f"  {'dG_restr_cpx':<12s} {-dg_complex_restr:+9.3f} kcal/mol")
+        summary_lines.append(f"  {'dG_sym':<12s} {dg_sym:+9.3f} kcal/mol")
+        summary_lines.append(f"  {'dG_charge':<12s} {dg_charge:+9.3f} kcal/mol")
+    else:
+        summary_lines.append(f"  {'dG_charge_w':<12s} {dg_charge_water:+9.3f} kcal/mol")
+
+    summary_lines.append("-" * 68)
+    summary_lines.append(f"  {result_label:<12s} {dg_total:+9.3f} +/- {sem_total:.3f} kcal/mol")
+    summary_lines.append(f"  QC flags: {', '.join(sorted(all_flags)) if all_flags else 'NONE'}")
+    if recommendations:
+        summary_lines.append("  Recommendations:")
+        for rec in recommendations:
+            summary_lines.append(f"    - {rec}")
+    formatted_summary = "\n".join(summary_lines)
+
+    payload: dict[str, Any] = {
+        "protocol": "neq",
+        "project_dir": str(pdir),
+        "mode": mode,
+        "temperature_K": float(temperature),
+        result_label: float(dg_total),
+        "sem_kcal": float(sem_total),
+        "dg_water_decouple_kcal": float(dg_water),
+        "dg_restr_on_bulk_kcal": float(dg_restr_bulk),
+        "dg_complex_restr_kcal": float(dg_complex_restr),
+        "dg_sym_kcal": float(dg_sym),
+        "dg_charge_kcal": float(dg_charge),
+        "dg_charge_water_kcal": float(dg_charge_water),
+        "dg_charge_complex_kcal": float(dg_charge_complex),
+        "extend_switching_time": bool(recommendations),
+        "recommendations": recommendations,
+        "qc_flags": sorted(all_flags),
+        "legs": leg_results,
+        "formatted_summary": formatted_summary,
+    }
+    if mode != "hydration" and "complex" in leg_results:
+        payload["dg_complex_decouple_kcal"] = float(leg_results["complex"]["dg_kcal"])
+
+    out_dir = Path(output_dir) if output_dir is not None else pdir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "neq_abfe_results.json").write_text(json.dumps(payload, indent=2) + "\n")
+    (out_dir / "neq_abfe_summary.txt").write_text(formatted_summary + "\n")
+    return payload

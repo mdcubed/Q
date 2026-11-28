@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ..logger import setup_logger
 from ..qabfe.analysis import analyze_abfe
+from ..qabfe.neq import QNEQABFEConfig, QNEQABFESetup, analyze_neq_abfe
 from ..qabfe.setup import QABFEConfig, QABFESetup, _default_windows
 from ..settings.settings import CLUSTER_DICT
 
@@ -15,8 +16,9 @@ from ..settings.settings import CLUSTER_DICT
 def build_setup_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="qabfe",
-        description="Set up staged equilibrium ABFE or hydration free energy calculations for Q6.",
+        description="Set up staged equilibrium or non-equilibrium (NEQ-TI) ABFE / hydration calculations for Q6.",
     )
+    parser.add_argument("--protocol", choices=["eq", "neq"], default="eq", help="ABFE protocol: eq or neq")
     parser.add_argument("--ligand", type=Path, required=True, help="Ligand structure (.sdf/.pdb)")
     parser.add_argument("--ligand-pdb", type=Path, default=None, help="Ligand PDB file (defaults to <ligand>.pdb)")
     parser.add_argument("--ligand-lib", type=Path, default=None, help="Ligand Q .lib file (defaults to <ligand>.lib)")
@@ -47,6 +49,9 @@ def build_setup_parser() -> argparse.ArgumentParser:
     parser.add_argument("--n-restr-windows", type=int, default=None)
     parser.add_argument("--n-elec-windows", type=int, default=None)
     parser.add_argument("--n-vdw-windows", type=int, default=None)
+    parser.add_argument("--n-switches", type=int, default=100, help="NEQ switches per direction per replicate (--protocol neq)")
+    parser.add_argument("--switch-steps", type=int, default=250000, help="MD steps per NEQ switch (--protocol neq)")
+    parser.add_argument("--work-interval", type=int, default=100, help="Work output interval in steps (--protocol neq)")
     parser.add_argument("--smoke", action="store_true", help="Compact window counts/steps for smoke tests")
     parser.add_argument("--dry-run", action="store_true", help="Generate inputs without running qprep")
     parser.add_argument("--skip-pb", action="store_true", help="Skip calling APBS during setup")
@@ -61,6 +66,43 @@ def main_setup(argv: list[str] | None = None) -> None:
 
     lig_sdf = args.ligand if args.ligand.suffix.lower() in {".sdf", ".mol"} else None
     lig_pdb = args.ligand_pdb or (args.ligand if args.ligand.suffix.lower() == ".pdb" else args.ligand.with_suffix(".pdb"))
+
+    if args.protocol == "neq":
+        neq_cfg = QNEQABFEConfig(
+            ligand_sdf=lig_sdf,
+            ligand_pdb=lig_pdb,
+            ligand_lib=args.ligand_lib,
+            ligand_prm=args.ligand_prm,
+            protein_pdb=args.protein,
+            water_pdb=args.water,
+            trajectory_path=args.trajectory,
+            out_dir=args.out,
+            mode=args.mode,
+            forcefield=args.ff,
+            charge_mode=args.charge_mode,
+            softcore_method=args.softcore_method,
+            sphere_radius=args.sphere_radius,
+            center=tuple(args.center) if args.center is not None else None,
+            cluster=args.cluster,
+            q_bin=args.q_bin,
+            apbs_bin=args.apbs_bin,
+            replicates=args.replicates,
+            temperature=args.temperature,
+            timestep=args.timestep,
+            n_switches=args.n_switches,
+            switch_steps=args.switch_steps,
+            work_interval=args.work_interval,
+            lig_resname=args.lig_resname,
+            smoke=args.smoke,
+            dry_run=args.dry_run,
+            run_pb=not args.skip_pb,
+        )
+        manifest = QNEQABFESetup(neq_cfg).run()
+        print(
+            f"QNEQ-ABFE setup written to {args.out} "
+            f"(protocol=neq, mode={manifest['mode']}, charge_mode={manifest['charge_mode']})"
+        )
+        return
 
     cfg = QABFEConfig(
         ligand_sdf=lig_sdf,
@@ -102,12 +144,14 @@ def main_setup(argv: list[str] | None = None) -> None:
 def build_analyze_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="qabfe_analyze",
-        description="Analyze staged QABFE results with MBAR/BAR and QC diagnostics.",
+        description="Analyze equilibrium (MBAR/BAR) or NEQ-TI (Crooks/BAR) QABFE results.",
     )
     parser.add_argument("project_dir", type=Path, help="QABFE project directory")
+    parser.add_argument("--protocol", choices=["eq", "neq"], default="eq", help="ABFE protocol: eq or neq")
     parser.add_argument("-T", "--temperature", type=float, default=298.15)
-    parser.add_argument("--skip", type=int, default=0, help="Initial samples to discard per window")
-    parser.add_argument("--stride", type=int, default=1, help="Sample stride")
+    parser.add_argument("--skip", type=int, default=0, help="Initial samples to discard per window (eq)")
+    parser.add_argument("--stride", type=int, default=1, help="Sample stride (eq)")
+    parser.add_argument("--n-boot", type=int, default=200, help="Bootstrap resamples (neq)")
     parser.add_argument("-o", "--output-dir", type=Path, default=None, help="Output directory (defaults to project_dir)")
     parser.add_argument("--json", action="store_true", help="Print JSON summary instead of text table")
     return parser
@@ -116,13 +160,21 @@ def build_analyze_parser() -> argparse.ArgumentParser:
 def main_analyze(argv: list[str] | None = None) -> None:
     parser = build_analyze_parser()
     args = parser.parse_args(argv)
-    res = analyze_abfe(
-        args.project_dir,
-        temperature=args.temperature,
-        skip=args.skip,
-        stride=args.stride,
-        output_dir=args.output_dir,
-    )
+    if args.protocol == "neq":
+        res = analyze_neq_abfe(
+            args.project_dir,
+            temperature=args.temperature,
+            n_boot=args.n_boot,
+            output_dir=args.output_dir,
+        )
+    else:
+        res = analyze_abfe(
+            args.project_dir,
+            temperature=args.temperature,
+            skip=args.skip,
+            stride=args.stride,
+            output_dir=args.output_dir,
+        )
     if args.json:
         print(json.dumps(res, indent=2))
     else:

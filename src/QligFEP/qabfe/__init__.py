@@ -1,4 +1,4 @@
-"""QABFE: Equilibrium Absolute Binding Free Energy (ABFE) workflow for Q6."""
+"""QABFE: Equilibrium and Non-Equilibrium Absolute Binding Free Energy (ABFE) workflow for Q6."""
 
 from .analysis import (
     analyze_abfe,
@@ -18,6 +18,16 @@ from .charge_correction import (
     select_coion_water,
     write_cwt_parameters,
 )
+from .neq import (
+    QNEQABFEConfig,
+    QNEQABFESetup,
+    analyze_neq_abfe,
+    crooks_slope_diagnostic,
+    fit_crooks_slope,
+    hahn_then_overlap,
+    parse_neq_work_file,
+    solve_crooks_bar,
+)
 from .restraint_math import (
     KB_KCAL,
     V0_A3,
@@ -29,6 +39,14 @@ from .restraint_math import (
     numerical_dg_restr,
 )
 from .setup import QABFEConfig, QABFESetup
+from .superposition import (
+    apriori_boresch_sample_reweight,
+    apply_rigid_transform,
+    check_sbc_outer_consistency,
+    kabsch_align,
+    posthoc_decorrelation_correction,
+    superpose_decoupled_frame,
+)
 
 __all__ = [
     "KB_KCAL",
@@ -36,23 +54,37 @@ __all__ = [
     "BoreschParams",
     "QABFEConfig",
     "QABFESetup",
+    "QNEQABFEConfig",
+    "QNEQABFESetup",
     "analytical_born_sphere",
     "analytical_dg_restr",
     "analyze_abfe",
+    "analyze_neq_abfe",
     "analyze_stage",
+    "apply_rigid_transform",
+    "apriori_boresch_sample_reweight",
     "build_coion_water_leg_position",
+    "check_sbc_outer_consistency",
     "compute_boresch_coords",
     "compute_pb_outer_sphere_correction",
+    "crooks_slope_diagnostic",
     "detect_membrane_slab",
+    "fit_crooks_slope",
+    "hahn_then_overlap",
+    "kabsch_align",
     "ligand_symmetry_correction",
     "ligand_symmetry_number",
     "numerical_dg_restr",
+    "parse_neq_work_file",
+    "posthoc_decorrelation_correction",
     "read_boresch_log",
     "read_q_energy_file",
     "select_boresch_anchors",
     "select_coion_water",
     "solve_bar",
+    "solve_crooks_bar",
     "solve_mbar",
     "statistical_inefficiency",
+    "superpose_decoupled_frame",
     "write_cwt_parameters",
 ]
