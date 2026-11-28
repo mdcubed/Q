@@ -1479,11 +1479,14 @@ if __name__ == "__main__":
             membrane_slab = detect_membrane_slab(self.cfg.protein_pdb)
             manifest["membrane_slab_A"] = list(membrane_slab) if membrane_slab else None
 
+            _water_resnames = {"HOH", "WAT", "TIP", "TIP3", "SPC", "SOL"}
+            prot_solute_records = [r for r in prot_records if str(r[4]).strip() not in _water_resnames]
+            prot_water_records = [r for r in prot_records if str(r[4]).strip() in _water_resnames]
+
             water_pdb_for_stages = self.cfg.water_pdb
             cwt_from_water_pdb: list[list[Any]] = []
             if cwt_info is not None:
-                prot_has_waters = any(str(r[4]).strip() in {"HOH", "WAT", "TIP", "TIP3", "SPC"} for r in prot_records)
-                if prot_has_waters or self.cfg.water_pdb is None:
+                if self.cfg.water_pdb is None:
                     coion_sel = select_coion_water(
                         self.cfg.protein_pdb,
                         center=center,
@@ -1496,7 +1499,7 @@ if __name__ == "__main__":
                     comb_lines: list[str] = []
                     ser_tmp = 0
                     wat_map: dict[int, list[Any]] = {}
-                    for r in prot_records:
+                    for r in prot_solute_records:
                         ser_tmp += 1
                         rc = list(r)
                         rc[1] = ser_tmp
@@ -1552,13 +1555,10 @@ if __name__ == "__main__":
                 else set()
             )
             complex_cwt_serials_list: list[int] = []
-            for rec in prot_records:
+            for rec in prot_solute_records:
                 serial += 1
                 rec_copy = list(rec)
                 rec_copy[1] = serial
-                if rec[1] in cwt_target_serials:
-                    rec_copy[4] = "CWT"
-                    complex_cwt_serials_list.append(serial)
                 line_out = pdb_parse_out(rec_copy)
                 holo_lines.append(line_out)
                 apo_lines.append(line_out)
@@ -1575,9 +1575,14 @@ if __name__ == "__main__":
                 lig_serials_complex.append(serial)
                 holo_lines.append(pdb_parse_out(rec_copy))
 
-            if cwt_from_water_pdb:
+            cwt_source_recs = (
+                cwt_from_water_pdb
+                if cwt_from_water_pdb
+                else [rec for rec in prot_water_records if rec[1] in cwt_target_serials]
+            )
+            if cwt_source_recs:
                 resseq += 1
-                for aname, rec in zip(("O", "H1", "H2"), cwt_from_water_pdb):
+                for aname, rec in zip(("O", "H1", "H2"), cwt_source_recs):
                     serial += 1
                     rec_copy = list(rec)
                     rec_copy[1] = serial
@@ -1585,6 +1590,17 @@ if __name__ == "__main__":
                     rec_copy[4] = "CWT"
                     rec_copy[6] = resseq
                     complex_cwt_serials_list.append(serial)
+                    line_out = pdb_parse_out(rec_copy)
+                    holo_lines.append(line_out)
+                    apo_lines.append(line_out)
+
+            if self.cfg.water_pdb is None:
+                for rec in prot_water_records:
+                    if rec[1] in cwt_target_serials:
+                        continue
+                    serial += 1
+                    rec_copy = list(rec)
+                    rec_copy[1] = serial
                     line_out = pdb_parse_out(rec_copy)
                     holo_lines.append(line_out)
                     apo_lines.append(line_out)

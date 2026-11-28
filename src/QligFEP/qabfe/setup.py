@@ -895,11 +895,17 @@ class QABFESetup:
             membrane_slab = detect_membrane_slab(self.cfg.protein_pdb)
             manifest["membrane_slab_A"] = list(membrane_slab) if membrane_slab else None
 
+            # Separate solute vs embedded water records so waters are NEVER placed before LIG
+            # (Q6 qprep treats any HOH appearing before the last solute residue as solute,
+            # which breaks SETTLE and causes LINCS deadlocks on 3-bond water triangles).
+            _water_resnames = {"HOH", "WAT", "TIP", "TIP3", "SPC", "SOL"}
+            prot_solute_records = [r for r in prot_records if str(r[4]).strip() not in _water_resnames]
+            prot_water_records = [r for r in prot_records if str(r[4]).strip() in _water_resnames]
+
             water_pdb_for_stages = self.cfg.water_pdb
             cwt_from_water_pdb: list[list[Any]] = []
             if cwt_info is not None:
-                prot_has_waters = any(str(r[4]).strip() in {"HOH", "WAT", "TIP", "TIP3", "SPC"} for r in prot_records)
-                if prot_has_waters or self.cfg.water_pdb is None:
+                if self.cfg.water_pdb is None:
                     coion_sel = select_coion_water(
                         self.cfg.protein_pdb,
                         center=center,
@@ -907,15 +913,15 @@ class QABFESetup:
                         lig_resname=self.cfg.lig_resname,
                     )
                 else:
-                    # Waters live in water_pdb (standard qprep_prot split): combine temporarily
-                    # to compute exact clearances against protein + lipids + ligand, then remove
-                    # the chosen water from water_pdb and append it as CWT in complex_merged.pdb.
+                    # Waters live in water_pdb: combine solute + ligand + water_pdb to compute exact
+                    # clearances against protein + lipids + ligand, then remove the chosen water
+                    # from water_pdb and append it as CWT after LIG in complex_merged.pdb.
                     wat_records, _ = _parse_pdb_coords(self.cfg.water_pdb)
                     comb_pdb = complex_dir / "_coion_search.pdb"
                     comb_lines: list[str] = []
                     ser_tmp = 0
                     wat_map: dict[int, list[Any]] = {}
-                    for r in prot_records:
+                    for r in prot_solute_records:
                         ser_tmp += 1
                         rc = list(r)
                         rc[1] = ser_tmp
@@ -960,7 +966,7 @@ class QABFESetup:
                 manifest["complex_coion_water"] = coion_sel
                 complex_cwt_info = cwt_info
 
-            # Merge protein + ligand (+ optional CWT)
+            # Merge in strict Q6 qprep order: protein/lipid solute -> LIG -> CWT -> solvent waters (only if water_pdb is None)
             complex_merged_pdb = complex_dir / "complex_merged.pdb"
             serial = 0
             resseq = 0
@@ -971,21 +977,14 @@ class QABFESetup:
                 else set()
             )
             complex_cwt_serials_list: list[int] = []
-            for rec in prot_records:
+            for rec in prot_solute_records:
                 serial += 1
-                if rec[1] in cwt_target_serials:
-                    rec_copy = list(rec)
-                    rec_copy[1] = serial
-                    rec_copy[4] = "CWT"
-                    complex_cwt_serials_list.append(serial)
-                    out_lines.append(pdb_parse_out(rec_copy))
-                else:
-                    rec_copy = list(rec)
-                    rec_copy[1] = serial
-                    out_lines.append(pdb_parse_out(rec_copy))
+                rec_copy = list(rec)
+                rec_copy[1] = serial
+                out_lines.append(pdb_parse_out(rec_copy))
                 resseq = max(resseq, int(rec[6]))
 
-            # Append ligand atoms after protein.
+            # Append ligand atoms immediately after non-water solute.
             resseq += 1
             lig_serials_complex: list[int] = []
             for rec in lig_records:
@@ -997,11 +996,15 @@ class QABFESetup:
                 lig_serials_complex.append(serial)
                 out_lines.append(pdb_parse_out(rec_copy))
 
-            # Append promoted co-ion water as CWT residue (O, H1, H2) if sourced from water_pdb
-            if cwt_from_water_pdb:
+            # Append promoted co-ion water as CWT solute residue (O, H1, H2)
+            cwt_source_recs = (
+                cwt_from_water_pdb
+                if cwt_from_water_pdb
+                else [rec for rec in prot_water_records if rec[1] in cwt_target_serials]
+            )
+            if cwt_source_recs:
                 resseq += 1
-                cwt_names = ("O", "H1", "H2")
-                for aname, rec in zip(cwt_names, cwt_from_water_pdb):
+                for aname, rec in zip(("O", "H1", "H2"), cwt_source_recs):
                     serial += 1
                     rec_copy = list(rec)
                     rec_copy[1] = serial
@@ -1009,6 +1012,16 @@ class QABFESetup:
                     rec_copy[4] = "CWT"
                     rec_copy[6] = resseq
                     complex_cwt_serials_list.append(serial)
+                    out_lines.append(pdb_parse_out(rec_copy))
+
+            # Append remaining embedded solvent waters ONLY after LIG & CWT (and only when water_pdb is not supplied)
+            if self.cfg.water_pdb is None:
+                for rec in prot_water_records:
+                    if rec[1] in cwt_target_serials:
+                        continue
+                    serial += 1
+                    rec_copy = list(rec)
+                    rec_copy[1] = serial
                     out_lines.append(pdb_parse_out(rec_copy))
             complex_merged_pdb.write_text("\n".join(out_lines) + "\n")
 
