@@ -158,18 +158,24 @@ def _equilibrate_test1(qdyn_bin: Path, workdir: Path) -> Path:
 def _make_dc1_inp(base_dc1: str, steps: int, dt_fs: float, extra_md: str = "") -> str:
     out_lines: List[str] = []
     inserted = False
+    section = ""
     for line in base_dc1.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped.lower()
         if line.startswith("steps "):
             out_lines.append(f"steps                     {steps}")
         elif line.startswith("stepsize "):
             out_lines.append(f"stepsize                  {dt_fs}")
         elif line.startswith("trajectory "):
+            if section == "[files]":
+                continue
             out_lines.append("trajectory                0")
         elif line.startswith("output "):
             out_lines.append("output                    5000")
         else:
             out_lines.append(line)
-        if line.strip() == "[MD]" and extra_md.strip() and not inserted:
+        if stripped == "[MD]" and extra_md.strip() and not inserted:
             out_lines.append(extra_md.strip())
             inserted = True
     return "\n".join(out_lines) + "\n"
