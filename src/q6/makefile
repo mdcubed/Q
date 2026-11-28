@@ -103,6 +103,54 @@ else ifeq ($(COMP),amd)
 	DEBUGMPI=       -fbacktrace -g ${FC_OPT}
 
 ################################################################################
+# ILFGrid Sapphire Rapids (GCC 13.2.0)
+################################################################################
+else ifeq ($(COMP),ilfgrid_spr)
+	FC=             /opt/software/gcc/13.2.0/bin/gfortran
+	FC_OPT=         -O3 -march=sapphirerapids -mtune=sapphirerapids -flto \
+	                -fno-math-errno -fno-trapping-math
+	FFLAGS=         -ffree-line-length-none -fcray-pointer \
+	                -fall-intrinsics -std=legacy \
+	                ${FC_OPT} -DG95=1 -w
+	FLIBS=          -Wl,-rpath,/opt/software/gcc/13.2.0/lib64
+ifeq ($(OMP),1)
+	FFLAGS+=        -fopenmp
+endif
+
+	FPP_FLG=        -cpp
+
+	MPIFC=          mpif90
+	OMPI_FC=        ${FC}
+	OMPI_FCFLAGS=   ${FFLAGS}
+	MPI=            ${OMPI_FCFLAGS}
+
+	DEBUG=          -fbacktrace -g ${FC_OPT}
+	DEBUGMPI=       -fbacktrace -g ${FC_OPT}
+
+################################################################################
+# GNU gcc-gfortran native optimized
+################################################################################
+else ifeq ($(COMP),gcc_native)
+	FC=             gfortran
+	FC_OPT=         -O3 -march=native -flto -fno-math-errno -fno-trapping-math
+	FFLAGS=         -ffree-line-length-none -fcray-pointer \
+	                -fall-intrinsics -std=legacy \
+	                ${FC_OPT} -DG95=1 -w
+ifeq ($(OMP),1)
+	FFLAGS+=        -fopenmp
+endif
+
+	FPP_FLG=        -cpp
+
+	MPIFC=          mpif90
+	OMPI_FC=        ${FC}
+	OMPI_FCFLAGS=   ${FFLAGS}
+	MPI=            ${OMPI_FCFLAGS}
+
+	DEBUG=          -fbacktrace -g ${FC_OPT}
+	DEBUGMPI=       -fbacktrace -g ${FC_OPT}
+
+################################################################################
 # GNU gcc-gfortran
 ################################################################################
 else ifeq ($(COMP),gcc)
@@ -160,7 +208,7 @@ qprep-only: qprep move_qprep move1
 test:   qfep qprep qdyn_test qdum qcalc move1 move4
 
 test-settle: settle.o test_settle.o
-	${FC} ${FFLAGS} $+ -o test_settle
+	${FC} ${FFLAGS} ${FLIBS} $+ -o test_settle
 	./test_settle
 
 # Override MPIEXEC/MPIEXEC_FLAGS for the local MPI launcher when needed.
@@ -169,7 +217,7 @@ MPIEXEC_FLAGS ?=
 .PHONY: test-lincs test-lincs-mpi
 
 test_lincs: lincs.o test_lincs.o
-	${FC} ${FFLAGS} $+ -o $@
+	${FC} ${FFLAGS} ${FLIBS} $+ -o $@
 
 test-lincs: test_lincs
 	./test_lincs
@@ -211,6 +259,8 @@ qcalc qdyn qdyn_test qdum qdynp qfep: nrgy.o
 qcalc qdyn qdyn_test qdum qdynp: qatom.o
 
 qdyn qdum qdynp: lincs.o settle.o
+
+qdyn qdynp qdyn_test qdum: hmr.o
 
 qcalc qprep qfep: parse.o
 
@@ -318,16 +368,19 @@ settle.o: settle.f90
 test_settle.o: test_settle.f90 settle.o
 	${FC} ${FFLAGS} -c $<
 
-md.o: md.f90 mpiglob.o qatom.o sizes.o trj.o topo.o lincs.o settle.o
+hmr.o: hmr.f90 topo.o qatom.o sizes.o
+	${FC} ${FFLAGS} -c $<
+
+md.o: md.f90 mpiglob.o qatom.o sizes.o trj.o topo.o lincs.o settle.o hmr.o
 	${FC} ${FFLAGS} ${FPP_FLG} -c md.f90
 
 md_test.o: md_test.f90 mpiglob.o qatom.o sizes.o trj.o topo.o
 	${FC} ${FFLAGS} ${FPP_FLG} -c md_test.f90
 
-md_dum.o:md.f90 mpiglob.o qatom.o sizes.o trj.o topo.o lincs.o settle.o
+md_dum.o:md.f90 mpiglob.o qatom.o sizes.o trj.o topo.o lincs.o settle.o hmr.o
 	${FC} ${FFLAGS} ${FPP_FLG} -DDUM -c md.f90 -o md_dum.o
 
-md_mpi.o: md.f90 mpiglob.o qatom.o sizes.o topo.o trj.o lincs.o settle.o lincs_mpi.o
+md_mpi.o: md.f90 mpiglob.o qatom.o sizes.o topo.o trj.o lincs.o settle.o lincs_mpi.o hmr.o
 	${MPIFC} ${MPIFLAGS} ${FFLAGS} ${FPP_FLG} -DUSE_MPI \
 	-c md.f90 -o md_mpi.o
 

@@ -27,6 +27,7 @@ module md
   use lincs_mpi
 #endif
   use settle
+  use hmr
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 
   implicit none
@@ -666,6 +667,7 @@ subroutine md_deallocate
   deallocate (v, stat=alloc_status)
   deallocate (d, stat=alloc_status)
   deallocate (winv, stat=alloc_status)
+  call hmr_cleanup()
   deallocate (iqatom, stat=alloc_status)
 
   ! nonbond lists
@@ -3512,6 +3514,14 @@ logical function initialize()
 12  format ('Target temperature  =',f10.2)
 13  format ('T-relax time        =',f10.2)
 
+    yes = prm_get_real8_by_key('hmr_mass', hmr_mass, 0.0_8)
+    if (hmr_mass < 0.0_8) then
+      write(*,'(a)') '>>> ERROR: hmr_mass must be >= 0.0.'
+      initialize = .false.
+    else if (hmr_mass > 0.0_8) then
+      write(*,'(a,f10.4)') 'HMR target H mass   =', hmr_mass
+    end if
+
     yes = prm_get_integer_by_key('random_seed', iseed, 1) 
     if(.not. prm_get_real8_by_key('initial_temperature', Tmaxw)) then
       iseed = 0 !set iseed = 0 if no initial temp
@@ -4761,7 +4771,11 @@ subroutine maxwell
     kT = boltz*Tmaxw
 
     do i=1,natom
-      sd = sqrt (kT/iaclib(iac(i))%mass)
+      if (hmr_active) then
+        sd = sqrt (kT/hmr_atom_mass(i))
+      else
+        sd = sqrt (kT/iaclib(iac(i))%mass)
+      end if
       do j=1,3
         call gauss (zero,sd,vg,iseed)
         k=(i-1)*3+j
@@ -4800,7 +4814,11 @@ subroutine temperature(Temp,Tscale_solute,Tscale_solvent,Ekinmax)
     !get kinetic energies for solute atoms
     do i=1,nat_solute
       i3=i*3-3
-      Ekin = 0.5*iaclib(iac(i))%mass*(v(i3+1)**2+v(i3+2)**2+v(i3+3)**2)
+      if (hmr_active) then
+        Ekin = 0.5*hmr_atom_mass(i)*(v(i3+1)**2+v(i3+2)**2+v(i3+3)**2)
+      else
+        Ekin = 0.5*iaclib(iac(i))%mass*(v(i3+1)**2+v(i3+2)**2+v(i3+3)**2)
+      end if
       Temp_solute = Temp_solute + Ekin
 
       !******PWadded if
@@ -16620,6 +16638,9 @@ subroutine prep_sim
 
   !       Prepare an array of inverse masses
   winv(:) = 1./iaclib(iac(:))%mass
+  if (hmr_mass > 0.0_8) then
+    call apply_hmr(natom, iqatom, winv)
+  end if
 
 
   if(use_PBC .and. control_box) then
@@ -17510,7 +17531,11 @@ subroutine stop_cm_translation
     vcm(i) = 0.0
   end do
   do i=1,natom
-    rmass = iaclib(iac(i))%mass
+    if (hmr_active) then
+      rmass = hmr_atom_mass(i)
+    else
+      rmass = iaclib(iac(i))%mass
+    end if
     totmass=totmass+rmass
     do j=1,3
       k=(i-1)*3+j
