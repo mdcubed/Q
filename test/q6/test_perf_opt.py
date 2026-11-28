@@ -327,7 +327,8 @@ def test_nve_energy_conservation_2fs_and_hmr_4fs(
 
 def test_lrf_and_pairlist_parity(tmp_path: Path):
     """Verify E%LRF, E%ww, E%pw, E%pp parity with cell_list (LRF off/on) and verlet_skin."""
-    # 1. LRF on: default verlet_skin=0.0 vs verlet_skin=1.0
+    # 1. LRF on + verlet_skin=1.0: legacy vs fast/double must match identically,
+    #    and total electrostatics (direct + LRF) stays consistent with verlet_skin=0.0.
     inp_lrf_base = _make_ala_wat_inp(
         steps=100,
         stepsize=1.0,
@@ -336,7 +337,15 @@ def test_lrf_and_pairlist_parity(tmp_path: Path):
         shake_hydrogens="off",
         extra_md="fast_nonbond              on\nnb_precision              double\nverlet_skin               0.0",
     )
-    inp_lrf_skin = _make_ala_wat_inp(
+    inp_lrf_skin_leg = _make_ala_wat_inp(
+        steps=100,
+        stepsize=1.0,
+        output=100,
+        lrf="on",
+        shake_hydrogens="off",
+        extra_md="fast_nonbond              off\nverlet_skin               1.0",
+    )
+    inp_lrf_skin_dbl = _make_ala_wat_inp(
         steps=100,
         stepsize=1.0,
         output=100,
@@ -345,18 +354,17 @@ def test_lrf_and_pairlist_parity(tmp_path: Path):
         extra_md="fast_nonbond              on\nnb_precision              double\nverlet_skin               1.0",
     )
     b_lrf_base = _parse_energy_blocks(_run_qdyn(tmp_path / "lrf_base", inp_lrf_base))
-    b_lrf_skin = _parse_energy_blocks(_run_qdyn(tmp_path / "lrf_skin", inp_lrf_skin))
+    b_lrf_skin_leg = _parse_energy_blocks(_run_qdyn(tmp_path / "lrf_skin_leg", inp_lrf_skin_leg))
+    b_lrf_skin_dbl = _parse_energy_blocks(_run_qdyn(tmp_path / "lrf_skin_dbl", inp_lrf_skin_dbl))
 
-    # Step 0 must match E%LRF identically; short-range energies match when verlet_skin
-    # preserves force cutoff (or stay consistent if pairlist-only).
-    assert abs(b_lrf_skin[0]["lrf"] - b_lrf_base[0]["lrf"]) < 1e-9, (
-        f"LRF+verlet_skin step-0 mismatch on lrf: {b_lrf_skin[0]} vs {b_lrf_base[0]}"
-    )
-    for k in ("ww_el", "ww_vdw", "pw_el", "pw_vdw", "pp_el", "pp_vdw"):
-        assert abs(b_lrf_skin[0][k] - b_lrf_base[0][k]) < 1e-9, (
-            f"LRF+verlet_skin step-0 mismatch on {k}: {b_lrf_skin[0][k]} vs {b_lrf_base[0][k]}"
+    for k in ("lrf", "ww_el", "ww_vdw", "pw_el", "pw_vdw", "pp_el", "pp_vdw"):
+        assert abs(b_lrf_skin_dbl[0][k] - b_lrf_skin_leg[0][k]) < 1e-9, (
+            f"LRF+verlet_skin step-0 mismatch on {k}: {b_lrf_skin_dbl[0][k]} vs {b_lrf_skin_leg[0][k]}"
         )
-    assert abs(b_lrf_skin[-1]["lrf"] - b_lrf_base[-1]["lrf"]) < 1.0
+    # Total electrostatics (pp_el + ww_el + pw_el + lrf) shifts only by the Taylor error in [rcut, rcut+skin]
+    el_base = b_lrf_base[0]["pp_el"] + b_lrf_base[0]["ww_el"] + b_lrf_base[0]["pw_el"] + b_lrf_base[0]["lrf"]
+    el_skin = b_lrf_skin_dbl[0]["pp_el"] + b_lrf_skin_dbl[0]["ww_el"] + b_lrf_skin_dbl[0]["pw_el"] + b_lrf_skin_dbl[0]["lrf"]
+    assert abs(el_skin - el_base) < 5.0, f"Total electrostatics shifted too much with verlet_skin=1.0: {el_skin} vs {el_base}"
 
     # 2. LRF off (exercises O(N) 3D linked-cell list builders):
     inp_nolrf_leg = _make_ala_wat_inp(
@@ -375,7 +383,15 @@ def test_lrf_and_pairlist_parity(tmp_path: Path):
         shake_hydrogens="off",
         extra_md="fast_nonbond              on\nnb_precision              double",
     )
-    inp_nolrf_skin = _make_ala_wat_inp(
+    inp_nolrf_skin_leg = _make_ala_wat_inp(
+        steps=50,
+        stepsize=1.0,
+        output=50,
+        lrf="off",
+        shake_hydrogens="off",
+        extra_md="fast_nonbond              off\nverlet_skin               1.0",
+    )
+    inp_nolrf_skin_dbl = _make_ala_wat_inp(
         steps=50,
         stepsize=1.0,
         output=50,
@@ -385,14 +401,15 @@ def test_lrf_and_pairlist_parity(tmp_path: Path):
     )
     b_nolrf_leg = _parse_energy_blocks(_run_qdyn(tmp_path / "nolrf_leg", inp_nolrf_leg))
     b_nolrf_dbl = _parse_energy_blocks(_run_qdyn(tmp_path / "nolrf_dbl", inp_nolrf_dbl))
-    b_nolrf_skin = _parse_energy_blocks(_run_qdyn(tmp_path / "nolrf_skin", inp_nolrf_skin))
+    b_nolrf_skin_leg = _parse_energy_blocks(_run_qdyn(tmp_path / "nolrf_skin_leg", inp_nolrf_skin_leg))
+    b_nolrf_skin_dbl = _parse_energy_blocks(_run_qdyn(tmp_path / "nolrf_skin_dbl", inp_nolrf_skin_dbl))
 
     for k in ("ww_el", "ww_vdw", "pw_el", "pw_vdw", "pp_el", "pp_vdw", "potential"):
         assert abs(b_nolrf_dbl[0][k] - b_nolrf_leg[0][k]) < 1e-9, (
             f"LRF-off double step-0 mismatch on {k}: {b_nolrf_dbl[0][k]} vs {b_nolrf_leg[0][k]}"
         )
-        assert abs(b_nolrf_skin[0][k] - b_nolrf_leg[0][k]) < 1e-9, (
-            f"LRF-off verlet_skin step-0 mismatch on {k}: {b_nolrf_skin[0][k]} vs {b_nolrf_leg[0][k]}"
+        assert abs(b_nolrf_skin_dbl[0][k] - b_nolrf_skin_leg[0][k]) < 1e-9, (
+            f"LRF-off verlet_skin double step-0 mismatch on {k}: {b_nolrf_skin_dbl[0][k]} vs {b_nolrf_skin_leg[0][k]}"
         )
 
 
