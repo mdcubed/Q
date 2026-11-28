@@ -46,6 +46,11 @@ def build_setup_parser() -> argparse.ArgumentParser:
     parser.add_argument("-T", "--temperature", type=float, default=298.15)
     parser.add_argument("--timestep", choices=["1fs", "2fs"], default="2fs")
     parser.add_argument("--lig-resname", default="LIG")
+    parser.add_argument("--cysbond", default="auto", help="Disulfide bonds: 'auto', 'none', or '81_160,246_250'")
+    parser.add_argument("--eq-steps", type=int, default=None, help="Steps per eq1..eq4 stage")
+    parser.add_argument("--eq-final-steps", type=int, default=None, help="Steps for eq5 stage")
+    parser.add_argument("--prod-steps", type=int, default=None, help="MD steps per equilibrium window (--protocol eq)")
+    parser.add_argument("--eq-prod-steps", type=int, default=None, help="End-state equilibrium steps (--protocol neq)")
     parser.add_argument("--n-restr-windows", type=int, default=None)
     parser.add_argument("--n-elec-windows", type=int, default=None)
     parser.add_argument("--n-vdw-windows", type=int, default=None)
@@ -93,10 +98,17 @@ def main_setup(argv: list[str] | None = None) -> None:
             switch_steps=args.switch_steps,
             work_interval=args.work_interval,
             lig_resname=args.lig_resname,
+            cysbond=args.cysbond,
             smoke=args.smoke,
             dry_run=args.dry_run,
             run_pb=not args.skip_pb,
         )
+        if args.eq_steps is not None:
+            neq_cfg.eq_steps = args.eq_steps
+        if args.eq_final_steps is not None:
+            neq_cfg.eq_final_steps = args.eq_final_steps
+        if args.eq_prod_steps is not None:
+            neq_cfg.eq_prod_steps = args.eq_prod_steps
         manifest = QNEQABFESetup(neq_cfg).run()
         print(
             f"QNEQ-ABFE setup written to {args.out} "
@@ -126,10 +138,17 @@ def main_setup(argv: list[str] | None = None) -> None:
         temperature=args.temperature,
         timestep=args.timestep,
         lig_resname=args.lig_resname,
+        cysbond=args.cysbond,
         smoke=args.smoke,
         dry_run=args.dry_run,
         run_pb=not args.skip_pb,
     )
+    if args.eq_steps is not None:
+        cfg.eq_steps = args.eq_steps
+    if args.eq_final_steps is not None:
+        cfg.eq_final_steps = args.eq_final_steps
+    if args.prod_steps is not None:
+        cfg.prod_steps = args.prod_steps
     if args.n_restr_windows is not None:
         cfg.restr_lambdas = _default_windows(args.n_restr_windows)
     if args.n_elec_windows is not None:

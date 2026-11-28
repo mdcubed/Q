@@ -78,8 +78,8 @@ class QABFEConfig:
     )
     vdw_lambdas: list[float] = field(
         default_factory=lambda: [
-            0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45,
-            0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1.0,
+            0.0, 0.1, 0.2, 0.3, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65,
+            0.7, 0.75, 0.8, 0.85, 0.88, 0.91, 0.94, 0.96, 0.98, 0.99, 1.0,
         ]
     )
 
@@ -97,7 +97,7 @@ class QABFEConfig:
     kangle: float = 10.0
     kdihedral: float = 10.0
     lig_resname: str = "LIG"
-    cysbond: str = "none"
+    cysbond: str = "auto"
     smoke: bool = False
     dry_run: bool = False
     run_pb: bool = True
@@ -795,10 +795,14 @@ class QABFESetup:
             lines.append(
                 f'prev_re="{prev_stage_dir.resolve()}/FEP1/$temperature/$run_num/eq5.re"'
             )
-            lines.append('if [ -f "$prev_re" ]; then cp "$prev_re" eq5.re; fi')
-        lines.append('if [ ! -f eq5.re ]; then')
+            lines.append(
+                f'prev_done="{prev_stage_dir.resolve()}/FEP1/$temperature/$run_num/eq5.done"'
+            )
+            lines.append('if [ -f "$prev_done" ] && [ -f "$prev_re" ]; then cp "$prev_re" eq5.re && touch eq5.done; fi')
+        lines.append('if [ ! -f eq5.done ]; then')
         for eqf in eq_files:
             lines.append(f"  {mpirun} {eqf}.inp > {eqf}.log")
+        lines.append("  touch eq5.done")
         lines.append("fi")
         for mdf in md_files:
             lines.append(f"{mpirun} {mdf}.inp > {mdf}.log")
@@ -1135,12 +1139,15 @@ class QABFESetup:
             lig_serials_water.append(serial)
             water_lines.append(pdb_parse_out(rec_copy))
 
+        water_cwt_o_xyz: list[float] | None = None
         if cwt_info is not None:
             r_ion = r_ion_matched if r_ion_matched is not None else max(10.0, self.cfg.sphere_radius - 10.0)
             water_cwt_serials = []
             for i_cwt in range(cwt_info["n_cwt"]):
                 ang = 2.0 * np.pi * i_cwt / max(1, cwt_info["n_cwt"])
                 cwt_pos = build_coion_water_leg_position(center, r_ion, direction=(np.cos(ang), np.sin(ang), 0.0))
+                if water_cwt_o_xyz is None:
+                    water_cwt_o_xyz = [float(v) for v in cwt_pos["O"]]
                 resseq_cwt = 2 + i_cwt
                 grp_serials = []
                 for aname, elem in (("O", " O"), ("H1", " H"), ("H2", " H")):
@@ -1237,10 +1244,73 @@ class QABFESetup:
                     manifest["dg_charge_complex_kcal"] = born if self.cfg.mode == "abfe" else 0.0
                     manifest["dg_charge_kcal"] = 0.0
             elif effective_charge_mode == "coion":
-                # Co-ion cancels leading monopole; residual dipole correction can be evaluated via APBS
-                manifest["dg_charge_water_kcal"] = 0.0
-                manifest["dg_charge_complex_kcal"] = 0.0
-                manifest["dg_charge_kcal"] = 0.0
+                # Co-ion cancels leading monopole; compute residual dipole/membrane PB correction via APBS
+                if self.cfg.run_pb and self.cfg.apbs_bin.exists() and water_cwt_o_xyz is not None:
+                    pqr_lig = [
+                        [float(c[0]), float(c[1]), float(c[2]), float(a["charge"]), 2.0]
+                        for c, a in zip(lig_coords, lig_atoms)
+                    ]
+                    coion_idx = len(pqr_lig)
+                    pqr_wat = [*pqr_lig, [water_cwt_o_xyz[0], water_cwt_o_xyz[1], water_cwt_o_xyz[2], 0.0, 2.0]]
+                    pb_wat = compute_pb_outer_sphere_correction(
+                        pqr_wat,
+                        center=center,
+                        sphere_radius=self.cfg.sphere_radius,
+                        coion_atom_index=coion_idx,
+                        coion_charge=lig_charge,
+                        temperature=self.cfg.temperature,
+                        apbs_bin=self.cfg.apbs_bin,
+                    )
+                    manifest["pb_water"] = pb_wat
+                    manifest["dg_charge_water_kcal"] = float(pb_wat["dg_pb_outer_kcal"])
+                    if self.cfg.mode == "abfe" and "complex_coion_water" in manifest:
+                        cpx_ion_xyz = manifest["complex_coion_water"]["xyz"]
+                        pqr_cpx = [*pqr_lig, [float(cpx_ion_xyz[0]), float(cpx_ion_xyz[1]), float(cpx_ion_xyz[2]), 0.0, 2.0]]
+                        prot_recs, prot_xyz = _parse_pdb_coords(self.cfg.protein_pdb)
+                        prot_heavy = np.array(
+                            [xyz for r, xyz in zip(prot_recs, prot_xyz) if not r[2].strip().startswith("H")],
+                            dtype=float,
+                        )
+                        pb_cpx = compute_pb_outer_sphere_correction(
+                            pqr_cpx,
+                            center=center,
+                            sphere_radius=self.cfg.sphere_radius,
+                            membrane_slab=membrane_slab,
+                            exterior_protein_coords=prot_heavy,
+                            coion_atom_index=coion_idx,
+                            coion_charge=lig_charge,
+                            temperature=self.cfg.temperature,
+                            apbs_bin=self.cfg.apbs_bin,
+                        )
+                        manifest["pb_complex"] = pb_cpx
+                        manifest["dg_charge_complex_kcal"] = float(pb_cpx["dg_pb_outer_kcal"])
+                        manifest["dg_charge_kcal"] = float(
+                            pb_cpx["dg_pb_outer_kcal"] - pb_wat["dg_pb_outer_kcal"]
+                        )
+                    else:
+                        manifest["dg_charge_complex_kcal"] = 0.0
+                        manifest["dg_charge_kcal"] = 0.0
+                else:
+                    manifest["dg_charge_water_kcal"] = 0.0
+                    manifest["dg_charge_complex_kcal"] = 0.0
+                    manifest["dg_charge_kcal"] = 0.0
+
+        # Write top-level dependency-chained submit_all.sh for Slurm clusters
+        if self.cfg.cluster not in {"LOCAL", "LOCALP"}:
+            sub_lines = ["#!/bin/bash", "set -euo pipefail", f'root="{out_dir.resolve()}"']
+            run_sh = f"run{self.cfg.cluster}.sh"
+            sub_lines.append(f'jid_we=$(sbatch --parsable "$root/water/1.elec/{run_sh}")')
+            sub_lines.append(f'jid_wv=$(sbatch --parsable --dependency=afterok:$jid_we "$root/water/2.vdw/{run_sh}")')
+            sub_lines.append('echo "Submitted water: 1.elec=$jid_we -> 2.vdw=$jid_wv"')
+            if self.cfg.mode == "abfe":
+                sub_lines.append(f'jid_cr=$(sbatch --parsable "$root/complex/1.restr/{run_sh}")')
+                sub_lines.append(f'jid_ce=$(sbatch --parsable --dependency=afterok:$jid_cr "$root/complex/2.elec/{run_sh}")')
+                sub_lines.append(f'jid_cv=$(sbatch --parsable --dependency=afterok:$jid_ce "$root/complex/3.vdw/{run_sh}")')
+                sub_lines.append('echo "Submitted complex: 1.restr=$jid_cr -> 2.elec=$jid_ce -> 3.vdw=$jid_cv"')
+            sub_path = out_dir / "submit_all.sh"
+            sub_path.write_text("\n".join(sub_lines) + "\n")
+            os.chmod(sub_path, os.stat(sub_path).st_mode | stat.S_IEXEC)
+            manifest["submit_script"] = str(sub_path)
 
         manifest["config"] = {
             k: str(v) if isinstance(v, Path) else v

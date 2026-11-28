@@ -490,16 +490,16 @@ class QNEQABFEConfig:
     n_switches: int = 100
     switch_steps: int = 250000
     work_interval: int = 100
-    restr_schedule_fwd: tuple[float, float, float, float] = (1.0, 1.0, 0.0, 1.0)
-    elec_schedule_fwd: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.4)
-    vdw_schedule_fwd: tuple[float, float, float, float] = (1.0, 0.0, 0.4, 1.0)
+    restr_schedule_fwd: tuple[float, float, float, float] = (0.0, 1.0, 0.0, 0.2)
+    elec_schedule_fwd: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.45)
+    vdw_schedule_fwd: tuple[float, float, float, float] = (1.0, 0.0, 0.45, 1.0)
 
     # Boresch parameters
     kr: float = 10.0
     kangle: float = 10.0
     kdihedral: float = 10.0
     lig_resname: str = "LIG"
-    cysbond: str = "none"
+    cysbond: str = "auto"
     smoke: bool = False
     dry_run: bool = False
     run_pb: bool = True
@@ -694,13 +694,20 @@ class QNEQABFESetup:
         energy_file: str | None = None,
         trajectory_file: str | None = None,
         is_eq1: bool = False,
+        initial_temp: str | float | None = None,
+        traj_atoms: str = "not excluded",
         boresch_line: str = "",
         seq_restraints: str = "",
         neq_abfe_block: str = "",
         charge_changing_solvent: bool = True,
     ) -> str:
         constrain_h = "on" if self.cfg.timestep == "2fs" and not is_eq1 else "off"
-        eq_start = "random_seed               SEED_VAR\ninitial_temperature       1\n" if is_eq1 else ""
+        if is_eq1:
+            eq_start = "random_seed               SEED_VAR\ninitial_temperature       1\n"
+        elif initial_temp is not None:
+            eq_start = f"random_seed               SEED_VAR\ninitial_temperature       {initial_temp}\n"
+        else:
+            eq_start = ""
         ene_int = f"energy                    {self.cfg.interval_energy}\n" if energy_file else ""
         traj_int = self.cfg.interval_trajectory if trajectory_file else 0
         rst_line = f"restart                   {restart_file}\n" if restart_file else ""
@@ -739,7 +746,7 @@ class QNEQABFESetup:
             f"lrf                       99\n\n"
             f"[sphere]\n"
             f"shell_force               10.0\n"
-            f"shell_radius              {int(round(self.cfg.sphere_radius))}\n\n"
+            f"shell_radius              {0.85 * self.cfg.sphere_radius:.2f}\n\n"
             f"[solvent]\n"
             f"radial_force              60.0\n"
             f"polarization              on\n"
@@ -756,7 +763,7 @@ class QNEQABFESetup:
             f"final                     {final_file}\n"
             f"{fep_line}\n"
             f"[trajectory_atoms]\n"
-            f"not excluded\n\n"
+            f"{traj_atoms}\n\n"
             f"[lambdas]\n"
             f"{lambda1} {lambda2}\n"
             f"{neq_sec}"
@@ -777,6 +784,7 @@ class QNEQABFESetup:
         include_cwt: bool,
         cwt_info: dict[str, Any] | None,
         water_pdb_src: Path | None,
+        cysbonds: str = "",
     ) -> None:
         if include_ligand_lib:
             dest_lib = inputdir / self.cfg.ligand_lib.name
@@ -785,7 +793,19 @@ class QNEQABFESetup:
         (inputdir / "system_abfe.pdb").write_bytes(pdb_path.read_bytes())
         (inputdir / "abfe_merged.prm").write_bytes(prm_path.read_bytes())
         if water_pdb_src is not None and water_pdb_src.exists():
-            (inputdir / "water.pdb").write_bytes(water_pdb_src.read_bytes())
+            raw_wat = water_pdb_src.read_text().splitlines()
+            first = raw_wat[0].strip() if raw_wat else ""
+            has_qprep_sphere_hdr = (
+                bool(first)
+                and first.upper().endswith("SPHERE")
+                and not first.upper().startswith(("TITLE", "REMARK", "ATOM", "HETATM"))
+            )
+            if has_qprep_sphere_hdr:
+                wat_out_lines = raw_wat
+            else:
+                wat_atom_lines = [ln for ln in raw_wat if ln.startswith(("ATOM  ", "HETATM"))]
+                wat_out_lines = [f"{self.cfg.sphere_radius:.1f} SPHERE", *wat_atom_lines]
+            (inputdir / "water.pdb").write_text("\n".join(wat_out_lines) + "\n")
         if include_cwt and cwt_info is not None:
             (inputdir / "cwt.lib").write_text(cwt_info["lib_text"])
 
@@ -802,6 +822,12 @@ class QNEQABFESetup:
                 f"set solute_density {solute_density:.5f}",
                 f"boundary 1 {center[0]:.3f} {center[1]:.3f} {center[2]:.3f} {self.cfg.sphere_radius:.1f}",
                 f"solvate {center[0]:.3f} {center[1]:.3f} {center[2]:.3f} {self.cfg.sphere_radius:.1f} {solvate_cmd}",
+            ]
+        )
+        if cysbonds:
+            qprep_lines.append(cysbonds.rstrip())
+        qprep_lines.extend(
+            [
                 "maketop ABFE_p",
                 "writetop dualtop.top",
                 "wp top_p.pdb y",
@@ -952,8 +978,10 @@ class QNEQABFESetup:
                 'mkdir -p "$rundir" && cd "$rundir"',
                 'cp "$inputfiles/switch.inp" "$inputfiles/dualtop.top" "$inputfiles/FEP1.fep" .',
                 'if [ -f "$snapdir/snap_${sw}.re" ]; then cp "$snapdir/snap_${sw}.re" start.re; fi',
+                f"seed=$(( ({int(self.cfg.random_seed)} + task_id * 17) % 32000 + 1 ))",
                 'sed -i "s/T_VAR/$temperature/g" switch.inp',
                 'sed -i "s/FEP_VAR/FEP1.fep/g" switch.inp',
+                'sed -i "s/SEED_VAR/$seed/g" switch.inp',
                 "",
                 "# Run serial qdyn with zero MPI overhead",
                 "$qdyn switch.inp > switch.log",
@@ -983,24 +1011,111 @@ class QNEQABFESetup:
         fep_vdw_lines: list[str],
         cwt_serials: list[list[int]] | None,
         cwt_info: dict[str, Any] | None,
-        boresch_line: str,
+        boresch_params: BoreschParams | None,
+        boresch_on: bool,
         seq_restraints: str,
         water_pdb_src: Path | None,
+        cysbonds: str = "",
+        reuse_top_from: Path | None = None,
     ) -> dict[str, Any]:
         inputdir = eq_dir / "inputfiles"
         inputdir.mkdir(parents=True, exist_ok=True)
-        self._run_qprep(
-            inputdir=inputdir,
-            pdb_path=pdb_path,
-            prm_path=prm_path,
-            center=center,
-            solvate_cmd=solvate_cmd,
-            solute_density=solute_density,
-            include_ligand_lib=has_ligand,
-            include_cwt=cwt_info is not None,
-            cwt_info=cwt_info,
-            water_pdb_src=water_pdb_src,
+        if reuse_top_from is not None and (reuse_top_from / "dualtop.top").exists():
+            for fname in ("dualtop.top", "top_p.pdb", "complexnotexcluded.pdb"):
+                src_f = reuse_top_from / fname
+                if src_f.exists():
+                    (inputdir / fname).write_bytes(src_f.read_bytes())
+        else:
+            self._run_qprep(
+                inputdir=inputdir,
+                pdb_path=pdb_path,
+                prm_path=prm_path,
+                center=center,
+                solvate_cmd=solvate_cmd,
+                solute_density=solute_density,
+                include_ligand_lib=has_ligand,
+                include_cwt=cwt_info is not None,
+                cwt_info=cwt_info,
+                water_pdb_src=water_pdb_src,
+                cysbonds=cysbonds,
+            )
+
+        # Refresh atom serials and Boresch anchors from qprep top_p.pdb
+        top_p = inputdir / "top_p.pdb"
+        remapped_boresch = boresch_params
+        if top_p.exists() and not self.cfg.dry_run:
+            recs, top_coords = _parse_pdb_coords(top_p)
+            if has_ligand:
+                lig_serials = [int(r[1]) for r in recs if r[4] == self.cfg.lig_resname]
+            if cwt_serials is not None:
+                cwt_atoms_top = [int(r[1]) for r in recs if r[4] == "CWT"]
+                cwt_serials = [cwt_atoms_top[i : i + 3] for i in range(0, len(cwt_atoms_top), 3)]
+            if boresch_params is not None:
+                merged_recs, merged_coords = _parse_pdb_coords(pdb_path)
+                merged_serial_to_xyz = {int(r[1]): xyz for r, xyz in zip(merged_recs, merged_coords)}
+                remapped: list[int] = []
+                for old_idx in (
+                    boresch_params.iA,
+                    boresch_params.iB,
+                    boresch_params.iC,
+                    boresch_params.ia,
+                    boresch_params.ib,
+                    boresch_params.ic,
+                ):
+                    target_xyz = merged_serial_to_xyz[old_idx]
+                    dists = np.linalg.norm(top_coords - target_xyz[None, :], axis=1)
+                    best = int(np.argmin(dists))
+                    if dists[best] > 0.05:
+                        raise RuntimeError(
+                            f"Failed to remap Boresch anchor {old_idx} into top_p.pdb (min dist {dists[best]:.3f} A)"
+                        )
+                    remapped.append(int(recs[best][1]))
+                remapped_boresch = BoreschParams(
+                    iA=remapped[0],
+                    iB=remapped[1],
+                    iC=remapped[2],
+                    ia=remapped[3],
+                    ib=remapped[4],
+                    ic=remapped[5],
+                    r0=boresch_params.r0,
+                    thA0_deg=boresch_params.thA0_deg,
+                    thB0_deg=boresch_params.thB0_deg,
+                    phA0_deg=boresch_params.phA0_deg,
+                    phB0_deg=boresch_params.phB0_deg,
+                    phC0_deg=boresch_params.phC0_deg,
+                    kr=boresch_params.kr,
+                    kthA=boresch_params.kthA,
+                    kthB=boresch_params.kthB,
+                    kphA=boresch_params.kphA,
+                    kphB=boresch_params.kphB,
+                    kphC=boresch_params.kphC,
+                )
+
+        # Rebuild sequence restraints using refreshed topology serials
+        eff_seq_lines: list[str] = []
+        if seq_restraints == "__WATER_LEG__":
+            if lig_serials:
+                eff_seq_lines.append(f"{lig_serials[0]:<7d}{lig_serials[-1]:<7d} 1.0 0 1")
+            if cwt_serials and cwt_info is not None:
+                k_cwt = cwt_info["restraint_force_kcal_A2"]
+                for grp in cwt_serials:
+                    eff_seq_lines.append(f"{grp[0]:<6d} {grp[0]:<6d} {k_cwt:>4.1f} 0  0")
+            eff_seq = "\n".join(eff_seq_lines)
+        elif seq_restraints == "__COMPLEX_LEG__":
+            if cwt_serials and cwt_info is not None:
+                k_cwt = cwt_info["restraint_force_kcal_A2"]
+                for grp in cwt_serials:
+                    eff_seq_lines.append(f"{grp[0]:<6d} {grp[0]:<6d} {k_cwt:>4.1f} 0  0")
+            eff_seq = "\n".join(eff_seq_lines)
+        else:
+            eff_seq = seq_restraints
+
+        boresch_line = (
+            remapped_boresch.to_q_line(ipsi=0, lambda_restr=1.0)
+            if (boresch_on and remapped_boresch is not None)
+            else ""
         )
+
         if has_ligand:
             self._write_neq_fep_file(
                 inputdir / "FEP1.fep",
@@ -1019,11 +1134,11 @@ class QNEQABFESetup:
 
         eq_stems: list[str] = []
         for idx_eq, (t_eq, s_eq) in enumerate(zip(eq_temps, eq_steps), start=1):
-            eq_seq = seq_restraints
+            eq_seq = eff_seq
             if has_ligand and idx_eq <= 4 and lig_serials:
                 eq_seq = f"{lig_serials[0]:<6d} {lig_serials[-1]:<6d} 10.0 0  0"
-                if seq_restraints:
-                    eq_seq = f"{eq_seq}\n{seq_restraints}"
+                if eff_seq:
+                    eq_seq = f"{eq_seq}\n{eff_seq}"
             txt = self._render_md_inp(
                 steps=s_eq,
                 stepsize=0.2 if idx_eq == 1 else stepsize,
@@ -1053,21 +1168,26 @@ class QNEQABFESetup:
             final_file="eq_prod.re",
             fep_file=fep_arg,
             restart_file="eq5.re",
-            energy_file="eq_prod.en" if has_ligand else None,
+            energy_file=None,
             trajectory_file="eq_prod.dcd",
+            traj_atoms="all",
             is_eq1=False,
             boresch_line=boresch_line,
-            seq_restraints=seq_restraints,
+            seq_restraints=eff_seq,
             charge_changing_solvent=has_ligand,
         )
         (inputdir / "eq_prod.inp").write_text(prod_txt)
         eq_stems.append("eq_prod")
 
-        script_path = self._write_eq_run_script(eq_dir, f"qneq_{eq_dir.name}", eq_stems)
+        script_path = self._write_eq_run_script(eq_dir, job_name, eq_stems)
         return {
             "dir": str(eq_dir),
             "script": str(script_path),
             "steps": eq_stems,
+            "lig_serials": lig_serials,
+            "cwt_serials": cwt_serials,
+            "remapped_boresch": remapped_boresch,
+            "seq_restraints": eff_seq,
         }
 
     def _setup_switch_direction(
@@ -1102,16 +1222,13 @@ class QNEQABFESetup:
         if eq_top.exists():
             (inputdir / "dualtop.top").write_bytes(eq_top.read_bytes())
 
-        if direction == "forward":
-            l1, l2 = "1.000", "0.000"
-            r_sched = self.cfg.restr_schedule_fwd if boresch_line else (0.0, 0.0, 0.0, 1.0)
-            e_sched = self.cfg.elec_schedule_fwd
-            v_sched = self.cfg.vdw_schedule_fwd
-        else:
-            l1, l2 = "0.000", "1.000"
-            r_sched = _reverse_schedule(self.cfg.restr_schedule_fwd) if boresch_line else (0.0, 0.0, 0.0, 1.0)
-            e_sched = _reverse_schedule(self.cfg.elec_schedule_fwd)
-            v_sched = _reverse_schedule(self.cfg.vdw_schedule_fwd)
+        # Q6 [neq_abfe] natively traverses u_eff = 1 - u when direction='reverse',
+        # so both forward and reverse switch.inp MUST use the identical forward schedule
+        # to guarantee bit-for-bit time-reversal symmetry!
+        r_sched = self.cfg.restr_schedule_fwd if boresch_line else (0.0, 0.0, 0.0, 1.0)
+        e_sched = self.cfg.elec_schedule_fwd
+        v_sched = self.cfg.vdw_schedule_fwd
+        l1, l2 = ("1.000", "0.000") if direction == "forward" else ("0.000", "1.000")
 
         neq_block = "\n".join(
             [
@@ -1138,6 +1255,7 @@ class QNEQABFESetup:
             energy_file=None,
             trajectory_file=None,
             is_eq1=False,
+            initial_temp="T_VAR",
             boresch_line=boresch_line,
             seq_restraints=seq_restraints,
             neq_abfe_block=neq_block,
@@ -1159,54 +1277,117 @@ class QNEQABFESetup:
     def _write_snapshot_extraction_script(self, out_dir: Path) -> Path:
         script_path = out_dir / "extract_snapshots.py"
         script_text = '''#!/usr/bin/env python3
-"""Extract end-state snapshots and superpose apo/water-decoupled frames for NEQ-TI ABFE."""
+"""Extract end-state equilibrium snapshots from Q6 .dcd trajectories into binary .re files for NEQ-TI."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import struct
 from pathlib import Path
 
+import mdtraj as md
 import numpy as np
 
-from QligFEP.qabfe.restraint_math import BoreschParams
-from QligFEP.qabfe.superposition import (
-    apriori_boresch_sample_reweight,
-    check_sbc_outer_consistency,
-    superpose_decoupled_frame,
-)
+from QligFEP.qabfe.superposition import check_sbc_outer_consistency
+
+
+def write_q6_restart(path: Path, coords_angstrom: np.ndarray) -> None:
+    """Write a Q6 unformatted Fortran binary .re file (coordinates + zero velocities).
+
+    Q6 switch.inp supplies ``initial_temperature`` + ``random_seed`` so qdyn generates
+    fresh constraint-projected Maxwell-Boltzmann velocities from these exact coordinates.
+    """
+    xyz = np.asarray(coords_angstrom, dtype=np.float64).reshape(-1)
+    nat3 = int(xyz.size)
+    vel = np.zeros(nat3, dtype=np.float64)
+    reclen = 4 + 8 * nat3
+    with path.open("wb") as fh:
+        fh.write(struct.pack("<ii", reclen, nat3))
+        fh.write(xyz.tobytes())
+        fh.write(struct.pack("<i", reclen))
+        fh.write(struct.pack("<ii", reclen, nat3))
+        fh.write(vel.tobytes())
+        fh.write(struct.pack("<i", reclen))
+
+
+def extract_eq_snapshots(eq_dir: Path, temp_str: str, n_replicates: int, n_switches: int, burnin_frac: float = 0.2) -> int:
+    """Extract ``n_switches`` evenly spaced frames per replicate from ``eq_prod.dcd``."""
+    top_pdb = eq_dir / "inputfiles" / "top_p.pdb"
+    if not top_pdb.exists():
+        raise FileNotFoundError(f"Missing topology PDB for snapshot extraction: {top_pdb}")
+    written = 0
+    for rep in range(1, n_replicates + 1):
+        rep_dir = eq_dir / temp_str / str(rep)
+        dcd_path = rep_dir / "eq_prod.dcd"
+        if not dcd_path.exists():
+            raise FileNotFoundError(f"Missing equilibrium trajectory: {dcd_path}")
+        traj = md.load_dcd(str(dcd_path), top=str(top_pdb))
+        n_frames = int(traj.n_frames)
+        if n_frames < 1:
+            raise RuntimeError(f"Trajectory {dcd_path} contains 0 frames")
+        start_idx = min(int(n_frames * burnin_frac), max(0, n_frames - 1))
+        avail = n_frames - start_idx
+        if avail >= n_switches:
+            indices = np.linspace(start_idx, n_frames - 1, n_switches, dtype=int)
+        else:
+            indices = np.linspace(start_idx, n_frames - 1, n_switches).round().astype(int)
+        snap_dir = rep_dir / "snapshots"
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        for sw_idx, frame_idx in enumerate(indices, start=1):
+            coords_A = np.asarray(traj.xyz[int(frame_idx)], dtype=np.float64) * 10.0
+            write_q6_restart(snap_dir / f"snap_{sw_idx}.re", coords_A)
+            written += 1
+    return written
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Extract and superpose NEQ-TI ABFE snapshots.")
+    parser = argparse.ArgumentParser(description="Extract Q6 .re snapshots from NEQ-TI end-state equilibrium runs.")
     parser.add_argument("--project-dir", type=Path, default=Path(__file__).resolve().parent)
-    parser.add_argument("--mode", choices=["superpose", "apriori"], default="superpose")
+    parser.add_argument("--burnin-frac", type=float, default=0.2)
     parser.add_argument("--tol-A", type=float, default=0.25)
-    parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
     manifest = json.loads((args.project_dir / "run_manifest.json").read_text())
     center = np.asarray(manifest["center"], dtype=float)
     r_free = float(manifest["sphere_radius_A"])
+    temp_str = f"{float(manifest['temperature_K']):.2f}"
+    n_rep = int(manifest["replicates"])
+    n_sw = int(manifest["n_switches_per_rep"])
 
     if manifest["mode"] == "abfe":
         apo_pdb = args.project_dir / "complex" / "apo_merged.pdb"
         holo_pdb = args.project_dir / "complex" / "complex_merged.pdb"
-        sbc = check_sbc_outer_consistency(
-            apo_pdb,
-            holo_pdb,
-            center=center,
-            r_free=r_free,
-            tol_A=args.tol_A,
-            lig_resname=manifest["config"].get("lig_resname", "LIG"),
-        )
-        print(
-            f"SBC outer consistency: consistent={sbc['consistent']}, "
-            f"n_outer={sbc['n_outer_atoms']}, max_dev={sbc['max_deviation_A']:.4f} A"
-        )
-        if not sbc["consistent"]:
-            raise RuntimeError(f"SBC outer-sphere mismatch exceeds {args.tol_A} A")
-    print(f"Snapshot extraction helper ready for {args.project_dir} (mode={args.mode})")
+        if apo_pdb.exists() and holo_pdb.exists():
+            sbc = check_sbc_outer_consistency(
+                apo_pdb,
+                holo_pdb,
+                center=center,
+                r_free=r_free,
+                tol_A=args.tol_A,
+                lig_resname=manifest["config"].get("lig_resname", "LIG"),
+            )
+            print(
+                f"SBC outer consistency: consistent={sbc['consistent']}, "
+                f"n_outer={sbc['n_outer_atoms']}, max_dev={sbc['max_deviation_A']:.4f} A"
+            )
+            if not sbc["consistent"]:
+                raise RuntimeError(f"SBC outer-sphere mismatch exceeds {args.tol_A} A")
+
+    eq_dirs: list[Path] = []
+    if "water" in manifest.get("legs", {}):
+        eq_dirs.append(Path(manifest["legs"]["water"]["water_coupled_eq"]["dir"]))
+        eq_dirs.append(Path(manifest["legs"]["water"]["water_decoupled_eq"]["dir"]))
+    if manifest["mode"] == "abfe" and "complex" in manifest.get("legs", {}):
+        eq_dirs.append(Path(manifest["legs"]["complex"]["holo_eq"]["dir"]))
+        eq_dirs.append(Path(manifest["legs"]["complex"]["decoupled_eq"]["dir"]))
+
+    total = 0
+    for eq_d in eq_dirs:
+        n_w = extract_eq_snapshots(eq_d, temp_str, n_rep, n_sw, burnin_frac=args.burnin_frac)
+        print(f"Extracted {n_w} snapshots from {eq_d}")
+        total += n_w
+    print(f"Done: extracted {total} total Q6 .re snapshots for {args.project_dir}")
 
 
 if __name__ == "__main__":
@@ -1296,13 +1477,63 @@ if __name__ == "__main__":
             membrane_slab = detect_membrane_slab(self.cfg.protein_pdb)
             manifest["membrane_slab_A"] = list(membrane_slab) if membrane_slab else None
 
+            water_pdb_for_stages = self.cfg.water_pdb
+            cwt_from_water_pdb: list[list[Any]] = []
             if cwt_info is not None:
-                coion_sel = select_coion_water(
-                    self.cfg.protein_pdb,
-                    center=center,
-                    sphere_radius=self.cfg.sphere_radius,
-                    lig_resname=self.cfg.lig_resname,
-                )
+                prot_has_waters = any(str(r[4]).strip() in {"HOH", "WAT", "TIP", "TIP3", "SPC"} for r in prot_records)
+                if prot_has_waters or self.cfg.water_pdb is None:
+                    coion_sel = select_coion_water(
+                        self.cfg.protein_pdb,
+                        center=center,
+                        sphere_radius=self.cfg.sphere_radius,
+                        lig_resname=self.cfg.lig_resname,
+                    )
+                else:
+                    wat_records, _ = _parse_pdb_coords(self.cfg.water_pdb)
+                    comb_pdb = complex_dir / "_coion_search.pdb"
+                    comb_lines: list[str] = []
+                    ser_tmp = 0
+                    wat_map: dict[int, list[Any]] = {}
+                    for r in prot_records:
+                        ser_tmp += 1
+                        rc = list(r)
+                        rc[1] = ser_tmp
+                        comb_lines.append(pdb_parse_out(rc))
+                    for r in lig_records:
+                        ser_tmp += 1
+                        rc = list(r)
+                        rc[1] = ser_tmp
+                        rc[4] = self.cfg.lig_resname
+                        comb_lines.append(pdb_parse_out(rc))
+                    for r in wat_records:
+                        ser_tmp += 1
+                        rc = list(r)
+                        rc[1] = ser_tmp
+                        wat_map[ser_tmp] = r
+                        comb_lines.append(pdb_parse_out(rc))
+                    comb_pdb.write_text("\n".join(comb_lines) + "\n")
+                    coion_sel = select_coion_water(
+                        comb_pdb,
+                        center=center,
+                        sphere_radius=self.cfg.sphere_radius,
+                        lig_resname=self.cfg.lig_resname,
+                    )
+                    chosen_orig_serials = {int(wat_map[s][1]) for s in coion_sel["atom_indices"] if s in wat_map}
+                    cwt_from_water_pdb = [wat_map[s] for s in coion_sel["atom_indices"] if s in wat_map]
+                    filtered_wat_pdb = complex_dir / "water_without_coion.pdb"
+                    filt_lines: list[str] = []
+                    for raw_w in self.cfg.water_pdb.read_text().splitlines():
+                        if raw_w.startswith(("ATOM  ", "HETATM")):
+                            try:
+                                ser_w = int(raw_w[6:11].strip())
+                            except ValueError:
+                                ser_w = -1
+                            if ser_w in chosen_orig_serials:
+                                continue
+                        filt_lines.append(raw_w)
+                    filtered_wat_pdb.write_text("\n".join(filt_lines) + "\n")
+                    water_pdb_for_stages = filtered_wat_pdb
+                    comb_pdb.unlink(missing_ok=True)
                 r_ion_matched = float(coion_sel["r_ion"])
                 manifest["complex_coion_water"] = coion_sel
                 complex_cwt_info = cwt_info
@@ -1315,7 +1546,7 @@ if __name__ == "__main__":
             apo_lines: list[str] = []
             cwt_target_serials = (
                 set(manifest["complex_coion_water"]["atom_indices"])
-                if "complex_coion_water" in manifest
+                if ("complex_coion_water" in manifest and not cwt_from_water_pdb)
                 else set()
             )
             complex_cwt_serials_list: list[int] = []
@@ -1342,6 +1573,20 @@ if __name__ == "__main__":
                 lig_serials_complex.append(serial)
                 holo_lines.append(pdb_parse_out(rec_copy))
 
+            if cwt_from_water_pdb:
+                resseq += 1
+                for aname, rec in zip(("O", "H1", "H2"), cwt_from_water_pdb):
+                    serial += 1
+                    rec_copy = list(rec)
+                    rec_copy[1] = serial
+                    rec_copy[2] = aname
+                    rec_copy[4] = "CWT"
+                    rec_copy[6] = resseq
+                    complex_cwt_serials_list.append(serial)
+                    line_out = pdb_parse_out(rec_copy)
+                    holo_lines.append(line_out)
+                    apo_lines.append(line_out)
+
             complex_merged_pdb.write_text("\n".join(holo_lines) + "\n")
             apo_merged_pdb.write_text("\n".join(apo_lines) + "\n")
 
@@ -1366,14 +1611,34 @@ if __name__ == "__main__":
             )
             solute_density = 0.045 if membrane_slab is not None else 0.05794
 
-            cpx_seq_lines: list[str] = []
-            if complex_cwt_triples and complex_cwt_info is not None:
-                k_cwt = complex_cwt_info["restraint_force_kcal_A2"]
-                for grp in complex_cwt_triples:
-                    cpx_seq_lines.append(f"{grp[0]:<6d} {grp[0]:<6d} {k_cwt:>4.1f} 0  0")
-            cpx_seq = "\n".join(cpx_seq_lines)
-            b_line_on = boresch_params.to_q_line(ipsi=0, lambda_restr=1.0)
+            cysbond_cmds: list[str] = []
+            if self.cfg.cysbond and self.cfg.cysbond.lower() not in {"none", "off"}:
+                if self.cfg.cysbond.lower() == "auto":
+                    sg_atoms = [
+                        (int(r[6]), np.array([float(r[8]), float(r[9]), float(r[10])], dtype=float))
+                        for r in prot_records
+                        if str(r[4]).strip() == "CYX" and str(r[2]).strip() == "SG"
+                    ]
+                    used_sg: set[int] = set()
+                    for i_sg in range(len(sg_atoms)):
+                        if i_sg in used_sg:
+                            continue
+                        for j_sg in range(i_sg + 1, len(sg_atoms)):
+                            if j_sg in used_sg:
+                                continue
+                            if float(np.linalg.norm(sg_atoms[i_sg][1] - sg_atoms[j_sg][1])) < 2.5:
+                                cysbond_cmds.append(f"addbond {sg_atoms[i_sg][0]}:SG {sg_atoms[j_sg][0]}:SG y")
+                                used_sg.update({i_sg, j_sg})
+                                break
+                else:
+                    for pair_tok in self.cfg.cysbond.split(","):
+                        pair_tok = pair_tok.strip()
+                        if "_" in pair_tok:
+                            r1, r2 = pair_tok.split("_", 1)
+                            cysbond_cmds.append(f"addbond {r1}:SG {r2}:SG y")
+            cysbond_str = "\n".join(cysbond_cmds)
 
+            holo_restr_on = bool(self.cfg.restr_schedule_fwd[0] > 0.5)
             holo_eq_info = self._setup_endstate_eq(
                 complex_dir / "holo_eq",
                 job_name="qneq_holo_eq",
@@ -1390,29 +1655,40 @@ if __name__ == "__main__":
                 fep_vdw_lines=fep_vdw_lines,
                 cwt_serials=complex_cwt_triples,
                 cwt_info=complex_cwt_info,
-                boresch_line=b_line_on,
-                seq_restraints=cpx_seq,
-                water_pdb_src=self.cfg.water_pdb,
+                boresch_params=boresch_params,
+                boresch_on=holo_restr_on,
+                seq_restraints="__COMPLEX_LEG__",
+                water_pdb_src=water_pdb_for_stages,
+                cysbonds=cysbond_str,
             )
-            apo_eq_info = self._setup_endstate_eq(
-                complex_dir / "apo_eq",
-                job_name="qneq_apo_eq",
-                pdb_path=apo_merged_pdb,
+            cpx_lig_ser = holo_eq_info["lig_serials"]
+            cpx_cwt_ser = holo_eq_info["cwt_serials"]
+            cpx_boresch = holo_eq_info["remapped_boresch"] or boresch_params
+            cpx_seq = holo_eq_info["seq_restraints"]
+            b_line_on = cpx_boresch.to_q_line(ipsi=0, lambda_restr=1.0)
+
+            decoupled_eq_info = self._setup_endstate_eq(
+                complex_dir / "decoupled_eq",
+                job_name="qneq_dec_eq",
+                pdb_path=complex_merged_pdb,
                 prm_path=merged_prm_path,
                 center=center,
                 solvate_cmd=solvate_complex,
                 solute_density=solute_density,
-                lambda1="1.000",
-                lambda2="0.000",
-                has_ligand=False,
+                lambda1="0.000",
+                lambda2="1.000",
+                has_ligand=True,
                 lig_atoms=lig_atoms,
-                lig_serials=[],
+                lig_serials=cpx_lig_ser,
                 fep_vdw_lines=fep_vdw_lines,
-                cwt_serials=None,
-                cwt_info=None,
-                boresch_line="",
-                seq_restraints=cpx_seq,
-                water_pdb_src=self.cfg.water_pdb,
+                cwt_serials=cpx_cwt_ser,
+                cwt_info=complex_cwt_info,
+                boresch_params=boresch_params,
+                boresch_on=True,
+                seq_restraints="__COMPLEX_LEG__",
+                water_pdb_src=water_pdb_for_stages,
+                cysbonds=cysbond_str,
+                reuse_top_from=complex_dir / "holo_eq" / "inputfiles",
             )
             cpx_fwd_info = self._setup_switch_direction(
                 complex_dir / "forward",
@@ -1420,9 +1696,9 @@ if __name__ == "__main__":
                 direction="forward",
                 eq_source_dir=complex_dir / "holo_eq",
                 lig_atoms=lig_atoms,
-                lig_serials=lig_serials_complex,
+                lig_serials=cpx_lig_ser,
                 fep_vdw_lines=fep_vdw_lines,
-                cwt_serials=complex_cwt_triples,
+                cwt_serials=cpx_cwt_ser,
                 cwt_info=complex_cwt_info,
                 boresch_line=b_line_on,
                 seq_restraints=cpx_seq,
@@ -1431,18 +1707,18 @@ if __name__ == "__main__":
                 complex_dir / "reverse",
                 leg_name="complex",
                 direction="reverse",
-                eq_source_dir=complex_dir / "holo_eq",
+                eq_source_dir=complex_dir / "decoupled_eq",
                 lig_atoms=lig_atoms,
-                lig_serials=lig_serials_complex,
+                lig_serials=cpx_lig_ser,
                 fep_vdw_lines=fep_vdw_lines,
-                cwt_serials=complex_cwt_triples,
+                cwt_serials=cpx_cwt_ser,
                 cwt_info=complex_cwt_info,
                 boresch_line=b_line_on,
                 seq_restraints=cpx_seq,
             )
             manifest["legs"]["complex"] = {
-                "holo_eq": holo_eq_info,
-                "apo_eq": apo_eq_info,
+                "holo_eq": {k: holo_eq_info[k] for k in ("dir", "script", "steps")},
+                "decoupled_eq": {k: decoupled_eq_info[k] for k in ("dir", "script", "steps")},
                 "forward": cpx_fwd_info,
                 "reverse": cpx_rev_info,
             }
@@ -1464,12 +1740,15 @@ if __name__ == "__main__":
             water_lines.append(pdb_parse_out(rec_copy))
 
         water_cwt_serials: list[list[int]] | None = None
+        water_cwt_o_xyz: list[float] | None = None
         if cwt_info is not None:
             r_ion = r_ion_matched if r_ion_matched is not None else max(10.0, self.cfg.sphere_radius - 10.0)
             water_cwt_serials = []
             for i_cwt in range(cwt_info["n_cwt"]):
                 ang = 2.0 * np.pi * i_cwt / max(1, cwt_info["n_cwt"])
                 cwt_pos = build_coion_water_leg_position(center, r_ion, direction=(np.cos(ang), np.sin(ang), 0.0))
+                if water_cwt_o_xyz is None:
+                    water_cwt_o_xyz = [float(v) for v in cwt_pos["O"]]
                 resseq_cwt = 2 + i_cwt
                 grp_serials = []
                 for aname, elem in (("O", " O"), ("H1", " H"), ("H2", " H")):
@@ -1484,13 +1763,6 @@ if __name__ == "__main__":
             manifest["water_coion_r_ion_A"] = float(r_ion)
 
         water_merged_pdb.write_text("\n".join(water_lines) + "\n")
-
-        wat_seq_lines = [f"{lig_serials_water[0]:<7d}{lig_serials_water[-1]:<7d} 1.0 0 1"]
-        if water_cwt_serials and cwt_info is not None:
-            k_cwt = cwt_info["restraint_force_kcal_A2"]
-            for grp in water_cwt_serials:
-                wat_seq_lines.append(f"{grp[0]:<6d} {grp[0]:<6d} {k_cwt:>4.1f} 0  0")
-        wat_seq = "\n".join(wat_seq_lines)
 
         wat_coupled_info = self._setup_endstate_eq(
             water_dir / "water_coupled_eq",
@@ -1508,10 +1780,15 @@ if __name__ == "__main__":
             fep_vdw_lines=fep_vdw_lines,
             cwt_serials=water_cwt_serials,
             cwt_info=cwt_info,
-            boresch_line="",
-            seq_restraints=wat_seq,
+            boresch_params=None,
+            boresch_on=False,
+            seq_restraints="__WATER_LEG__",
             water_pdb_src=None,
         )
+        wat_lig_ser = wat_coupled_info["lig_serials"]
+        wat_cwt_ser = wat_coupled_info["cwt_serials"]
+        wat_seq = wat_coupled_info["seq_restraints"]
+
         wat_decoupled_info = self._setup_endstate_eq(
             water_dir / "water_decoupled_eq",
             job_name="qneq_wat_dec_eq",
@@ -1524,13 +1801,15 @@ if __name__ == "__main__":
             lambda2="1.000",
             has_ligand=True,
             lig_atoms=lig_atoms,
-            lig_serials=lig_serials_water,
+            lig_serials=wat_lig_ser,
             fep_vdw_lines=fep_vdw_lines,
-            cwt_serials=water_cwt_serials,
+            cwt_serials=wat_cwt_ser,
             cwt_info=cwt_info,
-            boresch_line="",
-            seq_restraints=wat_seq,
+            boresch_params=None,
+            boresch_on=False,
+            seq_restraints="__WATER_LEG__",
             water_pdb_src=None,
+            reuse_top_from=water_dir / "water_coupled_eq" / "inputfiles",
         )
         wat_fwd_info = self._setup_switch_direction(
             water_dir / "forward",
@@ -1538,9 +1817,9 @@ if __name__ == "__main__":
             direction="forward",
             eq_source_dir=water_dir / "water_coupled_eq",
             lig_atoms=lig_atoms,
-            lig_serials=lig_serials_water,
+            lig_serials=wat_lig_ser,
             fep_vdw_lines=fep_vdw_lines,
-            cwt_serials=water_cwt_serials,
+            cwt_serials=wat_cwt_ser,
             cwt_info=cwt_info,
             boresch_line="",
             seq_restraints=wat_seq,
@@ -1551,16 +1830,16 @@ if __name__ == "__main__":
             direction="reverse",
             eq_source_dir=water_dir / "water_decoupled_eq",
             lig_atoms=lig_atoms,
-            lig_serials=lig_serials_water,
+            lig_serials=wat_lig_ser,
             fep_vdw_lines=fep_vdw_lines,
-            cwt_serials=water_cwt_serials,
+            cwt_serials=wat_cwt_ser,
             cwt_info=cwt_info,
             boresch_line="",
             seq_restraints=wat_seq,
         )
         manifest["legs"]["water"] = {
-            "water_coupled_eq": wat_coupled_info,
-            "water_decoupled_eq": wat_decoupled_info,
+            "water_coupled_eq": {k: wat_coupled_info[k] for k in ("dir", "script", "steps")},
+            "water_decoupled_eq": {k: wat_decoupled_info[k] for k in ("dir", "script", "steps")},
             "forward": wat_fwd_info,
             "reverse": wat_rev_info,
         }
@@ -1608,12 +1887,101 @@ if __name__ == "__main__":
                     manifest["dg_charge_complex_kcal"] = born if self.cfg.mode == "abfe" else 0.0
                     manifest["dg_charge_kcal"] = 0.0
             elif effective_charge_mode == "coion":
-                manifest["dg_charge_water_kcal"] = 0.0
-                manifest["dg_charge_complex_kcal"] = 0.0
-                manifest["dg_charge_kcal"] = 0.0
+                if self.cfg.run_pb and self.cfg.apbs_bin.exists() and water_cwt_o_xyz is not None:
+                    pqr_lig = [
+                        [float(c[0]), float(c[1]), float(c[2]), float(a["charge"]), 2.0]
+                        for c, a in zip(lig_coords, lig_atoms)
+                    ]
+                    coion_idx = len(pqr_lig)
+                    pqr_wat = [*pqr_lig, [water_cwt_o_xyz[0], water_cwt_o_xyz[1], water_cwt_o_xyz[2], 0.0, 2.0]]
+                    pb_wat = compute_pb_outer_sphere_correction(
+                        pqr_wat,
+                        center=center,
+                        sphere_radius=self.cfg.sphere_radius,
+                        coion_atom_index=coion_idx,
+                        coion_charge=lig_charge,
+                        temperature=self.cfg.temperature,
+                        apbs_bin=self.cfg.apbs_bin,
+                    )
+                    manifest["pb_water"] = pb_wat
+                    manifest["dg_charge_water_kcal"] = float(pb_wat["dg_pb_outer_kcal"])
+                    if self.cfg.mode == "abfe" and "complex_coion_water" in manifest:
+                        cpx_ion_xyz = manifest["complex_coion_water"]["xyz"]
+                        pqr_cpx = [*pqr_lig, [float(cpx_ion_xyz[0]), float(cpx_ion_xyz[1]), float(cpx_ion_xyz[2]), 0.0, 2.0]]
+                        prot_recs, prot_xyz = _parse_pdb_coords(self.cfg.protein_pdb)
+                        prot_heavy = np.array(
+                            [xyz for r, xyz in zip(prot_recs, prot_xyz) if not r[2].strip().startswith("H")],
+                            dtype=float,
+                        )
+                        pb_cpx = compute_pb_outer_sphere_correction(
+                            pqr_cpx,
+                            center=center,
+                            sphere_radius=self.cfg.sphere_radius,
+                            membrane_slab=membrane_slab,
+                            exterior_protein_coords=prot_heavy,
+                            coion_atom_index=coion_idx,
+                            coion_charge=lig_charge,
+                            temperature=self.cfg.temperature,
+                            apbs_bin=self.cfg.apbs_bin,
+                        )
+                        manifest["pb_complex"] = pb_cpx
+                        manifest["dg_charge_complex_kcal"] = float(pb_cpx["dg_pb_outer_kcal"])
+                        manifest["dg_charge_kcal"] = float(
+                            pb_cpx["dg_pb_outer_kcal"] - pb_wat["dg_pb_outer_kcal"]
+                        )
+                    else:
+                        manifest["dg_charge_complex_kcal"] = 0.0
+                        manifest["dg_charge_kcal"] = 0.0
+                else:
+                    manifest["dg_charge_water_kcal"] = 0.0
+                    manifest["dg_charge_complex_kcal"] = 0.0
+                    manifest["dg_charge_kcal"] = 0.0
 
         snap_script = self._write_snapshot_extraction_script(out_dir)
         manifest["snapshot_script"] = str(snap_script)
+        if self.cfg.cluster not in {"LOCAL", "LOCALP"}:
+            import sys as _sys
+
+            py_exe = _sys.executable
+            src_root = str(Path(__file__).resolve().parents[2])
+            run_sh = f"run{self.cfg.cluster}.sh"
+            ext_sh = out_dir / "run_extract_snapshots.sh"
+            ext_lines = [
+                "#!/bin/bash",
+                "#SBATCH --partition=cpu_jobs" if self.cfg.cluster == "ILF" else "#SBATCH --nodes=1",
+                "#SBATCH --qos=cpu" if self.cfg.cluster == "ILF" else "#SBATCH --ntasks-per-node=1",
+                "#SBATCH --cpus-per-task=2",
+                "#SBATCH --mem=2G",
+                "#SBATCH -J qneq_extract",
+                "#SBATCH -o slurm.extract.%j.out",
+                "set -euo pipefail",
+                f'PYTHONPATH="{src_root}:${{PYTHONPATH:-}}" "{py_exe}" "{snap_script.resolve()}" --project-dir "{out_dir.resolve()}"',
+            ]
+            ext_sh.write_text("\n".join(ext_lines) + "\n")
+            os.chmod(ext_sh, os.stat(ext_sh).st_mode | stat.S_IEXEC)
+
+            sub_lines = ["#!/bin/bash", "set -euo pipefail", f'root="{out_dir.resolve()}"']
+            sub_lines.append(f'jid_wc=$(sbatch --parsable "$root/water/water_coupled_eq/{run_sh}")')
+            sub_lines.append(f'jid_wd=$(sbatch --parsable "$root/water/water_decoupled_eq/{run_sh}")')
+            eq_deps = ["$jid_wc", "$jid_wd"]
+            if self.cfg.mode == "abfe":
+                sub_lines.append(f'jid_ch=$(sbatch --parsable "$root/complex/holo_eq/{run_sh}")')
+                sub_lines.append(f'jid_cd=$(sbatch --parsable "$root/complex/decoupled_eq/{run_sh}")')
+                eq_deps.extend(["$jid_ch", "$jid_cd"])
+            dep_str = ":".join(eq_deps)
+            sub_lines.append(f'jid_ext=$(sbatch --parsable --dependency=afterok:{dep_str} "$root/run_extract_snapshots.sh")')
+            sub_lines.append(f'jid_wf=$(sbatch --parsable --dependency=afterok:$jid_ext "$root/water/forward/{run_sh}")')
+            sub_lines.append(f'jid_wr=$(sbatch --parsable --dependency=afterok:$jid_ext "$root/water/reverse/{run_sh}")')
+            if self.cfg.mode == "abfe":
+                sub_lines.append(f'jid_cf=$(sbatch --parsable --dependency=afterok:$jid_ext "$root/complex/forward/{run_sh}")')
+                sub_lines.append(f'jid_cr=$(sbatch --parsable --dependency=afterok:$jid_ext "$root/complex/reverse/{run_sh}")')
+                sub_lines.append('echo "Submitted NEQ-ABFE: eq=($jid_wc,$jid_wd,$jid_ch,$jid_cd) -> extract=$jid_ext -> switches=($jid_wf,$jid_wr,$jid_cf,$jid_cr)"')
+            else:
+                sub_lines.append('echo "Submitted NEQ-Hydration: eq=($jid_wc,$jid_wd) -> extract=$jid_ext -> switches=($jid_wf,$jid_wr)"')
+            sub_path = out_dir / "submit_all.sh"
+            sub_path.write_text("\n".join(sub_lines) + "\n")
+            os.chmod(sub_path, os.stat(sub_path).st_mode | stat.S_IEXEC)
+            manifest["submit_script"] = str(sub_path)
         manifest["config"] = {
             k: str(v) if isinstance(v, Path) else (list(v) if isinstance(v, tuple) else v)
             for k, v in asdict(self.cfg).items()
