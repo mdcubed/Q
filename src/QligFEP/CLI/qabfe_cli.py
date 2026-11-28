@@ -1,0 +1,129 @@
+"""Command-line entrypoints for QABFE setup (`qabfe`) and analysis (`qabfe_analyze`)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from ..logger import setup_logger
+from ..qabfe.analysis import analyze_abfe
+from ..qabfe.setup import QABFEConfig, QABFESetup, _default_windows
+from ..settings.settings import CLUSTER_DICT
+
+
+def build_setup_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="qabfe",
+        description="Set up staged equilibrium ABFE or hydration free energy calculations for Q6.",
+    )
+    parser.add_argument("--ligand", type=Path, required=True, help="Ligand structure (.sdf/.pdb)")
+    parser.add_argument("--ligand-pdb", type=Path, default=None, help="Ligand PDB file (defaults to <ligand>.pdb)")
+    parser.add_argument("--ligand-lib", type=Path, default=None, help="Ligand Q .lib file (defaults to <ligand>.lib)")
+    parser.add_argument("--ligand-prm", type=Path, default=None, help="Ligand Q .prm file (defaults to <ligand>.prm)")
+    parser.add_argument("--protein", type=Path, default=None, help="Prepared protein/system PDB (required for abfe mode)")
+    parser.add_argument("--water", type=Path, default=None, help="Optional prepared water sphere PDB")
+    parser.add_argument("--trajectory", type=Path, default=None, help="Optional trajectory (.dcd/.pdb) for Boresch anchors")
+    parser.add_argument("-o", "--out", type=Path, required=True, help="Output directory")
+    parser.add_argument("--mode", choices=["abfe", "hydration"], default="abfe")
+    parser.add_argument(
+        "-ff",
+        "--ff",
+        default="AMBER14sb",
+        choices=["AMBER14sb", "OPLS2015", "OPLS2005", "OPLSAAM", "CHARMM36"],
+        help="Force field",
+    )
+    parser.add_argument("--charge-mode", choices=["auto", "coion", "pb", "none"], default="auto")
+    parser.add_argument("--softcore-method", choices=["beutler", "gapsys"], default="beutler")
+    parser.add_argument("--sphere-radius", type=float, default=25.0, help="Spherical boundary radius in Angstrom")
+    parser.add_argument("--center", type=float, nargs=3, metavar=("X", "Y", "Z"), default=None)
+    parser.add_argument("-c", "--cluster", choices=sorted(CLUSTER_DICT.keys()), default="ILF")
+    parser.add_argument("--q-bin", type=Path, default=None, help="Path to directory with qdyn/qdynp/qprep/qfep")
+    parser.add_argument("--apbs-bin", type=Path, default=Path("/projects/ilfgrid/apps/pymol/bin/apbs"))
+    parser.add_argument("-r", "--replicates", type=int, default=5)
+    parser.add_argument("-T", "--temperature", type=float, default=298.15)
+    parser.add_argument("--timestep", choices=["1fs", "2fs"], default="2fs")
+    parser.add_argument("--lig-resname", default="LIG")
+    parser.add_argument("--n-restr-windows", type=int, default=None)
+    parser.add_argument("--n-elec-windows", type=int, default=None)
+    parser.add_argument("--n-vdw-windows", type=int, default=None)
+    parser.add_argument("--smoke", action="store_true", help="Compact window counts/steps for smoke tests")
+    parser.add_argument("--dry-run", action="store_true", help="Generate inputs without running qprep")
+    parser.add_argument("--skip-pb", action="store_true", help="Skip calling APBS during setup")
+    parser.add_argument("--log", default="INFO", help="Logging level")
+    return parser
+
+
+def main_setup(argv: list[str] | None = None) -> None:
+    parser = build_setup_parser()
+    args = parser.parse_args(argv)
+    setup_logger(level=args.log.upper())
+
+    lig_sdf = args.ligand if args.ligand.suffix.lower() in {".sdf", ".mol"} else None
+    lig_pdb = args.ligand_pdb or (args.ligand if args.ligand.suffix.lower() == ".pdb" else args.ligand.with_suffix(".pdb"))
+
+    cfg = QABFEConfig(
+        ligand_sdf=lig_sdf,
+        ligand_pdb=lig_pdb,
+        ligand_lib=args.ligand_lib,
+        ligand_prm=args.ligand_prm,
+        protein_pdb=args.protein,
+        water_pdb=args.water,
+        trajectory_path=args.trajectory,
+        out_dir=args.out,
+        mode=args.mode,
+        forcefield=args.ff,
+        charge_mode=args.charge_mode,
+        softcore_method=args.softcore_method,
+        sphere_radius=args.sphere_radius,
+        center=tuple(args.center) if args.center is not None else None,
+        cluster=args.cluster,
+        q_bin=args.q_bin,
+        apbs_bin=args.apbs_bin,
+        replicates=args.replicates,
+        temperature=args.temperature,
+        timestep=args.timestep,
+        lig_resname=args.lig_resname,
+        smoke=args.smoke,
+        dry_run=args.dry_run,
+        run_pb=not args.skip_pb,
+    )
+    if args.n_restr_windows is not None:
+        cfg.restr_lambdas = _default_windows(args.n_restr_windows)
+    if args.n_elec_windows is not None:
+        cfg.elec_lambdas = _default_windows(args.n_elec_windows)
+    if args.n_vdw_windows is not None:
+        cfg.vdw_lambdas = _default_windows(args.n_vdw_windows)
+
+    manifest = QABFESetup(cfg).run()
+    print(f"QABFE setup written to {args.out} (mode={manifest['mode']}, charge_mode={manifest['charge_mode']})")
+
+
+def build_analyze_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="qabfe_analyze",
+        description="Analyze staged QABFE results with MBAR/BAR and QC diagnostics.",
+    )
+    parser.add_argument("project_dir", type=Path, help="QABFE project directory")
+    parser.add_argument("-T", "--temperature", type=float, default=298.15)
+    parser.add_argument("--skip", type=int, default=0, help="Initial samples to discard per window")
+    parser.add_argument("--stride", type=int, default=1, help="Sample stride")
+    parser.add_argument("-o", "--output-dir", type=Path, default=None, help="Output directory (defaults to project_dir)")
+    parser.add_argument("--json", action="store_true", help="Print JSON summary instead of text table")
+    return parser
+
+
+def main_analyze(argv: list[str] | None = None) -> None:
+    parser = build_analyze_parser()
+    args = parser.parse_args(argv)
+    res = analyze_abfe(
+        args.project_dir,
+        temperature=args.temperature,
+        skip=args.skip,
+        stride=args.stride,
+        output_dir=args.output_dir,
+    )
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(res["formatted_summary"])

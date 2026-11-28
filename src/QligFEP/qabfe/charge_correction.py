@@ -1,0 +1,817 @@
+"""Charge-changing ABFE corrections: co-alchemical ion (coion) and 3D APBS Poisson-Boltzmann (pb)."""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import tempfile
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+APBS_BIN = "/projects/ilfgrid/apps/pymol/bin/apbs"
+COULOMB_KCAL_A_E2 = 332.0637
+KJ_TO_KCAL = 1.0 / 4.184
+
+WATER_RESNAMES = frozenset({"HOH", "WAT", "TIP", "TIP3", "SPC", "SOL"})
+WATER_O_NAMES = frozenset({"O", "OW", "OH2"})
+LIPID_RESNAMES = frozenset({"POP", "POPC"})
+
+# Joung & Cheatham (2008) J. Phys. Chem. B 112, 9020 TIP3P parameters (R* = Rmin/2 in A, eps in kcal/mol)
+JOUNG_CHEATHAM_TIP3P = {
+    "Na+": {"r_star": 1.3690, "eps": 0.0874393, "mass": 22.9900, "charge": 1.0, "q_name": "SOD"},
+    "Cl-": {"r_star": 2.5130, "eps": 0.0355910, "mass": 35.4500, "charge": -1.0, "q_name": "CHL"},
+}
+
+# OPLS geometric LJ parameters matching QligFEP/FF/OPLS2015.prm (Avdw, Bvdw in kcal/mol * A^n)
+OPLS_IONS = {
+    "Na+": {
+        "avdw1": 1036.9613,
+        "avdw2": 1036.9613,
+        "bvdw1": 6.8099,
+        "avdw3": 733.2424,
+        "bvdw23": 4.8153,
+        "mass": 22.9898,
+        "charge": 1.0,
+        "q_name": "SOD",
+    },
+    "Cl-": {
+        "avdw1": 7112.3885,
+        "avdw2": 7112.3885,
+        "bvdw1": 109.4806,
+        "avdw3": 5029.2181,
+        "bvdw23": 77.4145,
+        "mass": 35.4500,
+        "charge": -1.0,
+        "q_name": "CLA",
+    },
+}
+
+
+def _parse_pdb_records(pdb_path: Path) -> list[dict[str, Any]]:
+    atoms: list[dict[str, Any]] = []
+    with pdb_path.open() as fh:
+        for line in fh:
+            if not line.startswith(("ATOM  ", "HETATM")):
+                continue
+            serial = int(line[6:11])
+            name = line[12:16].strip()
+            resname = line[17:20].strip()
+            chain = line[21].strip()
+            resseq = int(line[22:26])
+            x = float(line[30:38])
+            y = float(line[38:46])
+            z = float(line[46:54])
+            element = line[76:78].strip() if len(line) >= 78 else ""
+            if not element:
+                element = name.lstrip("0123456789")[:1]
+            is_h = element.upper() == "H" or (
+                len(name) > 0 and name[0].upper() == "H" and not name.upper().startswith(("HG", "HF", "HS"))
+            )
+            atoms.append(
+                {
+                    "serial": serial,
+                    "name": name,
+                    "resname": resname,
+                    "chain": chain,
+                    "resseq": resseq,
+                    "xyz": np.array([x, y, z], dtype=float),
+                    "is_heavy": not is_h,
+                }
+            )
+    if not atoms:
+        raise ValueError(f"No ATOM/HETATM records found in {pdb_path}")
+    return atoms
+
+
+def select_coion_water(
+    pdb_path: str | Path,
+    center: Sequence[float],
+    sphere_radius: float,
+    lig_resname: str = "LIG",
+    min_lig_dist: float = 10.0,
+    min_solute_dist: float = 5.0,
+    boundary_margin: float = 4.0,
+) -> dict[str, Any]:
+    """Select an optimal bulk water molecule to serve as a co-alchemical counter-ion.
+
+    Finds a bulk water oxygen (`HOH/WAT/TIP/SPC`) inside `sphere_radius - boundary_margin`,
+    at least `min_lig_dist` A from ligand heavy atoms (or `center` if no ligand atoms exist
+    in `pdb_path`) and at least `min_solute_dist` A from all protein/lipid (`POP/POPC`)
+    heavy atoms, maximizing overall clearance.
+
+    Returns:
+        Dictionary with `resid`, `chain`, `atom_indices`, `xyz`, `r_ion`, and `clearances`.
+    """
+    path = Path(pdb_path)
+    if not path.exists():
+        raise FileNotFoundError(f"PDB file not found: {path}")
+    center_arr = np.asarray(center, dtype=float)
+    if center_arr.shape != (3,):
+        raise ValueError(f"center must have shape (3,), got {center_arr.shape}")
+
+    atoms = _parse_pdb_records(path)
+
+    # Group water molecules sequentially (resetting on each water oxygen or residue change)
+    waters: list[list[dict[str, Any]]] = []
+    cur_water: list[dict[str, Any]] = []
+    cur_key: tuple[str, int] | None = None
+    for atom in atoms:
+        if atom["resname"] not in WATER_RESNAMES:
+            if cur_water:
+                waters.append(cur_water)
+                cur_water = []
+                cur_key = None
+            continue
+        key = (atom["chain"], atom["resseq"])
+        if cur_water and (key != cur_key or atom["name"] in WATER_O_NAMES):
+            waters.append(cur_water)
+            cur_water = []
+        cur_water.append(atom)
+        cur_key = key
+    if cur_water:
+        waters.append(cur_water)
+
+    if not waters:
+        raise ValueError(f"No bulk water molecules found in {path}")
+
+    lig_resnames = {lig_resname, "LID"}
+    lig_heavy = np.array(
+        [a["xyz"] for a in atoms if a["resname"] in lig_resnames and a["is_heavy"]], dtype=float
+    )
+    solute_heavy = np.array(
+        [
+            a["xyz"]
+            for a in atoms
+            if a["resname"] not in WATER_RESNAMES and a["resname"] not in lig_resnames and a["is_heavy"]
+        ],
+        dtype=float,
+    )
+
+    max_r = float(sphere_radius) - float(boundary_margin)
+    if max_r <= 0.0:
+        raise ValueError(
+            f"sphere_radius ({sphere_radius}) must exceed boundary_margin ({boundary_margin})"
+        )
+
+    o_records: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    for w_atoms in waters:
+        o_atom = next((a for a in w_atoms if a["name"] in WATER_O_NAMES), None)
+        if o_atom is not None:
+            o_records.append((o_atom, w_atoms))
+
+    if not o_records:
+        raise ValueError(f"No water oxygen atoms found in {path}")
+
+    o_coords = np.array([rec[0]["xyz"] for rec in o_records], dtype=float)
+    r_ions = np.linalg.norm(o_coords - center_arr[None, :], axis=1)
+
+    if lig_heavy.size > 0:
+        lig_tree = cKDTree(lig_heavy)
+        lig_dists, _ = lig_tree.query(o_coords, k=1)
+    else:
+        lig_dists = r_ions
+
+    if solute_heavy.size > 0:
+        solute_tree = cKDTree(solute_heavy)
+        solute_dists, _ = solute_tree.query(o_coords, k=1)
+    else:
+        solute_dists = np.full(len(o_coords), float(sphere_radius), dtype=float)
+
+    best_idx = -1
+    best_score = -float("inf")
+    relaxed = False
+    for idx in range(len(o_records)):
+        r_val = float(r_ions[idx])
+        d_lig = float(lig_dists[idx])
+        d_sol = float(solute_dists[idx])
+        if r_val > max_r or d_lig < min_lig_dist or d_sol < min_solute_dist:
+            continue
+        boundary_clear = float(sphere_radius) - r_val
+        score = min(d_lig - min_lig_dist, d_sol - min_solute_dist, max_r - r_val) + 0.1 * min(
+            d_lig, d_sol, boundary_clear
+        )
+        if score > best_score:
+            best_score = score
+            best_idx = idx
+
+    if best_idx < 0:
+        # Fallback: minimize total threshold violation while keeping water inside
+        # sphere_radius - 2.0 A and away from ligand.
+        hard_max_r = float(sphere_radius) - min(2.0, float(boundary_margin))
+        best_penalty = float("inf")
+        best_tiebreak = -float("inf")
+        for idx in range(len(o_records)):
+            r_val = float(r_ions[idx])
+            if r_val > hard_max_r:
+                continue
+            d_lig = float(lig_dists[idx])
+            d_sol = float(solute_dists[idx])
+            penalty = (
+                max(0.0, min_lig_dist - d_lig) * 2.0
+                + max(0.0, min_solute_dist - d_sol) * 2.0
+                + max(0.0, r_val - max_r)
+            )
+            tiebreak = min(d_lig, d_sol, float(sphere_radius) - r_val)
+            if penalty < best_penalty - 1e-9 or (abs(penalty - best_penalty) <= 1e-9 and tiebreak > best_tiebreak):
+                best_penalty = penalty
+                best_tiebreak = tiebreak
+                best_idx = idx
+        if best_idx < 0:
+            raise ValueError(
+                f"No water oxygen inside r <= {hard_max_r:.2f} A in {path}."
+            )
+        relaxed = True
+
+    o_atom, w_atoms = o_records[best_idx]
+    h_atoms = [a for a in w_atoms if a is not o_atom]
+    ordered = [o_atom] + h_atoms
+    r_val = float(r_ions[best_idx])
+    d_lig = float(lig_dists[best_idx])
+    d_sol = float(solute_dists[best_idx])
+    b_clear = float(sphere_radius) - r_val
+
+    result: dict[str, Any] = {
+        "resid": int(o_atom["resseq"]),
+        "chain": o_atom["chain"],
+        "atom_indices": [int(a["serial"]) for a in ordered],
+        "xyz": o_atom["xyz"].tolist(),
+        "r_ion": r_val,
+        "clearances": {
+            "min_lig_dist_A": d_lig,
+            "min_solute_dist_A": d_sol,
+            "dist_to_boundary_A": b_clear,
+            "margin_beyond_thresholds_A": float(min(d_lig - min_lig_dist, d_sol - min_solute_dist, max_r - r_val)),
+            "relaxed_thresholds": relaxed,
+        },
+    }
+    if len(h_atoms) >= 2:
+        result["h1_xyz"] = h_atoms[0]["xyz"].tolist()
+        result["h2_xyz"] = h_atoms[1]["xyz"].tolist()
+    return result
+
+
+def build_coion_water_leg_position(
+    center: Sequence[float],
+    r_ion: float,
+    direction: Sequence[float] = (1.0, 0.0, 0.0),
+) -> dict[str, Any]:
+    """Place a TIP3P co-ion water at identical radial distance `r_ion` in the water sphere."""
+    center_arr = np.asarray(center, dtype=float)
+    dir_arr = np.asarray(direction, dtype=float)
+    norm = float(np.linalg.norm(dir_arr))
+    if norm < 1e-12:
+        raise ValueError("direction must be non-zero")
+    u = dir_arr / norm
+    o_pos = center_arr + float(r_ion) * u
+
+    # TIP3P geometry: O-H = 0.9572 A, H-O-H = 104.52 deg
+    bond_len = 0.9572
+    half_angle = np.radians(104.52 / 2.0)
+    perp = np.cross(u, np.array([0.0, 0.0, 1.0]))
+    if np.linalg.norm(perp) < 1e-6:
+        perp = np.cross(u, np.array([0.0, 1.0, 0.0]))
+    perp = perp / np.linalg.norm(perp)
+    h1_pos = o_pos + bond_len * (u * np.cos(half_angle) + perp * np.sin(half_angle))
+    h2_pos = o_pos + bond_len * (u * np.cos(half_angle) - perp * np.sin(half_angle))
+
+    return {
+        "O": o_pos.tolist(),
+        "H1": h1_pos.tolist(),
+        "H2": h2_pos.tolist(),
+        "r_ion": float(r_ion),
+    }
+
+
+def write_cwt_parameters(
+    ligand_charge: int | float,
+    forcefield: str = "AMBER14sb",
+    output_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Generate Q `.lib` and `.prm` definitions for co-alchemical `CWT` water-to-ion swap.
+
+    State 1 (`lambda1=1, lambda2=0`): ligand has charge `q_L`; `CWT` is TIP3P water
+      (`O: -0.834, H1/H2: +0.417`).
+    State 2 (`lambda1=0, lambda2=1`): ligand is decoupled (`DUM`); `CWT` becomes `Na+`
+      (if `q_L > 0`) or `Cl-` (if `q_L < 0`), with `H1/H2 -> DUM` and a gentle oxygen
+      position restraint (`k = 2.0 kcal/mol/A^2`).
+    """
+    q_int = int(round(float(ligand_charge)))
+    if q_int == 0 or abs(float(ligand_charge) - q_int) > 1e-4:
+        raise ValueError(f"Co-ion CWT requires non-zero integer ligand charge, got {ligand_charge}")
+
+    ff_upper = forcefield.upper()
+    is_amber = "AMBER" in ff_upper
+    is_opls = "OPLS" in ff_upper
+    if not (is_amber or is_opls):
+        raise ValueError(f"Unsupported forcefield for CWT parameters: {forcefield!r}")
+
+    ion_key = "Na+" if q_int > 0 else "Cl-"
+    n_cwt = abs(q_int)
+    restraint_force = 2.0
+
+    if is_amber:
+        o_type, h_type = "OW", "HW"
+        ion_info = JOUNG_CHEATHAM_TIP3P[ion_key]
+        ion_type = f"CWT_{'NA' if q_int > 0 else 'CL'}"
+        r_star = ion_info["r_star"]
+        eps = ion_info["eps"]
+        mass = ion_info["mass"]
+        prm_atom_types = [
+            f"{ion_type:<13}{r_star:>10.4f}{0.0:>11.1f}{eps:>11.7f}{r_star:>11.4f}{eps / 2.0:>11.7f}{mass:>11.4f}",
+            f"{'OW':<13}{1.7683:>10.4f}{0.0:>11.1f}{0.1520:>11.4f}{1.7683:>11.4f}{0.0760:>11.4f}{16.0000:>11.4f}",
+            f"{'HW':<13}{0.0:>10.1f}{0.0:>11.1f}{0.0:>11.1f}{0.0:>11.1f}{0.0:>11.1f}{1.0080:>11.4f}",
+            f"{'DUM':<13}{0.0:>10.1f}{0.0:>11.1f}{0.0:>11.1f}{0.0:>11.1f}{0.0:>11.1f}{1.0080:>11.4f}",
+        ]
+        fep_ion_line = (
+            f"{ion_type:<10}{r_star:<10.4f}{eps:<10.7f}{'0':<10}{'0':<10}"
+            f"{r_star:<10.4f}{eps / 2.0:<10.7f}{mass:<10.4f}"
+        )
+        fep_water_lines = [
+            f"{'OW':<10}{'1.7683':<10}{'0.1520':<10}{'0':<10}{'0':<10}{'1.7683':<10}{'0.0760':<10}{'16.0000':<10}",
+            f"{'HW':<10}{'0.0000':<10}{'0.0000':<10}{'0':<10}{'0':<10}{'0.0000':<10}{'0.0000':<10}{'1.0080':<10}",
+        ]
+    else:
+        o_type, h_type = "OT", "HT"
+        ion_info = OPLS_IONS[ion_key]
+        ion_type = ion_info["q_name"]
+        prm_atom_types = [
+            f"{ion_type:<9}{ion_info['avdw1']:>10.4f}{ion_info['avdw2']:>11.4f}"
+            f"{ion_info['bvdw1']:>10.4f}{ion_info['avdw3']:>11.4f}{ion_info['bvdw23']:>10.4f}"
+            f"{ion_info['mass']:>11.4f} 1",
+            f"{'OT':<9}{762.89:>10.4f}{762.89:>11.4f}{24.39:>10.4f}{539.45:>11.4f}{17.25:>10.4f}{15.9994:>11.4f} 1",
+            f"{'HT':<9}{0.0:>10.4f}{0.0:>11.4f}{0.0:>10.4f}{0.0:>11.4f}{0.0:>10.4f}{1.0080:>11.4f} 1",
+            f"{'DUM':<9}{0.0:>10.4f}{0.0:>11.4f}{0.0:>10.4f}{0.0:>11.4f}{0.0:>10.4f}{1.0080:>11.4f} 1",
+        ]
+        fep_ion_line = (
+            f"{ion_type:<10}{ion_info['avdw1']:<10.4f}{ion_info['avdw2']:<10.4f}{ion_info['bvdw1']:<10.4f}"
+            f"{ion_info['avdw3']:<10.4f}{ion_info['bvdw23']:<10.4f}{'0':<10}{ion_info['mass']:<10.4f}"
+        )
+        fep_water_lines = [
+            f"{'OT':<10}{'762.89':<10}{'762.89':<10}{'24.39':<10}{'539.45':<10}{'17.25':<10}{'0':<10}{'15.9994':<10}",
+            f"{'HT':<10}{'0.0000':<10}{'0.0000':<10}{'0.0000':<10}{'0.0000':<10}{'0.0000':<10}{'0':<10}{'1.0080':<10}",
+        ]
+
+    lib_text = (
+        "{CWT} !Co-alchemical counter-water (TIP3P geometry); solute residue for Q ABFE\n"
+        "    [atoms]\n"
+        f"         1 O       {o_type:<8s}   -0.8340\n"
+        f"         2 H1      {h_type:<8s}    0.4170\n"
+        f"         3 H2      {h_type:<8s}    0.4170\n"
+        "    [bonds]\n"
+        "       O    H1\n"
+        "       O    H2\n"
+        "       H1   H2 !for shake\n"
+        "    [charge_groups]\n"
+        "        O  H1  H2\n"
+        "*--------------------------------------------------------------------------------\n"
+    )
+    prm_text = (
+        "[atom_types]\n"
+        + "\n".join(prm_atom_types)
+        + "\n\n[bonds]\n"
+        + f"{h_type:<13}{h_type:<13}1106.0     1.5136\n"
+        + f"{h_type:<13}{o_type:<13}1106.0     0.9572\n"
+        + f"{'DUM':<13}{'DUM':<13}1106.0     1.5136\n"
+        + f"{'DUM':<13}{ion_type:<13}1106.0     0.9572\n"
+        + "\n[angles]\n"
+        + f"{h_type:<13}{h_type:<13}{o_type:<13}0.0     127.74\n"
+        + f"{h_type:<13}{o_type:<13}{h_type:<13}200.0     104.52\n"
+    )
+
+    if output_dir is not None:
+        out_p = Path(output_dir)
+        out_p.mkdir(parents=True, exist_ok=True)
+        (out_p / "cwt.lib").write_text(lib_text)
+        (out_p / "cwt.prm").write_text(prm_text)
+
+    return {
+        "ligand_charge": q_int,
+        "n_cwt": n_cwt,
+        "ion_species": ion_key,
+        "ion_type": ion_type,
+        "ion_charge": float(ion_info["charge"]),
+        "water_atom_types": (o_type, h_type),
+        "restraint_force_kcal_A2": restraint_force,
+        "lib_text": lib_text,
+        "prm_text": prm_text,
+        "fep_atom_types": [fep_ion_line, *fep_water_lines],
+        "qatoms_per_cwt": [
+            {
+                "atom_name": "O",
+                "charge_s1": -0.834,
+                "charge_s2": float(ion_info["charge"]),
+                "type_s1": o_type,
+                "type_s2": ion_type,
+                "softcore_s1": 0,
+                "softcore_s2": 0,
+            },
+            {
+                "atom_name": "H1",
+                "charge_s1": 0.417,
+                "charge_s2": 0.0,
+                "type_s1": h_type,
+                "type_s2": "DUM",
+                "softcore_s1": 0,
+                "softcore_s2": 0,
+            },
+            {
+                "atom_name": "H2",
+                "charge_s1": 0.417,
+                "charge_s2": 0.0,
+                "type_s1": h_type,
+                "type_s2": "DUM",
+                "softcore_s1": 0,
+                "softcore_s2": 0,
+            },
+        ],
+    }
+
+
+def analytical_born_sphere(
+    charge: float,
+    radius_A: float,
+    eps_in: float = 1.0,
+    eps_out: float = 78.4,
+) -> float:
+    """Exact Born outer-sphere solvation energy in kcal/mol:
+
+        dG_Born = -q^2 * 332.0637 / (2 * radius_A) * (1/eps_in - 1/eps_out)
+    """
+    if radius_A <= 0.0:
+        raise ValueError(f"radius_A must be positive, got {radius_A}")
+    return float(-(charge**2) * COULOMB_KCAL_A_E2 / (2.0 * radius_A) * (1.0 / eps_in - 1.0 / eps_out))
+
+
+def detect_membrane_slab(pdb_path: str | Path) -> tuple[float, float] | None:
+    """Auto-detect `POP`/`POPC` lipid heavy-atom `(z_min, z_max)` slab bounds.
+
+    Returns `None` for soluble proteins with no lipid residues.
+    """
+    path = Path(pdb_path)
+    if not path.exists():
+        raise FileNotFoundError(f"PDB file not found: {path}")
+    atoms = _parse_pdb_records(path)
+    z_vals = [float(a["xyz"][2]) for a in atoms if a["resname"] in LIPID_RESNAMES and a["is_heavy"]]
+    if not z_vals:
+        return None
+    return (min(z_vals), max(z_vals))
+
+
+def _write_opendx(path: Path, arr: np.ndarray, ox: float, oy: float, oz: float, h: float) -> None:
+    nx, ny, nz = arr.shape
+    header = (
+        f"object 1 class gridpositions counts {nx} {ny} {nz}\n"
+        f"origin {ox:.6f} {oy:.6f} {oz:.6f}\n"
+        f"delta {h:.6f} 0.0 0.0\n"
+        f"delta 0.0 {h:.6f} 0.0\n"
+        f"delta 0.0 0.0 {h:.6f}\n"
+        f"object 2 class gridconnections counts {nx} {ny} {nz}\n"
+        f"object 3 class array type double rank 0 items {arr.size} data follows\n"
+    )
+    footer = (
+        'attribute "dep" string "positions"\n'
+        'object "regular positions regular connections" class field\n'
+        'component "positions" value 1\n'
+        'component "connections" value 2\n'
+        'component "data" value 3\n'
+    )
+    flat = arr.ravel()
+    pad = (-flat.size) % 3
+    with path.open("w") as fh:
+        fh.write(header)
+        if pad == 0:
+            np.savetxt(fh, flat.reshape(-1, 3), fmt="%.6f")
+        else:
+            if flat.size >= 3:
+                np.savetxt(fh, flat[: flat.size - (flat.size % 3)].reshape(-1, 3), fmt="%.6f")
+            tail = flat[flat.size - (flat.size % 3) :]
+            fh.write(" ".join(f"{v:.6f}" for v in tail) + "\n")
+        fh.write(footer)
+
+
+def _load_pqr_records(pqr_atoms: Sequence[Sequence[float]] | str | Path) -> np.ndarray:
+    if isinstance(pqr_atoms, (str, Path)):
+        path = Path(pqr_atoms)
+        rows = []
+        with path.open() as fh:
+            for line in fh:
+                if line.startswith(("ATOM  ", "HETATM")):
+                    parts = line.split()
+                    # PQR: record serial name resname [chain] resseq x y z charge radius
+                    x, y, z, q, r = (float(v) for v in parts[-5:])
+                    rows.append([x, y, z, q, r])
+        if not rows:
+            raise ValueError(f"No PQR atom records found in {path}")
+        return np.asarray(rows, dtype=float)
+    arr = np.asarray(pqr_atoms, dtype=float)
+    if arr.ndim != 2 or arr.shape[1] != 5:
+        raise ValueError(f"pqr_atoms must have shape (N, 5) [x,y,z,q,r], got {arr.shape}")
+    return arr
+
+
+def _write_pqr(path: Path, records: np.ndarray) -> None:
+    lines = []
+    for i, (x, y, z, q, r) in enumerate(records, start=1):
+        lines.append(
+            f"ATOM  {i:5d}  AT{i:<2d} LIG     1    {x:8.3f}{y:8.3f}{z:8.3f}{q:8.4f}{r:8.4f}\n"
+        )
+    path.write_text("".join(lines))
+
+
+def _eval_diel_map(
+    gx: np.ndarray,
+    gy: np.ndarray,
+    gz: np.ndarray,
+    center: np.ndarray,
+    sphere_radius: float,
+    eps_in: float,
+    eps_out_default: float,
+    eps_membrane: float,
+    eps_protein: float,
+    membrane_slab: tuple[float, float] | None,
+    prot_tree: cKDTree | None,
+    prot_cutoff: float,
+) -> np.ndarray:
+    # Broadcasted distances on (nx, ny, nz)
+    dx = gx[:, None, None] - center[0]
+    dy = gy[None, :, None] - center[1]
+    dz = gz[None, None, :] - center[2]
+    r2 = dx * dx + dy * dy + dz * dz
+    inside_sphere = r2 <= (sphere_radius * sphere_radius)
+
+    eps = np.full((gx.size, gy.size, gz.size), eps_out_default, dtype=float)
+    if membrane_slab is not None:
+        z_min, z_max = membrane_slab
+        in_mem = (gz >= z_min) & (gz <= z_max)
+        eps[:, :, in_mem] = eps_membrane
+
+    if prot_tree is not None:
+        # Query only grid points outside the SBC sphere for speed
+        X, Y, Z = np.meshgrid(gx, gy, gz, indexing="ij")
+        outside_mask = ~inside_sphere
+        pts = np.column_stack([X[outside_mask], Y[outside_mask], Z[outside_mask]])
+        if pts.size > 0:
+            dists, _ = prot_tree.query(pts, k=1, distance_upper_bound=prot_cutoff)
+            hit = np.isfinite(dists)
+            if np.any(hit):
+                flat_eps = eps[outside_mask]
+                flat_eps[hit] = eps_protein
+                eps[outside_mask] = flat_eps
+
+    eps[inside_sphere] = eps_in
+    return eps
+
+
+def _run_apbs_pair(
+    apbs_bin: Path,
+    run_dir: Path,
+    pqr_path: Path,
+    dime: int,
+    glen: float,
+    center: np.ndarray,
+    eps_in: float,
+    eps_water: float,
+    dx_fin_paths: tuple[Path, Path, Path],
+    dx_inf_paths: tuple[Path, Path, Path],
+    temperature: float,
+) -> tuple[float, float]:
+    apbs_in = f"""read
+    mol pqr {pqr_path}
+    diel dx {dx_fin_paths[0]} {dx_fin_paths[1]} {dx_fin_paths[2]}
+    diel dx {dx_inf_paths[0]} {dx_inf_paths[1]} {dx_inf_paths[2]}
+end
+elec name fin
+    mg-manual
+    dime {dime} {dime} {dime}
+    glen {glen:.6f} {glen:.6f} {glen:.6f}
+    gcent {center[0]:.6f} {center[1]:.6f} {center[2]:.6f}
+    mol 1
+    lpbe
+    bcfl mdh
+    pdie {eps_in:.6f}
+    sdie 1.000000
+    chgm spl2
+    srfm mol
+    srad 1.4
+    swin 0.3
+    sdens 10.0
+    usemap diel 1
+    temp {temperature:.2f}
+    calcenergy total
+    calcforce no
+end
+elec name inf
+    mg-manual
+    dime {dime} {dime} {dime}
+    glen {glen:.6f} {glen:.6f} {glen:.6f}
+    gcent {center[0]:.6f} {center[1]:.6f} {center[2]:.6f}
+    mol 1
+    lpbe
+    bcfl mdh
+    pdie {eps_in:.6f}
+    sdie {eps_water:.6f}
+    chgm spl2
+    srfm mol
+    srad 1.4
+    swin 0.3
+    sdens 10.0
+    usemap diel 2
+    temp {temperature:.2f}
+    calcenergy total
+    calcforce no
+end
+print elecEnergy inf - fin end
+quit
+"""
+    inp_path = run_dir / "apbs.in"
+    inp_path.write_text(apbs_in)
+    env = dict(os.environ)
+    env.setdefault("OMP_NUM_THREADS", "1")
+    proc = subprocess.run(
+        [str(apbs_bin), str(inp_path)],
+        cwd=str(run_dir),
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"APBS exited with code {proc.returncode}:\n{proc.stdout}\n{proc.stderr}")
+
+    energies: list[float] = []
+    diff_kj: float | None = None
+    for line in proc.stdout.splitlines():
+        if "Total electrostatic energy =" in line:
+            match = re.search(r"=\s*([-+0-9.Ee]+)\s*kJ/mol", line)
+            if match:
+                energies.append(float(match.group(1)))
+        elif "Global net ELEC energy =" in line:
+            match = re.search(r"=\s*([-+0-9.Ee]+)\s*kJ/mol", line)
+            if match:
+                diff_kj = float(match.group(1))
+    if len(energies) < 2 or diff_kj is None:
+        raise RuntimeError(f"Failed to parse APBS energies from output:\n{proc.stdout}")
+    return float(energies[0] * KJ_TO_KCAL), float(energies[1] * KJ_TO_KCAL)
+
+
+def compute_pb_outer_sphere_correction(
+    pqr_atoms: Sequence[Sequence[float]] | str | Path,
+    center: Sequence[float],
+    sphere_radius: float,
+    eps_in: float = 1.0,
+    eps_water: float = 78.4,
+    eps_membrane: float = 2.0,
+    eps_protein: float = 2.0,
+    membrane_slab: tuple[float, float] | None = None,
+    exterior_protein_coords: np.ndarray | None = None,
+    exterior_protein_radius: float = 3.2,
+    coion_atom_index: int | None = None,
+    coion_charge: float | None = None,
+    grid_dim: int = 97,
+    box_scale: float = 5.0,
+    temperature: float = 298.15,
+    apbs_bin: str | Path = APBS_BIN,
+    work_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Compute 3D APBS 1.5 Poisson-Boltzmann outer-sphere dielectric correction.
+
+    Builds OpenDX dielectric maps (`dielx/diely/dielz`) comparing:
+      - Finite SBC sphere (`eps = eps_in` inside `r <= R`, `eps = 1.0` outside `R`)
+      - Infinite continuum (`eps = eps_in` inside `r <= R`, `eps = eps_water` outside `R`,
+        with optional planar membrane slab `eps_membrane` for `z in [z_min, z_max]` and
+        exterior protein cavity `eps_protein` around `exterior_protein_coords`).
+
+    Supports BOTH:
+      - Direct decoupling (`coion_atom_index=None`): `dG_PB_outer = dG_elec(inf) - dG_elec(finite)`.
+      - Co-ion residual dipole correction (`coion_atom_index` set): compares State 1 (ligand
+        charged, co-ion neutral) vs State 2 (ligand neutral, co-ion charged), returning
+        `dG_PB_state1`, `dG_PB_state2`, and `dG_PB_outer = dG_PB_state1 - dG_PB_state2`.
+
+    In either mode, the corrected decoupling free energy (State 1 -> State 2) is:
+        ``dG_decouple_corrected = dG_decouple_finite - dG_PB_outer``.
+    """
+    apbs_path = Path(apbs_bin)
+    if not apbs_path.exists():
+        raise FileNotFoundError(f"APBS binary not found: {apbs_path}")
+    if sphere_radius <= 0.0:
+        raise ValueError(f"sphere_radius must be positive, got {sphere_radius}")
+
+    center_arr = np.asarray(center, dtype=float)
+    if center_arr.shape != (3,):
+        raise ValueError(f"center must have shape (3,), got {center_arr.shape}")
+
+    records = _load_pqr_records(pqr_atoms)
+    glen = max(float(box_scale) * float(sphere_radius), 120.0)
+    h = glen / float(grid_dim - 1)
+    half_len = 0.5 * glen
+    ox, oy, oz = center_arr - half_len
+    gx = ox + np.arange(grid_dim) * h
+    gy = oy + np.arange(grid_dim) * h
+    gz = oz + np.arange(grid_dim) * h
+
+    prot_tree = None
+    if exterior_protein_coords is not None and len(exterior_protein_coords) > 0:
+        prot_arr = np.asarray(exterior_protein_coords, dtype=float)
+        dists_center = np.linalg.norm(prot_arr - center_arr[None, :], axis=1)
+        ext = prot_arr[dists_center > float(sphere_radius) - exterior_protein_radius]
+        if len(ext) > 0:
+            prot_tree = cKDTree(ext)
+
+    def _run_in_dir(d: Path) -> dict[str, Any]:
+        # Build finite and infinite dielectric maps once and reuse across state1/state2
+        dx_fin_paths = (d / "dielx_fin.dx", d / "diely_fin.dx", d / "dielz_fin.dx")
+        dx_inf_paths = (d / "dielx_inf.dx", d / "diely_inf.dx", d / "dielz_inf.dx")
+
+        for axis, fin_p, inf_p, shift in (
+            ("x", dx_fin_paths[0], dx_inf_paths[0], (0.5 * h, 0.0, 0.0)),
+            ("y", dx_fin_paths[1], dx_inf_paths[1], (0.0, 0.5 * h, 0.0)),
+            ("z", dx_fin_paths[2], dx_inf_paths[2], (0.0, 0.0, 0.5 * h)),
+        ):
+            sx, sy, sz = shift
+            gx_s, gy_s, gz_s = gx + sx, gy + sy, gz + sz
+            arr_fin = _eval_diel_map(
+                gx_s, gy_s, gz_s, center_arr, sphere_radius, eps_in, 1.0, 1.0, 1.0, None, None, 0.0
+            )
+            arr_inf = _eval_diel_map(
+                gx_s,
+                gy_s,
+                gz_s,
+                center_arr,
+                sphere_radius,
+                eps_in,
+                eps_water,
+                eps_membrane,
+                eps_protein,
+                membrane_slab,
+                prot_tree,
+                exterior_protein_radius,
+            )
+            _write_opendx(fin_p, arr_fin, ox + sx, oy + sy, oz + sz, h)
+            _write_opendx(inf_p, arr_inf, ox + sx, oy + sy, oz + sz, h)
+
+        if coion_atom_index is None:
+            pqr_s1 = d / "state1.pqr"
+            _write_pqr(pqr_s1, records)
+            e_fin_1, e_inf_1 = _run_apbs_pair(
+                apbs_path, d, pqr_s1, grid_dim, glen, center_arr, eps_in, eps_water, dx_fin_paths, dx_inf_paths, temperature
+            )
+            dg_pb_s1 = float(e_inf_1 - e_fin_1)
+            dg_pb_s2 = 0.0
+            q_net = float(records[:, 3].sum())
+            mode = "direct"
+        else:
+            if not (0 <= coion_atom_index < len(records)):
+                raise IndexError(f"coion_atom_index={coion_atom_index} out of bounds for {len(records)} atoms")
+            rec_s1 = records.copy()
+            rec_s1[coion_atom_index, 3] = 0.0
+            rec_s2 = records.copy()
+            mask = np.ones(len(records), dtype=bool)
+            mask[coion_atom_index] = False
+            rec_s2[mask, 3] = 0.0
+            if coion_charge is not None:
+                rec_s2[coion_atom_index, 3] = float(coion_charge)
+
+            pqr_s1 = d / "state1.pqr"
+            pqr_s2 = d / "state2.pqr"
+            _write_pqr(pqr_s1, rec_s1)
+            _write_pqr(pqr_s2, rec_s2)
+
+            e_fin_1, e_inf_1 = _run_apbs_pair(
+                apbs_path, d, pqr_s1, grid_dim, glen, center_arr, eps_in, eps_water, dx_fin_paths, dx_inf_paths, temperature
+            )
+            e_fin_2, e_inf_2 = _run_apbs_pair(
+                apbs_path, d, pqr_s2, grid_dim, glen, center_arr, eps_in, eps_water, dx_fin_paths, dx_inf_paths, temperature
+            )
+            dg_pb_s1 = float(e_inf_1 - e_fin_1)
+            dg_pb_s2 = float(e_inf_2 - e_fin_2)
+            q_net = float(rec_s1[:, 3].sum())
+            mode = "coion_residual"
+
+        dg_pb_outer = float(dg_pb_s1 - dg_pb_s2)
+        ana_born = analytical_born_sphere(q_net, sphere_radius, eps_in=eps_in, eps_out=eps_water)
+        return {
+            "mode": mode,
+            "dg_pb_outer_kcal": dg_pb_outer,
+            "dg_decouple_correction_kcal": float(-dg_pb_outer),
+            "dg_pb_state1_kcal": dg_pb_s1,
+            "dg_pb_state2_kcal": dg_pb_s2,
+            "dg_elec_finite_kcal": e_fin_1,
+            "dg_elec_inf_kcal": e_inf_1,
+            "analytical_born_kcal": ana_born,
+            "net_charge": q_net,
+            "sphere_radius_A": float(sphere_radius),
+            "grid_dim": int(grid_dim),
+            "grid_spacing_A": float(h),
+            "membrane_slab_A": list(membrane_slab) if membrane_slab is not None else None,
+        }
+
+    if work_dir is not None:
+        wd = Path(work_dir)
+        wd.mkdir(parents=True, exist_ok=True)
+        return _run_in_dir(wd)
+    with tempfile.TemporaryDirectory(prefix="qabfe_apbs_") as tmp:
+        return _run_in_dir(Path(tmp))
