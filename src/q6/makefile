@@ -33,6 +33,34 @@ ifeq ($(COMP),ifort)
 
 
 ################################################################################
+# Intel oneAPI Fortran (ifx)
+################################################################################
+else ifeq ($(COMP),ifx)
+ifeq ($(origin FC),default)
+	FC=             ifx
+endif
+	EXTRA_FLIBS?=
+	FC_OPT=         -O3 -xHost -ipo
+	FFLAGS=         ${FC_OPT}
+	FLIBS+=         ${EXTRA_FLIBS}
+ifeq ($(OMP),1)
+	FFLAGS+=        -qopenmp
+endif
+
+	FPP_FLG=        -fpp
+
+	MPIFC=          mpiifx
+	MPIFLAGS=       -f90=${FC}
+	OMPI_FC=        ${FC}
+	MPI_FC=         ${FC}
+	MPI_FCFLAGS=    ${FFLAGS}
+	MPI=            ${MPI_FCFLAGS}
+
+	DEBUG=          -debug -traceback -g ${FC_OPT}
+	DEBUGMPI=       -debug -traceback -g ${FC_OPT}
+
+
+################################################################################
 # OSX Mojave using gfortran 8.1.0
 ################################################################################
 else ifeq ($(COMP),osx)
@@ -128,14 +156,20 @@ endif
 	DEBUGMPI=       -fbacktrace -g ${FC_OPT}
 
 ################################################################################
-# GNU gcc-gfortran native optimized
+# GNU gcc-gfortran native optimized (portable HPC default)
 ################################################################################
 else ifeq ($(COMP),gcc_native)
+ifeq ($(origin FC),default)
 	FC=             gfortran
-	FC_OPT=         -O3 -march=native -flto -fno-math-errno -fno-trapping-math
+endif
+	MARCH?=         native
+	EXTRA_FLIBS?=
+	FC_OPT=         -O3 -march=$(MARCH) -mtune=$(MARCH) -flto \
+	                -fno-math-errno -fno-trapping-math
 	FFLAGS=         -ffree-line-length-none -fcray-pointer \
 	                -fall-intrinsics -std=legacy \
 	                ${FC_OPT} -DG95=1 -w
+	FLIBS+=         ${EXTRA_FLIBS}
 ifeq ($(OMP),1)
 	FFLAGS+=        -fopenmp
 endif
@@ -468,7 +502,7 @@ move_qprep:
 # Build instructions
 ################################################################################
 what:
-	@echo "Use: make [target] [COMP=compiler]"
+	@echo "Use: make [target] [COMP=compiler] [OMP=1]"
 	@echo
 	@echo "[target] is one of:"
 	@echo "all      Everything except the MPI parallel version of Q (qdynp)"
@@ -477,11 +511,18 @@ what:
 	@echo "mpidebug qdynp with debug information (stacktraces)."
 	@echo
 	@echo "For compiler/os pick one of:"
-	@echo "ifort    Intel Fortran compiler"
-	@echo "osx      Gnu Compiler Collection (GCC) in mac"
-	@echo "gcc      GCC in linux"
-	@echo "pgi      Portland Group compiler"
+	@echo "gcc_native  Portable GCC native-optimized (MARCH=native, FC=..., EXTRA_FLIBS=...)"
+	@echo "ifx         Intel oneAPI Fortran compiler"
+	@echo "ifort       Legacy Intel Fortran compiler"
+	@echo "amd         AMD EPYC Zen4 optimized (gfortran)"
+	@echo "ilfgrid_spr ILFGrid Sapphire Rapids (GCC 13.2.0)"
+	@echo "osx         GNU Compiler Collection (GCC) on macOS"
+	@echo "gcc         GCC on Linux (generic -O3)"
+	@echo "pgi         Portland Group compiler"
 	@echo
-	@echo "Example: make all COMP=ifort"
+	@echo "Optional flags:"
+	@echo "OMP=1       Enable OpenMP threading in fast nonbonded kernels"
+	@echo
+	@echo "Example: make qdyn COMP=gcc_native"
 	@echo
 ################################################################################
