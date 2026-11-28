@@ -27,6 +27,7 @@ module md
   use lincs_mpi
 #endif
   use settle
+  use nb_fast
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 
   implicit none
@@ -150,6 +151,9 @@ module md
 
   ! --- Non-bonded strategy
   logical                   :: use_LRF
+  logical                   :: fast_nonbond = .true.
+  character(len=16)         :: nb_precision = 'mixed'
+  logical                   :: nb_mixed_precision = .true.
   integer                   :: NBcycle
   real(8)                   :: Rcpp, Rcww, Rcpw, Rcq, RcLRF
   integer, parameter        :: max_atyp = 255
@@ -302,11 +306,7 @@ module md
   !-----------------------------------------------------------------------
   !       Nonbonded pair information
   !-----------------------------------------------------------------------
-  type nb_type
-    integer(AI)             :: i, j
-    integer(TINY)           :: LJcod
-    integer                 :: cgp_pair ! cgp_pair only used with periodic conditions
-  end type nb_type
+  ! type nb_type is defined in module nb_fast
 
   type cgp_pair_type
     integer(AI)             :: i, j !switching atoms (or equal in case of no switching atoms) of the chargegroups
@@ -363,13 +363,7 @@ module md
   ! LRF related variables
   integer(ai), allocatable         :: iwhich_cgp(:)
 
-  type lrf_type
-    real(8)                       :: cgp_cent(3)
-    real(8)                       :: phi0
-    real(8)                       :: phi1(3)
-    real(8)                       :: phi2(9)
-    real(8)                       :: phi3(27)
-  end type lrf_type
+  ! type lrf_type is defined in module nb_fast
 
   type(lrf_type), allocatable      :: lrf(:)
   type(lrf_type), allocatable      :: old_lrf(:)  !for constant pressure: MC_volume routine
@@ -670,6 +664,7 @@ subroutine md_deallocate
 
   ! nonbond lists
   deallocate(nbpp, nbpw, nbww, nbqq, nbqp, nbqw, qconn, stat=alloc_status)
+  call nb_fast_deallocate()
 
   ! watpol arrays
   deallocate(wshell, stat=alloc_status)
@@ -2700,6 +2695,14 @@ subroutine init_nodes
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast min_method')
   call MPI_Bcast(min_freeze_qatoms, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast min_freeze_qatoms')
+  call MPI_Bcast(fast_nonbond, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast fast_nonbond')
+  call MPI_Bcast(nb_mixed_precision, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast nb_mixed_precision')
+  call MPI_Bcast(iout_cycle, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast iout_cycle')
+  call MPI_Bcast(iene_cycle, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast iene_cycle')
 
   if (nodeid .eq. 0) then
     call centered_heading('End of initiation', '-')
@@ -3509,6 +3512,24 @@ logical function initialize()
       write(*,'(a)') '>>> ERROR: excluded_thermostat must be separate, none or legacy.'
       initialize = .false.
     end select
+
+    yes = prm_get_logical_by_key('fast_nonbond', fast_nonbond, .true.)
+    yes = prm_get_string_by_key('nb_precision', nb_precision, 'mixed')
+    call locase(nb_precision)
+    select case (trim(nb_precision))
+    case ('mixed')
+      nb_mixed_precision = .true.
+    case ('double')
+      nb_mixed_precision = .false.
+    case default
+      write(*,'(a)') '>>> ERROR: nb_precision must be mixed or double.'
+      initialize = .false.
+    end select
+    if (fast_nonbond) then
+      write(*,'(a,a)') 'Fast nonbonded kernels enabled, precision: ', trim(nb_precision)
+    else
+      write(*,'(a)') 'Fast nonbonded kernels disabled (legacy FP64 kernels).'
+    end if
 12  format ('Target temperature  =',f10.2)
 13  format ('T-relax time        =',f10.2)
 
@@ -4739,6 +4760,21 @@ subroutine make_pair_lists
       call nbqwlist
     end if
 
+    if (fast_nonbond) then
+      if (.not. use_PBC .and. ivdw_rule == VDW_GEOMETRIC) then
+        call nb_fast_build_pp(nbpp, nbpp_pair, iac, iaclib, crg, el14_scale, nb_mixed_precision)
+        call nb_fast_build_pw(nbpw, nbpw_pair, iac, iaclib, crg, nb_mixed_precision)
+        if (natom > nat_solute .and. solvent_type == SOLVENT_SPC) then
+          call nb_fast_build_ww(nbww, nbww_pair, calculation_assignment%ww%start, &
+                                calculation_assignment%ww%end, nat_solute, iac, iaclib, &
+                                ljcod, crg_ow, crg_hw)
+        end if
+      end if
+      if (use_LRF) then
+        call nb_fast_build_lrf(natom, use_PBC, excl, iqatom, iwhich_cgp, crg)
+      end if
+    end if
+
 #if defined (PROFILING)
     profile(1)%time = profile(1)%time + rtime() - start_loop_time
 #endif
@@ -5386,6 +5422,7 @@ subroutine md_run
   real(8)                         :: Tscale_solute,Tscale_solvent
   real(8)                         :: scale_i
   logical                         :: split_excl
+  logical                         :: do_calc_energy
   real(8)                         :: time0, time1, time_per_step, startloop
   real(8)                         :: progress_percent
   integer                         :: eta_total_seconds
@@ -5740,7 +5777,13 @@ subroutine md_run
 
     ! --- start of time step ---
     ! get potential energy and derivatives from FF
-    call pot_energy
+    do_calc_energy = (istep == 0) .or. &
+      (iout_cycle > 0 .and. mod(istep, iout_cycle) == 0) .or. &
+      (iene_cycle > 0 .and. mod(istep, iene_cycle) == 0 .and. istep > 0) .or. &
+      (.not. equilibrium_simulation) .or. &
+      (use_PBC .and. constant_pressure .and. ivolume_cycle > 0 .and. &
+       mod(istep, ivolume_cycle) == 0 .and. istep > 0)
+    call pot_energy(do_calc_energy)
 
     ! NEQ work integral. NOTE: the window (istep in [2, nsteps-2]) drops the first two
     ! steps and the final step -- kept verbatim from the original NEQ engine; whether
@@ -15976,8 +16019,10 @@ end subroutine p_restrain
 
 
 !-----------------------------------------------------------------------
-subroutine pot_energy
+subroutine pot_energy(calc_energy)
+  logical, intent(in), optional           :: calc_energy
    ! local variables
+  logical                                 :: do_energy
   integer                                 :: istate, i, nat3
   integer                                 :: is, j
   ! Non-equilibrium switching locals (used only when equilibrium_simulation is .false.);
@@ -15988,6 +16033,9 @@ subroutine pot_energy
   real(8)                                 :: start_loop_time2
   real(8)                                 :: start_loop_time3
 #endif
+
+  do_energy = .true.
+  if (present(calc_energy)) do_energy = calc_energy
 
   ! --- reset all energies
 
@@ -16069,7 +16117,7 @@ subroutine pot_energy
 
   ! classical nonbonds (skip if doing bonded-only minimization)
   if (.not. min_bonded_only) then
-    call pot_energy_nonbonds
+    call pot_energy_nonbonds(do_energy)
   end if
 #if defined (PROFILING)
   profile(10)%time = profile(10)%time + rtime() - start_loop_time2
@@ -16277,7 +16325,12 @@ end subroutine pot_energy_bonds
 
 
 !-----------------------------------------------------------------------
-subroutine pot_energy_nonbonds
+subroutine pot_energy_nonbonds(calc_energy)
+  logical, intent(in), optional           :: calc_energy
+  logical                                 :: do_energy
+
+  do_energy = .true.
+  if (present(calc_energy)) do_energy = calc_energy
 
    !nonbonded interactions
 
@@ -16314,15 +16367,24 @@ subroutine pot_energy_nonbonds
 
     !LRF PBC
     if (use_LRF) then
-      call lrf_taylor
+      if (fast_nonbond) then
+        call lrf_taylor_fast(x, d, lrf, E%LRF, do_energy)
+      else
+        call lrf_taylor
+      end if
     end if
 
   else !simulation sphere SBC
 
     select case(ivdw_rule)
       case(VDW_GEOMETRIC)
-        call nonbond_pp
-        call nonbond_pw
+        if (fast_nonbond) then
+          call nonbond_pp_fast(x, d, 3*natom, E%pp%el, E%pp%vdw, do_energy, nb_mixed_precision)
+          call nonbond_pw_fast(x, d, 3*natom, E%pw%el, E%pw%vdw, do_energy, nb_mixed_precision)
+        else
+          call nonbond_pp
+          call nonbond_pw
+        end if
         if(qvdw_flag) then
           call nonbond_qp_qvdw
         else
@@ -16331,7 +16393,11 @@ subroutine pot_energy_nonbonds
         if(natom > nat_solute) then !if any solvent
           if(solvent_type == SOLVENT_SPC) then
             !use the optimized SPC routine when possible
-            call nonbond_ww_spc
+            if (fast_nonbond) then
+              call nonbond_ww_spc_fast(x, d, 3*natom, nat_solute, E%ww%el, E%ww%vdw, do_energy, nb_mixed_precision)
+            else
+              call nonbond_ww_spc
+            end if
             call nonbond_qw_spc
           elseif(solvent_type == SOLVENT_3ATOM) then !otherwise calc. LJ with all atoms
             call nonbond_3atomsolvent
@@ -16350,7 +16416,11 @@ subroutine pot_energy_nonbonds
 
     ! on demand: taylor expansion of the electric field from charge groups beyond rcutoff
     if (use_LRF) then
-      call lrf_taylor
+      if (fast_nonbond) then
+        call lrf_taylor_fast(x, d, lrf, E%LRF, do_energy)
+      else
+        call lrf_taylor
+      end if
     end if
 
   end if
