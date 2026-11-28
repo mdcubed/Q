@@ -134,6 +134,7 @@ setup_resFEP = "QligFEP.CLI.setup_resfep_cli:main_exe"
 qligfep_analyze = "QligFEP.analyze_FEP:main_exe"
 qresfep_analyze = "QligFEP.analyze_resfep:main_exe"
 qligfep_neq_analyze = "QligFEP.analyze_neq:main_exe"
+qligfep_fhe_analyze = "QligFEP.analyze_fhe:main_exe"
 # workflow tools (QligFEP.pipeline): one-command setup, submission/check/stage, analysis, convergence
 qligfep_setup = "QligFEP.pipeline.qligfep_setup:main_exe"
 qresfep_setup = "QligFEP.pipeline.qresfep_setup:main_exe"
