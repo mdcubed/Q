@@ -658,10 +658,12 @@ class QNEQABFESetup:
         lines.append("[softcore]")
         for qi in lig_q_indices:
             lines.append(f"{qi:<5d}{'0' if stage_mode == 'restr' else '1':>10}{'0':>10}")
-        if cwt_q_indices:
+        if cwt_q_indices and cwt_info is not None:
             for grp in cwt_q_indices:
-                for qi in grp:
-                    lines.append(f"{qi:<5d}{'0':>10}{'0':>10}")
+                for qi, qa in zip(grp, cwt_info["qatoms_per_cwt"]):
+                    # Real->DUM atoms (CWT H1/H2) require real-state softcore activation under Beutler/Gapsys
+                    sc1 = "1" if (stage_mode == "combined" and qa["type_s2"] == "DUM") else "0"
+                    lines.append(f"{qi:<5d}{sc1:>10}{'0':>10}")
         lines.append("")
 
         lines.append("[change_atoms]")
