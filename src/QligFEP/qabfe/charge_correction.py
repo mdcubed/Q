@@ -536,6 +536,9 @@ def _eval_diel_map(
     membrane_slab: tuple[float, float] | None,
     prot_tree: cKDTree | None,
     prot_cutoff: float,
+    interior_solvent_eps: float | None = None,
+    cavity_tree: cKDTree | None = None,
+    cavity_radius: float = 2.0,
 ) -> np.ndarray:
     # Broadcasted distances on (nx, ny, nz)
     dx = gx[:, None, None] - center[0]
@@ -549,6 +552,34 @@ def _eval_diel_map(
         z_min, z_max = membrane_slab
         in_mem = (gz >= z_min) & (gz <= z_max)
         eps[:, :, in_mem] = eps_membrane
+
+    if interior_solvent_eps is not None:
+        # Screened-interior SBC model: explicit water inside r <= R screens
+        # off-center charges (such as a co-ion in the water cap) with eps_water,
+        # while membrane slab, protein, and charged-solute cavities keep their
+        # low dielectrics identically in both finite and infinite maps.
+        eps[inside_sphere] = interior_solvent_eps
+        if membrane_slab is not None:
+            z_min, z_max = membrane_slab
+            in_mem = (gz >= z_min) & (gz <= z_max)
+            eps[:, :, in_mem] = np.where(inside_sphere[:, :, in_mem], eps_membrane, eps[:, :, in_mem])
+        if prot_tree is not None or cavity_tree is not None:
+            X, Y, Z = np.meshgrid(gx, gy, gz, indexing="ij")
+            if prot_tree is not None:
+                pts_all = np.column_stack([X.ravel(), Y.ravel(), Z.ravel()])
+                dists, _ = prot_tree.query(pts_all, k=1, distance_upper_bound=prot_cutoff)
+                hit = np.isfinite(dists).reshape(eps.shape)
+                eps[hit] = eps_protein
+            if cavity_tree is not None:
+                pts_in = np.column_stack([X[inside_sphere], Y[inside_sphere], Z[inside_sphere]])
+                if pts_in.size > 0:
+                    dists, _ = cavity_tree.query(pts_in, k=1, distance_upper_bound=cavity_radius)
+                    hit = np.isfinite(dists)
+                    if np.any(hit):
+                        flat_eps = eps[inside_sphere]
+                        flat_eps[hit] = eps_in
+                        eps[inside_sphere] = flat_eps
+        return eps
 
     if prot_tree is not None:
         # Query only grid points outside the SBC sphere for speed
@@ -716,10 +747,18 @@ def compute_pb_outer_sphere_correction(
     prot_tree = None
     if exterior_protein_coords is not None and len(exterior_protein_coords) > 0:
         prot_arr = np.asarray(exterior_protein_coords, dtype=float)
-        dists_center = np.linalg.norm(prot_arr - center_arr[None, :], axis=1)
-        ext = prot_arr[dists_center > float(sphere_radius) - exterior_protein_radius]
-        if len(ext) > 0:
-            prot_tree = cKDTree(ext)
+        if coion_atom_index is not None:
+            prot_tree = cKDTree(prot_arr)
+        else:
+            dists_center = np.linalg.norm(prot_arr - center_arr[None, :], axis=1)
+            ext = prot_arr[dists_center > float(sphere_radius) - exterior_protein_radius]
+            if len(ext) > 0:
+                prot_tree = cKDTree(ext)
+
+    # For co-ion residual mode, the off-center ion in the water cap is screened by
+    # explicit interior water (eps_water) inside r <= R; keep charged-atom cavities at eps_in.
+    interior_solvent_eps = float(eps_water) if coion_atom_index is not None else None
+    cavity_tree = cKDTree(records[:, :3]) if coion_atom_index is not None else None
 
     def _run_in_dir(d: Path) -> dict[str, Any]:
         # Build finite and infinite dielectric maps once and reuse across state1/state2
@@ -734,8 +773,28 @@ def compute_pb_outer_sphere_correction(
             sx, sy, sz = shift
             gx_s, gy_s, gz_s = gx + sx, gy + sy, gz + sz
             arr_fin = _eval_diel_map(
-                gx_s, gy_s, gz_s, center_arr, sphere_radius, eps_in, 1.0, 1.0, 1.0, None, None, 0.0
+                gx_s,
+                gy_s,
+                gz_s,
+                center_arr,
+                sphere_radius,
+                eps_in,
+                1.0,
+                1.0 if interior_solvent_eps is None else eps_membrane,
+                1.0 if interior_solvent_eps is None else eps_protein,
+                None if interior_solvent_eps is None else membrane_slab,
+                None if interior_solvent_eps is None else prot_tree,
+                0.0 if interior_solvent_eps is None else exterior_protein_radius,
+                interior_solvent_eps=interior_solvent_eps,
+                cavity_tree=cavity_tree,
             )
+            if interior_solvent_eps is not None:
+                # Ensure outside r > R is strictly vacuum (eps=1.0) for the finite SBC map
+                dx_g = gx_s[:, None, None] - center_arr[0]
+                dy_g = gy_s[None, :, None] - center_arr[1]
+                dz_g = gz_s[None, None, :] - center_arr[2]
+                outside_fin = (dx_g * dx_g + dy_g * dy_g + dz_g * dz_g) > (sphere_radius * sphere_radius)
+                arr_fin[outside_fin] = 1.0
             arr_inf = _eval_diel_map(
                 gx_s,
                 gy_s,
@@ -749,6 +808,8 @@ def compute_pb_outer_sphere_correction(
                 membrane_slab,
                 prot_tree,
                 exterior_protein_radius,
+                interior_solvent_eps=interior_solvent_eps,
+                cavity_tree=cavity_tree,
             )
             _write_opendx(fin_p, arr_fin, ox + sx, oy + sy, oz + sz, h)
             _write_opendx(inf_p, arr_inf, ox + sx, oy + sy, oz + sz, h)

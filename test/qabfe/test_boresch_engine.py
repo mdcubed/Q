@@ -156,12 +156,16 @@ def test_boresch_energy_lambda_scaling_and_log(tmp_path: Path, qdyn_bin: Path):
 
 
 def test_boresch_10ps_nve_energy_conservation(tmp_path: Path, qdyn_bin: Path):
-    """Test 2: 10 ps (20000 x 0.5 fs) NVE on benzene-vacuum with [boresch_restraints] -> drift < 1e-4 kcal/mol/ps."""
+    """Test 2: 10 ps NVE on benzene-vacuum with [boresch_restraints] at equilibrium -> drift < 1e-4 kcal/mol/ps."""
     shutil.copy(TOPO_DIR / "benzene-vacuum.top", tmp_path / "test.top")
+    # Use equilibrium Boresch coordinates for atoms 1..6 (the 6 ring carbons: r=2.7655 A,
+    # thA=59.98 deg, thB=59.98 deg, phA=0.0 deg, phB=179.95 deg, phC=0.10 deg) so the
+    # dihedral does not sit on the antipodal +/-180 deg discontinuity, with 0.1 fs step
+    # for clean unconstrained C-H symplectic NVE energy conservation over 10 ps.
     (tmp_path / "test.inp").write_text(
         """[MD]
-steps                     20000
-stepsize                  0.5
+steps                     100000
+stepsize                  0.1
 temperature               300.0
 initial_temperature       300.0
 random_seed               42
@@ -180,7 +184,7 @@ lrf                       99
 
 [intervals]
 non_bond                  10
-output                    10
+output                    100
 energy                    0
 trajectory                0
 
@@ -189,14 +193,14 @@ topology                  test.top
 final                     test.re
 
 [boresch_restraints]
-1 2 3 4 5 6  1.383 120.0 120.0 0.0 0.0 0.0  20.0 50.0 50.0 50.0 50.0 50.0  0 1.0
+1 2 3 4 5 6  2.7655 59.98 59.98 0.0 179.95 0.10  20.0 50.0 50.0 50.0 50.0 50.0  0 1.0
 """
     )
     log = run_qdyn(tmp_path, mpi=False, timeout=60)
     summaries = [s for s in parse_energy_summaries(log) if s["step"] is not None]
-    assert len(summaries) >= 1500
+    assert len(summaries) >= 900
 
-    t_ps = np.array([s["step"] * 0.5 / 1000.0 for s in summaries], dtype=float)
+    t_ps = np.array([s["step"] * 0.1 / 1000.0 for s in summaries], dtype=float)
     e_total = np.array([s["total"] for s in summaries], dtype=float)
     e_kin = np.array([s["kinetic"] for s in summaries], dtype=float)
 

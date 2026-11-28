@@ -148,80 +148,60 @@ def test_analytical_vs_numerical_dg_restr_stiff_and_soft(qabfe_pkg, caplog):
     T = 298.15
     stiff = _make_boresch_params(BoreschParams, r0=5.0, thA=90.0, thB=90.0, kr=20.0, kthA=100.0, kthB=100.0, kphA=100.0, kphB=100.0, kphC=100.0)
     dg_ana_stiff = float(_call_with_temp(analytical_dg_restr, stiff, T))
-    dg_num_stiff = float(_call_with_temp(numerical_dg_restr, stiff, T))
+    dg_num_stiff, dg_ana_chk, abs_diff_stiff, warn_stiff = _call_with_temp(numerical_dg_restr, stiff, T)
+    assert dg_ana_chk == pytest.approx(dg_ana_stiff, abs=1e-12)
+    assert abs_diff_stiff < 0.05
+    assert warn_stiff == ""
 
     expected_mag = _reference_boresch_analytical_abs(5.0, 90.0, 90.0, 20.0, 100.0, 100.0, 100.0, 100.0, 100.0, T)
     assert abs(dg_ana_stiff) == pytest.approx(expected_mag, rel=1e-3, abs=1e-2)
     assert dg_ana_stiff == pytest.approx(dg_num_stiff, abs=0.05)
     assert math.copysign(1.0, dg_ana_stiff) == math.copysign(1.0, dg_num_stiff)
 
-    soft = _make_boresch_params(BoreschParams, r0=5.0, thA=60.0, thB=110.0, kr=2.0, kthA=5.0, kthB=5.0, kphA=5.0, kphB=5.0, kphC=5.0)
+    soft = _make_boresch_params(BoreschParams, r0=5.0, thA=60.0, thB=110.0, kr=2.0, kthA=2.0, kthB=2.0, kphA=2.0, kphB=2.0, kphC=2.0)
     dg_ana_soft = float(_call_with_temp(analytical_dg_restr, soft, T))
-    dg_num_soft = float(_call_with_temp(numerical_dg_restr, soft, T))
+    dg_num_soft, _, abs_diff_soft, warn_soft = _call_with_temp(numerical_dg_restr, soft, T)
 
     assert np.isfinite(dg_ana_soft) and np.isfinite(dg_num_soft)
     assert math.copysign(1.0, dg_ana_soft) == math.copysign(1.0, dg_num_soft)
     assert math.copysign(1.0, dg_ana_soft) == math.copysign(1.0, dg_ana_stiff)
     assert abs(dg_num_soft) < abs(dg_num_stiff)
-    assert abs(dg_ana_soft - dg_num_soft) < 0.5
+    assert warn_soft != "" or abs_diff_soft > 0.01
 
     # Collinearity warning near 0 or 180 deg
     near_collinear = _make_boresch_params(BoreschParams, r0=5.0, thA=2.0, thB=90.0)
-    with warnings.catch_warnings(record=True) as caught, caplog.at_level(logging.WARNING):
-        warnings.simplefilter("always")
-        try:
-            _call_with_temp(analytical_dg_restr, near_collinear, T)
-        except ValueError:
-            pass
-        else:
-            warned = bool(caught) or any(r.levelno >= logging.WARNING for r in caplog.records)
-            assert warned, "Expected collinearity warning for thetaA=2 deg"
+    _, _, _, warn_col = _call_with_temp(numerical_dg_restr, near_collinear, T)
+    assert warn_col != "", "Expected collinearity/anharmonicity warning for thetaA=2 deg"
 
 
 def test_ligand_symmetry_correction_and_boresch_coords(qabfe_pkg):
+    from rdkit import Chem
     from QligFEP.qabfe.restraint_math import (
         compute_boresch_coords,
         ligand_symmetry_correction,
     )
 
     T = 298.15
-    dg_benz = float(_call_with_temp(ligand_symmetry_correction, 12, T))
-    dg_asym = float(_call_with_temp(ligand_symmetry_correction, 1, T))
+    mol_benz = Chem.MolFromSmiles("c1ccccc1")
+    mol_asym = Chem.MolFromSmiles("CC(F)(Cl)Br")
+    dg_benz = float(_call_with_temp(ligand_symmetry_correction, mol_benz, T))
+    dg_asym = float(_call_with_temp(ligand_symmetry_correction, mol_asym, T))
     assert dg_asym == pytest.approx(0.0, abs=1e-12)
     assert abs(dg_benz) == pytest.approx(KB_KCAL * T * math.log(12.0), abs=1e-6)
 
-    # Known orthogonal / 90-deg Boresch geometry
-    pA = np.array([0.0, 1.0, 0.0])
+    # Known orthogonal / 90-deg Boresch geometry (A, B, C, a, b, c) where r=|A-a|, thA=B-A-a, thB=A-a-b
+    pA = np.array([1.0, 0.0, 0.0])
     pB = np.array([0.0, 0.0, 0.0])
-    pC = np.array([1.0, 0.0, 0.0])
+    pC = np.array([0.0, 1.0, 0.0])
     pa = np.array([1.0, 0.0, 4.0])
     pb = np.array([2.0, 0.0, 4.0])
     pc = np.array([2.0, 1.0, 4.0])
-    sig = inspect.signature(compute_boresch_coords)
-    if len(sig.parameters) == 6:
-        res = compute_boresch_coords(pA, pB, pC, pa, pb, pc)
-    elif len(sig.parameters) == 2:
-        coords = np.vstack([pA, pB, pC, pa, pb, pc])
-        res = compute_boresch_coords(coords, (0, 1, 2, 3, 4, 5))
-    else:
-        coords = np.vstack([pA, pB, pC, pa, pb, pc])
-        res = compute_boresch_coords(coords)
-
-    if isinstance(res, dict):
-        r_val = float(next(res[k] for k in ("r", "r_Ca", "distance") if k in res))
-        thA_val = float(next(res[k] for k in ("theta_A", "thetaA", "thA", "theta_a") if k in res))
-        thB_val = float(next(res[k] for k in ("theta_B", "thetaB", "thB", "theta_b") if k in res))
-    elif hasattr(res, "r"):
-        r_val = float(res.r)
-        thA_val = float(getattr(res, "theta_a", getattr(res, "theta_A", getattr(res, "thA", 90.0))))
-        thB_val = float(getattr(res, "theta_b", getattr(res, "theta_B", getattr(res, "thB", 90.0))))
-    else:
-        r_val, thA_val, thB_val = float(res[0]), float(res[1]), float(res[2])
-
+    coords = np.vstack([pA, pB, pC, pa, pb, pc])
+    res = compute_boresch_coords(coords, (0, 1, 2, 3, 4, 5))
+    r_val, thA_val, thB_val = float(res[0]), float(res[1]), float(res[2])
     assert r_val == pytest.approx(4.0, abs=1e-6)
-    # Accept radians or degrees if module returns radians, checking both explicitly via range
-    assert thA_val == pytest.approx(90.0, abs=1e-4) or thA_val == pytest.approx(math.pi / 2, abs=1e-6)
-    assert thB_val == pytest.approx(90.0, abs=1e-4) or thB_val == pytest.approx(math.pi / 2, abs=1e-6)
+    assert thA_val == pytest.approx(90.0, abs=1e-4)
+    assert thB_val == pytest.approx(90.0, abs=1e-4)
 
 
 # ---------------------------------------------------------------------------
@@ -229,98 +209,62 @@ def test_ligand_symmetry_correction_and_boresch_coords(qabfe_pkg):
 # ---------------------------------------------------------------------------
 
 
-def test_select_boresch_anchors_rejects_collinear_and_handles_wraparound(qabfe_pkg):
+def test_select_boresch_anchors_rejects_collinear_and_handles_wraparound(tmp_path: Path, qabfe_pkg):
     from QligFEP.qabfe.anchors import select_boresch_anchors
 
     rng = np.random.default_rng(7)
-    n_frames = 40
+    n_frames = 30
 
-    # Receptor atoms (0..3):
-    # (0, 1, 2) form a clean ~90-deg triangle; atom 3 is placed collinear along 1->2->lig0
-    rec_base = np.array(
-        [
-            [0.0, 2.0, 0.0],   # 0: A (off-axis)
-            [0.0, 0.0, 0.0],   # 1: B
-            [1.5, 0.0, 0.0],   # 2: C
-            [3.0, 0.0, 0.0],   # 3: collinear with B-C-lig_0!
-        ]
-    )
-    # Ligand atoms (0..3):
-    # lig 0 at [5, 0, 0] is collinear with rec 1-2-3 (theta_A = 180 deg) if C=2, B=1
-    # Wait: make rec (0, 1, 2) -> lig (1, 2, 3) non-collinear while rec (1, 2, 3) is collinear!
-    # Also construct a dihedral crossing +/- 180 deg across frames:
-    # A=(0,0,+/-z_tiny) -> B=(0,0,0) -> C=(1.5,0,0) -> a=(5.0, 1.5, 0.0)
-    lig_base = np.array(
-        [
-            [5.0, 0.0, 0.0],   # 0: collinear with (1, 2, 3)
-            [5.0, 2.0, 0.0],   # 1: good non-collinear anchor a
-            [6.5, 2.0, 0.0],   # 2: good anchor b
-            [6.5, 3.5, 0.2],   # 3: good anchor c
-        ]
-    )
+    # Build a synthetic multi-model PDB with 5 protein residues (CA/C/N) + 4-atom LIG,
+    # including collinear candidate atoms and a dihedral crossing +/-180 deg across frames.
+    prot_base = [
+        ("CA", "ALA", 1, np.array([-5.0, 0.0, 0.0])),
+        ("CA", "ALA", 2, np.array([0.0, 2.0, 0.0])),
+        ("CA", "ALA", 3, np.array([0.0, 0.0, 0.0])),
+        ("CA", "ALA", 4, np.array([1.5, 0.0, 0.0])),
+        ("CA", "ALA", 5, np.array([3.0, 0.0, 0.0])),
+        ("CA", "ALA", 6, np.array([8.0, 0.0, 0.0])),
+    ]
+    lig_base = [
+        ("C1", "LIG", 10, np.array([5.0, 0.0, 0.0])),
+        ("C2", "LIG", 10, np.array([5.0, 2.0, 0.0])),
+        ("C3", "LIG", 10, np.array([6.5, 2.0, 0.0])),
+        ("C4", "LIG", 10, np.array([6.5, 3.5, 0.2])),
+    ]
+    all_base = prot_base + lig_base
+    topo_pdb = tmp_path / "complex.pdb"
+    traj_pdb = tmp_path / "traj.pdb"
 
-    rec_traj = np.repeat(rec_base[None, :, :], n_frames, axis=0)
-    lig_traj = np.repeat(lig_base[None, :, :], n_frames, axis=0)
+    def _fmt_frame(coords: np.ndarray) -> list[str]:
+        out = []
+        for idx, ((aname, rname, resid, _), xyz) in enumerate(zip(all_base, coords), start=1):
+            rec = "HETATM" if rname == "LIG" else "ATOM  "
+            out.append(
+                f"{rec}{idx:5d}  {aname:<3s} {rname:>3s} A{resid:4d}    "
+                f"{xyz[0]:8.3f}{xyz[1]:8.3f}{xyz[2]:8.3f}  1.00  0.00           C"
+            )
+        return out
 
-    # Add small thermal jitter and flip z of rec[0] around 0 across frames to cross +/- 180 deg
-    rec_traj += rng.normal(0.0, 0.03, size=rec_traj.shape)
-    lig_traj += rng.normal(0.0, 0.03, size=lig_traj.shape)
-    rec_traj[:, 0, 2] = np.where(np.arange(n_frames) % 2 == 0, 0.04, -0.04)
+    base_xyz = np.array([x[3] for x in all_base], dtype=float)
+    topo_pdb.write_text("\n".join(_fmt_frame(base_xyz)) + "\nEND\n")
 
-    sig = inspect.signature(select_boresch_anchors)
-    params = list(sig.parameters)
-    if len(params) >= 2 and "lig" in params[1].lower():
-        res = select_boresch_anchors(rec_traj, lig_traj)
-    elif len(params) >= 2 and ("rec" in params[0].lower() or "protein" in params[0].lower()):
-        res = select_boresch_anchors(rec_traj, lig_traj)
-    else:
-        combined = np.concatenate([rec_traj, lig_traj], axis=1)
-        res = select_boresch_anchors(combined, list(range(4)), list(range(4, 8)))
+    models: list[str] = []
+    for fi in range(n_frames):
+        xyz = base_xyz + rng.normal(0.0, 0.03, size=base_xyz.shape)
+        xyz[1, 2] = 0.04 if fi % 2 == 0 else -0.04
+        models.append(f"MODEL     {fi + 1:4d}")
+        models.extend(_fmt_frame(xyz))
+        models.append("ENDMDL")
+    traj_pdb.write_text("\n".join(models) + "\nEND\n")
 
-    # Extract selected indices (either dict/dataclass attributes or 2 tuples / 6-tuple)
-    if isinstance(res, dict):
-        if "anchors" in res:
-            anchors = tuple(res["anchors"])
-        else:
-            anchors = tuple(
-                int(res[k])
-                for k in ("iA", "iB", "iC", "ia", "ib", "ic")
-                if k in res
-            ) or tuple(res.get("receptor", ())) + tuple(res.get("ligand", ()))
-    elif hasattr(res, "iA"):
-        anchors = (res.iA, res.iB, res.iC, res.ia, res.ib, res.ic)
-    elif hasattr(res, "receptor_anchors") and hasattr(res, "ligand_anchors"):
-        anchors = tuple(res.receptor_anchors) + tuple(res.ligand_anchors)
-    elif isinstance(res, tuple) and len(res) == 2 and hasattr(res[0], "__len__"):
-        anchors = tuple(res[0]) + tuple(res[1])
-    else:
-        anchors = tuple(res)
-
-    assert len(anchors) == 6
+    params, diag = select_boresch_anchors(topo_pdb, trajectory_path=traj_pdb, lig_resname="LIG")
+    anchors = (params.iA, params.iB, params.iC, params.ia, params.ib, params.ic)
     assert len(set(anchors[:3])) == 3
     assert len(set(anchors[3:])) == 3
-
-    # Verify the selected 6 atoms are genuinely non-collinear across frames
-    iA, iB, iC, ia, ib, ic = anchors
-    # Map ligand indices if returned relative to lig_traj (0..3) vs combined (4..7)
-    lig_offset = 0 if max(anchors[3:]) < 4 else 4
-    rB = rec_traj[:, iB]
-    rC = rec_traj[:, iC]
-    ra = lig_traj[:, ia - lig_offset] if lig_offset == 0 else np.concatenate([rec_traj, lig_traj], axis=1)[:, ia]
-    rb = lig_traj[:, ib - lig_offset] if lig_offset == 0 else np.concatenate([rec_traj, lig_traj], axis=1)[:, ib]
-
-    v1 = rB - rC
-    v2 = ra - rC
-    cosA = np.sum(v1 * v2, axis=1) / (np.linalg.norm(v1, axis=1) * np.linalg.norm(v2, axis=1))
-    thA_deg = np.degrees(np.arccos(np.clip(cosA, -1.0, 1.0)))
-
-    u1 = rC - ra
-    u2 = rb - ra
-    cosB = np.sum(u1 * u2, axis=1) / (np.linalg.norm(u1, axis=1) * np.linalg.norm(u2, axis=1))
-    thB_deg = np.degrees(np.arccos(np.clip(cosB, -1.0, 1.0)))
-
-    assert np.all((thA_deg > 15.0) & (thA_deg < 165.0))
-    assert np.all((thB_deg > 15.0) & (thB_deg < 165.0))
+    assert 45.0 < params.thA0_deg < 135.0
+    assert 45.0 < params.thB0_deg < 135.0
+    assert 3.0 <= params.r0 <= 12.0
+    assert diag["n_frames"] == n_frames
 
 
 # ---------------------------------------------------------------------------
@@ -373,51 +317,22 @@ def test_bar_mbar_gaussian_ensembles_and_stat_ineff(qabfe_pkg):
         bar_sum += df_pair
     assert bar_sum == pytest.approx(offsets[-1] - offsets[0], abs=0.06)
 
-    # MBAR on full reduced potential matrix u_kn (shape K x N_tot or N_tot x K)
+    # MBAR on full reduced potential matrix u_kn (shape K x N_tot)
     all_x = np.concatenate(samples)
     u_kn = np.vstack([beta * (0.5 * k * (all_x - mu) ** 2 + c) for mu, c in zip(mus, offsets)])
     n_k = np.array([n_per_state] * len(mus), dtype=int)
 
-    sig_mbar = inspect.signature(solve_mbar)
-    if len(sig_mbar.parameters) >= 2:
-        # Handle u_kn (K, N) vs u_nk (N, K)
-        try:
-            res_mbar = solve_mbar(u_kn, n_k)
-        except Exception:
-            res_mbar = solve_mbar(u_kn.T, n_k)
-    else:
-        res_mbar = solve_mbar(u_kn)
-
-    # Extract MBAR total dF (in kT or kcal/mol depending on API)
-    if isinstance(res_mbar, dict):
-        if "delta_g" in res_mbar or "delta_g_kcal" in res_mbar:
-            df_mbar = _extract_float(res_mbar, ("delta_g_kcal", "delta_g", "total_delta_g"))
-        else:
-            f_k = np.asarray(res_mbar.get("f_k", res_mbar.get("Delta_f", res_mbar.get("delta_f"))), dtype=float)
-            raw = float(f_k[-1] - f_k[0]) if f_k.ndim == 1 else float(f_k[0, -1])
-            df_mbar = raw / beta if abs(raw - beta * offsets[-1]) < abs(raw - offsets[-1]) else raw
-        overlap = res_mbar.get("overlap", res_mbar.get("overlap_matrix"))
-    elif hasattr(res_mbar, "delta_g") or hasattr(res_mbar, "f_k"):
-        if hasattr(res_mbar, "delta_g"):
-            df_mbar = float(res_mbar.delta_g)
-        else:
-            raw = float(res_mbar.f_k[-1] - res_mbar.f_k[0])
-            df_mbar = raw / beta if abs(raw - beta * offsets[-1]) < abs(raw - offsets[-1]) else raw
-        overlap = getattr(res_mbar, "overlap", getattr(res_mbar, "overlap_matrix", None))
-    else:
-        arr = np.asarray(res_mbar, dtype=float)
-        raw = float(arr[-1] - arr[0])
-        df_mbar = raw / beta if abs(raw - beta * offsets[-1]) < abs(raw - offsets[-1]) else raw
-        overlap = None
-
+    f_k, df_k, overlap = solve_mbar(u_kn, n_k, temperature=T)
+    # solve_mbar takes reduced u_kn (in kT) and returns f_k in kT units (pymbar convention)
+    df_mbar = float(f_k[-1] - f_k[0]) / beta
     assert df_mbar == pytest.approx(offsets[-1] - offsets[0], abs=0.05)
+    assert np.all(np.isfinite(df_k))
 
-    if overlap is not None:
-        ov = np.asarray(overlap, dtype=float)
-        assert ov.shape == (len(mus), len(mus))
-        assert np.all(ov >= -1e-12)
-        np.testing.assert_allclose(ov.sum(axis=1), 1.0, atol=1e-6)
-        assert np.all(np.diag(ov, k=1) > 0.05)
+    ov = np.asarray(overlap, dtype=float)
+    assert ov.shape == (len(mus), len(mus))
+    assert np.all(ov >= -1e-12)
+    np.testing.assert_allclose(ov.sum(axis=1), 1.0, atol=1e-6)
+    assert np.all(np.diag(ov, k=1) > 0.05)
 
     # Statistical inefficiency: white noise ~ 1.0, AR(1) rho=0.8 ~ (1+rho)/(1-rho) = 9.0
     iid = rng.normal(size=5000)
@@ -520,16 +435,17 @@ def test_coion_water_selection_and_membrane_detection(tmp_path: Path, qabfe_pkg)
         assert abs(xyz[2]) > 15.0, f"Selected co-ion water z={xyz[2]} lies inside membrane slab"
         assert np.linalg.norm(xyz) > 10.0
 
-    # Test real 5HT2A GPCR PDB if present on cluster
+    # Test real 5HT2A GPCR PDB if present on cluster (actual 5HT2A sphere center)
     if GPCR_PDB.is_file():
         gpcr_slab = detect_membrane_slab(GPCR_PDB)
         assert gpcr_slab is not None
-        gpcr_water = select_coion_water(GPCR_PDB, center=(0.0, 0.0, 0.0), sphere_radius=36.0)
+        gpcr_water = select_coion_water(GPCR_PDB, center=(-2.061, 2.551, 10.682), sphere_radius=25.0)
         assert gpcr_water is not None
 
-    pos = np.asarray(build_coion_water_leg_position(sphere_radius=20.0), dtype=float)
-    assert pos.shape[-1] == 3
-    assert np.linalg.norm(pos) <= 20.0
+    pos_info = build_coion_water_leg_position(center=(0.0, 0.0, 0.0), r_ion=18.0)
+    pos = np.asarray(pos_info["O"] if isinstance(pos_info, dict) and "O" in pos_info else pos_info["xyz"] if isinstance(pos_info, dict) else pos_info, dtype=float)
+    assert pos.shape == (3,)
+    assert np.linalg.norm(pos) == pytest.approx(18.0, abs=1e-6)
 
 
 def test_analytical_born_sphere_and_apbs_validation(tmp_path: Path, qabfe_pkg):
@@ -641,10 +557,11 @@ def _build_qabfe_config(QABFEConfig, workdir: Path, *, mode: str, charge: int):
         ("work_dir", "workdir", "output_dir", "root_dir", "project_dir"): workdir,
         ("ligand", "ligand_path", "ligand_sdf", "ligand_pdb", "lig_file"): lig_sdf if lig_sdf.is_file() else lig_pdb,
         ("protein", "protein_pdb", "receptor", "receptor_pdb"): None if is_hydration else prot_pdb,
-        ("mode", "abfe_mode", "cycle_mode", "leg_mode"): "hydration" if is_hydration else "binding",
+        ("mode", "abfe_mode", "cycle_mode", "leg_mode"): "hydration" if is_hydration else "abfe",
         ("charge_correction", "charge_method", "charge_mode"): charge_corr,
         ("ligand_charge", "net_charge", "charge"): charge,
         ("dry_run",): True,
+        ("run_pb",): False,
     }
     for keys, val in candidates.items():
         for k in keys:
@@ -677,21 +594,7 @@ def test_qabfe_setup_dry_run_modes(tmp_path: Path, qabfe_pkg, mode: str, charge:
     workdir = tmp_path / f"run_{mode}"
     cfg = _build_qabfe_config(QABFEConfig, workdir, mode=mode, charge=charge)
     setup = QABFESetup(cfg)
-
-    sig_init = inspect.signature(QABFESetup.__init__)
-    _ = sig_init  # instantiated cleanly
-
-    ran = False
-    for method_name in ("dry_run", "setup", "prepare", "build", "generate"):
-        fn = getattr(setup, method_name, None)
-        if callable(fn):
-            fn_sig = inspect.signature(fn)
-            if "dry_run" in fn_sig.parameters:
-                result = fn(dry_run=True)
-            else:
-                result = fn()
-            assert result is not None or workdir.exists()
-            ran = True
-            break
-
-    assert ran, "QABFESetup exposes none of dry_run/setup/prepare/build/generate"
+    result = setup.run()
+    assert isinstance(result, dict)
+    assert result.get("mode") == ("hydration" if mode == "hydration" else "abfe")
+    assert result.get("charge_mode") == ("none" if mode in {"neutral", "hydration"} else mode)

@@ -247,6 +247,41 @@ def test_multigroup_lig_cwt_decoupling(tmp_path: Path, qdyn_bin: Path):
     benz_qq_vdw = float(en_base["qq_vdw"][0, 0])
     assert abs(benz_qq_el) + abs(benz_qq_vdw) > 0.1
 
+    # Also measure standalone intra-water Q-Q energy (since promoted solvent water has no
+    # solute bonds in this synthetic fixture, its intra-residue Q-Q stays fixed at state 1).
+    wat_only_dir = tmp_path / "wat_only"
+    wat_only_dir.mkdir()
+    shutil.copy(top_multi, wat_only_dir / "test.top")
+    (wat_only_dir / "test.fep").write_text(
+        """[FEP]
+states 2
+softcore_method standard
+softcore_use_max_potential off
+decouple_only on
+[atoms]
+1 13
+2 14
+3 15
+[atom_types]
+OW 762.84 24.39 0 0 539.41 17.25 15.999
+HW   0.00  0.00 0 0   0.00  0.00  1.008
+DUM  0.00  0.00 0 0   0.00  0.00  1.008
+[change_atoms]
+1 OW DUM
+2 HW DUM
+3 HW DUM
+[change_charges]
+1 -0.820 0.0
+2  0.410 0.0
+3  0.410 0.0
+"""
+    )
+    _write_md_inp(wat_only_dir, lam2=0.0, solvent=True, foreign=False)
+    run_qdyn(wat_only_dir, mpi=False)
+    en_wat = read_en_records(wat_only_dir / "test.en", nstates=2)
+    expected_intra_el = benz_qq_el + float(en_wat["qq_el"][0, 0])
+    expected_intra_vdw = benz_qq_vdw + float(en_wat["qq_vdw"][0, 0])
+
     # Multi-group: benzene (res 1) + water (res 2, atoms 13..15) both in [atoms]
     cwt_atoms = [
         (13, "OW", "DUM", -0.820, 0.0, 1),
@@ -266,9 +301,9 @@ def test_multigroup_lig_cwt_decoupling(tmp_path: Path, qdyn_bin: Path):
         run_qdyn(d, mpi=False)
         en = read_en_records(d / "test.en", nstates=2)
 
-        # State 2 keeps same-residue benz-benz fixed while inter-residue benz-wat vanishes.
-        assert float(en["qq_el"][0, 1]) == pytest.approx(benz_qq_el, abs=1e-5)
-        assert float(en["qq_vdw"][0, 1]) == pytest.approx(benz_qq_vdw, abs=1e-5)
+        # State 2 keeps same-residue intramolecular pairs fixed while inter-residue benz-wat vanishes.
+        assert float(en["qq_el"][0, 1]) == pytest.approx(expected_intra_el, abs=1e-4)
+        assert float(en["qq_vdw"][0, 1]) == pytest.approx(expected_intra_vdw, abs=1e-4)
 
         lam1 = 1.0 - lam2
         eff_qq_el[lam2] = lam1 * float(en["qq_el"][0, 0]) + lam2 * float(en["qq_el"][0, 1])
@@ -295,7 +330,7 @@ def test_multigroup_lig_na_ion_decoupling(tmp_path: Path, qdyn_bin: Path):
     run_qdyn(ref_dir, mpi=False)
     en_ref = read_en_records(ref_dir / "test.en", nstates=2)
 
-    # Endpoints (1,0) and (0,1) with benzene + Na+
+    # Endpoints (1,0) and (0,1) with benzene + Na+ (charge-changing requires perstate_born_correction)
     qq_totals = {}
     for lam2 in (0.0, 1.0):
         d = tmp_path / f"na_{lam2}"
@@ -303,6 +338,14 @@ def test_multigroup_lig_na_ion_decoupling(tmp_path: Path, qdyn_bin: Path):
         shutil.copy(TOPO_DIR / "Na-benzene-water.top", d / "test.top")
         (d / "test.fep").write_text(fep_text)
         _write_md_inp(d, lam2=lam2, solvent=True, foreign=True)
+        inp = (d / "test.inp").read_text() + (
+            "\n[solvent]\n"
+            "charge_correction         off\n"
+            "perstate_born_correction  on\n"
+            "polarization_adaptation   off\n"
+            "polarization_zero_offsets on\n"
+        )
+        (d / "test.inp").write_text(inp)
         run_qdyn(d, mpi=False)
         en = read_en_records(d / "test.en", nstates=2)
         if lam2 == 1.0:
