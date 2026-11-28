@@ -198,7 +198,8 @@ def hahn_then_overlap(
         frac_f = float(wf.size) / n_tot
         frac_r = float(wr.size) / n_tot
         denom = frac_r * pf + frac_f * pr
-        integrand_a = np.where(denom > 1e-300, (pf * pr) / denom, 0.0)
+        integrand_a = np.zeros_like(denom)
+        np.divide(pf * pr, denom, out=integrand_a, where=denom > 1e-300)
         hahn_a = float(np.clip(_trapezoid(integrand_a, grid), 0.0, 1.0))
 
     converged = bool(

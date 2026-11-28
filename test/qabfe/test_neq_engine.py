@@ -10,6 +10,7 @@ import pytest
 
 from .conftest import (
     TOPO_DIR,
+    parse_energy_summaries,
     read_en_records,
     run_qdyn,
 )
@@ -121,6 +122,9 @@ def _write_solvent_case(
             f"{SOLVENT_BORESCH_ATOMS}  {SOLVENT_BORESCH_PARAMS}  {boresch_ipsi} {boresch_lambda_restr:.6f}\n"
         )
     neq_sec = f"\n{neq_block.strip()}\n" if neq_block else ""
+    foreign_sec = (
+        f"\n[foreign_lambdas]\n{lam2:.6f}\n" if neq_block is None and method in {"beutler", "gapsys"} else ""
+    )
 
     (workdir / "test.inp").write_text(
         f"""[MD]
@@ -149,17 +153,17 @@ shell_force               10
 [intervals]
 non_bond                  1
 output                    1
-energy                    1
+energy                    {"0" if neq_block is not None else "1"}
 
 [files]
 topology                  test.top
 fep                       test.fep
 final                     test.re
-energy                    test.en
+{"energy                    test.en" if neq_block is None else ""}
 
 [lambdas]
 {1.0 - lam2:.6f} {lam2:.6f}
-{boresch_sec}{neq_sec}"""
+{foreign_sec}{boresch_sec}{neq_sec}"""
     )
     return workdir
 
@@ -174,7 +178,7 @@ def _static_endpoint_diff(
     start_dir = _write_solvent_case(
         workdir / "static_start",
         method=method,
-        steps=1,
+        steps=2,
         stepsize=0.0,
         lam2=0.0,
         boresch_lambda_restr=0.0 if use_boresch else None,
@@ -183,18 +187,23 @@ def _static_endpoint_diff(
     end_dir = _write_solvent_case(
         workdir / "static_end",
         method=method,
-        steps=1,
+        steps=2,
         stepsize=0.0,
         lam2=1.0,
         boresch_lambda_restr=1.0 if use_boresch else None,
         boresch_ipsi=0,
     )
-    run_qdyn(start_dir, mpi=False)
-    run_qdyn(end_dir, mpi=False)
+    out_start = run_qdyn(start_dir, mpi=False)
+    out_end = run_qdyn(end_dir, mpi=False)
 
     en_start = read_en_records(start_dir / "test.en", nstates=2)
     en_end = read_en_records(end_dir / "test.en", nstates=2)
-    return float(en_end["total"][0, 1]) - float(en_start["total"][0, 0])
+    # EQ(:)%total already includes ipsi=0 Boresch restraint energy in EQ(:)%restraint.
+    p_start = parse_energy_summaries(out_start)[0]["potential"]
+    p_end = parse_energy_summaries(out_end)[0]["potential"]
+    dq = float(en_end["total"][0, 1]) - float(en_start["total"][0, 0])
+    assert dq == pytest.approx(p_end - p_start, abs=0.05)
+    return dq
 
 
 def test_neq_exact_one_step_zwanzig_limit(tmp_path: Path, qdyn_bin: Path):
@@ -214,9 +223,9 @@ def test_neq_exact_one_step_zwanzig_limit(tmp_path: Path, qdyn_bin: Path):
 direction                 forward
 work_file                 neq.work
 work_interval             1
-restr_schedule            0.0 1.0
-elec_schedule             0.0 1.0
-vdw_schedule              0.0 1.0""",
+restr_schedule            0.0 1.0 0.0 1.0
+elec_schedule             1.0 0.0 0.0 1.0
+vdw_schedule              1.0 0.0 0.0 1.0""",
     )
     run_qdyn(neq_dir, mpi=False)
 
@@ -243,9 +252,9 @@ def test_neq_multistep_telescoping_and_antisymmetry(tmp_path: Path, qdyn_bin: Pa
 direction                 forward
 work_file                 neq.work
 work_interval             1
-restr_schedule            0.0 1.0
-elec_schedule             0.0 0.4
-vdw_schedule              0.4 1.0""",
+restr_schedule            0.0 1.0 0.0 1.0
+elec_schedule             1.0 0.0 0.0 0.4
+vdw_schedule              1.0 0.0 0.4 1.0""",
     )
     rev_dir = _write_solvent_case(
         tmp_path / method / "rev",
@@ -259,9 +268,9 @@ vdw_schedule              0.4 1.0""",
 direction                 reverse
 work_file                 neq.work
 work_interval             1
-restr_schedule            0.0 1.0
-elec_schedule             0.0 0.4
-vdw_schedule              0.4 1.0""",
+restr_schedule            0.0 1.0 0.0 1.0
+elec_schedule             1.0 0.0 0.0 0.4
+vdw_schedule              1.0 0.0 0.4 1.0""",
     )
     run_qdyn(fwd_dir, mpi=False)
     run_qdyn(rev_dir, mpi=False)
@@ -274,12 +283,12 @@ vdw_schedule              0.4 1.0""",
     assert float(np.sum(data_fwd[:, 5])) == pytest.approx(w_fwd, abs=1e-8)
     assert float(np.sum(data_rev[:, 5])) == pytest.approx(w_rev, abs=1e-8)
 
-    # Verify piecewise-linear schedule values at u = 0.2, 0.4, 0.7, 1.0
+    # Verify piecewise-linear schedule values at u = 0.2, 0.4, 0.7, 1.0 (end-of-step u_next)
     for u_target, exp_r, exp_e, exp_v in (
-        (0.2, 0.2, 0.5, 0.0),
-        (0.4, 0.4, 1.0, 0.0),
-        (0.7, 0.7, 1.0, 0.5),
-        (1.0, 1.0, 1.0, 1.0),
+        (0.2, 0.2, 0.5, 1.0),
+        (0.4, 0.4, 0.0, 1.0),
+        (0.7, 0.7, 0.0, 0.5),
+        (1.0, 1.0, 0.0, 0.0),
     ):
         matches = data_fwd[np.isclose(data_fwd[:, 1], u_target, atol=1e-6)]
         assert len(matches) >= 1, f"Missing u={u_target} row in {fwd_dir / 'neq.work'}"
@@ -319,13 +328,12 @@ lrf                       99
 [intervals]
 non_bond                  5
 output                    5
-energy                    5
+energy                    0
 
 [files]
 topology                  test.top
 fep                       test.fep
 final                     test.re
-energy                    test.en
 
 [lambdas]
 1.0 0.0
@@ -334,9 +342,9 @@ energy                    test.en
 direction                 forward
 work_file                 neq.work
 work_interval             1
-restr_schedule            0.0 0.0
-elec_schedule             0.0 0.4
-vdw_schedule              0.4 1.0
+restr_schedule            0.0 0.0 0.0 1.0
+elec_schedule             1.0 0.0 0.0 0.4
+vdw_schedule              1.0 0.0 0.4 1.0
 """
     )
     run_qdyn(vac_dir, mpi=False)
@@ -360,9 +368,9 @@ def test_neq_hydration_dynamic_serial_vs_mpi_parity(
 direction                 {direction}
 work_file                 neq.work
 work_interval             1
-restr_schedule            0.0 0.0
-elec_schedule             0.0 0.4
-vdw_schedule              0.4 1.0"""
+restr_schedule            0.0 0.0 0.0 1.0
+elec_schedule             1.0 0.0 0.0 0.4
+vdw_schedule              1.0 0.0 0.4 1.0"""
 
     serial_dir = _write_solvent_case(
         tmp_path / f"{direction}_serial",

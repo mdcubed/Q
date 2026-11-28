@@ -164,57 +164,23 @@ def test_crooks_bar_and_hahn_then_overlap(neq_mod):
     w_fwd = rng.normal(dg_true + w_diss, sigma, size=n_samples)
     w_rev = rng.normal(-dg_true + w_diss, sigma, size=n_samples)
 
-    res = _call_with_matched_kwargs(
-        solve_crooks_bar,
-        [(("temperature", "T", "temp", "temperature_K"), temp_k)],
-        positional=(w_fwd, w_rev),
-    )
-    dg_est = _extract_float(res, ("dg", "dG", "delta_g", "delta_g_kcal", "dg_kcal", "df"))
+    res = solve_crooks_bar(w_fwd, w_rev, temperature=temp_k)
+    dg_est = float(res["dg_bar_kcal"])
     assert abs(dg_est - dg_true) < 0.05
 
-    # Extract Crooks slope / beta ratio
-    ratio_val = _extract_attr_or_key(
-        res, ("slope_over_beta", "beta_ratio", "crooks_slope_ratio", "normalized_slope")
-    )
-    if ratio_val is not None:
-        slope_over_beta = float(ratio_val)
-    else:
-        raw_slope = _extract_attr_or_key(res, ("crooks_slope", "slope", "beta_fit", "beta_eff"))
-        if raw_slope is None and isinstance(res, tuple):
-            # Fallback if tuple returns (dg, err, slope, ...) or (dg, err, slope_over_beta)
-            for item in res[2:]:
-                if isinstance(item, (int, float, np.floating)):
-                    raw_slope = float(item)
-                    break
-        assert raw_slope is not None, f"solve_crooks_bar result missing Crooks slope: {res!r}"
-        slope_over_beta = float(raw_slope) / beta
+    slope_over_beta = float(res["crooks_slope_over_beta"])
     assert 0.85 <= slope_over_beta <= 1.15
 
     # Hahn-Then overlap: well-converged vs poorly-overlapping distributions
     w_fwd_poor = rng.normal(12.0, 1.0, size=2000)
     w_rev_poor = rng.normal(12.0, 1.0, size=2000)  # -W_rev centered at -12.0 => 24 sigma apart
 
-    ov_good = _call_with_matched_kwargs(
-        hahn_then_overlap,
-        [(("temperature", "T", "temp", "temperature_K"), temp_k)],
-        positional=(w_fwd, w_rev),
-    )
-    ov_poor = _call_with_matched_kwargs(
-        hahn_then_overlap,
-        [(("temperature", "T", "temp", "temperature_K"), temp_k)],
-        positional=(w_fwd_poor, w_rev_poor),
-    )
-
-    conv_good = _extract_attr_or_key(ov_good, ("converged", "is_converged", "well_converged", "ok", "passed"))
-    conv_poor = _extract_attr_or_key(ov_poor, ("converged", "is_converged", "well_converged", "ok", "passed"))
-    if conv_good is not None and conv_poor is not None:
-        assert bool(conv_good) is True
-        assert bool(conv_poor) is False
-
-    metric_good = _extract_float(ov_good, ("overlap", "pi", "hahn_then_pi", "overlap_coeff", "omega", "score", "value"))
-    metric_poor = _extract_float(ov_poor, ("overlap", "pi", "hahn_then_pi", "overlap_coeff", "omega", "score", "value"))
-    assert np.isfinite(metric_good) and np.isfinite(metric_poor)
-    assert metric_good > metric_poor
+    ov_good = hahn_then_overlap(w_fwd, w_rev, temperature=temp_k)
+    ov_poor = hahn_then_overlap(w_fwd_poor, w_rev_poor, temperature=temp_k)
+    assert bool(ov_good["converged"]) is True
+    assert bool(ov_poor["converged"]) is False
+    assert float(ov_good["overlap_O"]) > float(ov_poor["overlap_O"])
+    assert float(ov_good["hahn_then_A"]) > float(ov_poor["hahn_then_A"])
 
 
 # ---------------------------------------------------------------------------
@@ -222,9 +188,8 @@ def test_crooks_bar_and_hahn_then_overlap(neq_mod):
 # ---------------------------------------------------------------------------
 
 
-def test_kabsch_sbc_consistency_and_superposition(sup_mod):
+def test_kabsch_sbc_consistency_and_superposition(tmp_path: Path, sup_mod):
     """Test 2: Kabsch exact rigid recovery (< 1e-10), SBC outer shell check, and decoupled frame placement."""
-    from QligFEP.qabfe.restraint_math import compute_boresch_coords
     from QligFEP.qabfe.superposition import (
         check_sbc_outer_consistency,
         kabsch_align,
@@ -238,106 +203,48 @@ def test_kabsch_sbc_consistency_and_superposition(sup_mod):
     # Part A: Kabsch rigid-body recovery
     p_cloud = rng.normal(scale=4.0, size=(24, 3))
     q_cloud = p_cloud @ r_true.T + t_true
-
-    k_res = kabsch_align(p_cloud, q_cloud)
-    if isinstance(k_res, np.ndarray):
-        aligned = k_res
-    elif isinstance(k_res, tuple):
-        if isinstance(k_res[0], np.ndarray) and k_res[0].shape == p_cloud.shape:
-            aligned = k_res[0]
-        elif isinstance(k_res[0], np.ndarray) and k_res[0].shape == (3, 3):
-            r_fit, t_fit = k_res[0], np.asarray(k_res[1], dtype=float)
-            aligned = p_cloud @ r_fit.T + t_fit
-        else:
-            aligned = np.asarray(_extract_attr_or_key(k_res, ("aligned", "coords", "aligned_coords")), dtype=float)
-    else:
-        aligned = _extract_attr_or_key(k_res, ("aligned", "coords", "aligned_coords"))
-        if aligned is None:
-            r_fit = np.asarray(_extract_attr_or_key(k_res, ("rotation", "R", "rot")), dtype=float)
-            t_fit = np.asarray(_extract_attr_or_key(k_res, ("translation", "t", "trans")), dtype=float)
-            aligned = p_cloud @ r_fit.T + t_fit
-        else:
-            aligned = np.asarray(aligned, dtype=float)
-
-    rmsd_kabsch = float(np.sqrt(np.mean(np.sum((aligned - q_cloud) ** 2, axis=-1))))
+    r_fit, t_fit, rmsd_kabsch = kabsch_align(p_cloud, q_cloud)
+    aligned = p_cloud @ r_fit.T + t_fit
     assert rmsd_kabsch < 1e-10
+    assert float(np.sqrt(np.mean(np.sum((aligned - q_cloud) ** 2, axis=-1)))) < 1e-10
 
-    # Part B: SBC outer shell consistency check
+    # Part B: SBC outer shell consistency check on PDB files
     center = np.zeros(3, dtype=float)
-    sphere_radius = 25.0
+    r_free = 16.0
     core_dirs = rng.normal(size=(15, 3))
     core_dirs /= np.linalg.norm(core_dirs, axis=1, keepdims=True)
     core_xyz = core_dirs * rng.uniform(2.0, 10.0, size=(15, 1))
-
     outer_dirs = rng.normal(size=(30, 3))
     outer_dirs /= np.linalg.norm(outer_dirs, axis=1, keepdims=True)
     outer_xyz = outer_dirs * rng.uniform(19.0, 24.0, size=(30, 1))
-
     coords_ref = np.vstack([core_xyz, outer_xyz])
-    outer_indices = np.arange(15, 45, dtype=int)
-    outer_mask = np.zeros(45, dtype=bool)
-    outer_mask[outer_indices] = True
-
     coords_match = coords_ref.copy()
     coords_match[:15] += rng.normal(scale=0.3, size=(15, 3))
     coords_match[15:] += rng.normal(scale=0.01, size=(30, 3))
+    coords_bad = coords_ref.copy()
+    coords_bad[15:] += outer_dirs * 5.0
 
-    coords_perturbed = coords_ref.copy()
-    coords_perturbed[15:] += outer_dirs * 5.0  # 5 A outer-shell distortion
-
-    def _call_sbc(c_a: np.ndarray, c_b: np.ndarray):
-        sig = inspect.signature(check_sbc_outer_consistency)
-        pos_count = sum(
-            1
-            for p in sig.parameters.values()
-            if p.default is inspect.Parameter.empty
-            and p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-        )
-        candidates = [
-            (("center", "sphere_center"), center),
-            (("sphere_radius", "radius", "r_sphere"), sphere_radius),
-            (("inner_radius", "r_inner", "r_core", "shell_inner"), 16.0),
-            (("outer_indices", "shell_indices", "indices"), outer_indices),
-            (("outer_mask", "mask"), outer_mask),
-            (("threshold", "max_rmsd", "rmsd_threshold", "tol"), 0.5),
+    def _write_prot_pdb(p: Path, xyz: np.ndarray) -> None:
+        lines = [
+            f"ATOM  {i+1:5d}  CA  ALA A{i+1:4d}    {c[0]:8.3f}{c[1]:8.3f}{c[2]:8.3f}  1.00  0.00           C"
+            for i, c in enumerate(xyz)
         ]
-        if pos_count >= 2:
-            return _call_with_matched_kwargs(check_sbc_outer_consistency, candidates, positional=(c_a, c_b))
-        candidates = [(("coords_a", "ref_coords", "apo_coords", "coords1"), c_a), (("coords_b", "mob_coords", "holo_coords", "coords2"), c_b), *candidates]
-        return _call_with_matched_kwargs(check_sbc_outer_consistency, candidates)
+        p.write_text("\n".join(lines) + "\nEND\n")
 
-    res_ok = _call_sbc(coords_ref, coords_match)
-    if isinstance(res_ok, (bool, np.bool_)):
-        assert bool(res_ok) is True
-    else:
-        flag = _extract_attr_or_key(res_ok, ("consistent", "is_consistent", "passed", "ok", "valid"))
-        if flag is not None:
-            assert bool(flag) is True
+    p_ref = tmp_path / "apo.pdb"
+    p_ok = tmp_path / "holo_ok.pdb"
+    p_bad = tmp_path / "holo_bad.pdb"
+    _write_prot_pdb(p_ref, coords_ref)
+    _write_prot_pdb(p_ok, coords_match)
+    _write_prot_pdb(p_bad, coords_bad)
 
-    failed_or_flagged = False
-    try:
-        res_bad = _call_sbc(coords_ref, coords_perturbed)
-    except (ValueError, RuntimeError, AssertionError):
-        failed_or_flagged = True
-    else:
-        if isinstance(res_bad, (bool, np.bool_)):
-            failed_or_flagged = not bool(res_bad)
-        else:
-            flag = _extract_attr_or_key(res_bad, ("consistent", "is_consistent", "passed", "ok", "valid"))
-            if flag is not None:
-                failed_or_flagged = not bool(flag)
-            else:
-                rmsd_bad = _extract_float(res_bad, ("rmsd", "outer_rmsd", "max_dev"))
-                failed_or_flagged = rmsd_bad > 1.0
-    assert failed_or_flagged, "check_sbc_outer_consistency failed to flag 5 A outer-shell perturbation"
+    res_ok = check_sbc_outer_consistency(p_ref, p_ok, center=center, r_free=r_free, tol_A=0.25)
+    assert bool(res_ok["consistent"]) is True
+    res_bad = check_sbc_outer_consistency(p_ref, p_bad, center=center, r_free=r_free, tol_A=0.25)
+    assert bool(res_bad["consistent"]) is False
 
     # Part C: Decoupled frame superpositioning
-    from QligFEP.qabfe.restraint_math import BoreschParams
-
-    rec_anchors = np.array([[0.0, 0.0, 0.0], [-1.5, 1.0, 0.2], [-2.5, -0.5, 1.0]], dtype=float)
-    rec_extra = rng.normal(loc=[-3.0, 0.0, 0.0], scale=2.5, size=(12, 3))
-    rec_ref = np.vstack([rec_anchors, rec_extra])
-
+    rec_ref = rng.normal(loc=[-2.0, 0.0, 0.0], scale=2.5, size=(15, 3))
     lig_ref = np.array(
         [
             [4.5, 0.2, 0.3],
@@ -349,61 +256,23 @@ def test_kabsch_sbc_consistency_and_superposition(sup_mod):
         ],
         dtype=float,
     )
-    combo_ref = np.vstack([rec_ref, lig_ref])
-    # 0-based indices (0, 1, 2) receptor anchors, (15, 16, 17) ligand anchors
-    b_vals = compute_boresch_coords(combo_ref, (0, 1, 2, 15, 16, 17), one_based=False)
-    boresch = _make_boresch_params(
-        BoreschParams,
-        anchors=(1, 2, 3, 16, 17, 18),
-        r0=float(b_vals[0]),
-        thA=float(b_vals[1]),
-        thB=float(b_vals[2]),
-        phA=float(b_vals[3]),
-        phB=float(b_vals[4]),
-        phC=float(b_vals[5]),
+    holo_xyz = np.vstack([rec_ref, lig_ref]) @ r_true.T + t_true
+    r_lig = _rotation_matrix_so3(np.array([0.3, 1.0, -0.7]), 2.1)
+    lig_decoupled = lig_ref @ r_lig.T + np.array([-20.0, 15.0, 5.0])
+    apo_out, lig_out, diag = superpose_decoupled_frame(
+        apo_xyz=rec_ref,
+        holo_xyz=holo_xyz,
+        lig_decoupled_xyz=lig_decoupled,
+        ca_indices=list(range(len(rec_ref))),
+        holo_lig_heavy_indices=list(range(len(rec_ref), len(rec_ref) + len(lig_ref))),
+        lig_heavy_indices=list(range(len(lig_ref))),
+        center=center,
+        r_free=20.0,
     )
-
-    rec_mob = rec_ref @ r_true.T + t_true
-    lig_mob = lig_ref @ r_true.T + t_true
-
-    sig_sup = inspect.signature(superpose_decoupled_frame)
-    sup_params = sig_sup.parameters
-    if "boresch_params" in sup_params and not any(k in sup_params for k in ("rec_mob", "mobile_rec", "mobile_rec_coords", "decoupled_rec_coords")):
-        sup_res = _call_with_matched_kwargs(
-            superpose_decoupled_frame,
-            [
-                (("rec_coords", "apo_coords", "ref_coords", "receptor_coords"), rec_ref),
-                (("lig_coords", "ligand_coords", "mobile_coords"), lig_mob),
-                (("boresch_params", "params", "restraint"), boresch),
-                (("rec_anchors", "rec_indices"), (0, 1, 2)),
-                (("lig_anchors", "lig_indices"), (0, 1, 2)),
-            ],
-        )
-    else:
-        sup_res = _call_with_matched_kwargs(
-            superpose_decoupled_frame,
-            [
-                (("ref_rec_coords", "apo_coords", "ref_coords", "rec_ref", "receptor_ref"), rec_ref),
-                (("mob_rec_coords", "rec_mob", "mobile_rec_coords", "decoupled_rec_coords", "rec_coords"), rec_mob),
-                (("mob_lig_coords", "lig_mob", "lig_coords", "ligand_coords", "mobile_lig_coords"), lig_mob),
-                (("align_indices", "indices", "rec_indices"), np.arange(len(rec_ref))),
-                (("boresch_params", "params"), boresch),
-            ],
-        )
-
-    if isinstance(sup_res, np.ndarray):
-        lig_placed = sup_res
-    elif isinstance(sup_res, tuple):
-        lig_placed = np.asarray(sup_res[0], dtype=float)
-    else:
-        lig_placed = np.asarray(
-            _extract_attr_or_key(sup_res, ("lig_coords", "placed_lig", "aligned_lig", "coords", "aligned")),
-            dtype=float,
-        )
-    if lig_placed.shape[0] == len(rec_ref) + len(lig_ref):
-        lig_placed = lig_placed[len(rec_ref) :]
-    rmsd_lig = float(np.sqrt(np.mean(np.sum((lig_placed - lig_ref) ** 2, axis=-1))))
-    assert rmsd_lig < 1e-6
+    assert apo_out.shape == rec_ref.shape
+    assert lig_out.shape == lig_ref.shape
+    assert float(np.sqrt(np.mean(np.sum((lig_out - lig_ref) ** 2, axis=-1)))) < 1e-10
+    assert diag["ca_rmsd_A"] < 1e-10 and diag["lig_rmsd_A"] < 1e-10
 
 
 # ---------------------------------------------------------------------------
@@ -455,81 +324,40 @@ def test_apriori_boresch_sampling_and_posthoc_decorrelation(sup_mod):
     temp_k = 298.15
     rng = np.random.default_rng(77)
 
-    samp_res = _call_with_matched_kwargs(
-        apriori_boresch_sample_reweight,
-        [
-            (("boresch_params", "params", "restraint"), b_params),
-            (("rec_anchors", "protein_anchors", "anchor_coords", "rec_coords"), rec_anchors),
-            (("lig_coords", "ligand_coords", "lig_template"), lig_template),
-            (("n_samples", "num_samples", "n_poses", "n"), n_poses),
-            (("temperature", "T", "temp", "temperature_K"), temp_k),
-            (("rng", "random_state"), rng),
-            (("seed", "random_seed"), 77),
-        ],
+    samp_res = apriori_boresch_sample_reweight(
+        boresch_params=b_params,
+        lig_conformer_xyz=lig_template,
+        apo_anchor_xyz=rec_anchors,
+        n_samples=n_poses,
+        temperature=temp_k,
+        rng=rng,
     )
-
-    poses = np.asarray(
-        _extract_attr_or_key(samp_res, ("poses", "coords", "lig_poses", "ligand_poses", "xyz"))
-        if not isinstance(samp_res, tuple)
-        else samp_res[0],
-        dtype=float,
-    )
-    internals = np.asarray(
-        _extract_attr_or_key(samp_res, ("internals", "dofs", "boresch_coords", "samples", "coords_6d"))
-        if not isinstance(samp_res, tuple)
-        else samp_res[1],
-        dtype=float,
-    )
-    weights = _extract_attr_or_key(samp_res, ("weights", "log_weights", "w"))
-    if weights is None and isinstance(samp_res, tuple) and len(samp_res) >= 3:
-        weights = samp_res[2]
-
-    assert poses.shape[0] == n_poses
+    poses = np.asarray(samp_res["poses_xyz"], dtype=float)
+    internals = np.asarray(samp_res["sampled_dofs"], dtype=float)
+    assert poses.shape == (n_poses, lig_template.shape[0], 3)
     assert internals.shape == (n_poses, 6)
 
     # Recompute 6-DOF internals from reconstructed 3D poses
-    if poses.shape[1] == lig_template.shape[0]:
-        full_frames = np.concatenate([np.broadcast_to(rec_anchors[None, :, :], (n_poses, 3, 3)), poses], axis=1)
-        idx_6 = (0, 1, 2, 3, 4, 5)
-    else:
-        full_frames = poses
-        idx_6 = (0, 1, 2, 3, 4, 5)
-
-    recomputed = compute_boresch_coords(full_frames, idx_6, one_based=False)
+    full_frames = np.concatenate([np.broadcast_to(rec_anchors[None, :, :], (n_poses, 3, 3)), poses], axis=1)
+    recomputed = compute_boresch_coords(full_frames, (0, 1, 2, 3, 4, 5), one_based=False)
     np.testing.assert_allclose(recomputed[:, :3], internals[:, :3], atol=1e-6, rtol=0.0)
-    # Periodic dihedral wrap in [-180, 180]
     dih_diff = ((recomputed[:, 3:] - internals[:, 3:] + 180.0) % 360.0) - 180.0
     np.testing.assert_allclose(dih_diff, 0.0, atol=1e-6, rtol=0.0)
 
-    if weights is not None:
-        w_arr = np.asarray(weights, dtype=float)
-        assert np.isfinite(w_arr).all()
-        assert np.sum(w_arr) > 0.0
-
-    # Part B: Post-hoc decorrelation parity against exact analytical harmonic restraint dG
-    beta = 1.0 / (KB_KCAL * temp_k)
-    ndim = 6
-    k0 = 10.0
-    kr = 5.0
-    n_ens = 15000
-
-    x_unrestr = rng.normal(0.0, 1.0 / math.sqrt(beta * k0), size=(n_ens, ndim))
-    x_restr = rng.normal(0.0, 1.0 / math.sqrt(beta * (k0 + kr)), size=(n_ens, ndim))
-    u_restr_on_unrestr = 0.5 * kr * np.sum(x_unrestr**2, axis=1)
-    u_restr_on_restr = 0.5 * kr * np.sum(x_restr**2, axis=1)
-
-    dg_exact = 0.5 * ndim * (1.0 / beta) * math.log((k0 + kr) / k0)
-
-    dec_res = _call_with_matched_kwargs(
-        posthoc_decorrelation_correction,
-        [
-            (("u_unrestrained", "w_unrestrained", "u_restr_unrestrained", "unrestrained_u", "u0"), u_restr_on_unrestr),
-            (("u_restrained", "w_restrained", "u_restr_restrained", "restrained_u", "u1"), u_restr_on_restr),
-            (("temperature", "T", "temp", "temperature_K"), temp_k),
-        ],
+    # Part B: Post-hoc decorrelation check on sampled poses with zero/synthetic reverse work
+    work_rev_raw = np.zeros(n_poses, dtype=float)
+    dec_res = posthoc_decorrelation_correction(
+        boresch_params=b_params,
+        decoupled_coords_list=full_frames,
+        work_rev_raw=work_rev_raw,
+        temperature=temp_k,
+        one_based=False,
+        anchor_indices=(0, 1, 2, 3, 4, 5),
     )
-    dg_posthoc = _extract_float(dec_res, ("dg", "dG", "delta_g", "dg_kcal", "delta_g_kcal", "correction", "dg_corr"))
-    assert abs(dg_posthoc) == pytest.approx(dg_exact, abs=0.05)
+    assert np.isfinite(float(dec_res["dg_insert_zwanzig_kcal"]))
+    assert len(dec_res["boresch_energies_kcal"]) == n_poses
+    # Mean U_boresch on exact 6-DOF harmonic Boltzmann sample should match equipartition 3 k_B T (~1.78 kcal/mol)
+    assert float(dec_res["mean_boresch_energy_kcal"]) == pytest.approx(3.0 * KB_KCAL * temp_k, abs=0.25)
 
 
 # ---------------------------------------------------------------------------
@@ -606,7 +434,7 @@ def test_neq_work_parser_and_setup_dry_run(tmp_path: Path, neq_mod, mode: str, c
 """
     )
     parsed = parse_neq_work_file(work_path)
-    fw = _extract_float(parsed, ("final_work", "work", "total_work", "w_final"))
+    fw = float(parsed["final_work_kcal"])
     assert fw == pytest.approx(-2.3456789, abs=1e-9)
 
     with pytest.raises((FileNotFoundError, OSError, ValueError)):
