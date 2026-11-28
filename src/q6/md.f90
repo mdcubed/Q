@@ -28,6 +28,7 @@ module md
 #endif
   use settle
   use boresch
+  use neq_abfe
   use boundary_corrections, only: born_coefficient, born_self_energy
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 
@@ -312,6 +313,15 @@ module md
   real(8)                   :: dlambda = 0.0_8     ! lambda step of the work integral
   real(8)                   :: dU_dlambda = 0.0_8
   real(8)                   :: work_accumulated = 0.0_8
+
+  ! NEQ-TI ABFE multi-channel piecewise-linear switching + exact discrete work.
+  type(neq_abfe_config_type) :: neq_cfg
+  logical                    :: neq_abfe_active = .false.
+  real(8)                    :: neq_lam_restr = 1.0_8
+  real(8)                    :: neq_lam_elec  = 1.0_8
+  real(8)                    :: neq_lam_vdw   = 1.0_8
+  real(8)                    :: neq_work_total = 0.0_8
+  integer                    :: neq_work_unit  = -1
 
   ! Exact target-lambda work for nonlinear soft-core BAR. Each
   ! [foreign_lambdas] entry is the state-2 weight; state 1 is 1-lambda.
@@ -1722,6 +1732,12 @@ subroutine close_output_files
     if ( iene_cycle .gt. 0 ) close (11)
     if ( n_foreign_lambda .gt. 0 ) close (17)
     if ( nrstr_boresch .gt. 0 .and. iene_cycle .gt. 0 ) close (18)
+    if ( neq_abfe_active .and. neq_work_unit > 0 ) then
+      write(neq_work_unit, '(a,1x,es24.16)') '# FINAL_WORK', neq_work_total
+      flush(neq_work_unit)
+      close(neq_work_unit)
+      neq_work_unit = -1
+    end if
 end subroutine close_output_files
 
 
@@ -1747,6 +1763,12 @@ subroutine open_files
       open(unit=18, file=trim(ene_file)//'.boresch', status='replace', form='formatted', &
            action='write', err=18)
     end if
+    if ( neq_abfe_active ) then
+      neq_work_unit = freefile()
+      open(unit=neq_work_unit, file=trim(neq_cfg%work_file), status='replace', &
+           form='formatted', action='write', err=19)
+      call write_neq_work_header
+    end if
 
     ! --> external file for implicit position restraints (12)
     if ( implicit_rstr_from_file .eq. 1 ) then
@@ -1762,6 +1784,7 @@ subroutine open_files
 12  call die('error opening position restraints file.')
 17  call die('error opening foreign Hamiltonian output file.')
 18  call die('error opening boresch restraint output file.')
+19  call die('error opening NEQ work output file.')
 
 end subroutine open_files
 
@@ -1845,7 +1868,7 @@ subroutine get_fep
          abs(sum(EQ%lambda)-1.0_8) > 1.0e-12_8) then
         call die('nonlinear softcore or [foreign_lambdas] lambda weights must be in [0,1] and sum to one')
       end if
-      if(.not. equilibrium_simulation .and. n_foreign_lambda > 0) then
+      if((.not. equilibrium_simulation .or. neq_abfe_active) .and. n_foreign_lambda > 0) then
         call die('[foreign_lambdas] does not yet support NEQ lambda scaling')
       end if
     else if(n_foreign_lambda > 0) then
@@ -1919,7 +1942,7 @@ subroutine get_fep
         if(wpol_born) call die('charge-changing nonlinear softcore requires charge_correction off')
         if(.not. perstate_born) call die('charge-changing nonlinear softcore requires perstate_born_correction on')
       end if
-      if(iene_cycle > 0 .and. n_foreign_lambda == 0) then
+      if(iene_cycle > 0 .and. n_foreign_lambda == 0 .and. .not. neq_abfe_active) then
         call die('nonlinear softcore production energy output requires [foreign_lambdas] direct-H targets')
       end if
       if(n_foreign_lambda > 0) then
@@ -2383,6 +2406,7 @@ subroutine init_nodes
   integer, parameter              :: maxint=2147483647
   real(kind=dp), parameter        :: maxreal=1E35
   integer  :: MPI_AI_INTEGER, MPI_TINY_INTEGER, i_loop
+  real(8)  :: neq_bcast_buf(12)
 
   !external MPI_Address
   !external MPI_Bcast
@@ -2748,6 +2772,43 @@ subroutine init_nodes
   if(n_foreign_lambda > 0) then
     call MPI_Bcast(foreign_lambda, n_foreign_lambda, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
     if (ierr .ne. 0) call die('init_nodes/MPI_Bcast foreign_lambda')
+  end if
+
+  call MPI_Bcast(neq_abfe_active, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast neq_abfe_active')
+  if (neq_abfe_active) then
+    call MPI_Bcast(neq_cfg%active, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+    if (ierr .ne. 0) call die('init_nodes/MPI_Bcast neq_cfg%active')
+    call MPI_Bcast(neq_cfg%reverse, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+    if (ierr .ne. 0) call die('init_nodes/MPI_Bcast neq_cfg%reverse')
+    call MPI_Bcast(neq_cfg%coupled_lambda, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+    if (ierr .ne. 0) call die('init_nodes/MPI_Bcast neq_cfg%coupled_lambda')
+    call MPI_Bcast(neq_cfg%work_interval, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+    if (ierr .ne. 0) call die('init_nodes/MPI_Bcast neq_cfg%work_interval')
+    if (nodeid .eq. 0) then
+      neq_bcast_buf = (/ neq_cfg%restr%start_val, neq_cfg%restr%end_val, &
+                         neq_cfg%restr%t0,        neq_cfg%restr%t1,      &
+                         neq_cfg%elec%start_val,  neq_cfg%elec%end_val,  &
+                         neq_cfg%elec%t0,         neq_cfg%elec%t1,       &
+                         neq_cfg%vdw%start_val,   neq_cfg%vdw%end_val,   &
+                         neq_cfg%vdw%t0,          neq_cfg%vdw%t1 /)
+    end if
+    call MPI_Bcast(neq_bcast_buf, 12, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+    if (ierr .ne. 0) call die('init_nodes/MPI_Bcast neq_bcast_buf')
+    if (nodeid .ne. 0) then
+      neq_cfg%restr%start_val = neq_bcast_buf(1)
+      neq_cfg%restr%end_val   = neq_bcast_buf(2)
+      neq_cfg%restr%t0        = neq_bcast_buf(3)
+      neq_cfg%restr%t1        = neq_bcast_buf(4)
+      neq_cfg%elec%start_val  = neq_bcast_buf(5)
+      neq_cfg%elec%end_val    = neq_bcast_buf(6)
+      neq_cfg%elec%t0         = neq_bcast_buf(7)
+      neq_cfg%elec%t1         = neq_bcast_buf(8)
+      neq_cfg%vdw%start_val   = neq_bcast_buf(9)
+      neq_cfg%vdw%end_val     = neq_bcast_buf(10)
+      neq_cfg%vdw%t0          = neq_bcast_buf(11)
+      neq_cfg%vdw%t1          = neq_bcast_buf(12)
+    end if
   end if
 
   ! --- data from the QATOM module ---
@@ -3395,6 +3456,7 @@ subroutine apply_dynamics_constraints(iterations)
 #endif
   iterations = 0
   already_applied = .false.
+  if (dt <= 0.0_8) return
 #if defined(USE_MPI)
   if (lincs_mpi_active()) then
 #if defined(PROFILING)
@@ -3431,11 +3493,13 @@ subroutine initial_shaking
 100 format('Initial ',a,' constraints required ',i4, &
            ' SHAKE iterations per molecule on average.')
 
-  xx(:) = x(:)-dt*v(:)
-  call apply_constraints(x, xx, niter)
-  write(*,100) 'v', niter
+  if (dt > 0.0_8) then
+    xx(:) = x(:)-dt*v(:)
+    call apply_constraints(x, xx, niter)
+    write(*,100) 'v', niter
 
-  v(:) = (x(:)-xx(:))/dt
+    v(:) = (x(:)-xx(:))/dt
+  end if
 end subroutine initial_shaking
 
 
@@ -3590,6 +3654,13 @@ logical function initialize()
         write(*,'(a)') 'No L_sigmoid provided, using default steepness (8.0)'
       end if
     end if !section lambda_scaling
+
+    ! Optional [neq_abfe] section selects multi-channel NEQ-TI switching.
+    call parse_neq_abfe_section(infilename, initialize)
+    if (neq_abfe_active .and. .not. equilibrium_simulation) then
+      write(*,'(a)') '>>> ERROR: [neq_abfe] and [lambda_scaling] are mutually exclusive'
+      initialize = .false.
+    end if
 
 
     if(.not. prm_open_section('md')) then
@@ -4527,6 +4598,8 @@ logical function old_initialize(fu)
 
     old_initialize = .true.
     nrstr_boresch = 0 
+    neq_abfe_active = .false.
+    neq_cfg = neq_default_config()
 
     !use default values for new features not in old kind of input.
     RcLRF = 999.
@@ -6167,6 +6240,11 @@ subroutine md_run
     if (nstates /= 2) call die('lambda_scaling (NEQ) requires exactly 2 FEP states')
     if (do_minimize) call die('lambda_scaling (NEQ) does not support energy minimization')
   end if
+  if (neq_abfe_active) then
+    if (nstates /= 2) call die('[neq_abfe] requires exactly 2 FEP states')
+    if (do_minimize) call die('[neq_abfe] does not support energy minimization')
+    if (nsteps <= 0) call die('[neq_abfe] requires steps >= 1')
+  end if
 
   !***********************************************************************
   !       ENERGY MINIMIZATION (before MD)
@@ -6358,6 +6436,7 @@ subroutine md_run
 
   wpol_minimizing = .false.
   work_accumulated = 0.0_8
+  neq_work_total = 0.0_8
 
   ! Start timing after any minimization so that progress estimates describe
   ! the dynamics loop only.  time0 controls how often progress is reported.
@@ -6440,6 +6519,11 @@ subroutine md_run
 
     ! --- start of time step ---
     ! get potential energy and derivatives from FF
+    if (neq_abfe_active) then
+      call eval_neq_schedule(istep, nsteps, neq_cfg, neq_lam_restr, neq_lam_elec, neq_lam_vdw)
+      EQ(1)%lambda = neq_lam_vdw
+      EQ(2)%lambda = 1.0_8 - neq_lam_vdw
+    end if
     call pot_energy
 
     ! Direct target-H evaluations must happen here, before coordinates advance,
@@ -6452,6 +6536,12 @@ subroutine md_run
         call write_boresch_log
       end if
     end if
+
+#ifndef DUM
+    if (neq_abfe_active) then
+      call neq_abfe_step_work(istep)
+    end if
+#endif
 
     ! NEQ work integral. NOTE: the window (istep in [2, nsteps-2]) drops the first two
     ! steps and the final step -- kept verbatim from the original NEQ engine; whether
@@ -6622,6 +6712,11 @@ end if
 
 ! write output for final step and final coords
 call make_pair_lists
+if (neq_abfe_active) then
+  call eval_neq_schedule(nsteps, nsteps, neq_cfg, neq_lam_restr, neq_lam_elec, neq_lam_vdw)
+  EQ(1)%lambda = neq_lam_vdw
+  EQ(2)%lambda = 1.0_8 - neq_lam_vdw
+end if
 call pot_energy
 if (nodeid .eq. 0) then
   write(*,*)
@@ -11299,8 +11394,8 @@ subroutine nonbond_monitor
           bLJi=iaclib(iaci)%bvdw(LJ_code)
           aLJj=iaclib(iacj)%avdw(LJ_code)
           bLJj=iaclib(iacj)%bvdw(LJ_code)
-          if (qatomi /= 0) qi = qcrg(qatomi,merge(1,istate,intra_decoupled))
-          if (qatomj /= 0) qj = qcrg(qatomj,merge(1,istate,intra_decoupled))
+          if (qatomi /= 0) qi = merge(real(qcrg(qatomi,1),8), neq_qcrg(qatomi,istate), intra_decoupled)
+          if (qatomj /= 0) qj = merge(real(qcrg(qatomj,1),8), neq_qcrg(qatomj,istate), intra_decoupled)
           if (qvdw_flag) then
             if (qatomi/=0) then
               iaci = qiac(qatomi,merge(1,istate,intra_decoupled))
@@ -11805,7 +11900,7 @@ subroutine nonbon2_qq
       j3   = j*3-3
       iLJ  = nbqq(ip,istate)%LJcod
       intra_decoupled = is_intramolecular_decoupled_pair(iq, jq)
-      qi   = qcrg(iq,merge(1,istate,intra_decoupled))
+      qi   = merge(real(qcrg(iq,1),8), neq_qcrg(iq,istate), intra_decoupled)
       el_scale = nbqq(ip,istate)%el_scale
 
 
@@ -11815,7 +11910,7 @@ subroutine nonbon2_qq
         aLJ  = iaclib(iaci)%avdw(iLJ)+iaclib(iacj)%avdw(iLJ)
         bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
         if ( jq /= 0) then
-          qj = qcrg(jq,merge(1,istate,intra_decoupled))
+          qj = merge(real(qcrg(jq,1),8), neq_qcrg(jq,istate), intra_decoupled)
         else
           qj = crg(j)
         end if
@@ -11825,7 +11920,7 @@ subroutine nonbon2_qq
         bLJ  = qbvdw(iaci,iLJ)
         if ( jq /= 0) then
           iacj = qiac(jq,merge(1,istate,intra_decoupled))
-          qj   = qcrg(jq,merge(1,istate,intra_decoupled))
+          qj   = merge(real(qcrg(jq,1),8), neq_qcrg(jq,istate), intra_decoupled)
           if ( iLJ .eq. 2 ) then
             aLJ = aLJ*qavdw(iacj,iLJ)
           else
@@ -11867,7 +11962,7 @@ subroutine nonbon2_qq
         if(do_sc_nonlinear) then
           qi_e = qi/sqrt(coulomb_constant)
           qj_e = qj/sqrt(coulomb_constant)
-          if(foreign_hamiltonian_evaluation .or. iLJ /= 1) then
+          if(foreign_hamiltonian_evaluation .or. neq_abfe_active .or. iLJ /= 1) then
             ! The direct validation oracle changes EQ%lambda without rebuilding
             ! source-window lookups, so it deliberately follows the general path.
             decoupling = max(0.0_8,1.0_8-EQ(istate)%lambda)
@@ -12131,7 +12226,7 @@ subroutine nonbon2_qp
       ! calculate qi, Vel, V_a, V_b and dv
       V_a  = bLJ*aLJ*aLJ*r6*r6
       V_b  = 2.0*bLJ*aLJ*r6
-        Vel  = qcrg(iq,istate)*crg(j)*r
+        Vel  = neq_qcrg(iq,istate)*crg(j)*r
         if ( iLJ .eq. 3 ) Vel = Vel*el14_scale
         dv   = r2*( -Vel -(12.*V_a -6.*V_b)*r6*r6_hc )*EQ(istate)%lambda
 
@@ -12259,7 +12354,7 @@ subroutine nonbon2_qp_nonlinear
   gapsys = softcore_method == SC_GAPSYS
   do istate = 1, nstates
     do iq = 1, nqat
-      qi_tab(iq,istate) = real(qcrg(iq,istate),8)/sqrt(coulomb_constant)
+      qi_tab(iq,istate) = neq_qcrg(iq,istate)/sqrt(coulomb_constant)
     end do
   end do
 
@@ -12285,7 +12380,7 @@ subroutine nonbon2_qp_nonlinear
       c6  = sc_pair_c6(iq,iacj,istate,iLJ)
       if(softcore_enabled(iq,istate)) then
         qi_e = qi_tab(iq,istate)
-        if(foreign_hamiltonian_evaluation .or. iLJ /= 1) then
+        if(foreign_hamiltonian_evaluation .or. neq_abfe_active .or. iLJ /= 1) then
           decoupling = max(0.0_8,1.0_8-EQ(istate)%lambda)
           r_sc_lj = nonlinear_lj_radius(sc_pair_sigma(iq,iacj,istate,iLJ),decoupling)
           r_sc_q = nonlinear_coulomb_radius(qi_e,qj_e,decoupling)
@@ -12302,7 +12397,7 @@ subroutine nonbon2_qp_nonlinear
         r_sc_lj = 0.0_8
         r_sc_q = 0.0_8
       end if
-      gap_qq = qcrg(iq,istate)*crg(j)
+      gap_qq = neq_qcrg(iq,istate)*crg(j)
       if(iLJ == 3) gap_qq = gap_qq*el14_scale
       if(gapsys .and. r2 > 0.0_8 .and. r >= r_sc_lj .and. r >= r_sc_q) then
         ! Hard potential, same arithmetic as eval_gapsys_lj/eval_gapsys_coulomb.
@@ -12428,7 +12523,7 @@ subroutine nonbon2_qp_box
       ! calculate qi, Vel, V_a, V_b and dv
       V_a  = bLJ*aLJ*aLJ*r6*r6
       V_b  = 2.0*bLJ*aLJ*r6
-        Vel  = qcrg(iq,istate)*crg(j)*r
+        Vel  = neq_qcrg(iq,istate)*crg(j)*r
         if ( iLJ .eq. 3 ) Vel = Vel*el14_scale
         dv   = r2*( -Vel -(12.*V_a -6.*V_b)*r6*r6_hc )*EQ(istate)%lambda
 
@@ -12560,11 +12655,11 @@ subroutine nonbon2_qw
 
         ! calculate qi, Vel, V_a, V_b and dv
         ! Oxygen
-          VelO = crg_ow*qcrg(iq,istate)*rO
+          VelO = crg_ow*neq_qcrg(iq,istate)*rO
           dvO  = dvO  + r2O *( -VelO  -(12.*V_aO  -6.*V_bO )*r6O/r6O_hc)*EQ(istate)%lambda
         ! Hydrogens
-          VelH1 = crg_hw*qcrg(iq,istate)*rH1
-          VelH2 = crg_hw*qcrg(iq,istate)*rH2
+          VelH1 = crg_hw*neq_qcrg(iq,istate)*rH1
+          VelH2 = crg_hw*neq_qcrg(iq,istate)*rH2
           dvH1 = dvH1 + r2H1*( -VelH1 -(12.*V_aH1 -6.*V_bH1)*r6H1/r6H1_hc)*EQ(istate)%lambda
           dvH2 = dvH2 + r2H2*( -VelH2 -(12.*V_aH2 -6.*V_bH2)*r6H2/r6H2_hc)*EQ(istate)%lambda
         ! update q-water energies
@@ -12627,13 +12722,13 @@ subroutine nonbon2_qw_softcore
       bO = iaclib(iac_ow)%bvdw(iLJO)
       aH = iaclib(iac_hw)%avdw(iLJH)
       bH = iaclib(iac_hw)%bvdw(iLJH)
-      qi_e = real(qcrg(iq,istate),8)/sqrt(coulomb_constant)
+      qi_e = neq_qcrg(iq,istate)/sqrt(coulomb_constant)
       decoupling = max(0.0_8,1.0_8-EQ(istate)%lambda)
 
       call softcore_lj_pair(qavdw(qiac(iq,istate),1),qbvdw(qiac(iq,istate),1),aO,bO, &
                             c12O(iq,istate),c6O(iq,istate),sigma)
       if(softcore_pair_enabled(iq,iac_ow,istate)) then
-        if(foreign_hamiltonian_evaluation .or. iLJO /= 1) then
+        if(foreign_hamiltonian_evaluation .or. neq_abfe_active .or. iLJO /= 1) then
           rljO(iq,istate) = nonlinear_lj_radius(sigma,decoupling)
           rqO(iq,istate) = nonlinear_coulomb_radius(qi_e,qO_e,decoupling)
         else
@@ -12645,12 +12740,12 @@ subroutine nonbon2_qw_softcore
         rljO(iq,istate) = 0.0_8
         rqO(iq,istate) = 0.0_8
       end if
-      qqO(iq,istate) = qcrg(iq,istate)*crg_ow
+      qqO(iq,istate) = neq_qcrg(iq,istate)*crg_ow
 
       call softcore_lj_pair(qavdw(qiac(iq,istate),1),qbvdw(qiac(iq,istate),1),aH,bH, &
                             c12H(iq,istate),c6H(iq,istate),sigma)
       if(softcore_pair_enabled(iq,iac_hw,istate)) then
-        if(foreign_hamiltonian_evaluation .or. iLJH /= 1) then
+        if(foreign_hamiltonian_evaluation .or. neq_abfe_active .or. iLJH /= 1) then
           rljH(iq,istate) = nonlinear_lj_radius(sigma,decoupling)
           rqH(iq,istate) = nonlinear_coulomb_radius(qi_e,qH_e,decoupling)
         else
@@ -12662,7 +12757,7 @@ subroutine nonbon2_qw_softcore
         rljH(iq,istate) = 0.0_8
         rqH(iq,istate) = 0.0_8
       end if
-      qqH(iq,istate) = qcrg(iq,istate)*crg_hw
+      qqH(iq,istate) = neq_qcrg(iq,istate)*crg_hw
     end do
   end do
 
@@ -12873,11 +12968,11 @@ subroutine nonbon2_qw_box
 
         ! calculate qi, Vel, V_a, V_b and dv
         ! Oxygen
-          VelO = crg_ow*qcrg(iq,istate)*rO
+          VelO = crg_ow*neq_qcrg(iq,istate)*rO
           dvO  = dvO  + r2O *( -VelO  -(12.*V_aO  -6.*V_bO )*r6O/r6O_hc)*EQ(istate)%lambda
         ! Hydrogens
-          VelH1 = crg_hw*qcrg(iq,istate)*rH1
-          VelH2 = crg_hw*qcrg(iq,istate)*rH2
+          VelH1 = crg_hw*neq_qcrg(iq,istate)*rH1
+          VelH2 = crg_hw*neq_qcrg(iq,istate)*rH2
           dvH1 = dvH1 + r2H1*( -VelH1 -(12.*V_aH1 -6.*V_bH1)*r6H1/r6H1_hc)*EQ(istate)%lambda
           dvH2 = dvH2 + r2H2*( -VelH2 -(12.*V_aH2 -6.*V_bH2)*r6H2/r6H2_hc)*EQ(istate)%lambda
         ! update q-water energies
@@ -13593,7 +13688,7 @@ subroutine nonbond_qq
       j3   = j*3-3
       iLJ  = nbqq(ip,istate)%LJcod
       intra_decoupled = is_intramolecular_decoupled_pair(iq, jq)
-      qi   = qcrg(iq,merge(1,istate,intra_decoupled))
+      qi   = merge(real(qcrg(iq,1),8), neq_qcrg(iq,istate), intra_decoupled)
       el_scale = nbqq(ip,istate)%el_scale
 
       if (.not. qvdw_flag) then
@@ -13603,7 +13698,7 @@ subroutine nonbond_qq
         bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
 
         if (jq /= 0) then
-          qj = qcrg(jq,merge(1,istate,intra_decoupled))
+          qj = merge(real(qcrg(jq,1),8), neq_qcrg(jq,istate), intra_decoupled)
         else
           qj = crg(j)
         end if
@@ -13615,7 +13710,7 @@ subroutine nonbond_qq
           iacj = qiac(jq,merge(1,istate,intra_decoupled))
           aLJ = aLJ*qavdw(iacj,iLJ)
           bLJ = bLJ*qbvdw(iacj,iLJ)
-          qj = qcrg(jq,merge(1,istate,intra_decoupled))
+          qj = merge(real(qcrg(jq,1),8), neq_qcrg(jq,istate), intra_decoupled)
         else
           if ( iLJ .eq. 2 ) then
             aLJ  = qavdw(iaci,1)
@@ -13716,7 +13811,7 @@ subroutine nonbond_qq_lib_charges
       if (jq /= 0) then
         qi   = crg(i)   !Use library charges for i
       else
-        qi   = qcrg(iq,istate)   !Since j is not a qatom we need the FEP file charges for i
+        qi   = neq_qcrg(iq,istate)   !Since j is not a qatom we need the FEP file charges for i
       end if
 
       el_scale = nbqq(ip,istate)%el_scale
@@ -13845,7 +13940,7 @@ subroutine nonbond_qp
       bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
 
       ! calculate qi, Vel, V_a, V_b and dv
-      Vel  = qcrg(iq,istate)*crg(j)*r
+      Vel  = neq_qcrg(iq,istate)*crg(j)*r
       if ( iLJ .eq. 3 ) Vel = Vel*el14_scale
 
 
@@ -13935,7 +14030,7 @@ subroutine nonbond_qp_box
       bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
 
       ! calculate qi, Vel, V_a, V_b and dv
-      Vel  = qcrg(iq,istate)*crg(j)*r
+      Vel  = neq_qcrg(iq,istate)*crg(j)*r
       if ( iLJ .eq. 3 ) Vel = Vel*el14_scale
 
       V_a  = aLJ*r6*r6
@@ -14007,7 +14102,7 @@ subroutine nonbond_qp_qvdw
         r6_sc = r6 + sc_lookup(iq,iacj,istate) !sc_lookup is softcore fix MPA
       V_a  = aLJ/(r6_sc*r6_sc)
       V_b  = bLJ/(r6_sc)
-        Vel = qcrg(iq,istate)*crg(j)*r
+        Vel = neq_qcrg(iq,istate)*crg(j)*r
         if ( iLJ .eq. 3 ) Vel = Vel*el14_scale
         dv  = r2*( -Vel -(12.*V_a -6.*V_b)*(r6/r6_sc) )*EQ(istate)%lambda
 
@@ -14099,7 +14194,7 @@ subroutine nonbond_qp_qvdw_box
         r6_sc = r6 + sc_lookup(iq,iacj,istate)        !sc_lookup is softcore fix MPA
       V_a  = aLJ/(r6_sc*r6_sc)
       V_b  = bLJ/r6_sc
-        Vel = qcrg(iq,istate)*crg(j)*r
+        Vel = neq_qcrg(iq,istate)*crg(j)*r
         if ( iLJ .eq. 3 ) Vel = Vel*el14_scale
         dv  = r2*( -Vel -( (12.*V_a -6.*V_b)*(r6/r6_sc) ) )*EQ(istate)%lambda
 
@@ -14201,10 +14296,10 @@ subroutine nonbond_qw_spc
           V_b  = bLJ*bO(iLJ)/(r6O_sc)
         end if
         ! calculate qi, Vel, V_a, V_b and dv
-          VelO = crg_ow*qcrg(iq,istate)*rO
+          VelO = crg_ow*neq_qcrg(iq,istate)*rO
           dvO  = dvO + r2O*( -VelO -( (12.*V_a -6.*V_b)*(r6O_hc/r6O_sc) ))*EQ(istate)%lambda
-          VelH1 = crg_hw*qcrg(iq,istate)*rH1
-          VelH2 = crg_hw*qcrg(iq,istate)*rH2
+          VelH1 = crg_hw*neq_qcrg(iq,istate)*rH1
+          VelH2 = crg_hw*neq_qcrg(iq,istate)*rH2
           dvH1 = dvH1 - r2H1*VelH1*EQ(istate)%lambda
           dvH2 = dvH2 - r2H2*VelH2*EQ(istate)%lambda
         ! update q-water energies
@@ -14334,10 +14429,10 @@ subroutine nonbond_qw_spc_box
           V_b  = bLJ*bO(iLJ)/r6O_sc
         end if
         ! calculate qi, Vel, V_a, V_b and dv
-          VelO = crg_ow*qcrg(iq,istate)*rO
+          VelO = crg_ow*neq_qcrg(iq,istate)*rO
           dvO  = dvO + r2O*( -VelO -( (12.*V_a -6.*V_b)*(r6O_hc/r6O_sc) ))*EQ(istate)%lambda
-          VelH1 = crg_hw*qcrg(iq,istate)*rH1
-          VelH2 = crg_hw*qcrg(iq,istate)*rH2
+          VelH1 = crg_hw*neq_qcrg(iq,istate)*rH1
+          VelH2 = crg_hw*neq_qcrg(iq,istate)*rH2
           dvH1 = dvH1 - r2H1*VelH1*EQ(istate)%lambda
           dvH2 = dvH2 - r2H2*VelH2*EQ(istate)%lambda
         ! update q-water energies
@@ -14463,13 +14558,13 @@ subroutine nonbond_qw_3atom
         end if
         ! calculate  Vel, V_a, V_b and dv
         ! Atom 1
-          Vel1 = crg1*qcrg(iq,istate)*r_1
+          Vel1 = crg1*neq_qcrg(iq,istate)*r_1
           dv1 = dv1 + r2_1*(-Vel1- ((12.*V_a1-6.*V_b1)*(r6_1_hc/r6_1_sc)) )*EQ(istate)%lambda
         ! Atom 2
-          Vel2 = crg2*qcrg(iq,istate)*r_2
+          Vel2 = crg2*neq_qcrg(iq,istate)*r_2
           dv2 = dv2 + r2_2*(-Vel2- ((12.*V_a2-6.*V_b2)*(r6_2_hc/r6_2_sc)) )*EQ(istate)%lambda
         ! Atom 3
-          Vel3 = crg3*qcrg(iq,istate)*r_3
+          Vel3 = crg3*neq_qcrg(iq,istate)*r_3
           dv3 = dv3 + r2_3*(-Vel3- ((12.*V_a3-6.*V_b3)*(r6_3_hc/r6_3_sc)) )*EQ(istate)%lambda
         ! update q-water energies
         EQ(istate)%qw%el  = EQ(istate)%qw%el + Vel1 + Vel2 + Vel3
@@ -14615,13 +14710,13 @@ subroutine nonbond_qw_3atom_box
         end if
         ! calculate  Vel, V_a, V_b and dv
         ! Atom 1
-          Vel1 = crg1*qcrg(iq,istate)*r_1
+          Vel1 = crg1*neq_qcrg(iq,istate)*r_1
           dv1 = dv1 + r2_1*(-Vel1- ((12.*V_a1-6.*V_b1)*(r6_1_hc/r6_1_sc)) )*EQ(istate)%lambda
         ! Atom 2
-          Vel2 = crg2*qcrg(iq,istate)*r_2
+          Vel2 = crg2*neq_qcrg(iq,istate)*r_2
           dv2 = dv2 + r2_2*(-Vel2- ((12.*V_a2-6.*V_b2)*(r6_2_hc/r6_2_sc)) )*EQ(istate)%lambda
         ! Atom 3
-          Vel3 = crg3*qcrg(iq,istate)*r_3
+          Vel3 = crg3*neq_qcrg(iq,istate)*r_3
           dv3 = dv3 + r2_3*(-Vel3- ((12.*V_a3-6.*V_b3)*(r6_3_hc/r6_3_sc)) )*EQ(istate)%lambda
         ! update q-water energies
         EQ(istate)%qw%el  = EQ(istate)%qw%el + Vel1 + Vel2 + Vel3
@@ -15774,7 +15869,7 @@ subroutine p_restrain
   real(8) :: fexp
   real(8) :: b_xA(3), b_xB(3), b_xC(3), b_x_a(3), b_x_b(3), b_x_c(3)
   real(8) :: fb_A(3), fb_B(3), fb_C(3), fb_al(3), fb_bl(3), fb_cl(3)
-  real(8) :: b_vals(6), b_frc(3,6), energy_raw
+  real(8) :: b_vals(6), b_frc(3,6), energy_raw, lam_r_eff
   integer :: b_idx(6)
 
   ! global variables used:
@@ -16103,12 +16198,14 @@ subroutine p_restrain
   do ir = 1, nrstr_boresch
     istate = rstboresch(ir)%ipsi
     call boresch_atom_coords(ir, b_xA, b_xB, b_xC, b_x_a, b_x_b, b_x_c)
+    lam_r_eff = rstboresch(ir)%lambda_restr
+    if (neq_abfe_active) lam_r_eff = lam_r_eff * neq_lam_restr
     call eval_boresch(b_xA, b_xB, b_xC, b_x_a, b_x_b, b_x_c, &
                       rstboresch(ir)%r0, rstboresch(ir)%thA0, rstboresch(ir)%thB0, &
                       rstboresch(ir)%phA0, rstboresch(ir)%phB0, rstboresch(ir)%phC0, &
                       rstboresch(ir)%kr, rstboresch(ir)%kthA, rstboresch(ir)%kthB, &
                       rstboresch(ir)%kphA, rstboresch(ir)%kphB, rstboresch(ir)%kphC, &
-                      rstboresch(ir)%lambda_restr, energy_raw, &
+                      lam_r_eff, energy_raw, &
                       fb_A, fb_B, fb_C, fb_al, fb_bl, fb_cl, b_vals)
 
     if ( istate .ne. 0 ) then
@@ -16150,7 +16247,7 @@ subroutine pot_energy
   integer                                 :: is, j
   ! Non-equilibrium switching locals (used only when equilibrium_simulation is .false.);
   ! old_lambda is real(8) so the endpoint round-trips exactly.
-  real(8)                                 :: old_lambda(2), lam(2), lam_next(2), dU
+  real(8)                                 :: old_lambda(2), lam(2), lam_next(2), dU, born_eff
 #if defined (PROFILING)
   real(8)                                 :: start_loop_time1
   real(8)                                 :: start_loop_time2
@@ -16341,7 +16438,13 @@ subroutine pot_energy
       EQ(istate)%total =  EQ(istate)%q%bond + EQ(istate)%q%angle   &
         + EQ(istate)%q%torsion  + EQ(istate)%q%improper + EQ(istate)%qx%el &
         + EQ(istate)%qx%vdw  + EQ(istate)%restraint
-      if (perstate_born) EQ(istate)%total = EQ(istate)%total + born_self_state(istate)
+      if (perstate_born) then
+        if (neq_abfe_active .and. .not. neq_cfg%coupled_lambda .and. nstates == 2) then
+          EQ(istate)%total = EQ(istate)%total + neq_effective_born_energy()
+        else
+          EQ(istate)%total = EQ(istate)%total + born_self_state(istate)
+        end if
+      end if
 
       ! update E with an average of all states
       E%q%bond  = E%q%bond  + EQ(istate)%q%bond *EQ(istate)%lambda
@@ -16363,8 +16466,15 @@ subroutine pot_energy
       E%p%improper + E%pp%el + E%pp%vdw + E%pw%el + E%pw%vdw + E%ww%el + &
       E%ww%vdw + E%q%bond + E%q%angle + E%q%torsion + &
       E%q%improper + E%qx%el + E%qx%vdw + E%restraint%total + E%LRF
-    if (perstate_born) E%potential = E%potential + &
-      dot_product(EQ(1:nstates)%lambda, born_self_state(1:nstates))
+    if (perstate_born) then
+      if (neq_abfe_active .and. .not. neq_cfg%coupled_lambda .and. nstates == 2) then
+        born_eff = neq_effective_born_energy()
+        E%potential = E%potential + born_eff
+      else
+        E%potential = E%potential + &
+          dot_product(EQ(1:nstates)%lambda, born_self_state(1:nstates))
+      end if
+    end if
   end if
 
   ! NEQ: dU/dlambda for the work integral (sign-flipped so the accumulator adds
@@ -18519,9 +18629,15 @@ subroutine write_out
         EQ(istate)%total, EQ(istate)%restraint
     end do
     if (perstate_born) then
-      do istate = 1, nstates
-        write (*,32) 'Q-born', istate, disp_lambda(istate), born_self_state(istate)
-      end do
+      if (neq_abfe_active .and. .not. neq_cfg%coupled_lambda .and. nstates == 2) then
+        do istate = 1, nstates
+          write (*,32) 'Q-born', istate, disp_lambda(istate), neq_effective_born_energy()
+        end do
+      else
+        do istate = 1, nstates
+          write (*,32) 'Q-born', istate, disp_lambda(istate), born_self_state(istate)
+        end do
+      end if
     end if
     do i=1,noffd
       write (*,360) offd(i)%i, offd(i)%j, Hij(offd(i)%i, offd(i)%j), &
@@ -18573,6 +18689,13 @@ subroutine write_out
     write(*,'(A,I0,A,E24.16,A,E24.16,E24.16)') 'At step ', istep, &
       ', work accumulated was ', work_accumulated, &
       ' and dU and dlambda were ', dU_dlambda, dlambda
+  end if
+  if (neq_abfe_active) then
+    write(*,'(A,I0,A,ES24.16,3(A,F8.5))') 'NEQ-ABFE step ', istep, &
+      ', W_total = ', neq_work_total, &
+      ', lam_restr = ', neq_lam_restr, &
+      ', lam_elec = ', neq_lam_elec, &
+      ', lam_vdw = ', neq_lam_vdw
   end if
 end subroutine write_out
 
@@ -19370,10 +19493,12 @@ subroutine write_boresch_log
     istate = rstboresch(ir)%ipsi
     if (istate == 0) then
       lambda_eff = rstboresch(ir)%lambda_restr
+      if (neq_abfe_active) lambda_eff = lambda_eff * neq_lam_restr
     else if (.not. equilibrium_simulation) then
       lambda_eff = neq_lam(istate) * rstboresch(ir)%lambda_restr
     else
       lambda_eff = EQ(istate)%lambda * rstboresch(ir)%lambda_restr
+      if (neq_abfe_active) lambda_eff = lambda_eff * neq_lam_restr
     end if
     u_scaled = lambda_eff * u_raw
     write(18,'(i10,1x,i6,9(1x,es20.12))') istep, ir, vals(1), &
@@ -19382,6 +19507,219 @@ subroutine write_boresch_log
   end do
   flush(18)
 end subroutine write_boresch_log
+
+
+pure real(8) function neq_qcrg(iq, istate) result(qval)
+  integer, intent(in) :: iq, istate
+  if (neq_abfe_active .and. .not. neq_cfg%coupled_lambda .and. nstates == 2) then
+    qval = neq_lam_elec * real(qcrg(iq, 1), 8) + &
+           (1.0_8 - neq_lam_elec) * real(qcrg(iq, 2), 8)
+  else
+    qval = real(qcrg(iq, istate), 8)
+  end if
+end function neq_qcrg
+
+
+pure real(8) function neq_effective_born_energy() result(e_born)
+  real(8) :: q_eff_tot
+  q_eff_tot = neq_lam_elec * q_region_state(1) + &
+              (1.0_8 - neq_lam_elec) * q_region_state(2)
+  e_born = born_self_energy(born_crg_env + q_eff_tot, born_C)
+end function neq_effective_born_energy
+
+
+subroutine parse_neq_abfe_section(infilename, ok)
+  character(*), intent(in) :: infilename
+  logical, intent(inout)   :: ok
+  character(len=500)       :: line, errmsg
+  character(len=80)        :: key, val_tok
+  character(len=300)       :: val_str
+  integer                  :: i, n, sep, fstat
+  logical                  :: cfg_ok
+
+  neq_abfe_active = .false.
+  neq_cfg = neq_default_config()
+  neq_lam_restr = 1.0_8
+  neq_lam_elec  = 1.0_8
+  neq_lam_vdw   = 1.0_8
+
+  if (.not. prm_open_section('neq_abfe', infilename)) return
+
+  neq_abfe_active = .true.
+  neq_cfg%active = .true.
+
+  do while (prm_get_line(line))
+    line = adjustl(line)
+    n = len_trim(line)
+    if (n == 0) cycle
+    sep = 0
+    do i = 1, n
+      if (line(i:i) == ' ' .or. line(i:i) == char(9)) then
+        sep = i
+        exit
+      end if
+    end do
+    if (sep == 0) then
+      write(*,'(a,a)') '>>> ERROR: Missing value for [neq_abfe] key: ', trim(line)
+      ok = .false.
+      cycle
+    end if
+    key = line(1:sep-1)
+    call upcase(key)
+    val_str = adjustl(line(sep+1:n))
+
+    select case (trim(key))
+    case ('DIRECTION')
+      val_tok = adjustl(val_str)
+      call locase(val_tok)
+      if (trim(val_tok) == 'forward') then
+        neq_cfg%reverse = .false.
+      else if (trim(val_tok) == 'reverse') then
+        neq_cfg%reverse = .true.
+      else
+        write(*,'(a,a)') '>>> ERROR: Invalid [neq_abfe] direction (expected forward or reverse): ', &
+          trim(val_str)
+        ok = .false.
+      end if
+    case ('WORK_FILE')
+      neq_cfg%work_file = trim(val_str)
+    case ('WORK_INTERVAL')
+      read(val_str, *, iostat=fstat) neq_cfg%work_interval
+      if (fstat /= 0) then
+        write(*,'(a,a)') '>>> ERROR: Invalid [neq_abfe] work_interval: ', trim(val_str)
+        ok = .false.
+      end if
+    case ('COUPLED_LAMBDA')
+      val_tok = adjustl(val_str)
+      call locase(val_tok)
+      select case (trim(val_tok))
+      case ('on', 'true', '.true.', '1')
+        neq_cfg%coupled_lambda = .true.
+      case ('off', 'false', '.false.', '0')
+        neq_cfg%coupled_lambda = .false.
+      case default
+        write(*,'(a,a)') '>>> ERROR: Invalid [neq_abfe] coupled_lambda: ', trim(val_str)
+        ok = .false.
+      end select
+    case ('RESTR_SCHEDULE')
+      read(val_str, *, iostat=fstat) neq_cfg%restr%start_val, neq_cfg%restr%end_val, &
+        neq_cfg%restr%t0, neq_cfg%restr%t1
+      if (fstat /= 0) then
+        write(*,'(a,a)') '>>> ERROR: Invalid [neq_abfe] restr_schedule: ', trim(val_str)
+        ok = .false.
+      end if
+    case ('ELEC_SCHEDULE')
+      read(val_str, *, iostat=fstat) neq_cfg%elec%start_val, neq_cfg%elec%end_val, &
+        neq_cfg%elec%t0, neq_cfg%elec%t1
+      if (fstat /= 0) then
+        write(*,'(a,a)') '>>> ERROR: Invalid [neq_abfe] elec_schedule: ', trim(val_str)
+        ok = .false.
+      end if
+    case ('VDW_SCHEDULE')
+      read(val_str, *, iostat=fstat) neq_cfg%vdw%start_val, neq_cfg%vdw%end_val, &
+        neq_cfg%vdw%t0, neq_cfg%vdw%t1
+      if (fstat /= 0) then
+        write(*,'(a,a)') '>>> ERROR: Invalid [neq_abfe] vdw_schedule: ', trim(val_str)
+        ok = .false.
+      end if
+    case default
+      write(*,'(a,a)') '>>> ERROR: Unknown [neq_abfe] key: ', trim(key)
+      ok = .false.
+    end select
+  end do
+
+  call validate_neq_config(neq_cfg, cfg_ok, errmsg)
+  if (.not. cfg_ok) then
+    write(*,'(a,a)') '>>> ERROR: [neq_abfe] ', trim(errmsg)
+    ok = .false.
+  end if
+
+  write(*,'(a)') 'Using NEQ-TI ABFE multi-channel switching'
+  if (neq_cfg%reverse) then
+    write(*,'(a)') '  direction      = reverse'
+  else
+    write(*,'(a)') '  direction      = forward'
+  end if
+  write(*,'(a,a)')     '  work_file      = ', trim(neq_cfg%work_file)
+  write(*,'(a,i0)')    '  work_interval  = ', neq_cfg%work_interval
+  write(*,'(a,l1)')    '  coupled_lambda = ', neq_cfg%coupled_lambda
+  write(*,'(a,4f8.4)') '  restr_schedule = ', neq_cfg%restr%start_val, neq_cfg%restr%end_val, &
+    neq_cfg%restr%t0, neq_cfg%restr%t1
+  write(*,'(a,4f8.4)') '  elec_schedule  = ', neq_cfg%elec%start_val, neq_cfg%elec%end_val, &
+    neq_cfg%elec%t0, neq_cfg%elec%t1
+  write(*,'(a,4f8.4)') '  vdw_schedule   = ', neq_cfg%vdw%start_val, neq_cfg%vdw%end_val, &
+    neq_cfg%vdw%t0, neq_cfg%vdw%t1
+end subroutine parse_neq_abfe_section
+
+
+subroutine write_neq_work_header
+  if (neq_work_unit <= 0) return
+  write(neq_work_unit, '(a)') '# Q_NEQ_ABFE_WORK_V1'
+  write(neq_work_unit, '(a)') '# units kcal/mol'
+  if (neq_cfg%reverse) then
+    write(neq_work_unit, '(a)') '# direction reverse'
+  else
+    write(neq_work_unit, '(a)') '# direction forward'
+  end if
+  write(neq_work_unit, '(a,1x,i0)') '# nsteps', nsteps
+  write(neq_work_unit, '(a,1x,l1)') '# coupled_lambda', neq_cfg%coupled_lambda
+  write(neq_work_unit, '(a,4(1x,es24.16))') '# restr_schedule', &
+    neq_cfg%restr%start_val, neq_cfg%restr%end_val, neq_cfg%restr%t0, neq_cfg%restr%t1
+  write(neq_work_unit, '(a,4(1x,es24.16))') '# elec_schedule', &
+    neq_cfg%elec%start_val, neq_cfg%elec%end_val, neq_cfg%elec%t0, neq_cfg%elec%t1
+  write(neq_work_unit, '(a,4(1x,es24.16))') '# vdw_schedule', &
+    neq_cfg%vdw%start_val, neq_cfg%vdw%end_val, neq_cfg%vdw%t0, neq_cfg%vdw%t1
+  write(neq_work_unit, '(a)') '# columns step u lam_restr lam_elec lam_vdw dW W_total'
+  flush(neq_work_unit)
+end subroutine write_neq_work_header
+
+
+subroutine neq_abfe_step_work(step_idx)
+  ! Evaluate U(x_n, lambda(step_idx+1)) on the exact frozen coordinates x_n
+  ! before the integrator advances x_n -> x_{n+1}, accumulating exact discrete work.
+  integer, intent(in) :: step_idx
+  type(energies) :: saved_E
+  type(q_energies), allocatable :: saved_EQ(:)
+  real(8), allocatable :: saved_d(:)
+  real(8) :: saved_lam_restr, saved_lam_elec, saved_lam_vdw
+  real(8) :: u_curr, u_next, dw, u_prog
+
+  allocate(saved_EQ(nstates), saved_d(size(d)))
+  saved_E = E
+  saved_EQ = EQ
+  saved_d = d
+  saved_lam_restr = neq_lam_restr
+  saved_lam_elec  = neq_lam_elec
+  saved_lam_vdw   = neq_lam_vdw
+  u_curr = E%potential
+
+  foreign_hamiltonian_evaluation = .true.
+  call eval_neq_schedule(step_idx + 1, nsteps, neq_cfg, neq_lam_restr, neq_lam_elec, neq_lam_vdw)
+  EQ(1)%lambda = neq_lam_vdw
+  EQ(2)%lambda = 1.0_8 - neq_lam_vdw
+  call pot_energy
+  foreign_hamiltonian_evaluation = .false.
+
+  if (nodeid .eq. 0) then
+    u_next = E%potential
+    dw = u_next - u_curr
+    neq_work_total = neq_work_total + dw
+    if (mod(step_idx + 1, neq_cfg%work_interval) == 0 .or. step_idx == nsteps - 1) then
+      u_prog = real(step_idx + 1, 8) / real(nsteps, 8)
+      write(neq_work_unit, '(i10,6(1x,es24.16))') step_idx + 1, u_prog, &
+        neq_lam_restr, neq_lam_elec, neq_lam_vdw, dw, neq_work_total
+      flush(neq_work_unit)
+    end if
+  end if
+
+  E = saved_E
+  EQ = saved_EQ
+  d = saved_d
+  neq_lam_restr = saved_lam_restr
+  neq_lam_elec  = saved_lam_elec
+  neq_lam_vdw   = saved_lam_vdw
+  deallocate(saved_EQ, saved_d)
+end subroutine neq_abfe_step_work
 
 
 end module md
