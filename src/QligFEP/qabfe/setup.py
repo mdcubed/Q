@@ -175,7 +175,12 @@ def _parse_pdb_coords(pdb_path: Path) -> tuple[list[list[Any]], np.ndarray]:
     coords: list[list[float]] = []
     for raw in pdb_path.read_text().splitlines():
         if raw.startswith(("ATOM  ", "HETATM")):
-            parsed = pdb_parse_in(raw)
+            line = raw.ljust(80)
+            if not line[54:60].strip():
+                line = line[:54] + "  1.00" + line[60:]
+            if not line[60:66].strip():
+                line = line[:60] + "  0.00" + line[66:]
+            parsed = pdb_parse_in(line)
             if isinstance(parsed, list):
                 records.append(parsed)
                 coords.append([float(parsed[8]), float(parsed[9]), float(parsed[10])])
@@ -218,8 +223,9 @@ def _merge_prm_files(
         if in_at and s and not s.startswith("!"):
             existing_types.add(s.split()[0])
 
+    lig_types = {line.split()[0] for line in lig_sec["atom_types"] if line.split()}
     cwt_at_filtered = [
-        line for line in cwt_sec["atom_types"] if line.split()[0] not in existing_types and line.split()[0] != "DUM"
+        line for line in cwt_sec["atom_types"] if line.split()[0] not in (existing_types | lig_types)
     ]
 
     marker_map = {
@@ -468,7 +474,7 @@ class QABFESetup:
             f"lrf                       99\n\n"
             f"[sphere]\n"
             f"shell_force               10.0\n"
-            f"shell_radius              {int(round(self.cfg.sphere_radius))}\n\n"
+            f"shell_radius              {0.85 * self.cfg.sphere_radius:.2f}\n\n"
             f"[solvent]\n"
             f"radial_force              60.0\n"
             f"polarization              on\n"
@@ -522,7 +528,19 @@ class QABFESetup:
         shutil.copy2(merged_pdb_path, inputdir / "system_abfe.pdb")
         shutil.copy2(merged_prm_path, inputdir / "abfe_merged.prm")
         if water_pdb_src is not None and water_pdb_src.exists():
-            shutil.copy2(water_pdb_src, inputdir / "water.pdb")
+            raw_wat = water_pdb_src.read_text().splitlines()
+            first = raw_wat[0].strip() if raw_wat else ""
+            has_qprep_sphere_hdr = (
+                bool(first)
+                and first.upper().endswith("SPHERE")
+                and not first.upper().startswith(("TITLE", "REMARK", "ATOM", "HETATM"))
+            )
+            if has_qprep_sphere_hdr:
+                wat_out_lines = raw_wat
+            else:
+                wat_atom_lines = [ln for ln in raw_wat if ln.startswith(("ATOM  ", "HETATM"))]
+                wat_out_lines = [f"{self.cfg.sphere_radius:.1f} SPHERE", *wat_atom_lines]
+            (inputdir / "water.pdb").write_text("\n".join(wat_out_lines) + "\n")
 
         if cwt_info is not None:
             (inputdir / "cwt.lib").write_text(cwt_info["lib_text"])
@@ -566,11 +584,52 @@ class QABFESetup:
             # Refresh serials from top_p.pdb if present
             top_p = inputdir / "top_p.pdb"
             if top_p.exists():
-                recs, _ = _parse_pdb_coords(top_p)
+                recs, top_coords = _parse_pdb_coords(top_p)
                 lig_serials = [int(r[1]) for r in recs if r[4] == self.cfg.lig_resname]
                 if cwt_serials is not None:
                     cwt_atoms_top = [int(r[1]) for r in recs if r[4] == "CWT"]
                     cwt_serials = [cwt_atoms_top[i : i + 3] for i in range(0, len(cwt_atoms_top), 3)]
+                if boresch_params is not None:
+                    # Remap Boresch 1-based anchor indices from merged PDB to qprep topology order
+                    merged_recs, merged_coords = _parse_pdb_coords(merged_pdb_path)
+                    merged_serial_to_xyz = {int(r[1]): xyz for r, xyz in zip(merged_recs, merged_coords)}
+                    remapped: list[int] = []
+                    for old_idx in (
+                        boresch_params.iA,
+                        boresch_params.iB,
+                        boresch_params.iC,
+                        boresch_params.ia,
+                        boresch_params.ib,
+                        boresch_params.ic,
+                    ):
+                        target_xyz = merged_serial_to_xyz[old_idx]
+                        dists = np.linalg.norm(top_coords - target_xyz[None, :], axis=1)
+                        best = int(np.argmin(dists))
+                        if dists[best] > 0.05:
+                            raise RuntimeError(
+                                f"Failed to remap Boresch anchor {old_idx} into top_p.pdb (min dist {dists[best]:.3f} A)"
+                            )
+                        remapped.append(int(recs[best][1]))
+                    boresch_params = BoreschParams(
+                        iA=remapped[0],
+                        iB=remapped[1],
+                        iC=remapped[2],
+                        ia=remapped[3],
+                        ib=remapped[4],
+                        ic=remapped[5],
+                        r0=boresch_params.r0,
+                        thA0_deg=boresch_params.thA0_deg,
+                        thB0_deg=boresch_params.thB0_deg,
+                        phA0_deg=boresch_params.phA0_deg,
+                        phB0_deg=boresch_params.phB0_deg,
+                        phC0_deg=boresch_params.phC0_deg,
+                        kr=boresch_params.kr,
+                        kthA=boresch_params.kthA,
+                        kthB=boresch_params.kthB,
+                        kphA=boresch_params.kphA,
+                        kphB=boresch_params.kphB,
+                        kphC=boresch_params.kphC,
+                    )
 
         self._write_fep_file(
             inputdir / "FEP1.fep",
@@ -632,9 +691,9 @@ class QABFESetup:
             stem = f"md_{l1_s.replace('.', '')}_{l2_s.replace('.', '')}"
 
             if stage_kind == "restr":
-                b_line = boresch_params.to_q_line(ipsi=0, lambda_restr=l2_val) if boresch_params else ""
-                md_l1, md_l2 = "1.000", "0.000"
-                foreign = None
+                b_line = boresch_params.to_q_line(ipsi=2, lambda_restr=1.0) if boresch_params else ""
+                md_l1, md_l2 = l1_s, l2_s
+                foreign = lam_strs
             elif stage_kind == "vdw":
                 b_line = boresch_params.to_q_line(ipsi=0, lambda_restr=1.0) if boresch_params else ""
                 md_l1, md_l2 = l1_s, l2_s
@@ -642,7 +701,7 @@ class QABFESetup:
             else:  # elec
                 b_line = boresch_params.to_q_line(ipsi=0, lambda_restr=1.0) if boresch_params else ""
                 md_l1, md_l2 = l1_s, l2_s
-                foreign = None
+                foreign = lam_strs
 
             inp_txt = self._render_inp(
                 steps=self.cfg.prod_steps,
@@ -832,23 +891,81 @@ class QABFESetup:
             membrane_slab = detect_membrane_slab(self.cfg.protein_pdb)
             manifest["membrane_slab_A"] = list(membrane_slab) if membrane_slab else None
 
+            water_pdb_for_stages = self.cfg.water_pdb
+            cwt_from_water_pdb: list[list[Any]] = []
             if cwt_info is not None:
-                coion_sel = select_coion_water(
-                    self.cfg.protein_pdb,
-                    center=center,
-                    sphere_radius=self.cfg.sphere_radius,
-                    lig_resname=self.cfg.lig_resname,
-                )
+                prot_has_waters = any(str(r[4]).strip() in {"HOH", "WAT", "TIP", "TIP3", "SPC"} for r in prot_records)
+                if prot_has_waters or self.cfg.water_pdb is None:
+                    coion_sel = select_coion_water(
+                        self.cfg.protein_pdb,
+                        center=center,
+                        sphere_radius=self.cfg.sphere_radius,
+                        lig_resname=self.cfg.lig_resname,
+                    )
+                else:
+                    # Waters live in water_pdb (standard qprep_prot split): combine temporarily
+                    # to compute exact clearances against protein + lipids + ligand, then remove
+                    # the chosen water from water_pdb and append it as CWT in complex_merged.pdb.
+                    wat_records, _ = _parse_pdb_coords(self.cfg.water_pdb)
+                    comb_pdb = complex_dir / "_coion_search.pdb"
+                    comb_lines: list[str] = []
+                    ser_tmp = 0
+                    wat_map: dict[int, list[Any]] = {}
+                    for r in prot_records:
+                        ser_tmp += 1
+                        rc = list(r)
+                        rc[1] = ser_tmp
+                        comb_lines.append(pdb_parse_out(rc))
+                    for r in lig_records:
+                        ser_tmp += 1
+                        rc = list(r)
+                        rc[1] = ser_tmp
+                        rc[4] = self.cfg.lig_resname
+                        comb_lines.append(pdb_parse_out(rc))
+                    for r in wat_records:
+                        ser_tmp += 1
+                        rc = list(r)
+                        rc[1] = ser_tmp
+                        wat_map[ser_tmp] = r
+                        comb_lines.append(pdb_parse_out(rc))
+                    comb_pdb.write_text("\n".join(comb_lines) + "\n")
+                    coion_sel = select_coion_water(
+                        comb_pdb,
+                        center=center,
+                        sphere_radius=self.cfg.sphere_radius,
+                        lig_resname=self.cfg.lig_resname,
+                    )
+                    chosen_orig_serials = {int(wat_map[s][1]) for s in coion_sel["atom_indices"] if s in wat_map}
+                    cwt_from_water_pdb = [wat_map[s] for s in coion_sel["atom_indices"] if s in wat_map]
+                    # Write filtered water.pdb preserving TITLE/header lines and excluding promoted co-ion water
+                    filtered_wat_pdb = complex_dir / "water_without_coion.pdb"
+                    filt_lines: list[str] = []
+                    for raw_w in self.cfg.water_pdb.read_text().splitlines():
+                        if raw_w.startswith(("ATOM  ", "HETATM")):
+                            try:
+                                ser_w = int(raw_w[6:11].strip())
+                            except ValueError:
+                                ser_w = -1
+                            if ser_w in chosen_orig_serials:
+                                continue
+                        filt_lines.append(raw_w)
+                    filtered_wat_pdb.write_text("\n".join(filt_lines) + "\n")
+                    water_pdb_for_stages = filtered_wat_pdb
+                    comb_pdb.unlink(missing_ok=True)
                 r_ion_matched = float(coion_sel["r_ion"])
                 manifest["complex_coion_water"] = coion_sel
                 complex_cwt_info = cwt_info
 
-            # Merge protein + ligand (+ optional CWT if not already converted from HOH)
+            # Merge protein + ligand (+ optional CWT)
             complex_merged_pdb = complex_dir / "complex_merged.pdb"
             serial = 0
             resseq = 0
             out_lines: list[str] = []
-            cwt_target_serials = set(manifest["complex_coion_water"]["atom_indices"]) if "complex_coion_water" in manifest else set()
+            cwt_target_serials = (
+                set(manifest["complex_coion_water"]["atom_indices"])
+                if ("complex_coion_water" in manifest and not cwt_from_water_pdb)
+                else set()
+            )
             complex_cwt_serials_list: list[int] = []
             for rec in prot_records:
                 serial += 1
@@ -864,8 +981,7 @@ class QABFESetup:
                     out_lines.append(pdb_parse_out(rec_copy))
                 resseq = max(resseq, int(rec[6]))
 
-            # If coion water was selected from protein_processed.pdb, ensure CWT atoms exist;
-            # append ligand atoms after protein.
+            # Append ligand atoms after protein.
             resseq += 1
             lig_serials_complex: list[int] = []
             for rec in lig_records:
@@ -876,6 +992,20 @@ class QABFESetup:
                 rec_copy[6] = resseq
                 lig_serials_complex.append(serial)
                 out_lines.append(pdb_parse_out(rec_copy))
+
+            # Append promoted co-ion water as CWT residue (O, H1, H2) if sourced from water_pdb
+            if cwt_from_water_pdb:
+                resseq += 1
+                cwt_names = ("O", "H1", "H2")
+                for aname, rec in zip(cwt_names, cwt_from_water_pdb):
+                    serial += 1
+                    rec_copy = list(rec)
+                    rec_copy[1] = serial
+                    rec_copy[2] = aname
+                    rec_copy[4] = "CWT"
+                    rec_copy[6] = resseq
+                    complex_cwt_serials_list.append(serial)
+                    out_lines.append(pdb_parse_out(rec_copy))
             complex_merged_pdb.write_text("\n".join(out_lines) + "\n")
 
             # Select Boresch anchors on the merged complex PDB (or trajectory)
@@ -900,6 +1030,34 @@ class QABFESetup:
             )
             solute_density = 0.045 if membrane_slab is not None else 0.05794
 
+            # Auto-detect CYX disulfide bonds (SG-SG < 2.5 A) or parse explicit cysbond list
+            cysbond_cmds: list[str] = []
+            if self.cfg.cysbond and self.cfg.cysbond.lower() not in {"none", "off"}:
+                if self.cfg.cysbond.lower() == "auto":
+                    sg_atoms = [
+                        (int(r[6]), np.array([float(r[8]), float(r[9]), float(r[10])], dtype=float))
+                        for r in prot_records
+                        if str(r[4]).strip() == "CYX" and str(r[2]).strip() == "SG"
+                    ]
+                    used_sg: set[int] = set()
+                    for i_sg in range(len(sg_atoms)):
+                        if i_sg in used_sg:
+                            continue
+                        for j_sg in range(i_sg + 1, len(sg_atoms)):
+                            if j_sg in used_sg:
+                                continue
+                            if float(np.linalg.norm(sg_atoms[i_sg][1] - sg_atoms[j_sg][1])) < 2.5:
+                                cysbond_cmds.append(f"addbond {sg_atoms[i_sg][0]}:SG {sg_atoms[j_sg][0]}:SG y")
+                                used_sg.update({i_sg, j_sg})
+                                break
+                else:
+                    for pair_tok in self.cfg.cysbond.split(","):
+                        pair_tok = pair_tok.strip()
+                        if "_" in pair_tok:
+                            r1, r2 = pair_tok.split("_", 1)
+                            cysbond_cmds.append(f"addbond {r1}:SG {r2}:SG y")
+            cysbond_str = "\n".join(cysbond_cmds)
+
             s_restr = self._write_stage_files(
                 complex_dir / "1.restr",
                 stage_kind="restr",
@@ -916,7 +1074,8 @@ class QABFESetup:
                 cwt_serials=complex_cwt_triples,
                 cwt_info=complex_cwt_info,
                 boresch_params=boresch_params,
-                water_pdb_src=self.cfg.water_pdb,
+                cysbonds=cysbond_str,
+                water_pdb_src=water_pdb_for_stages,
             )
             s_celec = self._write_stage_files(
                 complex_dir / "2.elec",
@@ -934,7 +1093,8 @@ class QABFESetup:
                 cwt_serials=complex_cwt_triples,
                 cwt_info=complex_cwt_info,
                 boresch_params=boresch_params,
-                water_pdb_src=self.cfg.water_pdb,
+                cysbonds=cysbond_str,
+                water_pdb_src=water_pdb_for_stages,
                 prev_stage_dir=complex_dir / "1.restr",
             )
             s_cvdw = self._write_stage_files(
@@ -953,7 +1113,8 @@ class QABFESetup:
                 cwt_serials=complex_cwt_triples,
                 cwt_info=complex_cwt_info,
                 boresch_params=boresch_params,
-                water_pdb_src=self.cfg.water_pdb,
+                cysbonds=cysbond_str,
+                water_pdb_src=water_pdb_for_stages,
                 prev_stage_dir=complex_dir / "2.elec",
             )
             manifest["stages"]["complex/1.restr"] = s_restr

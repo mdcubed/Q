@@ -373,7 +373,8 @@ def write_cwt_parameters(
     prm_text = (
         "[atom_types]\n"
         + "\n".join(prm_atom_types)
-        + "\n\n[bonds]\n"
+        + f"\n{'DUM':<12}{'0.0000':>8}{'0.0000':>8}{'0.0000':>10}{'0.0000':>8}{'0.0000':>10}{'1.0080':>8}\n"
+        + "\n[bonds]\n"
         + f"{h_type:<13}{h_type:<13}1106.0     1.5136\n"
         + f"{h_type:<13}{o_type:<13}1106.0     0.9572\n"
         + f"{'DUM':<13}{'DUM':<13}1106.0     1.5136\n"
