@@ -1214,7 +1214,19 @@ class QABFESetup:
         manifest["stages"]["water/1.elec"] = s_welec
         manifest["stages"]["water/2.vdw"] = s_wvdw
 
-        # Charge correction (analytical Born / APBS PB)
+        # Charge correction (analytical Born / APBS PB, Q_prot & perstate_born aware)
+        # Parse environment net charge from complex qprep.out ("total charge of not excluded: X")
+        complex_env_charge = 0.0
+        if self.cfg.mode == "abfe":
+            qprep_out_p = out_dir / "complex" / "1.restr" / "inputfiles" / "qprep.out"
+            if qprep_out_p.exists():
+                import re as _re
+
+                m_q = _re.search(r"total charge of not excluded:\s*([-+0-9.]+)", qprep_out_p.read_text())
+                if m_q:
+                    complex_env_charge = float(m_q.group(1)) - lig_charge
+        manifest["complex_env_net_charge"] = float(complex_env_charge)
+
         if abs(lig_charge) > 0.01:
             if effective_charge_mode == "pb":
                 pqr_rows = [
@@ -1226,6 +1238,8 @@ class QABFESetup:
                         pqr_rows,
                         center=center,
                         sphere_radius=self.cfg.sphere_radius,
+                        env_net_charge=0.0,
+                        subtract_isotropic_born=True,
                         temperature=self.cfg.temperature,
                         apbs_bin=self.cfg.apbs_bin,
                     )
@@ -1243,6 +1257,8 @@ class QABFESetup:
                             sphere_radius=self.cfg.sphere_radius,
                             membrane_slab=membrane_slab,
                             exterior_protein_coords=prot_heavy,
+                            env_net_charge=complex_env_charge,
+                            subtract_isotropic_born=True,
                             temperature=self.cfg.temperature,
                             apbs_bin=self.cfg.apbs_bin,
                         )
@@ -1252,9 +1268,9 @@ class QABFESetup:
                             pb_cpx["dg_pb_outer_kcal"] - pb_wat["dg_pb_outer_kcal"]
                         )
                 else:
-                    born = analytical_born_sphere(lig_charge, self.cfg.sphere_radius)
-                    manifest["dg_charge_water_kcal"] = born
-                    manifest["dg_charge_complex_kcal"] = born if self.cfg.mode == "abfe" else 0.0
+                    # perstate_born_correction on already includes isotropic Born in MD energies
+                    manifest["dg_charge_water_kcal"] = 0.0
+                    manifest["dg_charge_complex_kcal"] = 0.0
                     manifest["dg_charge_kcal"] = 0.0
             elif effective_charge_mode == "coion":
                 # Co-ion cancels leading monopole; compute residual dipole/membrane PB correction via APBS
@@ -1271,6 +1287,8 @@ class QABFESetup:
                         sphere_radius=self.cfg.sphere_radius,
                         coion_atom_index=coion_idx,
                         coion_charge=lig_charge,
+                        env_net_charge=0.0,
+                        subtract_isotropic_born=True,
                         temperature=self.cfg.temperature,
                         apbs_bin=self.cfg.apbs_bin,
                     )
@@ -1292,6 +1310,8 @@ class QABFESetup:
                             exterior_protein_coords=prot_heavy,
                             coion_atom_index=coion_idx,
                             coion_charge=lig_charge,
+                            env_net_charge=complex_env_charge,
+                            subtract_isotropic_born=True,
                             temperature=self.cfg.temperature,
                             apbs_bin=self.cfg.apbs_bin,
                         )

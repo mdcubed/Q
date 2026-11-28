@@ -702,6 +702,8 @@ def compute_pb_outer_sphere_correction(
     exterior_protein_radius: float = 3.2,
     coion_atom_index: int | None = None,
     coion_charge: float | None = None,
+    env_net_charge: float = 0.0,
+    subtract_isotropic_born: bool = False,
     grid_dim: int = 97,
     box_scale: float = 5.0,
     temperature: float = 298.15,
@@ -814,27 +816,57 @@ def compute_pb_outer_sphere_correction(
             _write_opendx(fin_p, arr_fin, ox + sx, oy + sy, oz + sz, h)
             _write_opendx(inf_p, arr_inf, ox + sx, oy + sy, oz + sz, h)
 
+        # Optional sphere environment net charge (e.g., Q_prot = -1 for holo-neutralized GPCR
+        # binding pocket with Asp3.32) placed at sphere center in both State 1 and State 2 so
+        # APBS evaluates the true net sphere monopole/dipole in each end-state.
+        has_env_q = abs(float(env_net_charge)) > 1e-6
+        env_row = np.array([[center_arr[0], center_arr[1], center_arr[2], float(env_net_charge), 2.0]], dtype=float)
+
         if coion_atom_index is None:
-            pqr_s1 = d / "state1.pqr"
-            _write_pqr(pqr_s1, records)
-            e_fin_1, e_inf_1 = _run_apbs_pair(
-                apbs_path, d, pqr_s1, grid_dim, glen, center_arr, eps_in, eps_water, dx_fin_paths, dx_inf_paths, temperature
-            )
-            dg_pb_s1 = float(e_inf_1 - e_fin_1)
-            dg_pb_s2 = 0.0
+            rec_s1 = np.vstack([records, env_row]) if has_env_q else records.copy()
+            q_s1 = float(rec_s1[:, 3].sum())
+            q_s2 = float(env_net_charge) if has_env_q else 0.0
+
+            if abs(q_s1) > 1e-6 or not has_env_q:
+                pqr_s1 = d / "state1.pqr"
+                _write_pqr(pqr_s1, rec_s1)
+                e_fin_1, e_inf_1 = _run_apbs_pair(
+                    apbs_path, d, pqr_s1, grid_dim, glen, center_arr, eps_in, eps_water, dx_fin_paths, dx_inf_paths, temperature
+                )
+                dg_pb_s1 = float(e_inf_1 - e_fin_1)
+            else:
+                e_fin_1, e_inf_1, dg_pb_s1 = 0.0, 0.0, 0.0
+
+            if has_env_q:
+                rec_s2 = rec_s1.copy()
+                rec_s2[:-1, 3] = 0.0
+                pqr_s2 = d / "state2.pqr"
+                _write_pqr(pqr_s2, rec_s2)
+                e_fin_2, e_inf_2 = _run_apbs_pair(
+                    apbs_path, d, pqr_s2, grid_dim, glen, center_arr, eps_in, eps_water, dx_fin_paths, dx_inf_paths, temperature
+                )
+                dg_pb_s2 = float(e_inf_2 - e_fin_2)
+            else:
+                dg_pb_s2 = 0.0
+
             q_net = float(records[:, 3].sum())
             mode = "direct"
         else:
             if not (0 <= coion_atom_index < len(records)):
                 raise IndexError(f"coion_atom_index={coion_atom_index} out of bounds for {len(records)} atoms")
-            rec_s1 = records.copy()
-            rec_s1[coion_atom_index, 3] = 0.0
-            rec_s2 = records.copy()
+            rec_s1_base = records.copy()
+            rec_s1_base[coion_atom_index, 3] = 0.0
+            rec_s2_base = records.copy()
             mask = np.ones(len(records), dtype=bool)
             mask[coion_atom_index] = False
-            rec_s2[mask, 3] = 0.0
+            rec_s2_base[mask, 3] = 0.0
             if coion_charge is not None:
-                rec_s2[coion_atom_index, 3] = float(coion_charge)
+                rec_s2_base[coion_atom_index, 3] = float(coion_charge)
+
+            rec_s1 = np.vstack([rec_s1_base, env_row]) if has_env_q else rec_s1_base
+            rec_s2 = np.vstack([rec_s2_base, env_row]) if has_env_q else rec_s2_base
+            q_s1 = float(rec_s1[:, 3].sum())
+            q_s2 = float(rec_s2[:, 3].sum())
 
             pqr_s1 = d / "state1.pqr"
             pqr_s2 = d / "state2.pqr"
@@ -849,14 +881,24 @@ def compute_pb_outer_sphere_correction(
             )
             dg_pb_s1 = float(e_inf_1 - e_fin_1)
             dg_pb_s2 = float(e_inf_2 - e_fin_2)
-            q_net = float(rec_s1[:, 3].sum())
+            q_net = float(rec_s1_base[:, 3].sum())
             mode = "coion_residual"
 
-        dg_pb_outer = float(dg_pb_s1 - dg_pb_s2)
+        dg_pb_raw = float(dg_pb_s1 - dg_pb_s2)
+        born_iso_diff = float(
+            analytical_born_sphere(q_s1, sphere_radius, eps_in=1.0, eps_out=eps_water)
+            - analytical_born_sphere(q_s2, sphere_radius, eps_in=1.0, eps_out=eps_water)
+        )
+        # When Q6 runs with perstate_born_correction on, isotropic sphere Born is already
+        # included in the MD energies; subtract it so APBS contributes only the anisotropic
+        # membrane/protein/off-center outer-sphere residual without double-counting.
+        dg_pb_outer = float(dg_pb_raw - born_iso_diff) if subtract_isotropic_born else dg_pb_raw
         ana_born = analytical_born_sphere(q_net, sphere_radius, eps_in=eps_in, eps_out=eps_water)
         return {
             "mode": mode,
             "dg_pb_outer_kcal": dg_pb_outer,
+            "dg_pb_outer_raw_kcal": dg_pb_raw,
+            "dg_born_iso_subtracted_kcal": born_iso_diff if subtract_isotropic_born else 0.0,
             "dg_decouple_correction_kcal": float(-dg_pb_outer),
             "dg_pb_state1_kcal": dg_pb_s1,
             "dg_pb_state2_kcal": dg_pb_s2,
@@ -864,6 +906,9 @@ def compute_pb_outer_sphere_correction(
             "dg_elec_inf_kcal": e_inf_1,
             "analytical_born_kcal": ana_born,
             "net_charge": q_net,
+            "env_net_charge": float(env_net_charge),
+            "q_total_state1": q_s1,
+            "q_total_state2": q_s2,
             "sphere_radius_A": float(sphere_radius),
             "grid_dim": int(grid_dim),
             "grid_spacing_A": float(h),

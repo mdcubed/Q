@@ -1862,7 +1862,18 @@ if __name__ == "__main__":
             "reverse": wat_rev_info,
         }
 
-        # Charge correction (analytical Born / APBS PB)
+        # Charge correction (analytical Born / APBS PB, Q_prot & perstate_born aware)
+        complex_env_charge = 0.0
+        if self.cfg.mode == "abfe":
+            qprep_out_p = out_dir / "complex" / "holo_eq" / "inputfiles" / "qprep.out"
+            if qprep_out_p.exists():
+                import re as _re
+
+                m_q = _re.search(r"total charge of not excluded:\s*([-+0-9.]+)", qprep_out_p.read_text())
+                if m_q:
+                    complex_env_charge = float(m_q.group(1)) - lig_charge
+        manifest["complex_env_net_charge"] = float(complex_env_charge)
+
         if abs(lig_charge) > 0.01:
             if effective_charge_mode == "pb":
                 pqr_rows = [
@@ -1874,6 +1885,8 @@ if __name__ == "__main__":
                         pqr_rows,
                         center=center,
                         sphere_radius=self.cfg.sphere_radius,
+                        env_net_charge=0.0,
+                        subtract_isotropic_born=True,
                         temperature=self.cfg.temperature,
                         apbs_bin=self.cfg.apbs_bin,
                     )
@@ -1891,6 +1904,8 @@ if __name__ == "__main__":
                             sphere_radius=self.cfg.sphere_radius,
                             membrane_slab=membrane_slab,
                             exterior_protein_coords=prot_heavy,
+                            env_net_charge=complex_env_charge,
+                            subtract_isotropic_born=True,
                             temperature=self.cfg.temperature,
                             apbs_bin=self.cfg.apbs_bin,
                         )
@@ -1900,9 +1915,8 @@ if __name__ == "__main__":
                             pb_cpx["dg_pb_outer_kcal"] - pb_wat["dg_pb_outer_kcal"]
                         )
                 else:
-                    born = analytical_born_sphere(lig_charge, self.cfg.sphere_radius)
-                    manifest["dg_charge_water_kcal"] = born
-                    manifest["dg_charge_complex_kcal"] = born if self.cfg.mode == "abfe" else 0.0
+                    manifest["dg_charge_water_kcal"] = 0.0
+                    manifest["dg_charge_complex_kcal"] = 0.0
                     manifest["dg_charge_kcal"] = 0.0
             elif effective_charge_mode == "coion":
                 if self.cfg.run_pb and self.cfg.apbs_bin.exists() and water_cwt_o_xyz is not None:
@@ -1918,6 +1932,8 @@ if __name__ == "__main__":
                         sphere_radius=self.cfg.sphere_radius,
                         coion_atom_index=coion_idx,
                         coion_charge=lig_charge,
+                        env_net_charge=0.0,
+                        subtract_isotropic_born=True,
                         temperature=self.cfg.temperature,
                         apbs_bin=self.cfg.apbs_bin,
                     )
@@ -1939,6 +1955,8 @@ if __name__ == "__main__":
                             exterior_protein_coords=prot_heavy,
                             coion_atom_index=coion_idx,
                             coion_charge=lig_charge,
+                            env_net_charge=complex_env_charge,
+                            subtract_isotropic_born=True,
                             temperature=self.cfg.temperature,
                             apbs_bin=self.cfg.apbs_bin,
                         )
