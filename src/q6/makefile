@@ -191,6 +191,10 @@ test-boresch: boresch.o test_boresch.o
 	${FC} ${FFLAGS} $+ -o test_boresch
 	./test_boresch
 
+test-neq-abfe: neq_abfe.o test_neq_abfe.o
+	${FC} ${FFLAGS} $+ -o test_neq_abfe
+	./test_neq_abfe
+
 debug:
 	@make FFLAGS="${DEBUG}" \
     qfep qprep qdyn qdum qcalc move1 move2
@@ -218,7 +222,7 @@ qcalc qdyn qdyn_test qdum qdynp qfep: nrgy.o
 
 qcalc qdyn qdyn_test qdum qdynp: qsoftcore.o qatom.o
 
-qdyn qdum qdynp: lincs.o settle.o boresch.o
+qdyn qdum qdynp: lincs.o settle.o boresch.o neq_abfe.o
 
 qcalc qprep qfep: parse.o
 
@@ -335,16 +339,22 @@ boresch.o: boresch.f90
 test_boresch.o: test_boresch.f90 boresch.o
 	${FC} ${FFLAGS} -c $<
 
-md.o: md.f90 boundary_corrections.o mpiglob.o qatom.o qsoftcore.o sizes.o trj.o topo.o lincs.o settle.o boresch.o
+neq_abfe.o: neq_abfe.f90
+	${FC} ${FFLAGS} -c $<
+
+test_neq_abfe.o: test_neq_abfe.f90 neq_abfe.o
+	${FC} ${FFLAGS} -c $<
+
+md.o: md.f90 boundary_corrections.o mpiglob.o qatom.o qsoftcore.o sizes.o trj.o topo.o lincs.o settle.o boresch.o neq_abfe.o
 	${FC} ${FFLAGS} ${FPP_FLG} -c md.f90
 
 md_test.o: md_test.f90 mpiglob.o qatom.o sizes.o trj.o topo.o
 	${FC} ${FFLAGS} ${FPP_FLG} -c md_test.f90
 
-md_dum.o:md.f90 boundary_corrections.o mpiglob.o qatom.o qsoftcore.o sizes.o trj.o topo.o lincs.o settle.o boresch.o
+md_dum.o:md.f90 boundary_corrections.o mpiglob.o qatom.o qsoftcore.o sizes.o trj.o topo.o lincs.o settle.o boresch.o neq_abfe.o
 	${FC} ${FFLAGS} ${FPP_FLG} -DDUM -c md.f90 -o md_dum.o
 
-md_mpi.o: md.f90 boundary_corrections.o mpiglob.o qatom.o qsoftcore.o sizes.o topo.o trj.o lincs.o settle.o lincs_mpi.o boresch.o
+md_mpi.o: md.f90 boundary_corrections.o mpiglob.o qatom.o qsoftcore.o sizes.o topo.o trj.o lincs.o settle.o lincs_mpi.o boresch.o neq_abfe.o
 	${MPIFC} ${MPIFLAGS} ${FFLAGS} ${FPP_FLG} -DUSE_MPI \
 	-c md.f90 -o md_mpi.o
 
