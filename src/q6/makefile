@@ -258,7 +258,7 @@ qcalc qdyn qdyn_test qdum qdynp qfep: nrgy.o
 
 qcalc qdyn qdyn_test qdum qdynp: qatom.o
 
-qdyn qdum qdynp: lincs.o settle.o
+qdyn qdum qdynp: lincs.o settle.o nb_fast.o
 
 qdyn qdynp qdyn_test qdum: hmr.o
 
@@ -371,16 +371,19 @@ test_settle.o: test_settle.f90 settle.o
 hmr.o: hmr.f90 topo.o qatom.o sizes.o
 	${FC} ${FFLAGS} -c $<
 
-md.o: md.f90 mpiglob.o qatom.o sizes.o trj.o topo.o lincs.o settle.o hmr.o
+nb_fast.o: nb_fast.f90 sizes.o topo.o
+	${FC} ${FFLAGS} ${FPP_FLG} -c $<
+
+md.o: md.f90 mpiglob.o qatom.o sizes.o trj.o topo.o lincs.o settle.o hmr.o nb_fast.o
 	${FC} ${FFLAGS} ${FPP_FLG} -c md.f90
 
 md_test.o: md_test.f90 mpiglob.o qatom.o sizes.o trj.o topo.o
 	${FC} ${FFLAGS} ${FPP_FLG} -c md_test.f90
 
-md_dum.o:md.f90 mpiglob.o qatom.o sizes.o trj.o topo.o lincs.o settle.o hmr.o
+md_dum.o:md.f90 mpiglob.o qatom.o sizes.o trj.o topo.o lincs.o settle.o hmr.o nb_fast.o
 	${FC} ${FFLAGS} ${FPP_FLG} -DDUM -c md.f90 -o md_dum.o
 
-md_mpi.o: md.f90 mpiglob.o qatom.o sizes.o topo.o trj.o lincs.o settle.o lincs_mpi.o hmr.o
+md_mpi.o: md.f90 mpiglob.o qatom.o sizes.o trj.o topo.o lincs.o settle.o lincs_mpi.o hmr.o nb_fast.o
 	${MPIFC} ${MPIFLAGS} ${FFLAGS} ${FPP_FLG} -DUSE_MPI \
 	-c md.f90 -o md_mpi.o
 
