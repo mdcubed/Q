@@ -59,6 +59,8 @@ module qatom
   integer                                 :: offset !offset number for topology atom numbers
   logical                                 :: qvdw_flag
   logical                                 :: qq_use_library_charges
+  logical, public                         :: decouple_only = .false.
+  integer, allocatable, public            :: q_decouple_group(:)
   integer(AI), allocatable                :: iqseq(:)
   integer, allocatable                    :: qiac(:,:)
   character(len=KEYLENGTH), allocatable   :: qtac(:)
@@ -242,6 +244,7 @@ subroutine qatom_shutdown
   if (allocated(softcore_lj_rsc)) deallocate(softcore_lj_rsc)
   if (allocated(softcore_q_lambda_factor)) deallocate(softcore_q_lambda_factor)
   if (allocated(softcore_enabled)) deallocate(softcore_enabled)
+  if (allocated(q_decouple_group)) deallocate(q_decouple_group)
 end subroutine qatom_shutdown
 
 
@@ -300,6 +303,7 @@ logical function qatom_load_atoms(fep_file)
     use_new_fep_format = .true.
     qatom_load_atoms = .true.                               !assume this for a start
     softcore_use_max_potential = .false.    !default
+    decouple_only = .false.                 !default
 
     call centered_heading('Reading Q atom list','-')
 
@@ -324,6 +328,10 @@ logical function qatom_load_atoms(fep_file)
        end if
        yes = prm_get_logical_by_key('qq_use_library_charges', qq_use_library_charges, .false.)
        yes = prm_get_logical_by_key('softcore_use_max_potential', softcore_use_max_potential, .false.)
+       yes = prm_get_logical_by_key('decouple_only', decouple_only, .false.)
+       if (decouple_only) then
+          write(*,'(a)') 'Q-atom decoupling mode: ON (intramolecular Q-Q pairs fixed at state 1)'
+       end if
 
        ! Parse soft-core method selection
        softcore_method = SC_STANDARD
@@ -657,6 +665,7 @@ logical function qatom_old_load_fep()
     allocate(jqexpnb(nqat))
     !qcrg may be allocated in MD to copy topology charges
     if(.not. allocated(qcrg)) allocate(qcrg(nqat,nstates))
+    call init_q_decouple_groups()
 
     ! --- Set new charges 
     read (4,*) nqcrg
@@ -1027,6 +1036,7 @@ logical function qatom_load_fep(fep_file)
     allocate(jqexpnb(nqat))
     !qcrg may be allocated in MD to copy topology charges
     if(.not. allocated(qcrg)) allocate(qcrg(nqat,nstates))
+    call init_q_decouple_groups()
 
     !read flag for use of library charges in qq-nonbond
     !assume section FEP is open
@@ -1721,6 +1731,32 @@ logical function qatom_load_fep(fep_file)
 
     !********END*****Softcore section****END********  MPA
 
+    ! Optional [decouple_groups] overrides (<q_index> <group_id>)
+    section = 'decouple_groups'
+    type_count = prm_count(section)
+    if (type_count > 0) then
+       write(*,'(/,a,i5)') 'No. of decouple group overrides = ', type_count
+       write(*,'(a)') 'q-atom group_id'
+       do i = 1, type_count
+          if (.not. prm_get_line(line)) goto 1000
+          read(line, *, err=1000, end=1000) j, k
+          if (j < 1 .or. j > nqat) then
+             write(*, 82) j
+             qatom_load_fep = .false.
+             cycle
+          end if
+          q_decouple_group(j) = k
+          write(*,'(i6,1x,i8)') j, k
+       end do
+    end if
+    if (decouple_only .and. nqat > 0) then
+       write(*,'(/,a)') 'Q-atom decoupling groups:'
+       write(*,'(a)') 'Q atom    group_id'
+       do i = 1, nqat
+          write(*,'(i6,t12,i8)') i, q_decouple_group(i)
+       end do
+    end if
+
     !load atom groups whose non-bonded interactions are to be monitored
     section='monitor_groups'
     monitor_groups=prm_count(section)   
@@ -2032,6 +2068,9 @@ subroutine softcore_init_nonlinear(nstates_in)
       iaci = qiac(iq,istate)
       do jt = 1,natyps+nqat
         if(.not. softcore_pair_enabled(iq,jt,istate)) cycle
+        if(jt > natyps) then
+          if(is_intramolecular_decoupled_pair(iq,jt-natyps)) cycle
+        end if
         if(jt <= natyps) then
           call softcore_lj_pair(qavdw(iaci,1),qbvdw(iaci,1),iaclib(jt)%avdw(1), &
                                 iaclib(jt)%bvdw(1),c12,c6,sigma)
@@ -2045,5 +2084,40 @@ subroutine softcore_init_nonlinear(nstates_in)
     end do
   end do
 end subroutine
+
+!-------------------------------------------------------------------------
+
+subroutine init_q_decouple_groups()
+  integer :: iq, ires
+
+  if (allocated(q_decouple_group)) deallocate(q_decouple_group)
+  if (nqat <= 0) return
+  allocate(q_decouple_group(nqat))
+  q_decouple_group(:) = 0
+  if (nres <= 0) return
+
+  do iq = 1, nqat
+    if (iqseq(iq) <= 0) cycle
+    do ires = nres, 1, -1
+      if (iqseq(iq) >= res(ires)%start) then
+        q_decouple_group(iq) = ires
+        exit
+      end if
+    end do
+  end do
+end subroutine init_q_decouple_groups
+
+!-------------------------------------------------------------------------
+
+pure logical function is_intramolecular_decoupled_pair(iq, jq)
+  integer, intent(in) :: iq, jq
+
+  is_intramolecular_decoupled_pair = .false.
+  if (.not. decouple_only) return
+  if (jq <= 0) return
+  if (.not. allocated(q_decouple_group)) return
+  if (iq < 1 .or. iq > nqat .or. jq > nqat) return
+  is_intramolecular_decoupled_pair = (q_decouple_group(iq) == q_decouple_group(jq))
+end function is_intramolecular_decoupled_pair
 
 end module qatom

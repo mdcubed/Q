@@ -1828,12 +1828,15 @@ subroutine get_fep
     if(.not. qatom_load_atoms(fep_file)) then
       call die('failure to load Q-atoms from FEP file.')
     end if
-    if(lambda_dependent_softcore()) then
-      if(nstates /= 2 .or. size(EQ) /= 2) call die('nonlinear softcore requires two FEP states and two lambda weights')
-      if(.not. all(ieee_is_finite(EQ%lambda))) call die('nonlinear softcore requires finite lambda weights')
+    if(lambda_dependent_softcore() .or. (decouple_only .and. n_foreign_lambda > 0)) then
+      if(nstates /= 2 .or. size(EQ) /= 2) call die('nonlinear softcore or [foreign_lambdas] requires two FEP states and two lambda weights')
+      if(.not. all(ieee_is_finite(EQ%lambda))) call die('nonlinear softcore or [foreign_lambdas] requires finite lambda weights')
       if(any(EQ%lambda < 0.0_8) .or. any(EQ%lambda > 1.0_8) .or. &
          abs(sum(EQ%lambda)-1.0_8) > 1.0e-12_8) then
-        call die('nonlinear softcore lambda weights must be in [0,1] and sum to one')
+        call die('nonlinear softcore or [foreign_lambdas] lambda weights must be in [0,1] and sum to one')
+      end if
+      if(.not. equilibrium_simulation .and. n_foreign_lambda > 0) then
+        call die('[foreign_lambdas] does not yet support NEQ lambda scaling')
       end if
     else if(n_foreign_lambda > 0) then
       call die('[foreign_lambdas] currently requires nonlinear softcore')
@@ -2517,6 +2520,8 @@ subroutine init_nodes
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast qvdw_flag')
   call MPI_Bcast(nqlib, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast nqlib')
+  call MPI_Bcast(decouple_only, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast decouple_only')
 
   !Setting all vars not sent to slaves to 2147483647. To avoid hidden bugs.
   if (nodeid .ne. 0) then
@@ -2732,6 +2737,7 @@ subroutine init_nodes
   ! allocate memory
   if (nodeid .ne. 0) then
     allocate(iqseq(nqat), &
+      q_decouple_group(nqat), &
       qiac(nqat,nstates), &
       qcrg(nqat,nstates), &
       qavdw(nqlib,nljtyp), &
@@ -2781,6 +2787,10 @@ subroutine init_nodes
   !Change to mpi_type_create  (AI)
   call MPI_Bcast(iqseq, nqat, MPI_INTEGER4, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast iqseq')
+  if (nqat > 0) then
+    call MPI_Bcast(q_decouple_group, nqat, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+    if (ierr .ne. 0) call die('init_nodes/MPI_Bcast q_decouple_group')
+  end if
 
   !  integer ::  qiac(nqat,nstates)
   call MPI_Bcast(qiac, size(qiac), MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
@@ -5585,6 +5595,7 @@ subroutine foreign_shape_qq(source_lj_scale,source_q_scale,target_lj_scale,targe
       i = iqseq(iq)
       j = nbqq(ip,istate)%j
       jq = nbqq(ip,istate)%jq
+      if(is_intramolecular_decoupled_pair(iq, jq)) cycle
       i3 = 3*i-3
       j3 = 3*j-3
       iLJ = nbqq(ip,istate)%LJcod
@@ -5859,39 +5870,43 @@ subroutine evaluate_foreign_correction_work(source_lambda,work)
   real(8) :: state_lambda,decoupling
   integer :: istate,k
 
-  do istate = 1, nstates
-    state_lambda = source_lambda(istate)
-    decoupling = max(0.0_8,1.0_8-state_lambda)
-    source_lj_scale(istate) = nonlinear_lj_radius(1.0_8,decoupling)
-    source_q_scale(istate) = nonlinear_coulomb_radius(0.0_8,0.0_8,decoupling)
-    do k = 1, n_foreign_lambda
-      if(istate == 1) then
-        state_lambda = 1.0_8-foreign_lambda(k)
-      else
-        state_lambda = foreign_lambda(k)
-      end if
+  if(lambda_dependent_softcore()) then
+    do istate = 1, nstates
+      state_lambda = source_lambda(istate)
       decoupling = max(0.0_8,1.0_8-state_lambda)
-      target_lj_scale(k,istate) = nonlinear_lj_radius(1.0_8,decoupling)
-      target_q_scale(k,istate) = nonlinear_coulomb_radius(0.0_8,0.0_8,decoupling)
+      source_lj_scale(istate) = nonlinear_lj_radius(1.0_8,decoupling)
+      source_q_scale(istate) = nonlinear_coulomb_radius(0.0_8,0.0_8,decoupling)
+      do k = 1, n_foreign_lambda
+        if(istate == 1) then
+          state_lambda = 1.0_8-foreign_lambda(k)
+        else
+          state_lambda = foreign_lambda(k)
+        end if
+        decoupling = max(0.0_8,1.0_8-state_lambda)
+        target_lj_scale(k,istate) = nonlinear_lj_radius(1.0_8,decoupling)
+        target_q_scale(k,istate) = nonlinear_coulomb_radius(0.0_8,0.0_8,decoupling)
+      end do
     end do
-  end do
 
-  local_correction = 0.0_8
-  if(nodeid == 0) then
-    call foreign_shape_qq(source_lj_scale,source_q_scale,target_lj_scale,target_q_scale, &
+    local_correction = 0.0_8
+    if(nodeid == 0) then
+      call foreign_shape_qq(source_lj_scale,source_q_scale,target_lj_scale,target_q_scale, &
+                            local_correction)
+    end if
+    call foreign_shape_qp(source_lj_scale,source_q_scale,target_lj_scale,target_q_scale, &
                           local_correction)
-  end if
-  call foreign_shape_qp(source_lj_scale,source_q_scale,target_lj_scale,target_q_scale, &
-                        local_correction)
-  call foreign_shape_qw(source_lj_scale,source_q_scale,target_lj_scale,target_q_scale, &
-                        local_correction)
+    call foreign_shape_qw(source_lj_scale,source_q_scale,target_lj_scale,target_q_scale, &
+                          local_correction)
 #if defined(USE_MPI)
-  call MPI_Reduce(local_correction,correction,n_foreign_lambda,MPI_REAL8,MPI_SUM,0, &
-                  MPI_COMM_WORLD,ierr)
-  if(ierr /= 0) call die('evaluate_foreign_correction_work/MPI_Reduce')
+    call MPI_Reduce(local_correction,correction,n_foreign_lambda,MPI_REAL8,MPI_SUM,0, &
+                    MPI_COMM_WORLD,ierr)
+    if(ierr /= 0) call die('evaluate_foreign_correction_work/MPI_Reduce')
 #else
-  correction = local_correction
+    correction = local_correction
 #endif
+  else
+    correction = 0.0_8
+  end if
 
   if(nodeid == 0) then
     do k = 1, n_foreign_lambda
@@ -5937,7 +5952,7 @@ subroutine write_foreign_hamiltonians
   integer :: k
   logical, save :: header_written = .false.
 
-  if(.not. lambda_dependent_softcore() .or. n_foreign_lambda == 0) return
+  if((.not. lambda_dependent_softcore() .and. .not. decouple_only) .or. n_foreign_lambda == 0) return
   source_lambda = EQ(1:2)%lambda
   source_h = E%potential
 
@@ -5976,10 +5991,12 @@ subroutine write_foreign_hamiltonians
     if(softcore_method == SC_BEUTLER) then
       write(17,'(a)') '# method beutler'
       write(17,'(a,2(1x,es24.16))') '# softcore_parameters',beutler_alpha_lj,beutler_alpha_c
-    else
+    else if(softcore_method == SC_GAPSYS) then
       write(17,'(a)') '# method gapsys'
       write(17,'(a,3(1x,es24.16))') '# softcore_parameters', &
                                    gapsys_alpha_lj,gapsys_alpha_q,gapsys_sigma_q
+    else
+      write(17,'(a)') '# method standard'
     end if
     write(17,'(a,*(1x,es24.16))') '# target_state2_weights',foreign_lambda
     write(17,'(a)') '# columns frame source_lambda1 source_lambda2 W(source_to_target_1) ...'
@@ -9810,7 +9827,11 @@ subroutine nbqqlist
               l=qq_el_scale(i)%jqat
               if ((iq == k .and. jq == l) .or. &
                 (iq == l .and. jq == k)) then
-                nbqq(nbqq_pair(is),is)%el_scale = qq_el_scale(i)%el_scale(is)!masoud
+                if (is_intramolecular_decoupled_pair(iq, jq)) then
+                  nbqq(nbqq_pair(is),is)%el_scale = qq_el_scale(i)%el_scale(1)
+                else
+                  nbqq(nbqq_pair(is),is)%el_scale = qq_el_scale(i)%el_scale(is)!masoud
+                end if
                 set=.true.
                 exit
               end if
@@ -11167,6 +11188,7 @@ subroutine nonbond_monitor
   real(8)  :: r6_hc         !  softcore variables
   integer  :: sc_1,sc_2     !  softcore variables, sc_1 is the first index in sc_lookup (the qatom)
   logical  :: do_sc         !  softcore variables,   do_sc is a boolean to determine if softcore should be done
+  logical  :: intra_decoupled
   ! do_sc is true when atom i or j is a qatom  (and qvdw is true)
 
 
@@ -11212,22 +11234,23 @@ subroutine nonbond_monitor
 
         do istate=1,nstates
           do_sc = .false.  !default is no softcore
+          intra_decoupled = (qatomi /= 0) .and. is_intramolecular_decoupled_pair(qatomi, qatomj)
 
           LJ_code  = special_LJcod(istate,i,j,par)
           aLJi=iaclib(iaci)%avdw(LJ_code)
           bLJi=iaclib(iaci)%bvdw(LJ_code)
           aLJj=iaclib(iacj)%avdw(LJ_code)
           bLJj=iaclib(iacj)%bvdw(LJ_code)
-          if (qatomi /= 0) qi = qcrg(qatomi,istate)
-          if (qatomj /= 0) qj = qcrg(qatomj,istate)
+          if (qatomi /= 0) qi = qcrg(qatomi,merge(1,istate,intra_decoupled))
+          if (qatomj /= 0) qj = qcrg(qatomj,merge(1,istate,intra_decoupled))
           if (qvdw_flag) then
             if (qatomi/=0) then
-              iaci = qiac(qatomi,istate)
+              iaci = qiac(qatomi,merge(1,istate,intra_decoupled))
               aLJi = qavdw(iaci,LJ_code)
               bLJi = qbvdw(iaci,LJ_code)
 
 
-              do_sc = .true.   ! atom i is a q-atom, softcore on
+              do_sc = .not. intra_decoupled   ! atom i is a q-atom, softcore on unless intramolecular decoupled
               sc_1 = qatomi    ! the first index in sc_lookup should be a qatom number
 
             else
@@ -11238,11 +11261,11 @@ subroutine nonbond_monitor
 
 
             if (qatomj/=0) then
-              iacj  = qiac(qatomj,istate)
+              iacj  = qiac(qatomj,merge(1,istate,intra_decoupled))
               aLJj  = qavdw(iacj,LJ_code)
               bLJj  = qbvdw(iacj,LJ_code)
 
-              if (do_sc) then   ! do_sc is true if atom i is a qatom
+              if (do_sc .or. intra_decoupled) then   ! qatomi is a qatom
                 sc_2 = qatomj + natyps  ! qatomi is sc_1
               else
                 do_sc = .true.  ! atom i was not a qatom but j is, softcore on
@@ -11258,6 +11281,8 @@ subroutine nonbond_monitor
             if (do_sc) then  ! calculate softcore r6
                 r6 = r6_hc + sc_lookup (sc_1,sc_2,istate)
                 r6 = 1._8/r6
+            else
+                r6 = 1._8/r6_hc
             end if
           endif
             Vel = qi*qj*r
@@ -11705,7 +11730,7 @@ subroutine nonbon2_qq
   real(8)                                         :: r_sc_lj,r_sc_q
   real(8)                                         :: dv_lj,dv_el
   real(8)                                         :: c12,c6,sigma,qi_e,qj_e,decoupling
-  logical                                         :: overlap_lj,overlap_q,do_sc_nonlinear
+  logical                                         :: overlap_lj,overlap_q,do_sc_nonlinear,intra_decoupled
   real(8)                                         :: gap_qq
 
   do istate = 1, nstates
@@ -11721,7 +11746,8 @@ subroutine nonbon2_qq
       i3   = i*3-3
       j3   = j*3-3
       iLJ  = nbqq(ip,istate)%LJcod
-      qi   = qcrg(iq,istate)
+      intra_decoupled = is_intramolecular_decoupled_pair(iq, jq)
+      qi   = qcrg(iq,merge(1,istate,intra_decoupled))
       el_scale = nbqq(ip,istate)%el_scale
 
 
@@ -11731,17 +11757,17 @@ subroutine nonbon2_qq
         aLJ  = iaclib(iaci)%avdw(iLJ)+iaclib(iacj)%avdw(iLJ)
         bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
         if ( jq /= 0) then
-          qj = qcrg(jq,istate)
+          qj = qcrg(jq,merge(1,istate,intra_decoupled))
         else
           qj = crg(j)
         end if
       else
-        iaci = qiac(iq,istate)
+        iaci = qiac(iq,merge(1,istate,intra_decoupled))
         aLJ  = qavdw(iaci,iLJ)
         bLJ  = qbvdw(iaci,iLJ)
         if ( jq /= 0) then
-          iacj = qiac(jq,istate)
-          qj   = qcrg(jq,istate)
+          iacj = qiac(jq,merge(1,istate,intra_decoupled))
+          qj   = qcrg(jq,merge(1,istate,intra_decoupled))
           if ( iLJ .eq. 2 ) then
             aLJ = aLJ*qavdw(iacj,iLJ)
           else
@@ -11779,7 +11805,7 @@ subroutine nonbon2_qq
           call softcore_lj_pair(qavdw(iaci,iLJ),qbvdw(iaci,iLJ),iaclib(iacj)%avdw(iLJ), &
                                 iaclib(iacj)%bvdw(iLJ),c12,c6,sigma)
         end if
-        do_sc_nonlinear = softcore_pair_enabled(iq,sc_index,istate)
+        do_sc_nonlinear = (.not. intra_decoupled) .and. softcore_pair_enabled(iq,sc_index,istate)
         if(do_sc_nonlinear) then
           qi_e = qi/sqrt(coulomb_constant)
           qj_e = qj/sqrt(coulomb_constant)
@@ -11813,8 +11839,12 @@ subroutine nonbon2_qq
         dv = (dv_lj+dv_el)*EQ(istate)%lambda
       else
         r6_hc = r2*r2*r2  !for softcore
+        if (intra_decoupled) then
+          r6 = r6_hc
+        else
           r6 = r6_hc + sc_lookup(iq,merge(natyps+jq,iacj,jq /= 0),istate)
-          r6 = 1._8/r6
+        end if
+        r6 = 1._8/r6
         r2 = 1.0_8/r2
         r = sqrt(r2)
         r12 = r6*r6
@@ -11865,6 +11895,7 @@ subroutine nonbon2_qq_lib_charges
   integer                                         :: ip,iq,jq,i,j,k,i3,j3,iaci,iacj,iLJ
   real(8)                                         :: qi,qj,aLJ,bLJ,dx1,dx2,dx3,r2,r,r6,r12,r6_hc
   real(8)                                         :: Vel,V_a,V_b,dv,el_scale
+  logical                                         :: intra_decoupled
 
   do istate = 1, nstates
     ! for every state:
@@ -11879,6 +11910,7 @@ subroutine nonbon2_qq_lib_charges
       i3   = i*3-3
       j3   = j*3-3
       iLJ  = nbqq(ip,istate)%LJcod
+      intra_decoupled = is_intramolecular_decoupled_pair(iq, jq)
       qi   = crg(i)
       el_scale = nbqq(ip,istate)%el_scale
 
@@ -11889,11 +11921,11 @@ subroutine nonbon2_qq_lib_charges
         bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
         qj = crg(j)
       else
-        iaci = qiac(iq,istate)
+        iaci = qiac(iq,merge(1,istate,intra_decoupled))
         aLJ  = qavdw(iaci,iLJ)
         bLJ  = qbvdw(iaci,iLJ)
         if ( jq /= 0) then
-          iacj = qiac(jq,istate)
+          iacj = qiac(jq,merge(1,istate,intra_decoupled))
           if ( iLJ .eq. 2 ) then
             aLJ = aLJ*qavdw(iacj,iLJ)
           else
@@ -11919,8 +11951,12 @@ subroutine nonbon2_qq_lib_charges
 
       r2   = dx1*dx1 + dx2*dx2 + dx3*dx3
       r6_hc = r2*r2*r2   !needed for softcore
+      if (intra_decoupled) then
+        r6   = r6_hc
+      else
         r6   = r6_hc + sc_lookup(iq,merge(natyps+jq,iacj,jq /= 0),istate)
-        r6   = 1._8/r6
+      end if
+      r6   = 1._8/r6
       r12  = r6*r6
       r2   = 1./r2
       r    = sqrt ( r2 )
@@ -13483,6 +13519,7 @@ subroutine nonbond_qq
   integer                                 :: ip,iq,jq,i,j,k,i3,j3,iaci,iacj,iLJ
   real(8)                                 :: qi,qj,aLJ,bLJ,dx1,dx2,dx3,r2,r,r6,r12,r6_hc
   real(8)                                 :: Vel,V_a,V_b,dv,el_scale
+  logical                                 :: intra_decoupled
 
   do istate = 1, nstates
     ! for every state:
@@ -13497,7 +13534,8 @@ subroutine nonbond_qq
       i3   = i*3-3
       j3   = j*3-3
       iLJ  = nbqq(ip,istate)%LJcod
-      qi   = qcrg(iq,istate)
+      intra_decoupled = is_intramolecular_decoupled_pair(iq, jq)
+      qi   = qcrg(iq,merge(1,istate,intra_decoupled))
       el_scale = nbqq(ip,istate)%el_scale
 
       if (.not. qvdw_flag) then
@@ -13507,19 +13545,19 @@ subroutine nonbond_qq
         bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
 
         if (jq /= 0) then
-          qj = qcrg(jq,istate)
+          qj = qcrg(jq,merge(1,istate,intra_decoupled))
         else
           qj = crg(j)
         end if
       else
-        iaci = qiac(iq,istate)
+        iaci = qiac(iq,merge(1,istate,intra_decoupled))
         aLJ  = qavdw(iaci,iLJ)
         bLJ  = qbvdw(iaci,iLJ)
         if (jq /= 0) then
-          iacj = qiac(jq,istate)
+          iacj = qiac(jq,merge(1,istate,intra_decoupled))
           aLJ = aLJ*qavdw(iacj,iLJ)
           bLJ = bLJ*qbvdw(iacj,iLJ)
-          qj = qcrg(jq,istate)
+          qj = qcrg(jq,merge(1,istate,intra_decoupled))
         else
           if ( iLJ .eq. 2 ) then
             aLJ  = qavdw(iaci,1)
@@ -13544,8 +13582,12 @@ subroutine nonbond_qq
       r2   = dx1*dx1 + dx2*dx2 + dx3*dx3
 
       r6_hc   = r2*r2*r2   !hardcore
+      if (intra_decoupled) then
+        r6 = r6_hc
+      else
         r6 = r6_hc+sc_lookup(iq,natyps+jq,istate)   !softcore
-        r6 = 1._8/r6
+      end if
+      r6 = 1._8/r6
       r12  = r6*r6
 
       r2   = 1._8/r2
@@ -13596,6 +13638,7 @@ subroutine nonbond_qq_lib_charges
   integer                                 :: ip,iq,jq,i,j,k,i3,j3,iaci,iacj,iLJ
   real(8)                                 :: qi,qj,aLJ,bLJ,dx1,dx2,dx3,r2,r,r6,r12,r6_hc
   real(8)                                 :: Vel,V_a,V_b,dv,el_scale
+  logical                                 :: intra_decoupled
 
   do istate = 1, nstates
     ! for every state:
@@ -13610,6 +13653,7 @@ subroutine nonbond_qq_lib_charges
       i3   = i*3-3
       j3   = j*3-3
       iLJ  = nbqq(ip,istate)%LJcod
+      intra_decoupled = is_intramolecular_decoupled_pair(iq, jq)
 
       if (jq /= 0) then
         qi   = crg(i)   !Use library charges for i
@@ -13626,11 +13670,11 @@ subroutine nonbond_qq_lib_charges
         bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
         qj = crg(j)
       else
-        iaci = qiac(iq,istate)
+        iaci = qiac(iq,merge(1,istate,intra_decoupled))
         aLJ  = qavdw(iaci,iLJ)
         bLJ  = qbvdw(iaci,iLJ)
         if (jq /= 0) then
-          iacj = qiac(jq,istate)
+          iacj = qiac(jq,merge(1,istate,intra_decoupled))
           aLJ = aLJ*qavdw(iacj,iLJ)
           bLJ = bLJ*qbvdw(iacj,iLJ)
         else
@@ -13652,8 +13696,12 @@ subroutine nonbond_qq_lib_charges
       r2   = dx1*dx1 + dx2*dx2 + dx3*dx3
 
       r6_hc = r2*r2*r2   !hardcore
+      if (intra_decoupled) then
+        r6   = r2*r2*r2
+      else
         r6   = r2*r2*r2+sc_lookup(iq,natyps+jq,istate)   !sc_lookup is softcore fix MPA
-        r6   = 1./r6
+      end if
+      r6   = 1./r6
       r12  = r6*r6
 
       r2   = 1./r2
