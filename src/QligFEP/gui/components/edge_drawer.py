@@ -235,11 +235,26 @@ def _add_leg_profile_traces(
         )
 
 
+def _legend_above(tok: Dict[str, str]) -> Dict[str, Any]:
+    """Horizontal legend above the plot area for narrow 520 px drawer containers."""
+    return {
+        "orientation": "h",
+        "x": 0.0,
+        "xanchor": "left",
+        "y": 1.12,
+        "yanchor": "bottom",
+        "bgcolor": "rgba(0,0,0,0)",
+        "font": {"family": QFEP_FONT_FAMILY, "size": 12, "color": tok["body"]},
+    }
+
+
 def build_side_by_side_profiles_figure(
     edge_bundle: Dict[str, Any],
     *,
     show_replicates: bool = True,
     theme: str = "light",
+    compact: bool = False,
+    show_title: bool = True,
 ) -> go.Figure:
     """Create side-by-side Water & Protein forward vs reverse ``ΔG(λ)`` profiles."""
     edge_id = edge_bundle.get("edge_id", "Edge")
@@ -247,10 +262,10 @@ def build_side_by_side_profiles_figure(
         rows=1,
         cols=2,
         subplot_titles=(
-            "1.water: Forward vs Reverse ΔG(λ)",
-            "2.protein: Forward vs Reverse ΔG(λ)",
+            "1.water \u0394G(\u03bb)",
+            "2.protein \u0394G(\u03bb)",
         ),
-        horizontal_spacing=0.10,
+        horizontal_spacing=0.16 if compact else 0.14,
     )
     _add_leg_profile_traces(
         fig,
@@ -271,15 +286,20 @@ def build_side_by_side_profiles_figure(
         show_legend=False,
     )
 
+    tok = get_md3_plot_tokens(theme)
     apply_md3_figure_theme(fig, theme=theme)
-    fig.update_layout(
-        title="{0} — Cumulative Forward / Reverse ΔG(λ)".format(edge_id),
-        height=390,
-        legend=_legend_outside_right(get_md3_plot_tokens(theme)),
-        margin={"l": 64, "r": 24, "t": 72, "b": 56},
-    )
+    layout_kwargs = {
+        "height": 340 if compact else 390,
+        "legend": _legend_above(tok) if compact else _legend_outside_right(tok),
+        "margin": {"l": 56, "r": 16, "t": 84, "b": 48} if compact else {"l": 64, "r": 24, "t": 72, "b": 56},
+    }
+    if show_title:
+        layout_kwargs["title"] = "{0} — Cumulative Forward / Reverse ΔG(λ)".format(edge_id)
+    fig.update_layout(**layout_kwargs)
     fig.update_xaxes(title_text=LAMBDA_AXIS_TITLE, autorange="reversed")
-    fig.update_yaxes(title_text=DG_AXIS_TITLE)
+    fig.update_yaxes(title_text=DG_AXIS_TITLE, row=1, col=1)
+    if not compact:
+        fig.update_yaxes(title_text=DG_AXIS_TITLE, row=1, col=2)
     return fig
 
 
@@ -736,3 +756,365 @@ def build_edge_drawer_component(
         )
 
     return html.Div(id=drawer_id, className="md3-card", children=children)
+
+
+QLIG_DRAWER_TABS = [
+    {"id": "convergence", "label": "Convergence"},
+    {"id": "windows", "label": "Windows"},
+    {"id": "replicates", "label": "Replicates"},
+    {"id": "structure", "label": "Structure"},
+]
+
+
+def _add_neq_traces(
+    fig: go.Figure,
+    leg_data: Dict[str, Any],
+    *,
+    leg: str,
+    row: int,
+    col: int,
+    tok: Dict[str, str],
+    show_legend: bool,
+) -> None:
+    neq = leg_data.get("neq_works") or {}
+    fwd = np.asarray(neq.get("forward") or [], dtype=float)
+    rev_neg = -np.asarray(neq.get("reverse") or [], dtype=float)
+    if fwd.size == 0 and rev_neg.size == 0:
+        fig.add_annotation(
+            x=0.5,
+            y=0.5,
+            xref="x domain" if row == 1 else "x2 domain",
+            yref="y domain" if row == 1 else "y2 domain",
+            text="No NEQ switching work logs in " + leg,
+            showarrow=False,
+            row=row,
+            col=col,
+            font={"color": tok["in_plot_text"]},
+        )
+        return
+    if fwd.size > 0:
+        fig.add_trace(
+            go.Histogram(
+                x=fwd,
+                histnorm="probability density",
+                name="Forward W (1→0)" if show_legend else None,
+                showlegend=show_legend,
+                marker_color=FORWARD_COLOR,
+                opacity=0.45,
+                nbinsx=22,
+            ),
+            row=row,
+            col=col,
+        )
+    if rev_neg.size > 0:
+        fig.add_trace(
+            go.Histogram(
+                x=rev_neg,
+                histnorm="probability density",
+                name="Reverse −W (0→1)" if show_legend else None,
+                showlegend=show_legend,
+                marker_color=REVERSE_COLOR,
+                opacity=0.45,
+                nbinsx=22,
+            ),
+            row=row,
+            col=col,
+        )
+    combined = np.concatenate([a for a in (fwd, rev_neg) if a.size > 0])
+    x_grid = np.linspace(float(combined.min()) - 2.0, float(combined.max()) + 2.0, 160)
+    y_kde_f = None
+    y_kde_r = None
+    if fwd.size >= 3 and np.std(fwd) > 1e-8:
+        y_kde_f = gaussian_kde(fwd)(x_grid)
+        fig.add_trace(
+            go.Scatter(
+                x=x_grid,
+                y=y_kde_f,
+                mode="lines",
+                line={"color": FORWARD_COLOR, "width": 2.2},
+                name="KDE P_f(W)" if show_legend else None,
+                showlegend=show_legend,
+            ),
+            row=row,
+            col=col,
+        )
+    if rev_neg.size >= 3 and np.std(rev_neg) > 1e-8:
+        y_kde_r = gaussian_kde(rev_neg)(x_grid)
+        fig.add_trace(
+            go.Scatter(
+                x=x_grid,
+                y=y_kde_r,
+                mode="lines",
+                line={"color": REVERSE_COLOR, "width": 2.2, "dash": "dash"},
+                name="KDE P_r(−W)" if show_legend else None,
+                showlegend=show_legend,
+            ),
+            row=row,
+            col=col,
+        )
+    if y_kde_f is not None and y_kde_r is not None:
+        overlap = np.minimum(y_kde_f, y_kde_r)
+        fig.add_trace(
+            go.Scatter(
+                x=x_grid,
+                y=overlap,
+                fill="tozeroy",
+                fillcolor=_rgba(OVERLAP_COLOR, 0.22),
+                line={"width": 0},
+                name="Work overlap" if show_legend else None,
+                showlegend=show_legend,
+            ),
+            row=row,
+            col=col,
+        )
+
+
+def build_neq_work_pair_figure(
+    edge_bundle: Dict[str, Any],
+    *,
+    theme: str = "light",
+) -> go.Figure:
+    """Stacked 1.water + 2.protein NEQ switching work distributions for the 520 px drawer."""
+    tok = get_md3_plot_tokens(theme)
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        subplot_titles=("1.water switching work", "2.protein switching work"),
+        vertical_spacing=0.18,
+    )
+    _add_neq_traces(fig, edge_bundle.get("1.water") or {}, leg="1.water", row=1, col=1, tok=tok, show_legend=True)
+    _add_neq_traces(fig, edge_bundle.get("2.protein") or {}, leg="2.protein", row=2, col=1, tok=tok, show_legend=False)
+    apply_md3_figure_theme(fig, theme=theme)
+    fig.update_layout(
+        barmode="overlay",
+        height=470,
+        legend=_legend_above(tok),
+        margin={"l": 56, "r": 16, "t": 84, "b": 48},
+    )
+    fig.update_xaxes(title_text="Work W / −W (kcal/mol)", row=2, col=1)
+    fig.update_yaxes(title_text="Density", row=1, col=1)
+    fig.update_yaxes(title_text="Density", row=2, col=1)
+    return fig
+
+
+def build_qlig_leg_status_row(edge_bundle: Dict[str, Any], *, html: Any = None) -> Any:
+    """Leg badges explicitly labelled ``Leg status`` so they never appear to contradict edge status."""
+    if html is None:
+        html = get_dash_modules()["html"]
+    chips = []  # type: List[Any]
+    for leg in ("1.water", "2.protein"):
+        leg_data = edge_bundle.get(leg) or {}
+        reps = leg_data.get("replicates") or []
+        n_ok = sum(1 for r in reps if str(r.get("status") or "").upper() == "SUCCESS")
+        chips.append(
+            html.Div(
+                className="md3-stat-readout",
+                children=[
+                    html.Span(f"{leg} · Leg status", className="md3-caption"),
+                    build_status_pill(leg_replicate_grade(leg_data), html=html),
+                    html.Span(f"{n_ok}/{len(reps)}", className="md3-caption md3-num"),
+                ],
+            )
+        )
+    return html.Div(
+        style={"display": "flex", "alignItems": "center", "gap": "16px", "flexWrap": "wrap", "marginBottom": "10px"},
+        children=chips,
+    )
+
+
+def build_qlig_convergence_tab(edge_bundle: Dict[str, Any], *, theme: str = "light") -> List[Any]:
+    """Lazy Convergence tab: Leg status badges + EQ ΔG(λ) or NEQ switching work distributions."""
+    mods = get_dash_modules()
+    dcc, html = mods["dcc"], mods["html"]
+    leg_row = build_qlig_leg_status_row(edge_bundle, html=html)
+    if edge_bundle.get("protocol") == "neq":
+        fig = build_neq_work_pair_figure(edge_bundle, theme=theme)
+        return [leg_row, dcc.Graph(id="qlig-drawer-work-graph", figure=fig, config=dict(QFEP_GRAPH_CONFIG))]
+    fig = build_side_by_side_profiles_figure(
+        edge_bundle,
+        show_replicates=True,
+        theme=theme,
+        compact=True,
+        show_title=False,
+    )
+    return [leg_row, dcc.Graph(id="qlig-drawer-profile-graph", figure=fig, config=dict(QFEP_GRAPH_CONFIG))]
+
+
+def build_qlig_windows_tab(
+    edge_bundle: Dict[str, Any],
+    *,
+    leg: str = "2.protein",
+    theme: str = "light",
+) -> List[Any]:
+    """Lazy Windows tab: per-window δΔG & energy terms (or 1-line empty state for NEQ)."""
+    mods = get_dash_modules()
+    dcc, html = mods["dcc"], mods["html"]
+    if edge_bundle.get("protocol") == "neq":
+        return [
+            html.Div(
+                "Per-window ΔG(λ) applies to Equilibrium runs (this edge uses NEQ switching).",
+                className="md3-empty-state",
+            )
+        ]
+    chosen_leg = leg if leg in ("1.water", "2.protein") else "2.protein"
+    fig = build_window_energy_breakdown_figure(edge_bundle, leg=chosen_leg, theme=theme)
+    tok = get_md3_plot_tokens(theme)
+    fig.update_layout(
+        title={"text": ""},
+        height=430,
+        legend=_legend_above(tok),
+        margin={"l": 56, "r": 16, "t": 72, "b": 48},
+    )
+    leg_picker = html.Div(
+        style={"display": "flex", "alignItems": "center", "justifyContent": "space-between", "marginBottom": "8px"},
+        children=[
+            html.Span("Leg", className="md3-caption"),
+            dcc.RadioItems(
+                id="qlig-drawer-windows-leg",
+                className="md3-segmented",
+                options=[
+                    {"label": "2.protein", "value": "2.protein"},
+                    {"label": "1.water", "value": "1.water"},
+                ],
+                value=chosen_leg,
+            ),
+        ],
+    )
+    return [
+        leg_picker,
+        html.Div(
+            id="qlig-drawer-windows-graph-wrap",
+            children=[dcc.Graph(id="qlig-drawer-energy-graph", figure=fig, config=dict(QFEP_GRAPH_CONFIG))],
+        ),
+    ]
+
+
+def build_qlig_replicates_tab(edge_bundle: Dict[str, Any], *, theme: str = "light") -> List[Any]:
+    """Lazy Replicates tab: estimator/SLURM strip plot + compact per-replicate table."""
+    mods = get_dash_modules()
+    dcc, html = mods["dcc"], mods["html"]
+    fig = build_replicate_strip_figure(edge_bundle, theme=theme)
+    tok = get_md3_plot_tokens(theme)
+    fig.update_layout(
+        title={"text": ""},
+        height=300,
+        legend=_legend_above(tok),
+        margin={"l": 56, "r": 16, "t": 64, "b": 48},
+    )
+    rep_rows = []  # type: List[Any]
+    for leg_name in ("1.water", "2.protein"):
+        for rep in (edge_bundle.get(leg_name) or {}).get("replicates") or []:
+            dg_val = rep.get("dGbar")
+            dg_txt = format_signed_kcal(float(dg_val)) if dg_val is not None and math.isfinite(float(dg_val)) else "\u2014"
+            status_raw = str(rep.get("status") or "UNKNOWN").upper()
+            grade = "GOOD" if status_raw == "SUCCESS" else ("MISSING" if status_raw in ("MISSING", "UNKNOWN") else "BAD")
+            rep_rows.append(
+                html.Tr(
+                    [
+                        html.Td(leg_name),
+                        html.Td(str(rep.get("replicate", "")), className="md3-num"),
+                        html.Td(build_status_pill(grade, html=html)),
+                        html.Td(dg_txt, className="md3-num"),
+                        html.Td(str(rep.get("runtime") or "\u2014"), className="md3-num"),
+                        html.Td(str(rep.get("seed") or "\u2014"), className="md3-num"),
+                    ]
+                )
+            )
+    table = html.Table(
+        className="md3-compact-table",
+        children=[
+            html.Thead(
+                html.Tr(
+                    [
+                        html.Th("Leg"),
+                        html.Th("Rep", className="md3-num"),
+                        html.Th("Status"),
+                        html.Th("\u0394G (kcal/mol)", className="md3-num"),
+                        html.Th("Runtime", className="md3-num"),
+                        html.Th("Seed", className="md3-num"),
+                    ]
+                )
+            ),
+            html.Tbody(rep_rows),
+        ],
+    )
+    return [
+        dcc.Graph(id="qlig-drawer-rep-graph", figure=fig, config=dict(QFEP_GRAPH_CONFIG)),
+        html.Div(className="md3-table-scroll", style={"marginTop": "10px"}, children=[table]),
+    ]
+
+
+def build_qlig_structure_tab(
+    edge_bundle: Dict[str, Any],
+    nodes_lookup: Optional[Dict[str, Dict[str, Any]]],
+    *,
+    receptor_path: Optional[str] = None,
+    theme: str = "light",
+) -> List[Any]:
+    """Lazy Structure tab: 2D ligand pair + Mol* 3D viewer (or 1-line WebGL fallback)."""
+    mods = get_dash_modules()
+    html = mods["html"]
+    dash_molstar = mods.get("dash_molstar")
+    lookup = nodes_lookup or {}
+    src = str(edge_bundle.get("from") or "")
+    dst = str(edge_bundle.get("to") or "")
+    n1 = lookup.get(src, {})
+    n2 = lookup.get(dst, {})
+
+    pair_cards = []  # type: List[Any]
+    for nid, nmeta in ((src, n1), (dst, n2)):
+        uri = nmeta.get("depiction_uri")
+        img = html.Img(src=uri, alt=nid, style={"height": "96px", "objectFit": "contain"}) if uri else html.Span(nid)
+        pair_cards.append(
+            html.Div(
+                className="md3-intermediate-card",
+                style={"flex": "1 1 0", "minWidth": "0"},
+                children=[img, html.Strong(nid)],
+            )
+        )
+
+    scene = build_edge_3d_payload(edge_bundle, lookup, receptor_path=receptor_path, theme=theme)
+    n_restr = int(scene.get("n_restrained_atoms") or 0)
+    caption = html.Div(
+        f"MCS restraint mapping: {n_restr} atom pair(s)" if n_restr else "MCS restraint mapping",
+        className="md3-caption",
+        style={"marginBottom": "8px"},
+    )
+
+    if dash_molstar is not None and hasattr(dash_molstar, "MolstarViewer"):
+        viewer_node = build_mol_viewer_component(
+            scene["viewer_spec"],
+            theme=theme,
+            component_id="qlig-drawer-3d",
+            height="260px",
+        )
+    else:
+        viewer_node = html.Div("3D view needs WebGL", className="md3-empty-state")
+
+    return [
+        html.Div(style={"display": "flex", "gap": "12px", "marginBottom": "10px"}, children=pair_cards),
+        caption,
+        viewer_node,
+    ]
+
+
+def build_qlig_drawer_tab_body(
+    edge_bundle: Optional[Dict[str, Any]],
+    nodes_lookup: Optional[Dict[str, Dict[str, Any]]] = None,
+    *,
+    active_tab: str = "convergence",
+    leg: str = "2.protein",
+    receptor_path: Optional[str] = None,
+    theme: str = "light",
+) -> List[Any]:
+    """Dispatch lazily to only the currently selected QligFEP detail drawer tab."""
+    if not edge_bundle:
+        return []
+    tab = str(active_tab or "convergence").lower()
+    if tab == "windows":
+        return build_qlig_windows_tab(edge_bundle, leg=leg, theme=theme)
+    if tab == "replicates":
+        return build_qlig_replicates_tab(edge_bundle, theme=theme)
+    if tab == "structure":
+        return build_qlig_structure_tab(edge_bundle, nodes_lookup, receptor_path=receptor_path, theme=theme)
+    return build_qlig_convergence_tab(edge_bundle, theme=theme)

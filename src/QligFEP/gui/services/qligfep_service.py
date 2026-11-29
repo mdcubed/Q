@@ -781,6 +781,58 @@ def _read_single_edge_bundle(
     }
 
 
+_REASON_NUM_RE = re.compile(r"^([a-z_]+)\(([^)]+)\)$")
+
+
+def status_reason(edge: Mapping[str, Any]) -> str:
+    """Format existing ``grade_convergence`` criteria into a concise human-readable reason."""
+    raw_reasons = list(edge.get("reasons") or ())
+    if not raw_reasons:
+        return ""
+    parts = []  # type: List[str]
+    for raw in raw_reasons:
+        token = str(raw or "").strip()
+        if not token:
+            continue
+        if token == "missing_outputs":
+            parts.append("missing outputs")
+            continue
+        if token == "input_mismatch":
+            parts.append("input mismatch between legs")
+            continue
+        m = _REASON_NUM_RE.match(token)
+        if m:
+            kind, detail = m.group(1), m.group(2)
+            if kind in ("high_hysteresis", "moderate_hysteresis") and ">" in detail:
+                val, lim = detail.split(">", 1)
+                parts.append("hysteresis {0} kcal/mol (limit {1})".format(val, lim))
+                continue
+            if kind in ("high_sem", "elevated_sem") and ">" in detail:
+                val, lim = detail.split(">", 1)
+                parts.append("SEM {0} kcal/mol (limit {1})".format(val, lim))
+                continue
+            if kind in ("high_cycle_error", "moderate_cycle_error") and ">" in detail:
+                val, lim = detail.split(">", 1)
+                parts.append("cycle error {0} kcal/mol (limit {1})".format(val, lim))
+                continue
+            if kind.endswith("_insufficient_replicates") and "<" in detail:
+                leg = kind.split("_", 1)[0]
+                nv, lim = detail.split("<", 1)
+                parts.append("{0} {1} replicate(s) (min {2})".format(leg, nv, lim))
+                continue
+            if kind.endswith("_partial_failures") and "/" in detail:
+                leg = kind.split("_", 1)[0]
+                nv_s, ne_s = detail.split("/", 1)
+                try:
+                    failed = max(0, int(ne_s) - int(nv_s))
+                    parts.append("{0} failed replicate{1} ({2})".format(failed, "" if failed == 1 else "s", leg))
+                except ValueError:
+                    parts.append("{0} {1} replicates".format(leg, detail))
+                continue
+        parts.append(token.replace("_", " "))
+    return ", ".join(parts)
+
+
 def _recompute_summary(
     project_payload: Mapping[str, Any],
     *,
@@ -981,16 +1033,16 @@ def _recompute_summary(
             consistent=row["consistent"],
             thresholds=thresholds,
         )
-        edge_rows.append(
-            {
-                **row,
-                "ddg_ccc": ccc_edge.get("ddg_ccc"),
-                "ddg_ccc_sem": ccc_edge.get("sem_ccc"),
-                "ccc_residual": ccc_edge.get("residual"),
-                "worst_ccc": worst_ccc,
-                **grading,
-            }
-        )
+        edge_row = {
+            **row,
+            "ddg_ccc": ccc_edge.get("ddg_ccc"),
+            "ddg_ccc_sem": ccc_edge.get("sem_ccc"),
+            "ccc_residual": ccc_edge.get("residual"),
+            "worst_ccc": worst_ccc,
+            **grading,
+        }
+        edge_row["status_reason"] = status_reason(edge_row)
+        edge_rows.append(edge_row)
 
     node_rows = []  # type: List[Dict[str, Any]]
     depictions = payload.get("depictions", {})

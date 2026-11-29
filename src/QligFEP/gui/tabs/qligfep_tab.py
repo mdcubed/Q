@@ -1,4 +1,4 @@
-"""QligFEP workbench tab (Mode A: Setup & Smart Submit | Mode B: Triage, CCC & Plots).
+"""QligFEP workbench tab (Setup & Results on the shared v3 template).
 
 ``build_qligfep_tab(mode=...)`` renders exactly one mode: the shell re-renders the tab whenever the
 global ``md3-mode-switch`` changes, so each mode's callbacks only ever reference IDs that coexist in
@@ -6,7 +6,10 @@ the same layout (plus the always-present ``md3-*`` shell stores).
 """
 
 import json
+import math
 import re
+import shlex
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -14,11 +17,14 @@ from QligFEP.settings.settings import CLUSTER_DICT
 
 from .. import get_dash_modules
 from ..components.corr_plot import (
+    _fmt_plain,
     build_correlation_figure,
-    build_publication_figure,
-    format_kpi_cards,
+    extract_correlation_points,
 )
-from ..components.edge_drawer import build_edge_drawer_component
+from ..components.edge_drawer import (
+    QLIG_DRAWER_TABS,
+    build_qlig_drawer_tab_body,
+)
 from ..components.graph_view import (
     QFEP_GRAPH_CONFIG,
     build_cytoscape_stylesheet,
@@ -36,6 +42,14 @@ from ..components.mol_viewer import (
     build_resettable_viewer_header,
     reset_mol_viewer_spec,
 )
+from ..components.results_layout import (
+    build_correlation_card,
+    build_detail_drawer,
+    build_resubmission_dialog,
+    build_split_primary_table,
+    build_status_filter_options,
+    build_summary_strip,
+)
 from ..hpc import detect_execution_environment, dispatch_bundle_submission
 from ..services.qligfep_service import (
     build_perturbation_network,
@@ -50,6 +64,7 @@ from ..services.qligfep_service import (
     preview_restraint_mapping_3d,
     recompute_with_exclusions,
     refresh_network_annotations,
+    status_reason,
     suggest_cycle_closure_edges,
     validate_custom_intermediate,
 )
@@ -72,6 +87,40 @@ TRIAGE_FILTERS = (
     ("excluded", "Excluded"),
 )
 
+QLIG_FLAG_SPECS = (
+    ("failed_reps", "Failed replicates"),
+    ("high_hysteresis", "High hysteresis"),
+    ("high_cycle_error", "Cycle error > 1 kcal/mol"),
+    ("input_mismatch", "Input mismatch"),
+    ("excluded", "Excluded"),
+)
+
+EQ_ESTIMATORS = [
+    {"label": "CCC-BAR", "value": "CCC-BAR"},
+    {"label": "BAR", "value": "BAR"},
+    {"label": "OS", "value": "OS"},
+    {"label": "Zwanzig", "value": "Zwanzig"},
+]
+
+NEQ_ESTIMATORS = [
+    {"label": "NEQ-BAR", "value": "NEQ-BAR"},
+    {"label": "CCC-BAR", "value": "CCC-BAR"},
+]
+
+QLIG_LABEL_OPTIONS = [
+    {"label": "\u0394\u0394G calc", "value": "calc"},
+    {"label": "\u0394\u0394G exp", "value": "exp"},
+    {"label": "Error", "value": "error"},
+    {"label": "Hysteresis", "value": "hysteresis"},
+    {"label": "Replicates", "value": "reps"},
+]
+
+QLIG_LAYOUT_OPTIONS = [
+    {"label": "CoSE", "value": "cose"},
+    {"label": "Grid", "value": "grid"},
+    {"label": "Circle", "value": "circle"},
+]
+
 # QC tier pills: always glyph + word (never colour alone).
 STATUS_PILLS = {
     "GOOD": ("\u25cf Good", "is-good"),
@@ -84,15 +133,9 @@ STATUS_PILLS = {
 
 SETUP_GRAPH_PREFIX = "qlig-setup"
 SETUP_GRAPH_ID = "qlig-setup-cytoscape"
-ANALYZE_GRAPH_PREFIX = "qlig-map"
-ANALYZE_GRAPH_ID = "qlig-cytoscape"
+ANALYZE_GRAPH_PREFIX = "qlig"
+ANALYZE_GRAPH_ID = "qlig-analyze-graph"
 SELECTED_EDGE_STORE = "md3-selected-edge-store"
-ANALYSIS_SECTIONS = (
-    ("qlig-sec-map", "Perturbation Map"),
-    ("qlig-sec-triage", "Convergence Triage"),
-    ("qlig-sec-deepdive", "Edge Deep-Dive"),
-    ("qlig-sec-corr", "\u0394\u0394G and \u0394G Correlation"),
-)
 EMPTY_NETWORK = {"method": "mcs", "nodes": [], "edges": []}  # type: Dict[str, Any]
 
 # (id, label, one-line help, default ON)
@@ -116,6 +159,52 @@ def status_pill(grade: Optional[str], *, html: Any = None) -> Any:
         html = get_dash_modules()["html"]
     text, modifier = status_pill_parts(grade)
     return html.Span(text, className="md3-status-pill " + modifier)
+
+
+def _is_neq_project(payload: Optional[Dict[str, Any]]) -> bool:
+    data = payload or {}
+    if str((data.get("discovery") or {}).get("protocol") or "").lower() == "neq":
+        return True
+    return any(str(e.get("protocol") or "").lower() == "neq" for e in data.get("edges", []))
+
+
+def _estimator_options(payload: Optional[Dict[str, Any]]) -> Tuple[List[Dict[str, str]], str]:
+    if _is_neq_project(payload):
+        return list(NEQ_ESTIMATORS), "NEQ-BAR"
+    return list(EQ_ESTIMATORS), "CCC-BAR"
+
+
+def _estimator_calc_sem(edge: Dict[str, Any], estimator: str = "CCC-BAR") -> Tuple[Optional[float], Optional[float]]:
+    est = str(estimator or "CCC-BAR")
+    if est == "BAR":
+        return edge.get("ddg_bar"), edge.get("ddg_bar_sem")
+    if est == "OS":
+        return edge.get("ddg_os"), edge.get("ddg_bar_sem")
+    if est == "Zwanzig":
+        return edge.get("ddg_zwanzig"), edge.get("ddg_bar_sem")
+    if est == "NEQ-BAR":
+        val = edge.get("ddg_neq")
+        if val is None:
+            val = edge.get("ddg_bar")
+        return val, edge.get("ddg_bar_sem")
+    return edge.get("ddg_ccc"), edge.get("ddg_ccc_sem")
+
+
+def _status_counts(edges: Sequence[Dict[str, Any]]) -> Dict[str, int]:
+    return {
+        "all": len(edges),
+        "total": len(edges),
+        "bad": sum(1 for e in edges if str(e.get("grade") or "").upper() in ("BAD", "FAILED")),
+        "fair": sum(1 for e in edges if str(e.get("grade") or "").upper() == "FAIR"),
+        "good": sum(1 for e in edges if str(e.get("grade") or "").upper() == "GOOD"),
+    }
+
+
+def _flag_options(edges: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [
+        {"value": key, "label": label, "count": len(filter_edge_triage_rows(edges, key))}
+        for key, label in QLIG_FLAG_SPECS
+    ]
 
 
 def filter_edge_triage_rows(edges: Sequence[Dict[str, Any]], filter_key: str = "all") -> List[Dict[str, Any]]:
@@ -155,42 +244,137 @@ def filter_edge_triage_rows(edges: Sequence[Dict[str, Any]], filter_key: str = "
     return list(edges)
 
 
+def _filter_edges_combined(
+    edges: Sequence[Dict[str, Any]],
+    *,
+    status_filter: str = "all",
+    flags: Optional[Sequence[str]] = None,
+    search: str = "",
+    show_only_excluded: bool = False,
+) -> List[Dict[str, Any]]:
+    rows = filter_edge_triage_rows(edges, status_filter or "all")
+    active_flags = [str(f) for f in (flags or ()) if str(f)]
+    if active_flags:
+        matched_ids = set()  # type: set
+        for fkey in active_flags:
+            for item in filter_edge_triage_rows(rows, fkey):
+                matched_ids.add(item["edge_id"])
+        rows = [e for e in rows if e["edge_id"] in matched_ids]
+    if show_only_excluded:
+        rows = [e for e in rows if e.get("active") is False]
+    q = str(search or "").strip().lower()
+    if q:
+        filtered = []
+        for e in rows:
+            reason = e.get("status_reason") or status_reason(e)
+            haystack = " ".join(
+                [
+                    str(e.get("edge_id") or ""),
+                    str(e.get("from") or ""),
+                    str(e.get("to") or ""),
+                    str(e.get("grade") or ""),
+                    str(reason or ""),
+                ]
+            ).lower()
+            if q in haystack:
+                filtered.append(e)
+        rows = filtered
+    return rows
+
+
 def triage_filter_options(edges: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Filter chip options with live counts, e.g. ``All 7`` · ``● Good 4`` · ``Excluded 1``."""
+    """Filter chip options with live counts, e.g. ``All 7`` · ``✕ Bad 2`` · ``▲ Fair 5``."""
     return [
         {"label": "{0} {1}".format(label, len(filter_edge_triage_rows(edges, key))), "value": key}
         for key, label in TRIAGE_FILTERS
     ]
 
 
+def _short_status_reason(reason: str) -> str:
+    """Compact primary reason for narrow table cells (full reason stays in tooltip & drawer)."""
+    txt = str(reason or "").strip()
+    if not txt:
+        return ""
+    first = txt.split(",", 1)[0].strip()
+    if first.startswith("hysteresis "):
+        val = first.split()[1] if len(first.split()) > 1 else ""
+        return "hyst. " + val if val else "hysteresis"
+    if first.startswith("cycle error "):
+        val = first.split()[2] if len(first.split()) > 2 else ""
+        return "cycle " + val if val else "cycle err"
+    if first.startswith("SEM "):
+        val = first.split()[1] if len(first.split()) > 1 else ""
+        return "SEM " + val if val else "high SEM"
+    if "failed replicate" in first:
+        return first.replace("replicate", "rep")
+    if "input mismatch" in first:
+        return "input mismatch"
+    if "missing" in first:
+        return "missing"
+    return first
+
+
 def format_edge_triage_rows(
     edges: Sequence[Dict[str, Any]],
     selected_edge: Optional[str] = None,
+    estimator: str = "CCC-BAR",
 ) -> List[Dict[str, Any]]:
     """Format edge metrics for AG Grid / fallback triage table display (2-decimal ΔΔG, true minus)."""
     rows = []  # type: List[Dict[str, Any]]
     for e in edges:
         status_text, status_cls = status_pill_parts(e.get("grade"))
+        reason = e.get("status_reason") or status_reason(e)
+        short_reason = _short_status_reason(reason)
+        status_display = "{0} \u00b7 {1}".format(status_text, reason) if reason else status_text
+        status_table = "{0} \u00b7 {1}".format(status_text, short_reason) if short_reason else status_text
+        calc_val, calc_sem = _estimator_calc_sem(e, estimator)
+        exp_val = e.get("ddg_exp")
+        if calc_val is not None and math.isfinite(float(calc_val)):
+            ddg_calc_str = "{0} \u00b1 {1:.2f}".format(format_signed_kcal(calc_val), calc_sem or 0.0)
+        else:
+            ddg_calc_str = "\u2014"
+        if (
+            calc_val is not None
+            and exp_val is not None
+            and math.isfinite(float(calc_val))
+            and math.isfinite(float(exp_val))
+        ):
+            err_str = format_signed_kcal(float(calc_val) - float(exp_val))
+        else:
+            err_str = "\u2014"
+        w_reps = "{0}/{1}".format(e.get("water_n_valid", 0), e.get("water_n_expected", 0))
+        p_reps = "{0}/{1}".format(e.get("protein_n_valid", 0), e.get("protein_n_expected", 0))
+        hyst_str = "{0:.2f}".format(e["max_hysteresis"]) if e.get("max_hysteresis") is not None else "\u2014"
+        ccc_str = "{0:.2f}".format(e["worst_ccc"]) if e.get("worst_ccc") is not None else "\u2014"
         rows.append(
             {
                 "edge_id": e["edge_id"],
                 "from": e["from"],
                 "to": e["to"],
+                "edge_label": "{0} \u2192 {1}".format(e["from"], e["to"]),
+                "ddg_calc": ddg_calc_str,
                 "ddg_bar": "{0} \u00b1 {1:.2f}".format(
                     format_signed_kcal(e.get("ddg_bar")), e.get("ddg_bar_sem") or 0.0
                 ),
                 "ddg_ccc": "{0} \u00b1 {1:.2f}".format(
                     format_signed_kcal(e.get("ddg_ccc")), e.get("ddg_ccc_sem") or 0.0
                 ),
-                "ddg_exp": format_signed_kcal(e.get("ddg_exp")),
-                "water_reps": "{0}/{1}".format(e.get("water_n_valid", 0), e.get("water_n_expected", 0)),
-                "prot_reps": "{0}/{1}".format(e.get("protein_n_valid", 0), e.get("protein_n_expected", 0)),
+                "ddg_exp": format_signed_kcal(exp_val),
+                "error": err_str,
+                "hysteresis": hyst_str,
+                "cycle_error": ccc_str,
+                "replicates": "{0} \u00b7 {1}".format(w_reps, p_reps),
+                "water_reps": w_reps,
+                "prot_reps": p_reps,
                 "water_hyst": "{0:.2f}".format(e["water_hysteresis"]) if e.get("water_hysteresis") is not None else "\u2014",
                 "prot_hyst": "{0:.2f}".format(e["protein_hysteresis"]) if e.get("protein_hysteresis") is not None else "\u2014",
-                "worst_ccc": "{0:.2f}".format(e["worst_ccc"]) if e.get("worst_ccc") is not None else "\u2014",
+                "worst_ccc": ccc_str,
                 "consistent": e.get("consistency_status", "unverified"),
                 "badge": e.get("badge", "\u25cb Missing"),
                 "status": status_text,
+                "status_reason": reason,
+                "status_display": status_display,
+                "status_table": status_table,
                 "status_class": status_cls,
                 "color": e.get("color", "#8C97A9"),
                 "grade": e.get("grade", "MISSING"),
@@ -204,35 +388,79 @@ def format_edge_triage_rows(
 
 
 def build_ag_grid_column_defs() -> List[Dict[str, Any]]:
-    """Return ``dash-ag-grid`` column definitions for the QligFEP triage table."""
+    """Return ``dash-ag-grid`` column definitions for the QligFEP collection table (no horizontal scroll at 1440 px)."""
     num = {"sortable": True, "type": "rightAligned", "cellClass": "md3-num"}
     return [
-        {"field": "from", "headerName": "From", "checkboxSelection": True, "headerCheckboxSelection": True, "sortable": True},
-        {"field": "to", "headerName": "To", "sortable": True},
-        dict(num, field="ddg_bar", headerName="\u0394\u0394G BAR \u00b1 SEM (kcal/mol)"),
-        dict(num, field="ddg_ccc", headerName="\u0394\u0394G CCC \u00b1 SEM (kcal/mol)"),
-        dict(num, field="ddg_exp", headerName="Exp \u0394\u0394G (kcal/mol)"),
-        dict(num, field="water_reps", headerName="Water Reps"),
-        dict(num, field="prot_reps", headerName="Prot Reps"),
-        dict(num, field="water_hyst", headerName="Water Hyst. (kcal/mol)"),
-        dict(num, field="prot_hyst", headerName="Prot Hyst. (kcal/mol)"),
-        dict(num, field="worst_ccc", headerName="Worst CCC (kcal/mol)"),
-        {"field": "consistent", "headerName": "Input Match", "sortable": True},
-        {"field": "status", "headerName": "Status", "sortable": True, "cellClass": "md3-status-cell"},
+        {
+            "field": "edge_label",
+            "headerName": "Edge",
+            "checkboxSelection": True,
+            "headerCheckboxSelection": True,
+            "sortable": True,
+            "minWidth": 154,
+            "flex": 1.4,
+        },
+        dict(
+            num,
+            field="ddg_calc",
+            headerName="\u0394\u0394G calc (kcal/mol)",
+            headerTooltip="\u0394\u0394G calc \u00b1 SEM (kcal/mol)",
+            width=106,
+        ),
+        dict(
+            num,
+            field="ddg_exp",
+            headerName="Exp (kcal/mol)",
+            headerTooltip="\u0394\u0394G exp (kcal/mol)",
+            width=72,
+        ),
+        dict(
+            num,
+            field="error",
+            headerName="Error (kcal/mol)",
+            headerTooltip="Error (\u0394\u0394G calc \u2212 \u0394\u0394G exp, kcal/mol)",
+            width=72,
+        ),
+        dict(num, field="hysteresis", headerName="Hysteresis (kcal/mol)", width=96, hide=True),
+        dict(num, field="cycle_error", headerName="Cycle error (kcal/mol)", width=96, hide=True),
+        {"field": "replicates", "headerName": "Replicates (W \u00b7 P)", "sortable": True, "width": 96, "hide": True},
+        {
+            "field": "status_table",
+            "headerName": "Status",
+            "sortable": True,
+            "cellClass": "md3-status-cell",
+            "tooltipField": "status_display",
+            "minWidth": 156,
+            "flex": 1.35,
+        },
     ]
 
 
-def _render_triage_table(rows: Sequence[Dict[str, Any]], *, html: Any, dcc: Any, selected_edge: Optional[str] = None) -> Any:
+def _render_triage_table(
+    rows: Sequence[Dict[str, Any]],
+    *,
+    html: Any,
+    dcc: Any,
+    selected_edge: Optional[str] = None,
+    selected_rows: Optional[Sequence[str]] = None,
+) -> Any:
     """Render ``dash-ag-grid`` when installed or accessible MD³ HTML table fallback."""
     if dag is not None:
         grid_kwargs = dict(
             id="qlig-triage-grid",
             rowData=list(rows),
             columnDefs=build_ag_grid_column_defs(),
+            defaultColDef={"resizable": True, "sortable": True, "wrapHeaderText": True, "autoHeaderHeight": True},
             getRowId="params.data.edge_id",
             rowClassRules={"is-excluded": "params.data.excluded", "is-selected": "params.data.selected"},
-            dashGridOptions={"rowSelection": "multiple", "suppressRowClickSelection": True, "rowHeight": 32, "headerHeight": 32},
-            style={"height": "360px", "width": "100%"},
+            dashGridOptions={
+                "rowSelection": "multiple",
+                "suppressRowClickSelection": True,
+                "rowHeight": 32,
+                "headerHeight": 42,
+                "tooltipShowDelay": 200,
+            },
+            style={"height": "420px", "width": "100%"},
         )  # type: Dict[str, Any]
         if selected_edge and any(r["edge_id"] == selected_edge for r in rows):
             grid_kwargs["scrollTo"] = {"rowId": selected_edge}
@@ -243,17 +471,14 @@ def _render_triage_table(rows: Sequence[Dict[str, Any]], *, html: Any, dcc: Any,
                 grid_kwargs.pop(key, None)
             return dag.AgGrid(**grid_kwargs)
 
+    sel_set = set(selected_rows or ())
     header = html.Tr(
         [
+            html.Th("Select"),
             html.Th("Edge"),
-            html.Th("\u0394\u0394G BAR \u00b1 SEM (kcal/mol)", className="md3-greek md3-num"),
-            html.Th("\u0394\u0394G CCC \u00b1 SEM (kcal/mol)", className="md3-greek md3-num"),
-            html.Th("Exp \u0394\u0394G (kcal/mol)", className="md3-greek md3-num"),
-            html.Th("Water", className="md3-num"),
-            html.Th("Protein", className="md3-num"),
-            html.Th("Hyst. W / P (kcal/mol)", className="md3-num"),
-            html.Th("Worst CCC (kcal/mol)", className="md3-num"),
-            html.Th("Inputs"),
+            html.Th("\u0394\u0394G calc \u00b1 SEM (kcal/mol)", className="md3-greek md3-num"),
+            html.Th("\u0394\u0394G exp (kcal/mol)", className="md3-greek md3-num"),
+            html.Th("Error (kcal/mol)", className="md3-num"),
             html.Th("Status"),
         ]
     )
@@ -264,29 +489,41 @@ def _render_triage_table(rows: Sequence[Dict[str, Any]], *, html: Any, dcc: Any,
             cls.append("is-excluded")
         if r.get("selected"):
             cls.append("is-selected")
+        eid = r["edge_id"]
+        checked = eid in sel_set
+        status_children = [html.Span(r.get("status", ""), className="md3-status-pill " + r.get("status_class", "is-missing"))]
+        if r.get("status_reason"):
+            status_children.append(html.Span(" \u00b7 " + r["status_reason"], className="md3-caption"))
         body_rows.append(
             html.Tr(
                 className=" ".join(cls),
                 children=[
                     html.Td(
                         html.Button(
-                            "{0} \u2192 {1}".format(r["from"], r["to"]),
-                            id={"type": "qlig-triage-row", "index": r["edge_id"]},
+                            "\u2611" if checked else "\u2610",
+                            id={"type": "qlig-row-check", "index": eid},
                             n_clicks=0,
-                            className="md3-btn-ghost md3-row-select",
-                            title="Select this edge in every view",
-                            **{"aria-label": "Select edge {0} to {1}".format(r["from"], r["to"])}
+                            type="button",
+                            className="md3-btn-ghost",
+                            title="Toggle row selection for bulk actions",
+                            **{"aria-label": "Select row {0}".format(r["edge_label"])},
                         )
                     ),
-                    html.Td(r["ddg_bar"], className="md3-num"),
-                    html.Td(r["ddg_ccc"], className="md3-num"),
+                    html.Td(
+                        html.Button(
+                            r["edge_label"],
+                            id={"type": "qlig-triage-row", "index": eid},
+                            n_clicks=0,
+                            type="button",
+                            className="md3-btn-ghost md3-row-select",
+                            title="Open detail drawer for this edge",
+                            **{"aria-label": "Inspect edge {0}".format(r["edge_label"])},
+                        )
+                    ),
+                    html.Td(r["ddg_calc"], className="md3-num"),
                     html.Td(r["ddg_exp"], className="md3-num"),
-                    html.Td(r["water_reps"], className="md3-num"),
-                    html.Td(r["prot_reps"], className="md3-num"),
-                    html.Td("{0} / {1}".format(r["water_hyst"], r["prot_hyst"]), className="md3-num"),
-                    html.Td(r["worst_ccc"], className="md3-num"),
-                    html.Td(r["consistent"]),
-                    html.Td(html.Span(r.get("status", ""), className="md3-status-pill " + r.get("status_class", "is-missing"))),
+                    html.Td(r["error"], className="md3-num"),
+                    html.Td(status_children),
                 ],
             )
         )
@@ -946,123 +1183,159 @@ def _render_mode_a(
 
 
 # ---------------------------------------------------------------------------
-# Mode B renderer (results triage inside the 3-region analysis shell)
+# Mode B renderer (QligFEP Results on shared v3 Results template)
 # ---------------------------------------------------------------------------
 
 
-def _exclusion_banner_text(n_edges: int, n_nodes: int) -> str:
-    parts = []
-    if n_edges:
-        parts.append("{0} edge{1}".format(n_edges, "" if n_edges == 1 else "s"))
-    if n_nodes:
-        parts.append("{0} node{1}".format(n_nodes, "" if n_nodes == 1 else "s"))
-    return "\u25b2 {0} excluded from these statistics".format(" and ".join(parts)) if parts else ""
-
-
-def _banner(html: Any, banner_id: str, restore_id: str, text: str) -> Any:
-    return html.Div(
-        id=banner_id,
-        className="md3-card-banner md3-warning-banner",
-        role="status",
-        style={"display": "flex" if text else "none"},
-        children=[
-            html.Span(text, id=banner_id + "-text"),
-            html.Button(
-                "Restore",
-                id=restore_id,
-                n_clicks=0,
-                className="md3-btn-ghost md3-banner-action",
-                title="Include every excluded edge and node again",
-            ),
-        ],
+def _summary_stats_from_kpis(kpis: Optional[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """Build compact summary strip stat readouts (95% CI & N in tooltip)."""
+    data = kpis or {}
+    n = int(data.get("n") or 0)
+    specs = (
+        ("RMSE", "RMSE", "kcal/mol"),
+        ("MUE", "MUE", "kcal/mol"),
+        ("SPEARMAN", "\u03c1", ""),
+        ("R2", "R\u00b2", ""),
+        ("KTAU", "\u03c4", ""),
     )
+    out = []  # type: List[Dict[str, str]]
+    for key, label, unit in specs:
+        entry = data.get(key) or {}
+        mle = entry.get("mle")
+        lo = entry.get("low")
+        hi = entry.get("high")
+        if mle is None:
+            val_str = "\u2014"
+            tip = "{0}: no paired experimental data (N = {1})".format(label, n)
+        else:
+            val_str = _fmt_plain(mle)
+            unit_txt = " ({0})".format(unit) if unit else ""
+            tip = "{0}{1} \u00b7 95% CI [{2}, {3}] \u00b7 N = {4}".format(
+                label, unit_txt, _fmt_plain(lo), _fmt_plain(hi), n
+            )
+        out.append({"label": label, "value": val_str, "tooltip": tip})
+    return out
 
 
-def build_section_index(counts: Dict[str, Optional[int]], *, html: Any = None) -> List[Any]:
-    """Anchor links for the sticky section index (``#md3-section-index``) with optional counts."""
-    if html is None:
-        html = get_dash_modules()["html"]
-    links = []
-    for sec_id, label in ANALYSIS_SECTIONS:
-        children = [html.Span(label, className="md3-section-label")]
-        if counts.get(sec_id) is not None:
-            children.append(html.Span(str(counts[sec_id]), className="md3-count md3-num"))
-        links.append(html.A(children, href="#" + sec_id, className="md3-section-link"))
-    return links
-
-
-def _section_counts(payload: Dict[str, Any]) -> Dict[str, Optional[int]]:
-    edges = payload.get("edges", [])
-    return {
-        "qlig-sec-map": len(edges),
-        "qlig-sec-triage": sum(1 for e in edges if e.get("needs_resubmit")),
-        "qlig-sec-deepdive": None,
-        "qlig-sec-corr": sum(1 for e in edges if e.get("active", True) and e.get("ddg_exp") is not None),
-    }
-
-
-def build_footer_readout_text(payload: Dict[str, Any], kpis: Optional[Dict[str, Any]] = None) -> str:
-    """``7 edges · 2 excluded · RMSE 0.84 kcal/mol`` activity-footer readout."""
-    edges = payload.get("edges", [])
-    n_excl = sum(1 for e in edges if e.get("active") is False)
-    parts = ["{0} edges".format(len(edges)), "{0} excluded".format(n_excl)]
-    rmse = (kpis or {}).get("RMSE")
-    if isinstance(rmse, dict):
-        rmse = rmse.get("value")
-    if isinstance(rmse, (int, float)) and rmse == rmse:
-        parts.append("RMSE {0:.2f} kcal/mol".format(float(rmse)))
-    return " \u00b7 ".join(parts)
-
-
-def build_edge_inspector_body(
-    payload: Dict[str, Any],
-    selected_edge: Optional[str],
-    *,
-    html: Any = None,
-) -> List[Any]:
-    """Sticky Edge Inspector contents: ΔΔG, replicates, status pill, cycle error, exclusion state."""
-    if html is None:
-        html = get_dash_modules()["html"]
-    edge = next((e for e in payload.get("edges", []) if e.get("edge_id") == selected_edge), None)
-    if edge is None:
-        return [html.P("Select an edge in the map, the triage table or a correlation plot.", className="md3-caption")]
-
-    def _row(label: str, value: str) -> Any:
-        return html.Div(
-            className="md3-inspector-row",
-            children=[html.Span(label, className="md3-setting-help"), html.Span(value, className="md3-num")],
+def _build_cycle_popover_items(cycles: Sequence[Dict[str, Any]], *, html: Any) -> List[Any]:
+    if not cycles:
+        return []
+    items = [
+        html.Button(
+            "Clear cycle highlight",
+            id={"type": "qlig-cycle-pick", "index": -1},
+            n_clicks=0,
+            type="button",
+            className="md3-menu-item",
         )
-
-    ddg_bar = "{0} \u00b1 {1:.2f} kcal/mol".format(format_signed_kcal(edge.get("ddg_bar")), edge.get("ddg_bar_sem") or 0.0)
-    ddg_ccc = "{0} \u00b1 {1:.2f} kcal/mol".format(format_signed_kcal(edge.get("ddg_ccc")), edge.get("ddg_ccc_sem") or 0.0)
-    exp = format_signed_kcal(edge.get("ddg_exp"))
-    children = [
-        html.Div("{0} \u2192 {1}".format(edge.get("from"), edge.get("to")), className="md3-inspector-title md3-section-title"),
-        status_pill(edge.get("grade"), html=html),
     ]
-    if edge.get("active") is False:
-        children.append(html.Span("Excluded", className="md3-status-pill is-missing"))
-    children.extend(
-        [
-            _row("\u0394\u0394G BAR", ddg_bar),
-            _row("\u0394\u0394G CCC", ddg_ccc),
-            _row("Exp \u0394\u0394G", exp + (" kcal/mol" if exp != "\u2014" else "")),
-            _row(
-                "Replicates (water / protein)",
-                "{0}/{1} \u00b7 {2}/{3}".format(
-                    edge.get("water_n_valid", 0),
-                    edge.get("water_n_expected", 0),
-                    edge.get("protein_n_valid", 0),
-                    edge.get("protein_n_expected", 0),
-                ),
-            ),
-            _row("Max hysteresis", "{0:.2f} kcal/mol".format(edge["max_hysteresis"]) if edge.get("max_hysteresis") is not None else "\u2014"),
-            _row("Worst cycle error", "{0:.2f} kcal/mol".format(edge["worst_ccc"]) if edge.get("worst_ccc") is not None else "\u2014"),
-        ]
-    )
-    if edge.get("needs_resubmit"):
-        children.append(html.P("\u25b2 Flagged for resubmission.", className="md3-caption"))
-    return children
+    for idx, c in enumerate(cycles):
+        err = format_signed_kcal(c.get("closure_error"))
+        items.append(
+            html.Button(
+                "{0} ({1} kcal/mol)".format(c.get("cycle_label", ""), err),
+                id={"type": "qlig-cycle-pick", "index": idx},
+                n_clicks=0,
+                type="button",
+                className="md3-menu-item",
+            )
+        )
+    return items
+
+
+def _active_corr_kpis(
+    payload: Dict[str, Any],
+    *,
+    estimator: str,
+    corr_mode: str = "both",
+) -> Tuple[Dict[str, Any], bool, bool]:
+    """Return ``(kpis_for_strip, has_ddg_exp, has_dg_exp)``."""
+    edges = payload.get("edges", [])
+    nodes = payload.get("nodes", [])
+    ddg_pts, kpis_ddg = extract_correlation_points(payload, kind="ddg", estimator=estimator)
+    dg_pts, kpis_dg = extract_correlation_points(payload, kind="dg", estimator=estimator)
+    has_ddg = bool(ddg_pts) or any(e.get("ddg_exp") is not None for e in edges)
+    has_dg = bool(dg_pts) or any(n.get("dg_exp") is not None for n in nodes)
+    if corr_mode == "dg" and has_dg:
+        return kpis_dg, has_ddg, has_dg
+    if has_ddg:
+        return kpis_ddg, has_ddg, has_dg
+    return kpis_dg, has_ddg, has_dg
+
+
+def _build_resubmit_cli_and_files(
+    project_payload: Optional[Dict[str, Any]],
+    edge_ids: Sequence[str],
+    *,
+    strategy: str = "failed",
+    mode: str = "slurm",
+    legs: Optional[Sequence[str]] = None,
+    extra_reps: Optional[int] = 2,
+    steps_raw: Any = None,
+    walltime: Optional[str] = None,
+    output_path: Optional[str] = None,
+) -> Tuple[str, List[str], Optional[int], Optional[float]]:
+    root = str((project_payload or {}).get("project_root") or ".")
+    chosen_edges = [str(e) for e in (edge_ids or ()) if str(e)]
+    chosen_legs = [str(l) for l in (legs or ("1.water", "2.protein")) if l in ("1.water", "2.protein")]
+    if not chosen_legs:
+        chosen_legs = ["1.water", "2.protein"]
+
+    steps_int = None  # type: Optional[int]
+    step_mult = None  # type: Optional[float]
+    raw_txt = str(steps_raw or "").strip()
+    if raw_txt:
+        cleaned = raw_txt.rstrip("xX").strip()
+        try:
+            if raw_txt.lower().endswith("x") or "." in cleaned:
+                val = float(cleaned)
+                if val > 0:
+                    step_mult = val
+            else:
+                ival = int(cleaned)
+                if ival > 0:
+                    steps_int = ival
+        except ValueError:
+            pass
+
+    out_str = str(output_path or "").strip() or str(Path(root) / "resubmit_selected.sh")
+    cmd_parts = [
+        "qfep_resubmit",
+        "--workflow",
+        "qligfep",
+        "--project",
+        shlex.quote(root),
+        "--strategy",
+        shlex.quote(strategy or "failed"),
+        "--mode",
+        shlex.quote(mode or "slurm"),
+        "--legs",
+        " ".join(shlex.quote(l) for l in chosen_legs),
+        "--output",
+        shlex.quote(out_str),
+    ]
+    if chosen_edges:
+        cmd_parts.extend(["--edges", " ".join(shlex.quote(e) for e in chosen_edges)])
+    if strategy == "extend_reps" and extra_reps:
+        cmd_parts.extend(["--extra-reps", str(int(extra_reps))])
+    if strategy == "extend_md":
+        if steps_int is not None:
+            cmd_parts.extend(["--steps", str(steps_int)])
+        elif step_mult is not None:
+            cmd_parts.extend(["--step-multiplier", "{0:g}".format(step_mult)])
+    if str(walltime or "").strip():
+        cmd_parts.extend(["--walltime", shlex.quote(str(walltime).strip())])
+    cli_cmd = " ".join(cmd_parts)
+
+    files = [out_str]  # type: List[str]
+    for eid in chosen_edges:
+        for leg in chosen_legs:
+            leg_dir = Path(root) / leg / eid
+            if strategy == "extend_reps":
+                files.append(str(leg_dir / "inputfiles" / "run*.sh (updated seeds & --array)"))
+            elif strategy == "extend_md":
+                files.append(str(leg_dir / "inputfiles" / "md_*.inp (updated steps)"))
+    return cli_cmd, files, steps_int, step_mult
 
 
 def _render_mode_b(
@@ -1072,305 +1345,162 @@ def _render_mode_b(
     html: Any,
     dcc: Any,
 ) -> Any:
-    """Build Mode B: sticky section index · main cards (map, triage, deep-dive, correlation) · sticky inspector."""
+    """Build QligFEP Results using the shared v3 ``results_layout.py`` template."""
     edges = project_payload.get("edges", [])
-    nodes = project_payload.get("nodes", [])
     cycles = project_payload.get("cycles", [])
+    est_opts, default_est = _estimator_options(project_payload)
+    kpis_strip, has_ddg_exp, has_dg_exp = _active_corr_kpis(
+        project_payload, estimator=default_est, corr_mode="both"
+    )
+    has_experimental = has_ddg_exp or has_dg_exp
 
-    edge_options = [
-        {"label": "{0} ({1})".format(e["edge_id"], status_pill_parts(e.get("grade"))[0]), "value": e["edge_id"]}
-        for e in edges
-    ]
-    node_options = [{"label": n["node_id"], "value": n["node_id"]} for n in nodes]
-    cycle_options = [
-        {"label": "{0} | error {1} kcal/mol".format(c["cycle_label"], format_signed_kcal(c.get("closure_error"))), "value": idx}
-        for idx, c in enumerate(cycles)
-    ]
-
-    default_edge_id = edges[0]["edge_id"] if edges else None
-    default_edge_bundle = project_payload.get("raw_edges", {}).get(default_edge_id) if default_edge_id else None
-    nodes_lookup = {n["node_id"]: n for n in nodes}
-
-    fig_ddg, kpis_ddg = build_correlation_figure(project_payload, kind="ddg", estimator="CCC-BAR", theme=theme)
-    fig_dg, kpis_dg = build_correlation_figure(project_payload, kind="dg", estimator="CCC-BAR", theme=theme)
-    triage_rows = format_edge_triage_rows(edges, selected_edge=default_edge_id)
-    map_metrics = {"n_nodes": len(nodes), "n_edges": len(edges), "n_cycles": len(cycles), "min_similarity": None}
-
-    map_card = html.Section(
-        id="qlig-sec-map",
-        className="md3-card",
-        children=[
-            _eyebrow(html, "Perturbation Map"),
-            html.Div(
-                className="md3-control-row",
-                children=[
-                    dcc.RadioItems(
-                        id="qlig-label-mode",
-                        className="md3-segmented",
-                        options=[
-                            {"label": "BAR \u0394\u0394G", "value": "bar"},
-                            {"label": "CCC \u0394\u0394G", "value": "ccc"},
-                            {"label": "Exp \u0394\u0394G", "value": "exp"},
-                            {"label": "Hysteresis", "value": "hysteresis"},
-                            {"label": "Replicates", "value": "reps"},
-                        ],
-                        value="bar",
-                    ),
-                    dcc.Dropdown(
-                        id="qlig-cycle-select",
-                        options=cycle_options,
-                        value=None,
-                        placeholder="Highlight basis cycle",
-                        style={"minWidth": "260px"},
-                    ),
-                ],
-            ),
-            html.Div(
-                className="md3-control-row",
-                title="Excluded edges and nodes are left out of statistics; nothing on disk changes",
-                children=[
-                    dcc.Dropdown(
-                        id="qlig-exclude-edges",
-                        options=edge_options,
-                        value=[],
-                        multi=True,
-                        placeholder="Exclude edges",
-                        style={"minWidth": "240px"},
-                    ),
-                    dcc.Dropdown(
-                        id="qlig-exclude-nodes",
-                        options=node_options,
-                        value=[],
-                        multi=True,
-                        placeholder="Exclude nodes",
-                        style={"minWidth": "200px"},
-                    ),
-                ],
-            ),
-            build_graph_toolbar(ANALYZE_GRAPH_PREFIX, default_layout="cose", metrics=map_metrics),
-            html.Div(
-                id="qlig-graph-container",
-                children=[
-                    build_perturbation_graph_component(
-                        project_payload,
-                        label_mode="bar",
-                        theme=theme,
-                        component_id=ANALYZE_GRAPH_ID,
-                        layout_name="cose",
-                        selected_edge=default_edge_id,
-                    )
-                ],
-            ),
-            _banner(html, "qlig-exclusion-banner", "qlig-restore-exclusions-btn", ""),
-        ],
+    summary_strip = build_summary_strip(
+        "qlig",
+        estimators=est_opts,
+        selected_estimator=default_est,
+        item_label="edges",
+        counts=_status_counts(edges),
+        stats=_summary_stats_from_kpis(kpis_strip),
+        excluded_count=sum(1 for e in edges if e.get("active") is False),
     )
 
-    triage_card = html.Section(
-        id="qlig-sec-triage",
-        className="md3-card",
-        children=[
-            _eyebrow(html, "Convergence Triage"),
-            dcc.RadioItems(
-                id="qlig-triage-filter",
-                className="md3-filter-chips",
-                options=triage_filter_options(edges),
-                value="all",
-            ),
-            html.Div(
-                className="md3-control-row",
-                children=[
-                    html.Label("Inspect edge", htmlFor="qlig-inspect-edge-select", className="md3-setting-label"),
-                    dcc.Dropdown(
-                        id="qlig-inspect-edge-select",
-                        options=edge_options,
-                        value=default_edge_id,
-                        clearable=True,
-                        placeholder="Select edge",
-                        style={"minWidth": "240px"},
-                    ),
-                ],
-            ),
-            html.Div(id="qlig-triage-table-wrap", children=[_render_triage_table(triage_rows, html=html, dcc=dcc, selected_edge=default_edge_id)]),
-            html.Div(
-                className="md3-card-section md3-control-row",
-                children=[
-                    dcc.Dropdown(
-                        id="qlig-resubmit-edges",
-                        options=edge_options,
-                        value=[e["edge_id"] for e in edges if e.get("needs_resubmit")],
-                        multi=True,
-                        placeholder="Edges to resubmit",
-                        style={"minWidth": "240px"},
-                    ),
-                    dcc.Dropdown(
-                        id="qlig-resubmit-strategy",
-                        options=[
-                            {"label": "Re-run failed or missing replicates", "value": "failed"},
-                            {"label": "Add extra replicates", "value": "extend_reps"},
-                            {"label": "Extend MD steps", "value": "extend_md"},
-                        ],
-                        value="failed",
-                        clearable=False,
-                        style={"width": "260px"},
-                    ),
-                    dcc.RadioItems(
-                        id="qlig-resubmit-mode",
-                        className="md3-segmented",
-                        options=[{"label": "Slurm", "value": "slurm"}, {"label": "Local", "value": "local"}],
-                        value="slurm",
-                    ),
-                    html.Label("Extra replicates", htmlFor="qlig-resubmit-extra-reps", className="md3-setting-help"),
-                    dcc.Input(
-                        id="qlig-resubmit-extra-reps",
-                        type="number",
-                        value=2,
-                        min=1,
-                        className="md3-input",
-                        style={"width": "80px"},
-                    ),
-                    dcc.Input(
-                        id="qlig-resubmit-steps",
-                        type="number",
-                        placeholder="MD steps",
-                        className="md3-input",
-                        style={"width": "110px"},
-                    ),
-                    html.Button("Write resubmit_selected.sh", id="qlig-write-resubmit-btn", n_clicks=0, className="md3-btn"),
-                ],
-            ),
-            html.Pre(id="qlig-resubmit-preview", className="md3-log-pre md3-copy-block", children="Select edges and click Write resubmit_selected.sh."),
-        ],
+    graph_comp = build_perturbation_graph_component(
+        project_payload,
+        label_mode="calc",
+        estimator=default_est,
+        theme=theme,
+        component_id=ANALYZE_GRAPH_ID,
+        mode="analyze",
+        layout_name="cose",
+        height="460px",
+        selected_edge=None,
+        show_title=False,
+    )
+    table_rows = format_edge_triage_rows(edges, selected_edge=None, estimator=default_est)
+    table_comp = _render_triage_table(table_rows, html=html, dcc=dcc, selected_edge=None)
+
+    split_section = build_split_primary_table(
+        "qlig",
+        primary_title="Perturbation Map",
+        primary_content=html.Div(id="qlig-graph-container", children=[graph_comp]),
+        table_title="Perturbations",
+        table_content=table_comp,
+        status_counts=_status_counts(edges),
+        active_status="all",
+        flag_options=_flag_options(edges),
+        selected_flags=[],
+        label_options=list(QLIG_LABEL_OPTIONS),
+        selected_label="calc",
+        cycle_items=_build_cycle_popover_items(cycles, html=html),
+        layout_options=list(QLIG_LAYOUT_OPTIONS),
+        selected_layout="cose",
+        show_reset_btn=True,
+        show_fullscreen_btn=True,
+        search_placeholder="Filter edges",
+        selected_count=0,
     )
 
-    deepdive = html.Section(
-        id="qlig-sec-deepdive",
-        className="md3-section-anchor",
-        children=[build_edge_drawer_component(default_edge_bundle, nodes_lookup=nodes_lookup, theme=theme)],
-    )
-
-    corr_card = html.Section(
-        id="qlig-sec-corr",
-        className="md3-card",
-        children=[
-            _eyebrow(html, "\u0394\u0394G and \u0394G Correlation"),
-            html.Div(
-                className="md3-control-row",
-                children=[
-                    dcc.RadioItems(
-                        id="qlig-corr-estimator",
-                        className="md3-segmented",
-                        options=[{"label": x, "value": x} for x in ("CCC-BAR", "BAR", "OS", "Zwanzig", "NEQ-BAR")],
-                        value="CCC-BAR",
-                    ),
-                    dcc.Checklist(
-                        id="qlig-corr-options",
-                        className="md3-checklist",
-                        options=[
-                            {"label": " OLS fit", "value": "ols"},
-                            {"label": " Classification quadrants", "value": "quad"},
-                        ],
-                        value=["ols"],
-                    ),
-                    html.Button(
-                        "Publication Preview",
-                        id="qlig-pub-export-btn",
-                        n_clicks=0,
-                        className="md3-btn-secondary",
-                        title="Restyle the \u0394\u0394G plot with the MD\u00b3 publication figure guide",
-                    ),
-                ],
-            ),
-            html.Div(id="qlig-kpi-strip", className="md3-kpi-strip", children=format_kpi_cards(kpis_ddg, html=html)),
-            html.Div(
-                className="md3-plot-grid",
-                children=[
-                    html.Div(
-                        className="md3-plot-cell",
-                        children=[
-                            html.Div(
-                                className="md3-plot-header",
-                                children=[
-                                    html.Span("\u0394\u0394G calc vs exp", className="md3-setting-label md3-greek"),
-                                    _export_fig_button(html, "qlig-corr-ddg-plot"),
-                                ],
-                            ),
-                            dcc.Graph(id="qlig-corr-ddg-plot", figure=fig_ddg, config=QFEP_GRAPH_CONFIG),
-                        ],
-                    ),
-                    html.Div(
-                        className="md3-plot-cell",
-                        children=[
-                            html.Div(
-                                className="md3-plot-header",
-                                children=[
-                                    html.Span("\u0394G calc vs exp", className="md3-setting-label md3-greek"),
-                                    _export_fig_button(html, "qlig-corr-dg-plot"),
-                                ],
-                            ),
-                            dcc.Graph(id="qlig-corr-dg-plot", figure=fig_dg, config=QFEP_GRAPH_CONFIG),
-                        ],
-                    ),
-                ],
-            ),
-            html.Div(id="qlig-pub-export-status", className="md3-caption"),
-            _banner(html, "qlig-corr-exclusion-banner", "qlig-corr-restore-btn", ""),
-        ],
-    )
-
-    inspector = [
-        html.Button(
-            "\u25c2",
-            id="qlig-inspector-toggle-btn",
-            n_clicks=0,
-            className="md3-icon-btn md3-inspector-toggle",
-            title="Open or collapse the edge inspector",
-            **{"aria-label": "Toggle edge inspector"},
-        ),
-        html.Div(
-            className="md3-inspector-header",
-            children=[html.Div("Edge Inspector", className="md3-section-title")],
-        ),
-        html.Div(id="qlig-inspector-body", className="md3-inspector-body", children=build_edge_inspector_body(project_payload, default_edge_id, html=html)),
-        html.Div(
-            className="md3-inspector-actions",
+    if has_experimental:
+        fig_ddg, _ = build_correlation_figure(
+            project_payload,
+            kind="ddg",
+            estimator=default_est,
+            show_ols=True,
+            show_quadrants=False,
+            theme=theme,
+            show_title=False,
+            height=340,
+        )
+        fig_dg, _ = build_correlation_figure(
+            project_payload,
+            kind="dg",
+            estimator=default_est,
+            show_ols=True,
+            show_quadrants=False,
+            theme=theme,
+            show_title=False,
+            height=340,
+        )
+        default_corr_mode = "both" if (has_ddg_exp and has_dg_exp) else ("ddg" if has_ddg_exp else "dg")
+        ddg_wrap = html.Div(
+            id="qlig-corr-ddg-wrap",
+            style={"display": "block" if has_ddg_exp else "none"},
             children=[
-                html.Button("Exclude", id="qlig-inspector-exclude-btn", n_clicks=0, className="md3-btn-secondary", title="Exclude or include this edge in statistics"),
-                html.Button("Resubmit", id="qlig-inspector-resubmit-btn", n_clicks=0, className="md3-btn-secondary", title="Write resubmit_selected.sh for this edge"),
-                html.A("Open Deep-Dive", href="#qlig-sec-deepdive", className="md3-btn-ghost md3-link-btn"),
-                html.Button("Clear Selection", id="qlig-clear-selection-btn", n_clicks=0, className="md3-btn-ghost", title="Clear the selected edge"),
+                html.Div("\u0394\u0394G calc vs exp", className="md3-caption md3-greek", style={"marginBottom": "4px"}),
+                dcc.Graph(id="qlig-corr-ddg-plot", figure=fig_ddg, config=dict(QFEP_GRAPH_CONFIG)),
             ],
-        ),
-    ]
+        )
+        dg_wrap = html.Div(
+            id="qlig-corr-dg-wrap",
+            style={"display": "block" if has_dg_exp else "none"},
+            children=[
+                html.Div("\u0394G calc vs exp", className="md3-caption md3-greek", style={"marginBottom": "4px"}),
+                dcc.Graph(id="qlig-corr-dg-plot", figure=fig_dg, config=dict(QFEP_GRAPH_CONFIG)),
+            ],
+        )
+        corr_section = build_correlation_card(
+            "qlig",
+            title="Correlation",
+            has_experimental=True,
+            show_mode_toggle=True,
+            corr_mode=default_corr_mode,
+            mode_options=[
+                {"label": "Both", "value": "both"},
+                {"label": "\u0394\u0394G", "value": "ddg"},
+                {"label": "\u0394G", "value": "dg"},
+            ],
+            show_ols=True,
+            show_quadrants=False,
+            export_graph_id="qlig-corr-ddg-plot" if has_ddg_exp else "qlig-corr-dg-plot",
+            plots=[ddg_wrap, dg_wrap],
+        )
+    else:
+        corr_section = build_correlation_card(
+            "qlig",
+            title="Correlation",
+            has_experimental=False,
+            show_mode_toggle=False,
+            empty_message="No experimental data",
+            empty_action_label="Add CSV",
+            empty_action_id="qlig-add-exp-csv-btn",
+        )
+
+    drawer = build_detail_drawer(
+        "qlig",
+        title="",
+        is_open=False,
+        status=None,
+        status_reason="",
+        summary_metrics=[],
+        is_excluded=False,
+        tabs=list(QLIG_DRAWER_TABS),
+        active_tab="convergence",
+        tab_body=[],
+    )
+
+    proj_root = str(project_payload.get("project_root") or "")
+    default_out = str(Path(proj_root) / "resubmit_selected.sh") if proj_root else "resubmit_selected.sh"
+    resub_dialog = build_resubmission_dialog(
+        "qlig",
+        is_open=False,
+        legs_options=[
+            {"label": "1.water", "value": "1.water"},
+            {"label": "2.protein", "value": "2.protein"},
+        ],
+        selected_legs=["1.water", "2.protein"],
+        output_path=default_out,
+    )
 
     return html.Div(
         id="qlig-mode-b-panel",
-        className="md3-analysis-shell",
+        className="md3-qlig-results",
         children=[
-            html.Nav(
-                id="md3-section-index",
-                className="md3-section-index",
-                children=build_section_index(_section_counts(project_payload), html=html),
-                **{"aria-label": "Analysis sections"}
-            ),
-            html.Div(className="md3-analysis-main", children=[map_card, triage_card, deepdive, corr_card]),
-            html.Aside(
-                id="md3-sticky-inspector",
-                className="md3-sticky-inspector",
-                children=inspector,
-                **{"aria-label": "Edge inspector"}
-            ),
+            summary_strip,
+            split_section,
+            corr_section,
+            drawer,
+            resub_dialog,
         ],
-    )
-
-
-def _export_fig_button(html: Any, graph_id: str) -> Any:
-    return html.Button(
-        "Export Figure",
-        id={"type": "md3-export-fig-open", "index": graph_id},
-        n_clicks=0,
-        className="md3-btn-ghost",
-        title="Export this figure (SVG, PDF or PNG)",
-        **{"aria-label": "Export figure"}
     )
 
 
@@ -1395,7 +1525,7 @@ def build_qligfep_tab(
     hpc_backend: Any = None,
     **_: Any,
 ) -> Any:
-    """Build the QligFEP tab rendering ONLY Mode A (``mode="setup"``) or ONLY Mode B (``"analyze"``)."""
+    """Build the QligFEP tab rendering ONLY Setup (``mode="setup"``) or ONLY Results (``"analyze"``)."""
     dash_mods = get_dash_modules()
     dcc = dash_mods["dcc"]
     html = dash_mods["html"]
@@ -1426,23 +1556,26 @@ def build_qligfep_tab(
     else:
         project_payload = _empty_project_payload(str(proj_path))
     edges = project_payload.get("edges", [])
-    default_edge_id = edges[0]["edge_id"] if edges else None
     return html.Div(
         id="qlig-tab-root",
         className="md3-qlig-analyze",
         children=[
             dcc.Store(id="qlig-project-data-store", data=project_payload),
             dcc.Store(id="qlig-active-mode-store", data="analyze"),
-            dcc.Store(id=SELECTED_EDGE_STORE, data=default_edge_id),
+            dcc.Store(id=SELECTED_EDGE_STORE, data=None),
+            dcc.Store(id="qlig-exclusions-store", data={"edges": [], "nodes": [], "show_only_excluded": False}),
+            dcc.Store(id="qlig-highlighted-cycle-store", data=None),
+            dcc.Store(id="qlig-flags-store", data=[]),
+            dcc.Store(id="qlig-selected-rows-store", data=[]),
+            dcc.Store(id="qlig-visible-order-store", data=[e["edge_id"] for e in edges]),
+            dcc.Store(id="qlig-corr-click-store", data=None),
+            dcc.Store(id="qlig-resub-open-store", data={"open": False, "edges": []}),
+            dcc.Store(id="qlig-fullscreen-store", data=False),
+            dcc.Store(id="qlig-reset-nonce-store", data=0),
+            dcc.Store(id="qlig-client-bridge-store", data=None),
             html.Div(
                 id="qlig-mode-b-wrapper",
                 children=[_render_mode_b(project_payload, theme=theme, html=html, dcc=dcc)],
-            ),
-            html.Div(
-                id="qlig-footer-readout",
-                className="md3-footer-readout md3-num",
-                role="status",
-                children=build_footer_readout_text(project_payload),
             ),
         ],
     )
@@ -1485,11 +1618,14 @@ def _register_reset_view_callback(app: Any, *, prefix: str, graph_id: str, Input
     _reset_plotly_view.__name__ = "_reset_view_" + prefix.replace("-", "_")
 
 
-def _recompute(payload: Optional[Dict[str, Any]], excl_edges: Any, excl_nodes: Any) -> Dict[str, Any]:
+def _recompute(payload: Optional[Dict[str, Any]], excl_state: Any) -> Dict[str, Any]:
     base = payload or _empty_project_payload()
     if not base.get("edges") and not base.get("nodes"):
         return dict(base)
-    return recompute_with_exclusions(base, excluded_edges=excl_edges or (), excluded_nodes=excl_nodes or ())
+    st = excl_state if isinstance(excl_state, dict) else {}
+    excl_edges = st.get("edges") or ()
+    excl_nodes = st.get("nodes") or ()
+    return recompute_with_exclusions(base, excluded_edges=excl_edges, excluded_nodes=excl_nodes)
 
 
 _CORR_SUPPORTS_SELECTION = None  # type: Optional[bool]
@@ -1523,13 +1659,13 @@ def resolve_selected_edge_from_trigger(
     trigger_value: Any,
     payload: Optional[Dict[str, Any]],
 ) -> Any:
-    """Map a click from the map / triage table / correlation plots onto an ``edge_id`` (``None`` clears).
+    """Map a click from the map / collection table / correlation plots onto an ``edge_id`` (``None`` clears).
 
     Returns the string ``"__no_update__"`` when the trigger carries no selection.
     """
     data = payload or {}
     edge_ids = {e.get("edge_id") for e in data.get("edges", [])}
-    if trigger_id == "qlig-clear-selection-btn":
+    if trigger_id == "qlig-drawer-close-btn":
         return None if trigger_value else "__no_update__"
     if not trigger_value:
         return "__no_update__"
@@ -1566,93 +1702,193 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
     no_update = dash_mods["no_update"]
 
     @app.callback(
-        [
-            Output("qlig-project-data-store", "data"),
-            Output("qlig-cycle-select", "options"),
-            Output("qlig-exclude-edges", "options"),
-            Output("qlig-exclude-nodes", "options"),
-            Output("qlig-inspect-edge-select", "options"),
-            Output("qlig-resubmit-edges", "options"),
-            Output("qlig-resubmit-edges", "value"),
-        ],
+        Output("qlig-project-data-store", "data"),
         [Input("md3-project-store", "data")],
         [State("qlig-project-data-store", "data")],
     )
-    def _sync_qligfep_from_project_store(project_state: Optional[Dict[str, Any]], current: Optional[Dict[str, Any]] = None) -> Tuple[Any, ...]:
+    def _sync_qligfep_from_project_store(
+        project_state: Optional[Dict[str, Any]],
+        current: Optional[Dict[str, Any]] = None,
+    ) -> Any:
         wf = str((project_state or {}).get("workflow") or "")
         proj_path = str((project_state or {}).get("resolved_root") or (project_state or {}).get("path") or "")
         if wf not in ("", "qligfep", "unknown") or not proj_path or not Path(proj_path).is_dir():
-            return (no_update,) * 7
+            return no_update
         payload = load_qligfep_project(proj_path, use_cache=True)
-        if current and current.get("project_root") == payload.get("project_root") and len(current.get("edges", [])) == len(payload.get("edges", [])):
-            return (no_update,) * 7  # tab was just rendered from the same project
-        edges = payload.get("edges", [])
-        nodes = payload.get("nodes", [])
-        cycles = payload.get("cycles", [])
-        edge_options = [
-            {"label": "{0} ({1})".format(e["edge_id"], status_pill_parts(e.get("grade"))[0]), "value": e["edge_id"]}
-            for e in edges
-        ]
-        node_options = [{"label": n["node_id"], "value": n["node_id"]} for n in nodes]
-        cycle_options = [
-            {"label": "{0} | error {1} kcal/mol".format(c["cycle_label"], format_signed_kcal(c.get("closure_error"))), "value": idx}
-            for idx, c in enumerate(cycles)
-        ]
-        resubmit_vals = [e["edge_id"] for e in edges if e.get("needs_resubmit")]
-        return (payload, cycle_options, edge_options, node_options, edge_options, edge_options, resubmit_vals)
+        if (
+            current
+            and current.get("project_root") == payload.get("project_root")
+            and len(current.get("edges", [])) == len(payload.get("edges", []))
+        ):
+            return no_update
+        return payload
 
-    # --- Perturbation map (re-rendered on data / label / exclusion changes; selection via stylesheet)
+    @app.callback(
+        [
+            Output("qlig-estimator-select", "options"),
+            Output("qlig-estimator-select", "value"),
+            Output("qlig-cycles-popover", "children"),
+        ],
+        [Input("qlig-project-data-store", "data")],
+    )
+    def _sync_project_metadata(project_payload: Optional[Dict[str, Any]]) -> Tuple[Any, Any, Any]:
+        payload = project_payload or _empty_project_payload()
+        est_opts, default_est = _estimator_options(payload)
+        cycle_items = _build_cycle_popover_items(payload.get("cycles", []), html=html)
+        if not cycle_items:
+            cycle_items = [html.Span("No cycles in current network.", className="md3-caption")]
+        return est_opts, default_est, cycle_items
+
+    @app.callback(
+        Output("qlig-highlighted-cycle-store", "data"),
+        [
+            Input({"type": "qlig-cycle-pick", "index": ALL}, "n_clicks"),
+            Input("qlig-project-data-store", "data"),
+        ],
+        [State("qlig-highlighted-cycle-store", "data")],
+    )
+    def _pick_cycle_highlight(
+        _clicks: Any,
+        _project: Optional[Dict[str, Any]],
+        current_idx: Optional[int],
+    ) -> Any:
+        trig = getattr(dash_mods["callback_context"], "triggered", None) or []
+        if not trig:
+            return no_update
+        prop_id = str(trig[0].get("prop_id") or "")
+        comp_id = prop_id.rsplit(".", 1)[0]
+        if comp_id == "qlig-project-data-store":
+            return None
+        if not trig[0].get("value") or not comp_id.startswith("{"):
+            return no_update
+        try:
+            idx = int(json.loads(comp_id).get("index", -1))
+        except (TypeError, ValueError):
+            return no_update
+        if idx < 0 or idx == current_idx:
+            return None
+        return idx
+
+    @app.callback(
+        Output("qlig-flags-store", "data"),
+        [Input("qlig-flags-filter", "value")],
+    )
+    def _sync_flags_store(flags_val: Optional[List[str]]) -> List[str]:
+        return list(flags_val or [])
+
+    @app.callback(
+        Output("qlig-exclusions-store", "data"),
+        [
+            Input("qlig-bulk-exclude-btn", "n_clicks"),
+            Input("qlig-bulk-restore-btn", "n_clicks"),
+            Input("qlig-restore-all-btn", "n_clicks"),
+            Input("qlig-show-excluded-btn", "n_clicks"),
+            Input("qlig-drawer-exclude-btn", "n_clicks"),
+            Input("qlig-project-data-store", "data"),
+        ],
+        [
+            State("qlig-exclusions-store", "data"),
+            State("qlig-selected-rows-store", "data"),
+            State(SELECTED_EDGE_STORE, "data"),
+        ],
+    )
+    def _manage_exclusions(
+        n_bulk_excl: Optional[int],
+        n_bulk_rest: Optional[int],
+        n_rest_all: Optional[int],
+        n_show_excl: Optional[int],
+        n_drawer_excl: Optional[int],
+        _proj_trig: Optional[Dict[str, Any]],
+        excl_state: Optional[Dict[str, Any]],
+        selected_rows: Optional[List[str]],
+        selected_edge: Optional[str],
+    ) -> Any:
+        trig_id = _triggered_id(dash_mods["callback_context"])
+        cur = dict(excl_state or {"edges": [], "nodes": [], "show_only_excluded": False})
+        cur_edges = list(cur.get("edges") or [])
+        cur_nodes = list(cur.get("nodes") or [])
+        show_only = bool(cur.get("show_only_excluded", False))
+
+        if trig_id == "qlig-project-data-store":
+            return {"edges": [], "nodes": [], "show_only_excluded": False}
+        if trig_id == "qlig-restore-all-btn" and n_rest_all:
+            return {"edges": [], "nodes": [], "show_only_excluded": False}
+        if trig_id == "qlig-show-excluded-btn" and n_show_excl:
+            return {"edges": cur_edges, "nodes": cur_nodes, "show_only_excluded": not show_only}
+        if trig_id == "qlig-bulk-exclude-btn" and n_bulk_excl:
+            for eid in selected_rows or []:
+                if eid not in cur_edges:
+                    cur_edges.append(eid)
+            return {"edges": cur_edges, "nodes": cur_nodes, "show_only_excluded": show_only}
+        if trig_id == "qlig-bulk-restore-btn" and n_bulk_rest:
+            drop = set(selected_rows or [])
+            cur_edges = [e for e in cur_edges if e not in drop]
+            if not cur_edges:
+                show_only = False
+            return {"edges": cur_edges, "nodes": cur_nodes, "show_only_excluded": show_only}
+        if trig_id == "qlig-drawer-exclude-btn" and n_drawer_excl and selected_edge:
+            if selected_edge in cur_edges:
+                cur_edges.remove(selected_edge)
+            else:
+                cur_edges.append(selected_edge)
+            if not cur_edges:
+                show_only = False
+            return {"edges": cur_edges, "nodes": cur_nodes, "show_only_excluded": show_only}
+        return no_update
+
+    # --- Perturbation map (updated on data / estimator / label / cycle / exclusions)
     map_inputs = [
-        Input("qlig-label-mode", "value"),
-        Input("qlig-cycle-select", "value"),
-        Input("qlig-exclude-edges", "value"),
-        Input("qlig-exclude-nodes", "value"),
+        Input("qlig-estimator-select", "value"),
+        Input("qlig-primary-label-select", "value"),
+        Input("qlig-highlighted-cycle-store", "data"),
+        Input("qlig-exclusions-store", "data"),
         Input("qlig-project-data-store", "data"),
     ]
-    map_states = [State(ANALYZE_GRAPH_PREFIX + "-layout-select", "value")]
+    map_states = [State("qlig-layout-select", "value")]
     if cyto is None:
-        map_inputs.append(Input(SELECTED_EDGE_STORE, "data"))
+        map_inputs.extend([Input(SELECTED_EDGE_STORE, "data"), Input("qlig-reset-view-btn", "n_clicks")])
     else:
         map_states.append(State(SELECTED_EDGE_STORE, "data"))
 
     @app.callback(
-        [Output("qlig-graph-container", "children"), Output(ANALYZE_GRAPH_PREFIX + "-metrics-badge", "children")],
+        Output("qlig-graph-container", "children"),
         map_inputs,
         map_states,
     )
     def _update_mode_b_map(
+        estimator: Optional[str],
         label_mode: Optional[str],
         cycle_idx: Optional[int],
-        excl_edges: Optional[List[str]],
-        excl_nodes: Optional[List[str]],
+        excl_state: Optional[Dict[str, Any]],
         project_payload: Optional[Dict[str, Any]],
         *rest: Any
-    ) -> Tuple[Any, Any]:
+    ) -> Any:
         if cyto is None:
-            selected, layout_name = rest[0], rest[1]
+            selected, reset_clicks, layout_name = rest[0], rest[1], rest[2]
         else:
             layout_name, selected = rest[0], rest[1]
-        theme = "light"
-        recomputed = _recompute(project_payload, excl_edges, excl_nodes)
+            reset_clicks = 0
+        recomputed = _recompute(project_payload, excl_state)
         cycles = recomputed.get("cycles", [])
         highlighted_cycle = (
-            cycles[int(cycle_idx)]["cycle"] if cycle_idx is not None and 0 <= int(cycle_idx) < len(cycles) else None
+            cycles[int(cycle_idx)]["cycle"]
+            if cycle_idx is not None and 0 <= int(cycle_idx) < len(cycles)
+            else None
         )
-        graph_comp = build_perturbation_graph_component(
+        return build_perturbation_graph_component(
             recomputed,
-            label_mode=label_mode or "bar",
+            label_mode=label_mode or "calc",
+            estimator=estimator or "CCC-BAR",
             highlighted_cycle=highlighted_cycle,
-            theme=theme or "light",
+            theme="light",
             component_id=ANALYZE_GRAPH_ID,
+            mode="analyze",
             layout_name=layout_name or "cose",
+            height="460px",
             selected_edge=selected,
+            show_title=False,
+            uirevision="qfep-network-reset-{0}".format(int(reset_clicks or 0)),
         )
-        active_edges = [e for e in recomputed.get("edges", []) if e.get("active", True)]
-        chips = render_network_metric_chips(
-            {"n_nodes": len(recomputed.get("nodes", [])), "n_edges": len(active_edges), "n_cycles": len(cycles), "min_similarity": None},
-            html=html,
-        )
-        return graph_comp, chips
 
     if cyto is not None:
 
@@ -1660,271 +1896,701 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
             Output(ANALYZE_GRAPH_ID, "stylesheet"),
             [Input(SELECTED_EDGE_STORE, "data")],
         )
-        def _highlight_selected_edge_on_map(selected: Optional[str], theme: Optional[str] = "light") -> List[Dict[str, Any]]:
-            return build_cytoscape_stylesheet(theme=theme or "light", mode="analyze", selected_edge=selected)
+        def _highlight_selected_edge_on_map(selected: Optional[str]) -> List[Dict[str, Any]]:
+            return build_cytoscape_stylesheet(theme="light", mode="analyze", selected_edge=selected)
 
-    _register_reset_view_callback(app, prefix=ANALYZE_GRAPH_PREFIX, graph_id=ANALYZE_GRAPH_ID, Input=Input, Output=Output, State=State)
+        @app.callback(
+            Output(ANALYZE_GRAPH_ID, "layout"),
+            [Input("qlig-reset-view-btn", "n_clicks"), Input("qlig-layout-select", "value")],
+        )
+        def _reset_analyze_cytoscape(n_clicks: Optional[int], layout_name: Optional[str]) -> Dict[str, Any]:
+            return build_reset_layout(layout_name or "cose", n_clicks or 0)
 
-    # --- Triage table + filter chip counts
     @app.callback(
-        [Output("qlig-triage-table-wrap", "children"), Output("qlig-triage-filter", "options")],
+        [Output("qlig-primary-card", "style"), Output("qlig-fullscreen-store", "data")],
+        [Input("qlig-fullscreen-btn", "n_clicks")],
+        [State("qlig-fullscreen-store", "data")],
+    )
+    def _toggle_map_fullscreen(n_clicks: Optional[int], is_fs: Optional[bool]) -> Tuple[Dict[str, str], bool]:
+        if not n_clicks:
+            return {}, bool(is_fs)
+        nxt = not bool(is_fs)
+        if nxt:
+            return {
+                "position": "fixed",
+                "inset": "64px 24px 24px 24px",
+                "zIndex": "1120",
+                "height": "calc(100vh - 88px)",
+            }, True
+        return {}, False
+
+    # --- Summary strip counts, stats, and conditional exclusions segment
+    @app.callback(
         [
-            Input("qlig-triage-filter", "value"),
-            Input("qlig-exclude-edges", "value"),
-            Input("qlig-exclude-nodes", "value"),
+            Output("qlig-strip-counts", "children"),
+            Output("qlig-strip-stats", "children"),
+            Output("qlig-exclusions-segment", "style"),
+            Output("qlig-exclusions-label", "children"),
+            Output("qlig-show-excluded-btn", "children"),
+        ],
+        [
+            Input("qlig-estimator-select", "value"),
+            Input("qlig-corr-mode", "value"),
+            Input("qlig-exclusions-store", "data"),
             Input("qlig-project-data-store", "data"),
-            Input(SELECTED_EDGE_STORE, "data"),
         ],
     )
-    def _update_triage_table(
-        triage_filter: Optional[str],
-        excl_edges: Optional[List[str]],
-        excl_nodes: Optional[List[str]],
+    def _update_summary_strip(
+        estimator: Optional[str],
+        corr_mode: Optional[str],
+        excl_state: Optional[Dict[str, Any]],
         project_payload: Optional[Dict[str, Any]],
-        selected: Optional[str],
-    ) -> Tuple[Any, Any]:
-        recomputed = _recompute(project_payload, excl_edges, excl_nodes)
+    ) -> Tuple[Any, Any, Dict[str, str], str, str]:
+        recomputed = _recompute(project_payload, excl_state)
         edges = recomputed.get("edges", [])
-        filtered = filter_edge_triage_rows(edges, triage_filter or "all")
-        table = _render_triage_table(format_edge_triage_rows(filtered, selected_edge=selected), html=html, dcc=dcc, selected_edge=selected)
-        return table, triage_filter_options(edges)
+        cnt = _status_counts(edges)
+        counts_children = [
+            html.Strong("{0} edges".format(cnt["total"])),
+            html.Span("\u2715 {0}".format(cnt["bad"]), className="md3-status-pill is-bad"),
+            html.Span("\u25b2 {0}".format(cnt["fair"]), className="md3-status-pill is-fair"),
+            html.Span("\u25cf {0}".format(cnt["good"]), className="md3-status-pill is-good"),
+        ]
+        kpis, _, _ = _active_corr_kpis(
+            recomputed,
+            estimator=estimator or "CCC-BAR",
+            corr_mode=corr_mode or "both",
+        )
+        stat_nodes = []
+        for st in _summary_stats_from_kpis(kpis):
+            stat_nodes.append(
+                html.Span(
+                    className="md3-stat-readout",
+                    title=st["tooltip"],
+                    children=[html.Span(st["label"], className="md3-caption"), html.Strong(st["value"])],
+                )
+            )
+        excl_n = sum(1 for e in edges if e.get("active") is False)
+        excl_style = {"display": "inline-flex" if excl_n > 0 else "none"}
+        excl_label = "\u25b2 {0} excluded from statistics".format(excl_n)
+        show_only = bool((excl_state or {}).get("show_only_excluded"))
+        show_btn_txt = "Show all" if show_only else "Show"
+        return counts_children, stat_nodes, excl_style, excl_label, show_btn_txt
 
-    # --- Correlation plots, KPIs and footer readout
+    # --- Collection table, status filter chips, and visible table order
+    table_inputs = [
+        Input("qlig-estimator-select", "value"),
+        Input("qlig-status-filter", "value"),
+        Input("qlig-flags-store", "data"),
+        Input("qlig-search-input", "value"),
+        Input("qlig-exclusions-store", "data"),
+        Input("qlig-project-data-store", "data"),
+        Input("qlig-bulk-clear-btn", "n_clicks"),
+    ]
+    table_states = [State("qlig-selected-rows-store", "data")]
+    if dag is None:
+        table_inputs.extend([Input(SELECTED_EDGE_STORE, "data"), Input("qlig-selected-rows-store", "data")])
+    else:
+        table_states.append(State(SELECTED_EDGE_STORE, "data"))
+
+    @app.callback(
+        [
+            Output("qlig-table-container", "children"),
+            Output("qlig-status-filter", "options"),
+            Output("qlig-visible-order-store", "data"),
+        ],
+        table_inputs,
+        table_states,
+    )
+    def _update_collection_table(
+        estimator: Optional[str],
+        status_filter: Optional[str],
+        flags: Optional[List[str]],
+        search_val: Optional[str],
+        excl_state: Optional[Dict[str, Any]],
+        project_payload: Optional[Dict[str, Any]],
+        _clear_clicks: Optional[int],
+        *rest: Any
+    ) -> Tuple[Any, List[Dict[str, str]], List[str]]:
+        if dag is None:
+            selected_rows_state, selected_edge, selected_rows_in = rest[0], rest[1], rest[2]
+            sel_rows = selected_rows_in or selected_rows_state or []
+        else:
+            sel_rows, selected_edge = rest[0], rest[1]
+
+        recomputed = _recompute(project_payload, excl_state)
+        edges = recomputed.get("edges", [])
+        show_only_excl = bool((excl_state or {}).get("show_only_excluded"))
+        filtered = _filter_edges_combined(
+            edges,
+            status_filter=status_filter or "all",
+            flags=flags,
+            search=search_val or "",
+            show_only_excluded=show_only_excl,
+        )
+        rows = format_edge_triage_rows(filtered, selected_edge=selected_edge, estimator=estimator or "CCC-BAR")
+        table = _render_triage_table(rows, html=html, dcc=dcc, selected_edge=selected_edge, selected_rows=sel_rows)
+        chip_opts = build_status_filter_options(_status_counts(edges))
+        visible_order = [r["edge_id"] for r in rows]
+        return table, chip_opts, visible_order
+
+    # --- Bulk selection tracking (AG Grid selectedRows or HTML fallback checkboxes)
+    if dag is not None:
+
+        @app.callback(
+            [
+                Output("qlig-selected-rows-store", "data"),
+                Output("qlig-bulk-bar", "style"),
+                Output("qlig-bulk-count", "children"),
+            ],
+            [
+                Input("qlig-triage-grid", "selectedRows"),
+                Input("qlig-bulk-clear-btn", "n_clicks"),
+                Input("qlig-project-data-store", "data"),
+            ],
+        )
+        def _sync_bulk_selection_ag(
+            selected_rows: Optional[List[Dict[str, Any]]],
+            _clear_clicks: Optional[int],
+            _proj: Optional[Dict[str, Any]],
+        ) -> Tuple[List[str], Dict[str, str], str]:
+            trig_id = _triggered_id(dash_mods["callback_context"])
+            if trig_id in ("qlig-bulk-clear-btn", "qlig-project-data-store"):
+                return [], {"display": "none"}, "0 selected"
+            ids = [str(r["edge_id"]) for r in (selected_rows or []) if isinstance(r, dict) and r.get("edge_id")]
+            n = len(ids)
+            return ids, {"display": "flex" if n > 0 else "none"}, "{0} selected".format(n)
+
+    else:
+
+        @app.callback(
+            [
+                Output("qlig-selected-rows-store", "data"),
+                Output("qlig-bulk-bar", "style"),
+                Output("qlig-bulk-count", "children"),
+            ],
+            [
+                Input({"type": "qlig-row-check", "index": ALL}, "n_clicks"),
+                Input("qlig-bulk-clear-btn", "n_clicks"),
+                Input("qlig-project-data-store", "data"),
+            ],
+            [State("qlig-selected-rows-store", "data")],
+        )
+        def _sync_bulk_selection_html(
+            _check_clicks: Any,
+            _clear_clicks: Optional[int],
+            _proj: Optional[Dict[str, Any]],
+            current_ids: Optional[List[str]],
+        ) -> Tuple[List[str], Dict[str, str], str]:
+            trig = getattr(dash_mods["callback_context"], "triggered", None) or []
+            if not trig:
+                return no_update, no_update, no_update
+            prop_id = str(trig[0].get("prop_id") or "")
+            comp_id = prop_id.rsplit(".", 1)[0]
+            if comp_id in ("qlig-bulk-clear-btn", "qlig-project-data-store"):
+                return [], {"display": "none"}, "0 selected"
+            if not trig[0].get("value") or not comp_id.startswith("{"):
+                return no_update, no_update, no_update
+            try:
+                eid = str(json.loads(comp_id).get("index") or "")
+            except (TypeError, ValueError):
+                return no_update, no_update, no_update
+            cur = list(current_ids or [])
+            if eid in cur:
+                cur.remove(eid)
+            elif eid:
+                cur.append(eid)
+            n = len(cur)
+            return cur, {"display": "flex" if n > 0 else "none"}, "{0} selected".format(n)
+
+    # --- Correlation plots (only active when experimental data exists)
     @app.callback(
         [
             Output("qlig-corr-ddg-plot", "figure"),
             Output("qlig-corr-dg-plot", "figure"),
-            Output("qlig-kpi-strip", "children"),
-            Output("qlig-footer-readout", "children"),
+            Output("qlig-corr-ddg-wrap", "style"),
+            Output("qlig-corr-dg-wrap", "style"),
         ],
         [
-            Input("qlig-corr-estimator", "value"),
+            Input("qlig-estimator-select", "value"),
+            Input("qlig-corr-mode", "value"),
             Input("qlig-corr-options", "value"),
-            Input("qlig-exclude-edges", "value"),
-            Input("qlig-exclude-nodes", "value"),
+            Input("qlig-exclusions-store", "data"),
             Input("qlig-project-data-store", "data"),
             Input(SELECTED_EDGE_STORE, "data"),
         ],
     )
     def _update_mode_b_correlation(
         estimator: Optional[str],
+        corr_mode: Optional[str],
         corr_options: Optional[List[str]],
-        excl_edges: Optional[List[str]],
-        excl_nodes: Optional[List[str]],
+        excl_state: Optional[Dict[str, Any]],
         project_payload: Optional[Dict[str, Any]],
         selected: Optional[str],
-        theme: Optional[str] = "light",
     ) -> Tuple[Any, Any, Any, Any]:
-        recomputed = _recompute(project_payload, excl_edges, excl_nodes)
+        recomputed = _recompute(project_payload, excl_state)
+        _, has_ddg, has_dg = _active_corr_kpis(
+            recomputed, estimator=estimator or "CCC-BAR", corr_mode=corr_mode or "both"
+        )
+        if not (has_ddg or has_dg):
+            return no_update, no_update, no_update, no_update
+
         excluded = [e["edge_id"] for e in recomputed.get("edges", []) if e.get("active") is False]
+        excl_nodes = list((excl_state or {}).get("nodes") or ())
         opts = set(corr_options or ())
         common = dict(
             estimator=estimator or "CCC-BAR",
             show_ols="ols" in opts,
             show_quadrants="quad" in opts,
-            theme=theme or "light",
+            theme="light",
+            show_title=False,
+            height=340,
         )
-        fig_ddg, kpis_ddg = _correlation_figure(recomputed, kind="ddg", selected_edge=selected, excluded=excluded, **common)
-        fig_dg, _ = _correlation_figure(recomputed, kind="dg", selected_edge=None, excluded=list(excl_nodes or ()), **common)
-        return fig_ddg, fig_dg, format_kpi_cards(kpis_ddg, html=html), build_footer_readout_text(recomputed, kpis_ddg)
+        fig_ddg, _ = _correlation_figure(recomputed, kind="ddg", selected_edge=selected, excluded=excluded, **common)
+        sel_node = None
+        if selected:
+            edge_obj = next((e for e in recomputed.get("edges", []) if e.get("edge_id") == selected), None)
+            if edge_obj:
+                sel_node = edge_obj.get("to")
+        fig_dg, _ = _correlation_figure(recomputed, kind="dg", selected_edge=sel_node, excluded=excl_nodes, **common)
 
-    # --- Section index counts + exclusion banners
-    @app.callback(
-        [
-            Output("md3-section-index", "children"),
-            Output("qlig-exclusion-banner", "style"),
-            Output("qlig-exclusion-banner-text", "children"),
-            Output("qlig-corr-exclusion-banner", "style"),
-            Output("qlig-corr-exclusion-banner-text", "children"),
-        ],
-        [
-            Input("qlig-exclude-edges", "value"),
-            Input("qlig-exclude-nodes", "value"),
-            Input("qlig-project-data-store", "data"),
-        ],
-    )
-    def _update_index_and_banners(
-        excl_edges: Optional[List[str]],
-        excl_nodes: Optional[List[str]],
-        project_payload: Optional[Dict[str, Any]],
-    ) -> Tuple[Any, ...]:
-        recomputed = _recompute(project_payload, excl_edges, excl_nodes)
-        text = _exclusion_banner_text(len(excl_edges or []), len(excl_nodes or []))
-        style = {"display": "flex" if text else "none"}
-        return build_section_index(_section_counts(recomputed), html=html), style, text, dict(style), text
-
-    # --- Edge inspector
-    @app.callback(
-        [Output("qlig-inspector-body", "children"), Output("qlig-inspector-exclude-btn", "children")],
-        [
-            Input(SELECTED_EDGE_STORE, "data"),
-            Input("qlig-exclude-edges", "value"),
-            Input("qlig-exclude-nodes", "value"),
-            Input("qlig-project-data-store", "data"),
-        ],
-    )
-    def _update_inspector(
-        selected: Optional[str],
-        excl_edges: Optional[List[str]],
-        excl_nodes: Optional[List[str]],
-        project_payload: Optional[Dict[str, Any]],
-    ) -> Tuple[Any, str]:
-        recomputed = _recompute(project_payload, excl_edges, excl_nodes)
-        label = "Include" if selected and selected in set(excl_edges or ()) else "Exclude"
-        return build_edge_inspector_body(recomputed, selected, html=html), label
+        cmode = corr_mode or "both"
+        show_ddg = has_ddg and cmode in ("both", "ddg")
+        show_dg = has_dg and cmode in ("both", "dg")
+        if not show_ddg and not show_dg:
+            show_ddg = has_ddg
+            show_dg = has_dg
+        return (
+            fig_ddg,
+            fig_dg,
+            {"display": "block" if show_ddg else "none"},
+            {"display": "block" if show_dg else "none"},
+        )
 
     @app.callback(
-        Output("md3-sticky-inspector", "className"),
-        [Input("qlig-inspector-toggle-btn", "n_clicks")],
-        [State("md3-sticky-inspector", "className")],
-    )
-    def _toggle_inspector(n_clicks: Optional[int], current: Optional[str]) -> Any:
-        if not n_clicks:
-            return no_update
-        classes = (current or "md3-sticky-inspector").split()
-        if "is-open" in classes:
-            classes.remove("is-open")
-        else:
-            classes.append("is-open")
-        return " ".join(classes)
-
-    # --- Linked selection: 4 writers -> edge picker -> md3-selected-edge-store -> 5 readers
-    map_click = Input(ANALYZE_GRAPH_ID, "tapEdgeData") if cyto is not None else Input(ANALYZE_GRAPH_ID, "clickData")
-    table_click = (
-        Input("qlig-triage-grid", "cellClicked") if dag is not None else Input({"type": "qlig-triage-row", "index": ALL}, "n_clicks")
-    )
-
-    @app.callback(
-        Output("qlig-inspect-edge-select", "value"),
-        [
-            map_click,
-            table_click,
-            Input("qlig-corr-ddg-plot", "clickData"),
-            Input("qlig-corr-dg-plot", "clickData"),
-            Input("qlig-clear-selection-btn", "n_clicks"),
-        ],
+        Output("qlig-corr-click-store", "data"),
+        [Input("qlig-corr-ddg-plot", "clickData"), Input("qlig-corr-dg-plot", "clickData")],
         [State("qlig-project-data-store", "data")],
     )
-    def _select_edge_from_views(*args: Any) -> Any:
-        payload = args[-1]
+    def _capture_corr_click(
+        ddg_click: Optional[Dict[str, Any]],
+        dg_click: Optional[Dict[str, Any]],
+        project_payload: Optional[Dict[str, Any]],
+    ) -> Any:
         trig = getattr(dash_mods["callback_context"], "triggered", None) or []
         if not trig:
             return no_update
-        prop_id = str(trig[0].get("prop_id", ""))
+        prop_id = str(trig[0].get("prop_id") or "")
+        comp_id = prop_id.rsplit(".", 1)[0]
+        val = trig[0].get("value")
+        res = resolve_selected_edge_from_trigger(comp_id, val, project_payload)
+        if res == "__no_update__" or res is None:
+            return no_update
+        return {"edge_id": res, "ts": time.time()}
+
+    # --- Linked selection -> md3-selected-edge-store (map, table, correlation, drawer nav/close)
+    map_click = Input(ANALYZE_GRAPH_ID, "tapEdge") if cyto is not None else Input(ANALYZE_GRAPH_ID, "clickData")
+    table_click = (
+        Input("qlig-triage-grid", "cellClicked") if dag is not None else Input({"type": "qlig-triage-row", "index": ALL}, "n_clicks")
+    )
+    sel_states = [
+        State("qlig-project-data-store", "data"),
+        State(SELECTED_EDGE_STORE, "data"),
+        State("qlig-visible-order-store", "data"),
+    ]
+    if dag is not None:
+        sel_states.append(State("qlig-triage-grid", "virtualRowData"))
+
+    @app.callback(
+        Output(SELECTED_EDGE_STORE, "data"),
+        [
+            map_click,
+            table_click,
+            Input("qlig-corr-click-store", "data"),
+            Input("qlig-drawer-prev-btn", "n_clicks"),
+            Input("qlig-drawer-next-btn", "n_clicks"),
+            Input("qlig-drawer-close-btn", "n_clicks"),
+            Input("qlig-project-data-store", "data"),
+        ],
+        sel_states,
+    )
+    def _select_edge_from_views(*args: Any) -> Any:
+        if dag is not None:
+            payload, current_edge, visible_order, virtual_rows = args[-4], args[-3], args[-2], args[-1]
+        else:
+            payload, current_edge, visible_order = args[-3], args[-2], args[-1]
+            virtual_rows = None
+
+        trig = getattr(dash_mods["callback_context"], "triggered", None) or []
+        if not trig:
+            return no_update
+        prop_id = str(trig[0].get("prop_id") or "")
         trig_id = prop_id.rsplit(".", 1)[0] if "." in prop_id else prop_id
         value = trig[0].get("value")
+
+        if trig_id == "qlig-project-data-store":
+            return None
+        if trig_id == "qlig-drawer-close-btn":
+            return None if value else no_update
+        if trig_id == "qlig-corr-click-store":
+            if isinstance(value, dict) and value.get("edge_id"):
+                return value["edge_id"]
+            return no_update
+        if trig_id in ("qlig-drawer-prev-btn", "qlig-drawer-next-btn"):
+            if not value:
+                return no_update
+            order = []  # type: List[str]
+            if isinstance(virtual_rows, list) and virtual_rows:
+                order = [str(r["edge_id"]) for r in virtual_rows if isinstance(r, dict) and r.get("edge_id")]
+            if not order:
+                order = [str(eid) for eid in (visible_order or []) if eid]
+            if not order:
+                order = [str(e["edge_id"]) for e in (payload or {}).get("edges", [])]
+            if not order:
+                return no_update
+            delta = -1 if trig_id == "qlig-drawer-prev-btn" else 1
+            if current_edge in order:
+                idx = order.index(current_edge)
+                return order[(idx + delta) % len(order)]
+            return order[0]
+
         if dag is not None and trig_id == "qlig-triage-grid" and isinstance(value, dict) and not value.get("rowId"):
             row_idx = value.get("rowIndex")
             value = dict(value)
-            edges = (payload or {}).get("edges", [])
-            if isinstance(row_idx, int) and 0 <= row_idx < len(edges):
-                value["rowId"] = edges[row_idx].get("edge_id")
+            rows_src = virtual_rows if isinstance(virtual_rows, list) and virtual_rows else None
+            if rows_src and isinstance(row_idx, int) and 0 <= row_idx < len(rows_src):
+                value["rowId"] = rows_src[row_idx].get("edge_id")
+            else:
+                edges = (payload or {}).get("edges", [])
+                if isinstance(row_idx, int) and 0 <= row_idx < len(edges):
+                    value["rowId"] = edges[row_idx].get("edge_id")
+
         result = resolve_selected_edge_from_trigger(trig_id, value, payload)
         return no_update if result == "__no_update__" else result
 
-    @app.callback(Output(SELECTED_EDGE_STORE, "data"), [Input("qlig-inspect-edge-select", "value")])
-    def _store_selected_edge(edge_id: Optional[str]) -> Optional[str]:
-        return edge_id or None
-
-    # --- Reversible exclusions from the inspector + Restore banners
+    # --- Detail Drawer header, summary & open/close state
     @app.callback(
-        [Output("qlig-exclude-edges", "value"), Output("qlig-exclude-nodes", "value")],
         [
-            Input("qlig-inspector-exclude-btn", "n_clicks"),
-            Input("qlig-restore-exclusions-btn", "n_clicks"),
-            Input("qlig-corr-restore-btn", "n_clicks"),
+            Output("qlig-detail-drawer", "className"),
+            Output("qlig-drawer-title", "children"),
+            Output("qlig-drawer-status-pill", "children"),
+            Output("qlig-drawer-reason", "children"),
+            Output("qlig-drawer-summary", "children"),
+            Output("qlig-drawer-exclude-btn", "children"),
         ],
-        [State(SELECTED_EDGE_STORE, "data"), State("qlig-exclude-edges", "value"), State("qlig-exclude-nodes", "value")],
+        [
+            Input(SELECTED_EDGE_STORE, "data"),
+            Input("qlig-exclusions-store", "data"),
+            Input("qlig-project-data-store", "data"),
+            Input("qlig-estimator-select", "value"),
+        ],
     )
-    def _toggle_exclusions(
-        n_excl: Optional[int],
-        n_restore: Optional[int],
-        n_restore_corr: Optional[int],
-        selected: Optional[str],
-        excl_edges: Optional[List[str]],
-        excl_nodes: Optional[List[str]],
-    ) -> Tuple[Any, Any]:
-        trig_id = _triggered_id(dash_mods["callback_context"])
-        if trig_id in ("qlig-restore-exclusions-btn", "qlig-corr-restore-btn") and (n_restore or n_restore_corr):
-            return [], []
-        if trig_id == "qlig-inspector-exclude-btn" and n_excl and selected:
-            current = list(excl_edges or [])
-            if selected in current:
-                current.remove(selected)
-            else:
-                current.append(selected)
-            return current, no_update
-        return no_update, no_update
+    def _update_detail_drawer_shell(
+        selected_edge: Optional[str],
+        excl_state: Optional[Dict[str, Any]],
+        project_payload: Optional[Dict[str, Any]],
+        estimator: Optional[str],
+    ) -> Tuple[Any, ...]:
+        if not selected_edge:
+            return "md3-drawer md3-detail-drawer", "Selection Details", [], "", [], "Exclude"
+        recomputed = _recompute(project_payload, excl_state)
+        edge = next((e for e in recomputed.get("edges", []) if e.get("edge_id") == selected_edge), None)
+        if edge is None:
+            return "md3-drawer md3-detail-drawer", "Selection Details", [], "", [], "Exclude"
+
+        src, dst = edge.get("from", ""), edge.get("to", "")
+        title = "{0} \u2192 {1}".format(src, dst)
+        grade = str(edge.get("grade") or "MISSING").lower()
+        pill_status = "bad" if grade == "failed" else grade
+        reason = edge.get("status_reason") or status_reason(edge)
+        calc_val, calc_sem = _estimator_calc_sem(edge, estimator or "CCC-BAR")
+        exp_val = edge.get("ddg_exp")
+        calc_txt = (
+            "{0} \u00b1 {1:.2f}".format(format_signed_kcal(calc_val), calc_sem or 0.0)
+            if calc_val is not None and math.isfinite(float(calc_val))
+            else "\u2014"
+        )
+        exp_txt = format_signed_kcal(exp_val)
+        err_txt = (
+            format_signed_kcal(float(calc_val) - float(exp_val))
+            if (
+                calc_val is not None
+                and exp_val is not None
+                and math.isfinite(float(calc_val))
+                and math.isfinite(float(exp_val))
+            )
+            else "\u2014"
+        )
+        reps_txt = "water {0}/{1} \u00b7 protein {2}/{3}".format(
+            edge.get("water_n_valid", 0),
+            edge.get("water_n_expected", 0),
+            edge.get("protein_n_valid", 0),
+            edge.get("protein_n_expected", 0),
+        )
+        metrics = [
+            ("\u0394\u0394G calc", calc_txt),
+            ("Exp", exp_txt),
+            ("Error", err_txt),
+            ("Replicates", reps_txt),
+        ]
+        summary_nodes = [
+            html.Div(
+                className="md3-stat-readout",
+                children=[html.Span(lbl, className="md3-caption"), html.Strong(val)],
+            )
+            for lbl, val in metrics
+        ]
+        is_excl = edge.get("active") is False
+        return (
+            "md3-drawer md3-detail-drawer is-open",
+            title,
+            [status_pill(edge.get("grade"), html=html)],
+            reason,
+            summary_nodes,
+            "Restore" if is_excl else "Exclude",
+        )
+
+    # --- Lazy Detail Drawer tab body (renders active tab only when drawer is open)
+    @app.callback(
+        Output("qlig-drawer-tab-body", "children"),
+        [
+            Input(SELECTED_EDGE_STORE, "data"),
+            Input("qlig-drawer-tabs", "value"),
+            Input("qlig-project-data-store", "data"),
+        ],
+    )
+    def _update_detail_drawer_tab(
+        edge_id: Optional[str],
+        active_tab: Optional[str],
+        project_payload: Optional[Dict[str, Any]],
+    ) -> List[Any]:
+        if not edge_id:
+            return []
+        payload = project_payload or {}
+        edge_bundle = payload.get("raw_edges", {}).get(edge_id)
+        if not edge_bundle:
+            return []
+        nodes_lookup = {n["node_id"]: n for n in payload.get("nodes", [])}
+        return build_qlig_drawer_tab_body(
+            edge_bundle,
+            nodes_lookup,
+            active_tab=active_tab or "convergence",
+            theme="light",
+        )
 
     @app.callback(
-        Output("qlig-edge-drawer", "children"),
-        [Input(SELECTED_EDGE_STORE, "data"), Input("qlig-project-data-store", "data")],
+        Output("qlig-drawer-windows-graph-wrap", "children"),
+        [Input("qlig-drawer-windows-leg", "value")],
+        [State(SELECTED_EDGE_STORE, "data"), State("qlig-project-data-store", "data")],
     )
-    def _update_edge_drawer(
+    def _switch_drawer_windows_leg(
+        leg: Optional[str],
         edge_id: Optional[str],
         project_payload: Optional[Dict[str, Any]],
-        theme: Optional[str] = "light",
     ) -> Any:
-        payload = project_payload or {}
-        edge_bundle = payload.get("raw_edges", {}).get(edge_id) if edge_id else None
-        nodes_lookup = {n["node_id"]: n for n in payload.get("nodes", [])}
-        comp = build_edge_drawer_component(edge_bundle, nodes_lookup=nodes_lookup, theme=theme or "light")
-        return getattr(comp, "children", comp)
+        if not edge_id:
+            return no_update
+        edge_bundle = (project_payload or {}).get("raw_edges", {}).get(edge_id)
+        if not edge_bundle or edge_bundle.get("protocol") == "neq":
+            return no_update
+        children = build_qlig_drawer_tab_body(
+            edge_bundle,
+            None,
+            active_tab="windows",
+            leg=leg or "2.protein",
+            theme="light",
+        )
+        # Last child is qlig-drawer-windows-graph-wrap
+        return getattr(children[-1], "children", children)
 
+    # --- Resubmission Dialog (open/close + live CLI/files preview + write script)
     @app.callback(
-        Output("qlig-resubmit-preview", "children"),
-        [Input("qlig-write-resubmit-btn", "n_clicks"), Input("qlig-inspector-resubmit-btn", "n_clicks")],
         [
-            State("qlig-project-data-store", "data"),
-            State("qlig-resubmit-edges", "value"),
-            State("qlig-resubmit-strategy", "value"),
-            State("qlig-resubmit-mode", "value"),
-            State("qlig-resubmit-extra-reps", "value"),
-            State("qlig-resubmit-steps", "value"),
+            Output("qlig-resub-open-store", "data"),
+            Output("qlig-resub-modal", "style"),
+            Output("qlig-resub-summary", "children"),
+            Output("qlig-resub-outpath", "value"),
+        ],
+        [
+            Input("qlig-bulk-resubmit-btn", "n_clicks"),
+            Input("qlig-drawer-resubmit-btn", "n_clicks"),
+            Input("qlig-resub-close-btn", "n_clicks"),
+            Input("qlig-resub-cancel-btn", "n_clicks"),
+        ],
+        [
+            State("qlig-resub-open-store", "data"),
+            State("qlig-selected-rows-store", "data"),
             State(SELECTED_EDGE_STORE, "data"),
+            State("qlig-project-data-store", "data"),
         ],
     )
-    def _write_resubmit_callback(
-        n_clicks: Optional[int],
-        n_inspector: Optional[int],
+    def _manage_resub_modal(
+        n_bulk: Optional[int],
+        n_drawer: Optional[int],
+        n_close: Optional[int],
+        n_cancel: Optional[int],
+        _cur_state: Optional[Dict[str, Any]],
+        selected_rows: Optional[List[str]],
+        selected_edge: Optional[str],
         project_payload: Optional[Dict[str, Any]],
-        selected_edges: Optional[List[str]],
-        strategy: Optional[str],
-        mode: Optional[str],
-        extra_reps: Optional[int],
-        steps: Optional[int],
-        selected_edge: Optional[str] = None,
-    ) -> str:
-        if not n_clicks and not n_inspector:
-            return "Select edges and click Write resubmit_selected.sh."
-        if not project_payload or not project_payload.get("project_root"):
-            return "No loaded QligFEP project directory."
-        if _triggered_id(dash_mods["callback_context"]) == "qlig-inspector-resubmit-btn" and selected_edge:
+    ) -> Tuple[Any, ...]:
+        trig_id = _triggered_id(dash_mods["callback_context"])
+        if trig_id in ("qlig-resub-close-btn", "qlig-resub-cancel-btn") and (n_close or n_cancel):
+            return {"open": False, "edges": []}, {"display": "none"}, no_update, no_update
+        edges_to_run = []  # type: List[str]
+        if trig_id == "qlig-bulk-resubmit-btn" and n_bulk:
+            edges_to_run = list(selected_rows or [])
+        elif trig_id == "qlig-drawer-resubmit-btn" and n_drawer and selected_edge:
             edges_to_run = [selected_edge]
         else:
-            edges_to_run = selected_edges or [e["edge_id"] for e in project_payload.get("edges", []) if e.get("needs_resubmit")]
-        res = generate_qligfep_resubmit(
+            return no_update, no_update, no_update, no_update
+        if not edges_to_run:
+            edges_to_run = [e["edge_id"] for e in (project_payload or {}).get("edges", []) if e.get("needs_resubmit")]
+        root = str((project_payload or {}).get("project_root") or "")
+        out_path = str(Path(root) / "resubmit_selected.sh") if root else "resubmit_selected.sh"
+        summary = "{0} edge(s) selected: {1}".format(len(edges_to_run), ", ".join(edges_to_run) or "none")
+        return {"open": True, "edges": edges_to_run}, {"display": "flex"}, summary, out_path
+
+    job_runner = getattr(app, "qfep_job_runner", None)
+
+    @app.callback(
+        [
+            Output("qlig-resub-cli-preview", "children"),
+            Output("qlig-resub-files-preview", "children"),
+        ],
+        [
+            Input("qlig-resub-open-store", "data"),
+            Input("qlig-resub-strategy", "value"),
+            Input("qlig-resub-execution", "value"),
+            Input("qlig-resub-legs", "value"),
+            Input("qlig-resub-extra-reps", "value"),
+            Input("qlig-resub-steps", "value"),
+            Input("qlig-resub-walltime", "value"),
+            Input("qlig-resub-outpath", "value"),
+            Input("qlig-resub-write-btn", "n_clicks"),
+        ],
+        [State("qlig-project-data-store", "data")],
+    )
+    def _preview_and_write_resubmit(
+        open_state: Optional[Dict[str, Any]],
+        strategy: Optional[str],
+        execution: Optional[str],
+        legs: Optional[List[str]],
+        extra_reps: Optional[int],
+        steps_raw: Optional[str],
+        walltime: Optional[str],
+        outpath: Optional[str],
+        n_write: Optional[int],
+        project_payload: Optional[Dict[str, Any]],
+    ) -> Tuple[str, str]:
+        edges_to_run = list((open_state or {}).get("edges") or [])
+        cli_cmd, files, steps_int, step_mult = _build_resubmit_cli_and_files(
             project_payload,
             edges_to_run,
             strategy=strategy or "failed",
-            mode=mode or "slurm",
-            extra_replicates=int(extra_reps or 2),
-            steps=int(steps) if steps else None,
+            mode=execution or "slurm",
+            legs=legs,
+            extra_reps=extra_reps,
+            steps_raw=steps_raw,
+            walltime=walltime,
+            output_path=outpath,
         )
-        return res["script_text"]
+        files_txt = "\n".join(files)
+        trig_id = _triggered_id(dash_mods["callback_context"])
+        if trig_id == "qlig-resub-write-btn" and n_write:
+            if not project_payload or not project_payload.get("project_root"):
+                return cli_cmd, "No loaded QligFEP project directory."
+            chosen_legs = [str(l) for l in (legs or ("1.water", "2.protein")) if l in ("1.water", "2.protein")]
+            if not chosen_legs:
+                chosen_legs = ["1.water", "2.protein"]
 
-    @app.callback(
-        Output("qlig-pub-export-status", "children"),
-        [Input("qlig-pub-export-btn", "n_clicks")],
-        [State("qlig-corr-ddg-plot", "figure")],
-    )
-    def _export_pub_figure(n_clicks: Optional[int], fig_dict: Optional[Dict[str, Any]]) -> str:
-        if not n_clicks or not fig_dict:
-            return ""
-        import plotly.graph_objects as go
+            def _do_write() -> Dict[str, Any]:
+                print("[CLI] " + cli_cmd)
+                if set(chosen_legs) == {"1.water", "2.protein"}:
+                    return generate_qligfep_resubmit(
+                        project_payload,
+                        edges_to_run,
+                        strategy=strategy or "failed",
+                        mode=execution or "slurm",
+                        output_path=outpath or None,
+                        extra_replicates=int(extra_reps or 2),
+                        steps=steps_int,
+                        step_multiplier=step_mult,
+                        walltime=str(walltime or "").strip() or None,
+                        apply_changes=True,
+                    )
+                from QligFEP.resubmit import ResubmitTarget, build_resubmit_script
 
-        pub = build_publication_figure(go.Figure(fig_dict))
-        return "Prepared MD\u00b3 publication figure (white background, Arial, {0} traces).".format(len(pub.data))
+                root = Path(project_payload["project_root"])
+                targets = []  # type: List[Any]
+                for eid in edges_to_run:
+                    for leg in chosen_legs:
+                        leg_dir = root / leg / eid
+                        if leg_dir.is_dir():
+                            targets.append(
+                                ResubmitTarget(
+                                    workflow="qligfep",
+                                    directory=leg_dir,
+                                    label=eid + " (" + leg + ")",
+                                    leg=leg,
+                                )
+                            )
+                out_script = Path(outpath) if outpath else (root / "resubmit_selected.sh")
+                return build_resubmit_script(
+                    targets,
+                    strategy=strategy or "failed",
+                    mode=execution or "slurm",
+                    output_path=out_script,
+                    extra_replicates=int(extra_reps or 2),
+                    steps=steps_int,
+                    step_multiplier=step_mult,
+                    walltime=str(walltime or "").strip() or None,
+                    apply_changes=True,
+                )
+
+            if job_runner is not None:
+                jid = job_runner.submit_callable(
+                    "Write resubmit_selected.sh",
+                    _do_write,
+                    metadata={"workflow": "qligfep", "cli_command": cli_cmd},
+                )
+                rec = job_runner.wait(jid, timeout=15.0)
+                res = rec.result if isinstance(rec.result, dict) else {"script_text": str(rec.error or "Failed")}
+            else:
+                res = _do_write()
+            return cli_cmd, res.get("script_text", files_txt)
+        return cli_cmd, files_txt
+
+    # --- Clientside bridges to shell Export Figure / Export Report / Experimental Data modals
+    if hasattr(app, "clientside_callback"):
+        app.clientside_callback(
+            """
+            function(n_strip, n_drawer, n_rep, n_csv) {
+                var ctx = window.dash_clientside && window.dash_clientside.callback_context;
+                if (!ctx || !ctx.triggered || !ctx.triggered.length) { return window.dash_clientside.no_update; }
+                var trig = ctx.triggered[0];
+                if (!trig || !trig.value) { return window.dash_clientside.no_update; }
+                var tid = (trig.prop_id || "").split(".")[0];
+                if (tid === "qlig-strip-export-report-btn") {
+                    var rep = document.getElementById("md3-switcher-export-report-btn");
+                    if (rep) { rep.click(); }
+                } else if (tid === "qlig-add-exp-csv-btn") {
+                    var exp = document.getElementById("md3-switcher-exp-data-btn");
+                    if (exp) { exp.click(); }
+                } else {
+                    var btn = document.querySelector('[id*="md3-export-fig-open"]');
+                    if (btn) { btn.click(); }
+                }
+                return Date.now();
+            }
+            """,
+            Output("qlig-client-bridge-store", "data"),
+            [
+                Input("qlig-strip-export-fig-btn", "n_clicks"),
+                Input("qlig-drawer-export-btn", "n_clicks"),
+                Input("qlig-strip-export-report-btn", "n_clicks"),
+                Input("qlig-add-exp-csv-btn", "n_clicks"),
+            ],
+        )
 
 
 def register_qligfep_callbacks(app: Any) -> None:

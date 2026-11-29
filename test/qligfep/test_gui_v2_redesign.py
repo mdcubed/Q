@@ -526,11 +526,11 @@ def test_build_qligfep_tab_mode_a_b_isolation(tmp_path, monkeypatch):
         "Local Workstation",
     ):
         assert cid in setup, cid
-    for cid in ("qlig-mode-b-panel", "qlig-triage-grid", "qlig-corr-ddg-plot", "qlig-write-resubmit-btn", "qlig-mode-tabs"):
+    for cid in ("qlig-mode-b-panel", "qlig-triage-grid", "qlig-corr-ddg-plot", "qlig-resub-write-btn", "qlig-mode-tabs"):
         assert cid not in setup, cid
 
     analyze = repr(build_qligfep_tab(theme="light", mode="analyze"))
-    for cid in ("qlig-mode-b-panel", "qlig-map-reset-view-btn", "qlig-map-layout-select", "qlig-triage-grid", "qlig-corr-ddg-plot", "qlig-write-resubmit-btn", "qlig-edge-drawer"):
+    for cid in ("qlig-mode-b-panel", "qlig-summary-strip", "qlig-reset-view-btn", "qlig-layout-select", "qlig-triage-grid", "qlig-correlation-card", "qlig-resub-write-btn", "qlig-detail-drawer"):
         assert cid in analyze, cid
     for cid in ("qlig-mode-a-panel", "qlig-insert-int-btn", "qlig-submit-primary-btn", "qlig-setup-network-store"):
         assert cid not in analyze, cid

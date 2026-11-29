@@ -344,6 +344,8 @@ def build_correlation_figure(
     theme: str = "light",
     selected_edge: Optional[str] = None,
     excluded_ids: Optional[Iterable[str]] = None,
+    show_title: bool = True,
+    height: int = 440,
 ) -> Tuple[go.Figure, Dict[str, Any]]:
     """Build interactive ΔΔG or Node ΔG correlation plot with ±1/±2 kcal/mol bands & KPIs.
 
@@ -373,14 +375,16 @@ def build_correlation_figure(
             font={"color": tok["in_plot_text"]},
         )
         apply_md3_figure_theme(fig, theme=theme)
-        fig.update_layout(
-            title=dict(layout_extra["title"], text=title_prefix + " Correlation"),
-            xaxis_title=x_title,
-            yaxis_title=y_title,
-            height=440,
-            legend=layout_extra["legend"],
-            margin=layout_extra["margin"],
-        )
+        empty_layout = {
+            "xaxis_title": x_title,
+            "yaxis_title": y_title,
+            "height": int(height),
+            "legend": layout_extra["legend"],
+            "margin": layout_extra["margin"],
+        }
+        if show_title:
+            empty_layout["title"] = dict(layout_extra["title"], text=title_prefix + " Correlation")
+        fig.update_layout(**empty_layout)
         return fig, kpis
 
     id_key = "node_id" if kind == "dg" else "edge_id"
@@ -585,7 +589,10 @@ def build_correlation_figure(
                 go.Scatter(
                     x=[p["x_exp"]],
                     y=[p["y_pred"]],
-                    mode="markers",
+                    mode="markers+text",
+                    text=[str(p.get("label") or p["id"])],
+                    textposition="top center",
+                    textfont={"family": QFEP_FONT_FAMILY, "size": 12, "color": SELECTED_RING_COLOR},
                     name="Selected",
                     marker={
                         "size": 20,
@@ -604,15 +611,17 @@ def build_correlation_figure(
             )
 
     apply_md3_figure_theme(fig, theme=theme)
-    fig.update_layout(
-        title=dict(layout_extra["title"], text=title_prefix + " Correlation"),
-        xaxis={"title": {"text": x_title}, "range": [lo, hi]},
-        yaxis={"title": {"text": y_title}, "range": [lo, hi]},
-        hovermode="closest",
-        height=440,
-        legend=layout_extra["legend"],
-        margin=layout_extra["margin"],
-    )
+    fig_layout = {
+        "xaxis": {"title": {"text": x_title}, "range": [lo, hi]},
+        "yaxis": {"title": {"text": y_title}, "range": [lo, hi]},
+        "hovermode": "closest",
+        "height": int(height),
+        "legend": layout_extra["legend"],
+        "margin": layout_extra["margin"] if show_title else {"l": 64, "r": 104, "t": 80, "b": 48},
+    }
+    if show_title:
+        fig_layout["title"] = dict(layout_extra["title"], text=title_prefix + " Correlation")
+    fig.update_layout(**fig_layout)
     return fig, kpis
 
 
