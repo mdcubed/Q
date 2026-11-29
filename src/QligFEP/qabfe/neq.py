@@ -726,9 +726,15 @@ class QNEQABFESetup:
         seq_restraints: str = "",
         neq_abfe_block: str = "",
         charge_changing_solvent: bool = True,
+        interval_non_bond: int | None = None,
     ) -> str:
         constrain_h = "on" if self.cfg.timestep in {"2fs", "4fs"} and not is_eq1 else "off"
-        hmr_line = f"hmr_mass                  {self.cfg.hmr_mass}\n" if self.cfg.hmr_mass > 0.0 else ""
+        hmr_line = (
+            f"hmr_mass                  {self.cfg.hmr_mass}\n"
+            f"hmr_qatoms                on\n"
+            if self.cfg.hmr_mass > 0.0
+            else ""
+        )
         fast_nb_line = (
             f"fast_nonbond              {self.cfg.fast_nonbond}\n"
             if self.cfg.fast_nonbond is not None
@@ -794,7 +800,7 @@ class QNEQABFESetup:
             f"output                    {self.cfg.interval_output}\n"
             f"{ene_int}"
             f"trajectory                {traj_int}\n"
-            f"non_bond                  {self.cfg.interval_non_bond}\n\n"
+            f"non_bond                  {self.cfg.interval_non_bond if interval_non_bond is None else interval_non_bond}\n\n"
             f"[files]\n"
             f"topology                  dualtop.top\n"
             f"{traj_line}{rst_line}{ene_line}"
@@ -1184,11 +1190,20 @@ class QNEQABFESetup:
                 eq_seq = f"{lig_serials[0]:<6d} {lig_serials[-1]:<6d} 10.0 0  0"
                 if eff_seq:
                     eq_seq = f"{eq_seq}\n{eff_seq}"
+            if self.cfg.timestep == "4fs":
+                eq_dt = {1: 0.1, 2: 1.0, 3: 2.0, 4: 2.0, 5: 4.0}[idx_eq]
+                eq_bc = {1: 0.2, 2: 2.0, 3: 2.0, 4: 2.0, 5: 4.0}[idx_eq]
+                eq_nb: int | None = 25 if idx_eq <= 4 else None
+            else:
+                eq_dt = 0.2 if idx_eq == 1 else stepsize
+                eq_bc = 0.2 if idx_eq == 1 else (max(2.0, stepsize) if idx_eq <= 4 else 10.0)
+                eq_nb = None
             txt = self._render_md_inp(
                 steps=s_eq,
-                stepsize=0.2 if idx_eq == 1 else stepsize,
+                stepsize=eq_dt,
                 temperature=t_eq,
-                bath_coupling=0.2 if idx_eq == 1 else (max(2.0, stepsize) if idx_eq <= 4 else 10.0),
+                bath_coupling=eq_bc,
+                interval_non_bond=eq_nb,
                 lambda1=lambda1,
                 lambda2=lambda2,
                 final_file=f"eq{idx_eq}.re",

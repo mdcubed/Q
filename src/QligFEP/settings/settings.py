@@ -184,6 +184,7 @@ ILF = {
     ).rstrip("\n"),
     "MODULES": nljoin(
         [
+            "[ -f /etc/profile.d/modules.sh ] && source /etc/profile.d/modules.sh",
             "module purge",
             "module load openmpi/4.1.0",
         ]
@@ -200,6 +201,7 @@ ILF_SERIAL = {
     ).rstrip("\n"),
     "MODULES": nljoin(
         [
+            "[ -f /etc/profile.d/modules.sh ] && source /etc/profile.d/modules.sh",
             "module purge",
             "module load openmpi/4.1.0",
         ]

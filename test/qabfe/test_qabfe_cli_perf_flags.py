@@ -95,18 +95,33 @@ def test_qabfe_cli_eq_4fs_hmr_cpu_opt_and_15_elec_windows(tmp_path: Path, cli_mo
     assert kv["bath_coupling"] == "10.0"
     assert kv["constrain_hydrogens"] == "on"
     assert kv["hmr_mass"] == "3.024"
+    assert kv["hmr_qatoms"] == "on"
     assert kv["fast_nonbond"] == "on"
     assert kv["nb_precision"] == "double"
 
     eq1 = _kv_map((out / "water" / "1.elec" / "inputfiles" / "eq1.inp").read_text())
-    assert eq1["stepsize"] == "0.2"
+    assert eq1["stepsize"] == "0.1"
+    assert eq1["bath_coupling"] == "0.2"
+    assert eq1["non_bond"] == "25"
     assert eq1["constrain_hydrogens"] == "off"
     assert eq1["hmr_mass"] == "3.024"
+    assert eq1["hmr_qatoms"] == "on"
 
     eq2 = _kv_map((out / "water" / "1.elec" / "inputfiles" / "eq2.inp").read_text())
-    assert eq2["stepsize"] == "4.0"
-    assert eq2["bath_coupling"] == "4.0"
+    assert eq2["stepsize"] == "1.0"
+    assert eq2["bath_coupling"] == "2.0"
+    assert eq2["non_bond"] == "25"
     assert eq2["constrain_hydrogens"] == "on"
+
+    eq3 = _kv_map((out / "water" / "1.elec" / "inputfiles" / "eq3.inp").read_text())
+    assert eq3["stepsize"] == "2.0"
+    assert eq3["bath_coupling"] == "2.0"
+    assert eq3["non_bond"] == "25"
+
+    eq5 = _kv_map((out / "water" / "1.elec" / "inputfiles" / "eq5.inp").read_text())
+    assert eq5["stepsize"] == "4.0"
+    assert eq5["bath_coupling"] == "4.0"
+    assert eq5["non_bond"] == "12"
 
 
 def test_qabfe_cli_eq_fast_nonbond_off_control(tmp_path: Path, cli_mod):
@@ -162,13 +177,22 @@ def test_qabfe_cli_neq_4fs_hmr_and_cpu_opt(tmp_path: Path, cli_mod):
     assert sw["stepsize"] == "4.0"
     assert sw["constrain_hydrogens"] == "on"
     assert sw["hmr_mass"] == "3.024"
+    assert sw["hmr_qatoms"] == "on"
     assert sw["fast_nonbond"] == "on"
     assert sw["nb_precision"] == "double"
 
     eq_dir = Path(manifest["legs"]["water"]["water_coupled_eq"]["dir"])
+    eq1 = _kv_map((eq_dir / "inputfiles" / "eq1.inp").read_text())
+    assert eq1["stepsize"] == "0.1"
+    assert eq1["non_bond"] == "25"
     eq2 = _kv_map((eq_dir / "inputfiles" / "eq2.inp").read_text())
-    assert eq2["stepsize"] == "4.0"
-    assert eq2["bath_coupling"] == "4.0"
+    assert eq2["stepsize"] == "1.0"
+    assert eq2["bath_coupling"] == "2.0"
+    assert eq2["non_bond"] == "25"
+    eq5 = _kv_map((eq_dir / "inputfiles" / "eq5.inp").read_text())
+    assert eq5["stepsize"] == "4.0"
+    assert eq5["bath_coupling"] == "4.0"
+    assert eq5["non_bond"] == "12"
 
 
 def test_qabfe_cli_rejects_negative_hmr_mass(tmp_path: Path, cli_mod):

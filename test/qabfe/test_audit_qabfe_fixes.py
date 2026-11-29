@@ -530,3 +530,64 @@ def test_aud036_ilf_serial_uses_serial_qdyn_without_mpirun(tmp_path: Path, qabfe
     assert not str(q_bin_dir / "qdynp") in neq_eq_sh
     assert "mpirun" not in neq_eq_sh
     assert "time $qdynp " in neq_eq_sh
+def test_aud040_and_aud041_4fs_ramping_hmr_qatoms_and_modules_source(tmp_path: Path, qabfe_pkg):
+    from QligFEP.qabfe.neq import QNEQABFEConfig, QNEQABFESetup
+    from QligFEP.qabfe.setup import QABFEConfig, QABFESetup
+    from QligFEP.settings.settings import CLUSTER_DICT
+
+    for cname in ("ILF", "ILF_SERIAL"):
+        mods = CLUSTER_DICT[cname]["MODULES"]
+        assert "source /etc/profile.d/modules.sh" in mods
+        assert mods.index("modules.sh") < mods.index("module purge")
+
+    lig, _ = _require_tyk2()
+    out_eq = tmp_path / "eq_ramp"
+    QABFESetup(
+        QABFEConfig(
+            ligand_sdf=lig,
+            out_dir=out_eq,
+            mode="hydration",
+            cluster="ILF_SERIAL",
+            timestep="4fs",
+            hmr_mass=3.024,
+            fast_nonbond="on",
+            smoke=True,
+            dry_run=True,
+            run_pb=False,
+        )
+    ).run()
+    sh_eq = (out_eq / "water" / "1.elec" / "runILF_SERIAL.sh").read_text()
+    assert "source /etc/profile.d/modules.sh" in sh_eq
+    eq_in = out_eq / "water" / "1.elec" / "inputfiles"
+    for fname, exp_dt, exp_nb in (
+        ("eq1.inp", "0.1", "25"),
+        ("eq2.inp", "1.0", "25"),
+        ("eq3.inp", "2.0", "25"),
+        ("eq4.inp", "2.0", "25"),
+        ("eq5.inp", "4.0", "12"),
+    ):
+        txt = (eq_in / fname).read_text()
+        assert f"stepsize                  {exp_dt}" in txt
+        assert f"non_bond                  {exp_nb}" in txt
+        assert "hmr_qatoms                on" in txt
+
+    out_neq = tmp_path / "neq_ramp"
+    neq_m = QNEQABFESetup(
+        QNEQABFEConfig(
+            ligand_sdf=lig,
+            out_dir=out_neq,
+            mode="hydration",
+            cluster="ILF_SERIAL",
+            timestep="4fs",
+            hmr_mass=3.024,
+            fast_nonbond="on",
+            smoke=True,
+            dry_run=True,
+            run_pb=False,
+        )
+    ).run()
+    neq_eq_in = Path(neq_m["legs"]["water"]["water_coupled_eq"]["dir"]) / "inputfiles"
+    assert "stepsize                  1.0" in (neq_eq_in / "eq2.inp").read_text()
+    assert "stepsize                  4.0" in (neq_eq_in / "eq5.inp").read_text()
+    assert "non_bond                  12" in (neq_eq_in / "eq5.inp").read_text()
+    assert "hmr_qatoms                on" in (neq_eq_in / "eq5.inp").read_text()
