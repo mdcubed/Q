@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Q-FEP · MD³, University of Copenhagen</title>
+<meta name="description" content="Q-FEP makes binding free energy calculations accessible, efficient and accurate: relative and absolute binding free energies, protein mutation scans and a GUI in one open-source package. MD³ group, University of Copenhagen.">
+<meta property="og:title" content="Q-FEP · alchemical free energies, from setup to analysis. Free, for all.">
+<meta property="og:description" content="Accessible, efficient and accurate binding free energies. Free and open source, from the MD³ group, University of Copenhagen.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="assets/img/v3-qligfep-results.png">
+<link rel="icon" href="assets/img/qfep-overlap-small.svg" type="image/svg+xml">
+<script>try{var t=localStorage.getItem('qfep-theme');if(t)document.documentElement.setAttribute('data-theme',t)}catch(e){}</script>
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<div class="banner" role="region" aria-label="Beta validation status">
+  <div class="wrap"><span class="pulse" aria-hidden="true"></span><span id="banner-text">The beta validation run is in progress.</span><a href="beta/">Countdown →</a></div>
+</div>
+
+<header class="topbar">
+  <div class="wrap">
+    <a class="brand" href="./" aria-label="Q-FEP home"><img class="logo-light" src="assets/img/qfep-overlap-small.svg" alt=""><img class="logo-dark" src="assets/img/qfep-mark-dark.svg" alt=""><span>Q-FEP<small>MD³ · University of Copenhagen</small></span></a>
+    <button class="icon-btn menu-btn" type="button" aria-expanded="false" aria-controls="site-nav" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    <nav class="nav" id="site-nav" aria-label="Main">
+      <a href="#workflows">Workflows</a>
+      <a href="#gui">GUI</a>
+      <a href="physics.html">Methods</a>
+      <a href="#install">Install</a>
+      <a href="#tutorials">Tutorials</a>
+      <a href="#status">Status</a>
+      <a href="#credits">Credits</a>
+      <a class="ext" href="https://github.com/mdcubed/Q/tree/ucph">GitHub</a>
+      <button class="icon-btn" type="button" data-theme-toggle></button>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div class="hero-logo">
+      <img class="lockup logo-light" src="assets/img/qfep-overlap-lockup-light.svg" width="1000" height="300" alt="Q-FEP, free energy perturbation in Q">
+      <img class="lockup logo-dark" src="assets/img/qfep-overlap-lockup-dark.svg" width="1000" height="300" alt="Q-FEP, free energy perturbation in Q">
+    </div>
+    <div>
+      <span class="eyebrow">Open-source FEP suite · MD³, University of Copenhagen</span>
+      <h1>Alchemical free energies, <em>from setup to analysis.</em></h1>
+      <p class="tagline">Free, for all.</p>
+      <p class="lead">Q-FEP makes binding free energy calculations <strong>accessible, efficient and accurate</strong>. Relative and absolute binding free energies, protein mutation scans and a complete GUI come together in one open-source package that runs on standard CPU clusters.</p>
+      <p class="lead">It is built on the <a class="ext" href="https://github.com/qusers/Q">Q</a> engine and its published, benchmarked protocols. Only the binding site and a sphere of water are simulated, so each λ window runs on a single core.</p>
+      <div class="btns">
+        <a class="btn primary" href="#install">Get started</a>
+        <a class="btn" href="physics.html">See the physics</a>
+        <a class="btn ext" href="https://github.com/mdcubed/Q/tree/ucph">GitHub</a>
+      </div>
+      <ul class="trust"><li>Free forever (GPL-3.0)</li><li>Runs on standard CPUs</li><li>Slurm-ready</li><li>Linux and macOS</li></ul>
+    </div>
+    <figure class="frame">
+      <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>qfep-gui · QligFEP results</span></div>
+      <button class="zoom" type="button" aria-label="Enlarge screenshot: QligFEP results"><img src="assets/img/v3-qligfep-results.png" width="1440" height="1220" alt="Q-FEP GUI showing a Tyk2 perturbation map with ΔΔG on each edge, a table of edges with convergence flags, and calculated versus experimental correlation plots."></button>
+    </figure>
+  </div>
+</section>
+
+<section class="logo-band" aria-label="Workflows">
+  <div class="wrap">
+    <a href="physics.html#qligfep" class="logo-tile"><img class="logo-light" src="assets/img/qligfep-lockup-blue.svg" width="1000" height="300" alt="QligFEP, relative binding free energies"><img class="logo-dark" src="assets/img/qligfep-lockup-dark.svg" width="1000" height="300" alt="QligFEP, relative binding free energies"></a>
+    <a href="physics.html#qresfep" class="logo-tile"><img class="logo-light" src="assets/img/qresfep-lockup-blue.svg" width="1000" height="300" alt="QresFEP, free energies of protein mutations"><img class="logo-dark" src="assets/img/qresfep-lockup-dark.svg" width="1000" height="300" alt="QresFEP, free energies of protein mutations"></a>
+    <a href="physics.html#qabfe" class="logo-tile"><img class="logo-light" src="assets/img/qabfe-lockup-blue.svg" width="1000" height="300" alt="Q-ABFE, absolute binding free energies"><img class="logo-dark" src="assets/img/qabfe-lockup-dark.svg" width="1000" height="300" alt="Q-ABFE, absolute binding free energies"></a>
+  </div>
+</section>
+
+<section class="beta-strip" aria-labelledby="beta-h">
+  <div class="wrap">
+    <a class="beta-card" href="beta/">
+      <div class="beta-text">
+        <span class="eyebrow" style="margin:0">Beta validation</span>
+        <h2 id="beta-h">The Q-FEP Beta is almost here</h2>
+        <p>Before release, every workflow goes through a full validation campaign on our cluster: QligFEP, QresFEP and Q-ABFE, 2 fs against 3 fs, on more than a thousand jobs. <span id="beta-eta"></span></p>
+      </div>
+      <div class="beta-progress">
+        <div class="mini-clock" aria-hidden="true">
+          <div><b id="mc-d">–</b><span>days</span></div>
+          <div><b id="mc-h">–</b><span>hours</span></div>
+          <div><b id="mc-m">–</b><span>min</span></div>
+          <div><b id="mc-s">–</b><span>sec</span></div>
+        </div>
+        <div class="beta-nums"><b id="beta-pct" class="tnum">…</b><span id="beta-tasks" class="tnum"></span></div>
+        <div class="prog" role="progressbar" aria-label="Estimated progress of the validation run" aria-valuemin="0" aria-valuemax="100" id="beta-bar"><i id="beta-fill"></i></div>
+        <span class="beta-note">Estimated from cluster throughput, not live job data · <span class="beta-link">Countdown and milestones →</span></span>
+      </div>
+    </a>
+  </div>
+</section>
+
+<section id="workflows">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="eyebrow">Workflows</span>
+      <h2>A complete FEP toolkit, at no cost</h2>
+      <p class="lead">Ligand series, mutation scans and absolute binding free energies in one package. Start from a PDB and an SDF, submit to Slurm, analyse, and rerun the edges that didn't converge. Every input is a plain-text Q file you can read, and the GUI writes exactly what the command line writes.</p>
+    </div>
+    <div class="why">
+      <div><b>Accessible</b><span>Free under GPL-3.0 and runs on standard CPUs, with a GUI and tutorials to get you started.</span></div>
+      <div><b>Efficient</b><span>One core per λ window, 3 fs time steps, and an engine up to 10.9× faster.</span></div>
+      <div><b>Accurate</b><span>Published, benchmarked protocols, and every speed-up checked against the original engine.</span></div>
+      <div><b>Open</b><span>Plain-text inputs and outputs. Every step can be reproduced from the command line.</span></div>
+    </div>
+    <div class="grid c3">
+      <article class="card">
+        <h3><img src="assets/img/qfep-overlap-blue.svg" alt="">Q engine · q6</h3>
+        <p>The Fortran MD engine for FEP, EVB, LIE and ABFE in spherical boundary conditions. We vectorised the nonbonded loops, replaced the O(N²) pair search with a cell grid, and added hydrogen mass repartitioning, Boresch restraints and two soft-core potentials.</p>
+        <a class="more" href="physics.html#engine">Engine details</a>
+      </article>
+      <article class="card">
+        <h3><img src="assets/img/qligfep-mark-blue.svg" alt="">QligFEP</h3>
+        <p>Relative binding free energies (ΔΔG<sub>bind</sub>) for a series of related ligands, with LoMap or Konnektor networks. You can use λ windows analysed with BAR, MBAR and cycle closure, or NEQ² fast switching. Works for soluble and membrane proteins.</p>
+        <a class="more" href="physics.html#qligfep">Method</a>
+      </article>
+      <article class="card">
+        <h3><img src="assets/img/qresfep-mark-blue.svg" alt="">QresFEP</h3>
+        <p>The effect of point mutations on folding stability (ΔΔG<sub>fold</sub>) or ligand binding (ΔΔG<sub>bind</sub>). It uses a two-stage hybrid-residue protocol with OPLS-AA/M or AMBER14sb, and can generate alanine scans.</p>
+        <a class="more" href="physics.html#qresfep">Method</a>
+      </article>
+      <article class="card">
+        <h3><img src="assets/img/qabfe-mark-blue.svg" alt="">Q-ABFE <span class="tag">new</span></h3>
+        <p>Absolute binding (ΔG°<sub>bind</sub>) and hydration free energies by double decoupling. Boresch anchors are picked automatically. You can use equilibrium windows or NEQ switching, and charged ligands are handled with a counter-ion or a Poisson–Boltzmann correction.</p>
+        <a class="more" href="physics.html#qabfe">Method</a>
+      </article>
+      <article class="card">
+        <h3><img src="assets/img/qfep-overlap-small.svg" alt="">Q-FEP GUI <span class="tag">new</span></h3>
+        <p>A browser app for setting up runs and going through the results. It runs on your laptop, or on the cluster with an SSH tunnel.</p>
+        <a class="more" href="#gui">Screenshots</a>
+      </article>
+      <article class="card">
+        <h3><img src="assets/img/qfep-overlap-blue.svg" alt="">Pipeline tools <span class="tag">new</span></h3>
+        <p><code>qligfep_setup</code> and <code>qresfep_setup</code> go from one PDB and one SDF to submission-ready folders. <code>qfep_workflow</code> submits, checks and resubmits jobs, and <code>qfep_analysis</code> runs the analysis in one step.</p>
+        <a class="more ext" href="https://github.com/mdcubed/Q/tree/ucph#%EF%B8%8F-python-command-line-tools">All commands</a>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="gui">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="eyebrow">GUI</span>
+      <h2>See every edge. Fix the ones that need work.</h2>
+      <p class="lead">Point the GUI at a campaign folder and it works out the rest. Map, table and plots are linked: click any edge and its convergence, overlap and replicates are right there. Run it on your laptop, or on the cluster through an SSH tunnel.</p>
+    </div>
+    <div class="tabs" role="tablist" aria-label="GUI screenshots">
+      <button role="tab" id="t-lig" aria-selected="true" aria-controls="p-lig">QligFEP</button>
+      <button role="tab" id="t-res" aria-selected="false" aria-controls="p-res" tabindex="-1">QresFEP</button>
+      <button role="tab" id="t-home" aria-selected="false" aria-controls="p-home" tabindex="-1">Home</button>
+    </div>
+    <div class="gallery">
+      <div>
+        <figure class="panel frame" id="p-lig" role="tabpanel" aria-labelledby="t-lig">
+          <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>Tyk2 · windowed RBFE · Results</span></div>
+          <button class="zoom" type="button" aria-label="Enlarge screenshot: QligFEP results"><img loading="lazy" src="assets/img/v3-qligfep-results.png" width="1440" height="1220" alt="QligFEP results for a Tyk2 ligand series: perturbation map, table of edges, and ΔΔG and ΔG correlation plots with 1 and 2 kcal/mol bands."></button>
+        </figure>
+        <figure class="panel frame" id="p-res" role="tabpanel" aria-labelledby="t-res" hidden>
+          <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>T4 lysozyme · mutations · Results</span></div>
+          <button class="zoom" type="button" aria-label="Enlarge screenshot: QresFEP results"><img loading="lazy" src="assets/img/v3-qresfep-results.png" width="1440" height="1238" alt="QresFEP results for T4 lysozyme point mutations: ΔΔG by residue with experimental values, a table of mutations and a correlation plot."></button>
+        </figure>
+        <figure class="panel frame" id="p-home" role="tabpanel" aria-labelledby="t-home" hidden>
+          <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>qfep-gui · Home</span></div>
+          <button class="zoom" type="button" aria-label="Enlarge screenshot: GUI home"><img loading="lazy" src="assets/img/v3-home-hero.png" width="1440" height="490" alt="Q-FEP GUI home screen with New Project and Open Project."></button>
+        </figure>
+        <p class="muted" style="font-size:.85rem;margin-top:10px">Screenshots use the demo data that ships with the GUI (Tyk2 and T4 lysozyme). The GUI is still changing, so the screenshots may be slightly out of date.</p>
+      </div>
+      <ul class="plain-list">
+        <li>Set up QligFEP, QresFEP and Q-ABFE runs step by step. The GUI shows the equivalent command line so you can reproduce the run without it.</li>
+        <li>Edit the perturbation map: add or remove edges, close cycles, or suggest an intermediate ligand.</li>
+        <li>Find problem edges. Edges with high hysteresis, poor overlap or a large spread between replicates are flagged as Fair or Bad.</li>
+        <li>Write a resubmission script for failed replicates, extra seeds or longer sampling.</li>
+        <li>Load experimental values from a CSV to get RMSE, MUE, Pearson and Kendall statistics and a correlation plot.</li>
+        <li>Export figures as SVG, PDF or PNG at journal widths, and convergence reports as standalone HTML.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="physics">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="eyebrow">Methods</span>
+      <h2>Small systems, rigorous physics</h2>
+      <p class="lead">Free doesn't mean cutting corners. Every speed-up was checked against the original engine, and every correction has its equation on the <a href="physics.html">methods page</a>, with references.</p>
+    </div>
+    <div class="grid c3">
+      <a class="card" href="physics.html#sbc" style="text-decoration:none"><h3>Spherical boundary conditions</h3><p>Water at the sphere surface is restrained to behave like bulk solvent. Charged residues near the edge are neutralised, and the restrained outer atoms get their own thermostat.</p></a>
+      <a class="card" href="physics.html#hmr" style="text-decoration:none"><h3>Hydrogen mass repartitioning</h3><p>Moving mass from heavy atoms onto hydrogens changes the dynamics but not the free energy. We use it to run at 3 fs, a time step we tested on water, soluble-protein and membrane systems.</p></a>
+      <a class="card" href="physics.html#precision" style="text-decoration:none"><h3>Numerical precision</h3><p>The fast kernels can use single precision for ordinary atom pairs. Interactions involving the perturbed atoms are always in double precision.</p></a>
+      <a class="card" href="physics.html#qabfe" style="text-decoration:none"><h3>Boresch restraints</h3><p>The standard-state correction is computed analytically (Boresch et al. 2003) and checked against numerical integration.</p></a>
+      <a class="card" href="physics.html#softcore" style="text-decoration:none"><h3>Soft-core potentials</h3><p>You can choose Beutler or Gapsys soft-core. Energies at other λ values are computed exactly, so MBAR works with either.</p></a>
+      <a class="card" href="physics.html#parity" style="text-decoration:none"><h3>Testing against the original engine</h3><p>Energies from the fast code agree with the original to within 1.5 × 10⁻¹⁰ kcal/mol, and NEQ work to within 6.4 × 10⁻⁹ kcal/mol.</p></a>
+    </div>
+  </div>
+</section>
+
+<section id="performance">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="eyebrow">Performance</span>
+      <h2>Fast on the CPUs you already have</h2>
+      <p class="lead">FEP parallelises perfectly: every λ window and every replicate is an independent single-core job. What counts is speed per core, multiplied by every core you can get. No GPUs, no MPI, no special interconnect. One portable <code>x86-64-v3</code> binary runs on both AMD and Intel nodes.</p>
+    </div>
+    <h3 class="perf-h">Per core, 3 fs with HMR</h3>
+    <div class="stats">
+      <div class="stat"><b>10.7 ns/day</b><span>T4 lysozyme L99A with benzene, water sphere</span></div>
+      <div class="stat"><b>10.0 ns/day</b><span>Ligand in a water sphere</span></div>
+      <div class="stat"><b>4.4–6.9 ns/day</b><span>GPCR in a POPC membrane with a bound ligand</span></div>
+      <div class="stat"><b>up to 10.9×</b><span>Engine speed-up over the original <code>-O3</code> build (alanine dipeptide in water)</span></div>
+    </div>
+    <h3 class="perf-h">On a single 64-core node</h3>
+    <div class="stats">
+      <div class="stat big"><b>≈ 680 ns/day</b><span>of total sampling for a soluble protein–ligand system</span></div>
+      <div class="stat big"><b>≈ 280–440 ns/day</b><span>of total sampling for a GPCR in a membrane</span></div>
+      <div class="stat big"><b>64 windows</b><span>running side by side, each on its own core</span></div>
+    </div>
+    <p class="muted" style="font-size:.85rem;margin-top:14px">Node figures are the per-core rate times 64 cores, since the windows run independently. The lower membrane figure was measured while sharing the node with other jobs. Measured on Intel Xeon Gold 6442Y and AMD EPYC 7443 nodes. The benchmark script is <code>test/q6/bench_perf.py</code>; build options are described in the <a class="ext" href="https://github.com/mdcubed/Q/blob/ucph/docs/q6_cpu_optimization.md">CPU optimisation notes</a>.</p>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="eyebrow">Install</span>
+      <h2>Up and running in four steps</h2>
+      <p class="lead">All you need is <a class="ext" href="https://mamba.readthedocs.io/en/latest/installation/micromamba-installation.html">micromamba</a> and a Fortran compiler, which the environment installs for you.</p>
+    </div>
+    <ol class="steps">
+      <li>
+        <h3>Clone the repository</h3>
+<pre data-copy>git clone -b ucph https://github.com/mdcubed/Q.git
+cd Q</pre>
+      </li>
+      <li>
+        <h3>Create the environment and install the package</h3>
+        <div class="tabs" role="tablist" aria-label="Operating system">
+          <button role="tab" id="t-linux" aria-selected="true" aria-controls="p-linux">Linux</button>
+          <button role="tab" id="t-mac" aria-selected="false" aria-controls="p-mac" tabindex="-1">macOS</button>
+        </div>
+        <div class="panel" id="p-linux" role="tabpanel" aria-labelledby="t-linux">
+<pre data-copy>micromamba create -n qligfep_new python=3.11 gfortran=11.3.0 openff-toolkit=0.17.1 "openff-utilities>=0.1.12" openff-forcefields=2026.01.0 openmm=8.1.1 openff-nagl=0.5.4 openff-nagl-models=2025.9.0 lomap2 kartograf=1.0.1 michellab::fkcombu konnektor -c conda-forge --yes
+micromamba activate qligfep_new
+python -m pip install -e .</pre>
+        </div>
+        <div class="panel" id="p-mac" role="tabpanel" aria-labelledby="t-mac" hidden>
+<pre data-copy>micromamba create -n qligfep_new python=3.11 gfortran=11.3.0 openff-toolkit=0.17.1 "openff-utilities>=0.1.12" openff-forcefields=2026.01.0 openmm=8.1.1 openff-nagl=0.5.4 openff-nagl-models=2025.9.0 lomap2 kartograf=1.0.1 davidararipe::kcombu_bss konnektor -c conda-forge --yes
+micromamba activate qligfep_new
+python -m pip install joblib scipy tqdm
+python -m pip install -e .</pre>
+        </div>
+      </li>
+      <li>
+        <h3>Build the Q engine</h3>
+        <p>If all your nodes have the same CPU, you can build for that CPU. If your cluster mixes CPU types, build for <code>x86-64-v3</code> (AVX2) so the same binary runs on every node.</p>
+<pre data-copy>cd src/q6
+make all COMP=gcc_native MARCH=x86-64-v3   # qdyn, qfep, qcalc, qprep
+make mpi COMP=gcc_native MARCH=x86-64-v3   # qdynp (MPI)</pre>
+      </li>
+      <li>
+        <h3>Optional: install the GUI</h3>
+        <p>The command-line tools don't need any of the GUI packages. The GUI needs Python 3.10 or newer.</p>
+<pre data-copy>python -m pip install -e ".[gui]"
+qfep-gui --project /path/to/campaign   # opens http://127.0.0.1:8050</pre>
+        <p class="muted" style="font-size:.9rem">On a cluster, start <code>qfep-gui</code> on the login node and forward the port to your laptop with <code>ssh -N -L 8050:localhost:8050 user@cluster</code>.</p>
+      </li>
+    </ol>
+    <div class="note">Cluster settings (nodes, tasks, modules, scratch directory) are in <code>src/QligFEP/settings/settings.py</code>, or under Settings → Cluster Profiles in the GUI. Choose a profile with <code>--cluster</code> when you run a setup command.</div>
+  </div>
+</section>
+
+<section id="tutorials">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="eyebrow">Tutorials</span>
+      <h2>Learn on real systems</h2>
+      <p class="lead">From T4 lysozyme in water to a GPCR in a membrane. The tutorials ship finished three-replicate runs, so you can do the whole analysis today, before you submit a single job.</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col"></th><th scope="col">QligFEP, windowed</th><th scope="col">QligFEP, NEQ²</th><th scope="col">QresFEP</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Soluble · T4 lysozyme</th>
+            <td><a class="ext" href="https://github.com/mdcubed/Q/blob/ucph/tutorials/soluble/qligfep/README.md">benzene → toluene</a></td>
+            <td><a class="ext" href="https://github.com/mdcubed/Q/blob/ucph/tutorials/soluble/qligfep_neq/README.md">same edge, NEQ²</a></td>
+            <td><a class="ext" href="https://github.com/mdcubed/Q/blob/ucph/tutorials/soluble/qresfep/README.md">L39A stability</a></td></tr>
+          <tr><th scope="row">Membrane · GPCR in POPC</th>
+            <td><a class="ext" href="https://github.com/mdcubed/Q/blob/ucph/tutorials/membrane/qligfep/README.md">2C-B → 2C-H</a></td>
+            <td><a class="ext" href="https://github.com/mdcubed/Q/blob/ucph/tutorials/membrane/qligfep_neq/README.md">same edge, NEQ²</a></td>
+            <td><a class="ext" href="https://github.com/mdcubed/Q/blob/ucph/tutorials/membrane/qresfep/README.md">S242A: stability and 2C-B binding</a></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="grid c3" style="margin-top:18px">
+      <a class="card" style="text-decoration:none" href="https://github.com/mdcubed/Q/blob/ucph/tutorials/qabfe/README.md"><h3>Q-ABFE <span class="tag">new</span></h3><p>A hydration free energy, an equilibrium ABFE run with a counter-ion or PB correction at 3 fs, and an NEQ ABFE run.</p></a>
+      <div class="card"><h3><a style="text-decoration:none" href="https://github.com/mdcubed/Q/blob/ucph/tutorials/Tyk2/README.md">Tyk2 series</a></h3><p>A full ligand series set up by hand with the underlying Q tools, both <a class="ext" href="https://github.com/mdcubed/Q/blob/ucph/tutorials/Tyk2/README.md">windowed</a> and <a class="ext" href="https://github.com/mdcubed/Q/blob/ucph/tutorials/Tyk2/neq2/README.md">NEQ²</a>.</p></div>
+      <a class="card" style="text-decoration:none" href="https://github.com/mdcubed/Q/blob/ucph/tutorials/gui/README.md"><h3>Q-FEP GUI <span class="tag">new</span></h3><p>Running the GUI locally or over SSH, finding problem edges, resubmitting, and exporting figures.</p></a>
+    </div>
+  </div>
+</section>
+
+<section id="status">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="eyebrow">Status</span>
+      <h2>Built on Q, taking it further</h2>
+      <p class="lead"><a class="ext" href="https://github.com/mdcubed/Q">mdcubed/Q</a> is the University of Copenhagen fork of <a class="ext" href="https://github.com/qusers/Q">qusers/Q</a>. Its <code>ucph</code> branch has everything in upstream <code>dev</code>, plus everything below. We keep it in sync so all of it can go back upstream.</p>
+    </div>
+    <div class="stats" style="margin-bottom:22px">
+      <div class="stat"><b>92</b><span>commits ahead of upstream <code>dev</code></span></div>
+      <div class="stat"><b>0</b><span>commits behind upstream <code>dev</code></span></div>
+      <div class="stat"><b id="status-pct">Beta</b><span>validation run, estimated progress · <a href="beta/">countdown</a></span></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">Feature</th><th scope="col">qusers/Q <code>dev</code></th><th scope="col">mdcubed/Q <code>ucph</code></th></tr></thead>
+        <tbody>
+          <tr><td>QligFEP (windowed and NEQ²), QresFEP-2</td><td class="yes">✓</td><td class="yes">✓</td></tr>
+          <tr><td>SETTLE, sparse LINCS, FIRE minimiser, separate thermostat for excluded atoms</td><td class="yes">✓</td><td class="yes">✓</td></tr>
+          <tr><td>Vectorised nonbonded kernels, cell-grid pair lists, faster LRF</td><td class="no">—</td><td class="yes">✓</td></tr>
+          <tr><td>Hydrogen mass repartitioning and the 3 fs preset</td><td class="no">—</td><td class="yes">✓</td></tr>
+          <tr><td>Q-ABFE: Boresch restraints, Beutler and Gapsys soft-core, charge corrections, NEQ switching</td><td class="no">—</td><td class="yes">✓</td></tr>
+          <tr><td>MBAR/BAR directly from foreign-Hamiltonian output (<code>qligfep_fhe_analyze</code>)</td><td class="no">—</td><td class="yes">✓</td></tr>
+          <tr><td>Pipeline tools (<code>qligfep_setup</code>, <code>qfep_workflow</code>, <code>qfep_analysis</code>, …)</td><td class="no">—</td><td class="yes">✓</td></tr>
+          <tr><td>Q-FEP GUI</td><td class="no">—</td><td class="yes">✓</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted" style="font-size:.85rem;margin-top:10px">Last updated 29 November 2026.</p>
+    <h3 style="margin-top:34px">Planned next</h3>
+    <div class="grid c3">
+      <div class="card"><span class="tag amber">P0</span><h3 style="margin-top:8px">Engine</h3><ul><li>Vectorised kernels for AMBER, Lipid21 and OpenFF combining rules</li><li>LINCS settings that allow 4 fs</li><li>Verlet buffer for all pair lists</li></ul></div>
+      <div class="card"><span class="tag">P1</span><h3 style="margin-top:8px">Workflows and GPU</h3><ul><li>A single <code>qabfe_setup</code> command</li><li>ABFE and HMR in Q-GPU</li><li>A Python engine API, CMake and CI</li></ul></div>
+      <div class="card"><span class="tag teal">P2</span><h3 style="margin-top:8px">Physics</h3><ul><li>Adaptive sphere radius</li><li>GCMC water in the binding pocket</li><li>ML/MM for the perturbed atoms</li></ul></div>
+    </div>
+  </div>
+</section>
+
+<section id="credits">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="eyebrow">Credits</span>
+      <h2>Credits, license and citation</h2>
+    </div>
+    <div class="license">
+      <div>
+        <p class="license-kicker">License</p>
+        <h3>FEP starts with <em>Free.</em></h3>
+      </div>
+      <div>
+        <p>Q-FEP is free software under the <a class="ext" href="https://www.gnu.org/licenses/gpl-3.0.html">GNU General Public License v3</a>. Use it in academia or industry, read every line, change it, and share your changes. It is free for everyone, and the GPL keeps it that way.</p>
+        <p style="margin:0"><a class="ext" href="https://github.com/mdcubed/Q/blob/ucph/LICENSE">Read the license</a></p>
+      </div>
+    </div>
+    <div class="grid c2 credits">
+      <div class="card">
+        <h3>Made at the University of Copenhagen</h3>
+        <p>Q-FEP is developed by <strong>Icaro A. Simon</strong> in the <a class="ext" href="https://github.com/mdcubed">MD³ group</a> (Mechanistic Drug Design and Discovery) at the <a class="ext" href="https://drug.ku.dk/">Department of Drug Design and Pharmacology</a>, <a class="ext" href="https://www.ku.dk/en">University of Copenhagen</a>.</p>
+        <p>The work done in this fork includes the CPU engine optimisations, hydrogen mass repartitioning, Q-ABFE, the pipeline tools, the GUI and this website, with soft-core contributions from David Araripe.</p>
+      </div>
+      <div class="card">
+        <h3>Built on the work of Willem Jespers and David Araripe</h3>
+        <p>None of this would exist without <a class="ext" href="https://jesperslab.nl/Willem.html"><strong>Willem Jespers</strong></a> (<a class="ext" href="https://jesperslab.nl/">Jespers Lab</a>, Groningen Research Institute of Pharmacy, University of Groningen). His QligFEP and QresFEP workflows are the foundation Q-FEP is built on.</p>
+        <p><a class="ext" href="https://github.com/David-Araripe"><strong>David Araripe</strong></a> is the largest contributor to Q, with more than 700 commits, and first author of the 2026 QligFEP paper. He also contributed directly to Q-FEP: Beutler and Gapsys soft-core for QresFEP, foreign-work BAR, and faster non-linear soft-core kernels in the engine.</p>
+        <p>Q, QligFEP and QresFEP are developed together with <a class="ext" href="https://www.uu.se/en/department/cell-and-molecular-biology/research/computational-biology-and-bioinformatics/aqvist-lab">Johan Åqvist</a> and <a class="ext" href="https://www.uu.se/en/department/cell-and-molecular-biology/research/computational-biology-and-bioinformatics/gutierrez-de-teran-lab">Hugo Gutiérrez-de-Terán</a> (Uppsala University) and colleagues in the <a class="ext" href="https://github.com/qusers/Q">qusers/Q</a> project. If you use QligFEP or QresFEP, please cite their papers as well.</p>
+      </div>
+    </div>
+
+    <h3 style="margin-top:34px">If you use Q-FEP</h3>
+    <p class="muted">Please cite the repository and the QligFEP paper.</p>
+    <div class="grid c2" style="margin-top:12px">
+<pre data-copy>@software{simon2026qfep,
+  author       = {Simon, Icaro A. and Alencar Araripe, David},
+  title        = {{Q-FEP}: free energy calculations with the {Q} engine},
+  year         = {2026},
+  organization = {MD\textsuperscript{3} Group, Department of Drug Design
+                  and Pharmacology, University of Copenhagen},
+  url          = {https://github.com/mdcubed/Q},
+  note         = {Branch ucph}
+}</pre>
+<pre data-copy>@article{araripe2026qligfepv2,
+  author  = {Alencar Araripe, David and Díaz-Holguín, Alejandro and Poso, Antti and van Westen, Gerard J. P. and Åqvist, Johan and Gutiérrez-de-Terán, Hugo and Jespers, Willem},
+  title   = {Doing More with Less: Accurate and Scalable Ligand Free Energy Calculations by Focusing on the Binding Site},
+  journal = {Journal of Chemical Information and Modeling},
+  year    = {2026},
+  volume  = {66},
+  number  = {6},
+  pages   = {3164--3172},
+  doi     = {10.1021/acs.jcim.5c02932}
+}</pre>
+    </div>
+    <p style="margin-top:18px">Earlier papers: <a class="ext" href="https://doi.org/10.1016/S1093-3263(98)80006-5">Q</a> · <a class="ext" href="https://doi.org/10.1186/s13321-019-0348-5">QligFEP</a> · <a class="ext" href="https://doi.org/10.1021/acs.jctc.9b00538">QresFEP</a> · <a class="ext" href="https://doi.org/10.1038/s42004-025-01771-0">QresFEP-2</a> · <a class="ext" href="https://github.com/qusers/qligfepv2-BenchmarkExperiments">QligFEP benchmark data</a></p>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>Q-FEP · <a class="ext" href="https://github.com/mdcubed">MD³ group</a>, <a class="ext" href="https://drug.ku.dk/">Department of Drug Design and Pharmacology</a>, University of Copenhagen · Built on <a class="ext" href="https://github.com/qusers/Q">Q</a> and QligFEP, with the <a class="ext" href="https://jesperslab.nl/">Jespers Lab</a>, University of Groningen · GPL-3.0</div>
+    <nav aria-label="Footer">
+      <a href="physics.html">Methods</a>
+      <a href="beta/">Beta countdown</a>
+      <a class="ext" href="https://github.com/mdcubed/Q/tree/ucph">Source</a>
+      <a class="ext" href="https://github.com/mdcubed/Q/issues">Issues</a>
+    </nav>
+  </div>
+</footer>
+
+<dialog class="lightbox" aria-label="Enlarged screenshot">
+  <button class="icon-btn" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  <img alt="">
+</dialog>
+<script src="assets/site.js"></script>
+<script type="application/json" id="campaign-fallback">
+{
+ "snapshot_iso": "2026-11-29T23:12:00+01:00",
+ "eta": {
+  "optimistic_iso": "2026-12-03T11:00:00+01:00",
+  "nominal_iso": "2026-12-04T03:00:00+01:00",
+  "conservative_iso": "2026-12-04T23:00:00+01:00"
+ },
+ "snapshot_counts": {
+  "total_tasks": 1154,
+  "completed": 142,
+  "running": 48,
+  "pending": 964,
+  "failed": 0,
+  "active_cpus": 96
+ }
+}
+</script>
+<script>
+/* Beta progress and countdown. Uses the payload embedded below (works from file://),
+   then, when served over HTTP, refreshes from beta/index.html and beta/status.json. */
+(function () {
+  function $(id) { return document.getElementById(id); }
+  function nf(n) { return Number(n).toLocaleString('en-US'); }
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function merge(d, j) {
+    if (!j || typeof j !== 'object') return d;
+    Object.keys(j).forEach(function (k) {
+      if (j[k] && typeof j[k] === 'object' && !Array.isArray(j[k]) && d[k] && typeof d[k] === 'object' && !Array.isArray(d[k])) {
+        Object.keys(j[k]).forEach(function (kk) { d[k][kk] = j[k][kk]; });
+      } else { d[k] = j[k]; }
+    });
+    return d;
+  }
+  var cph;
+  try { cph = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Copenhagen', timeZoneName: 'short' }); }
+  catch (e) { cph = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); }
+  var data;
+  try { data = JSON.parse($('campaign-fallback').textContent); } catch (e) { return; }
+
+  function tick() {
+    var now = Date.now(), eta = new Date(data.eta.nominal_iso).getTime();
+    var left = Math.max(0, Math.floor((eta - now) / 1000));
+    var d = Math.floor(left / 86400), h = Math.floor(left % 86400 / 3600), m = Math.floor(left % 3600 / 60), s = left % 60;
+    $('mc-d').textContent = d; $('mc-h').textContent = pad(h); $('mc-m').textContent = pad(m); $('mc-s').textContent = pad(s);
+  }
+  function render() {
+    var c = data.snapshot_counts, now = Date.now();
+    var snap = new Date(data.snapshot_iso).getTime(), eta = new Date(data.eta.nominal_iso).getTime();
+    var f0 = c.completed / c.total_tasks;
+    var est = eta > snap ? f0 + (1 - f0) * Math.max(0, Math.min(1, (now - snap) / (eta - snap))) : 1;
+    var pct = (100 * est).toFixed(1) + '%';
+    $('beta-pct').textContent = pct;
+    $('beta-tasks').textContent = 'about ' + nf(Math.round(est * c.total_tasks)) + ' of ' + nf(c.total_tasks) + ' tasks';
+    $('beta-fill').style.width = (100 * est).toFixed(2) + '%';
+    $('beta-bar').setAttribute('aria-valuenow', (100 * est).toFixed(1));
+    $('status-pct').textContent = pct;
+    var when = cph.format(new Date(eta));
+    if (now >= eta) {
+      $('beta-eta').textContent = 'The estimated finish time has passed; results are being checked.';
+      $('banner-text').textContent = 'The beta validation run should be finished. Results are being checked.';
+    } else {
+      $('beta-eta').textContent = 'Expected to finish around ' + when + '.';
+      $('banner-text').textContent = 'Beta validation run: about ' + pct + ' done, expected ' + when + '.';
+    }
+    tick();
+  }
+  render();
+  setInterval(tick, 1000);
+  setInterval(render, 60000);
+
+  if (window.fetch && window.DOMParser && location.protocol !== 'file:') {
+    fetch('beta/index.html').then(function (r) { if (!r.ok) throw 0; return r.text(); }).then(function (html) {
+      var el = new DOMParser().parseFromString(html, 'text/html').getElementById('campaign');
+      if (el) data = merge(data, JSON.parse(el.textContent));
+    }).catch(function () {}).then(function () {
+      return fetch('beta/status.json', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+    }).then(function (j) { data = merge(data, j); render(); });
+  }
+})();
+</script>
+</body>
+</html>

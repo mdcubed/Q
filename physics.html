@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Q-FEP Methods</title>
+<meta name="description" content="Physics, numerical architecture and validation of the Q engine and the QligFEP, QresFEP and Q-ABFE free energy workflows.">
+<link rel="icon" href="assets/img/qfep-overlap-small.svg" type="image/svg+xml">
+<script>try{var t=localStorage.getItem('qfep-theme');if(t)document.documentElement.setAttribute('data-theme',t)}catch(e){}</script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="assets/site.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.querySelector('.prose'),{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}],throwOnError:false})"></script>
+<style>.katex { font-size: 1.05em; } .katex-display { margin: .4em 0; }</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <div class="wrap">
+    <a class="brand" href="./" aria-label="Q-FEP home"><img class="logo-light" src="assets/img/qfep-overlap-small.svg" alt=""><img class="logo-dark" src="assets/img/qfep-mark-dark.svg" alt=""><span>Q-FEP<small>MD³ · University of Copenhagen</small></span></a>
+    <button class="icon-btn menu-btn" type="button" aria-expanded="false" aria-controls="site-nav" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    <nav class="nav" id="site-nav" aria-label="Main">
+      <a href="./#workflows">Workflows</a>
+      <a href="./#gui">GUI</a>
+      <a href="physics.html" aria-current="page">Methods</a>
+      <a href="./#install">Install</a>
+      <a href="./#tutorials">Tutorials</a>
+      <a href="./#status">Status</a>
+      <a href="./#credits">Credits</a>
+      <a class="ext" href="https://github.com/mdcubed/Q/tree/ucph">GitHub</a>
+      <button class="icon-btn" type="button" data-theme-toggle></button>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="wrap">
+<div class="doc">
+  <nav class="toc" aria-label="On this page">
+    <p>On this page</p>
+    <ol>
+      <li><a href="#sbc">1. Spherical boundary conditions</a></li>
+      <li><a href="#engine">2. Nonbonded engine</a>
+        <ol><li><a href="#lrf">Pair lists and LRF</a></li><li><a href="#precision">Precision model</a></li></ol></li>
+      <li><a href="#constraints">3. Constraints and minimisation</a></li>
+      <li><a href="#hmr">4. Hydrogen mass repartitioning</a></li>
+      <li><a href="#estimators">5. Free energy estimators</a></li>
+      <li><a href="#qligfep">6. QligFEP</a></li>
+      <li><a href="#qresfep">7. QresFEP</a></li>
+      <li><a href="#qabfe">8. Q-ABFE</a>
+        <ol><li><a href="#boresch">Boresch restraints</a></li><li><a href="#softcore">Soft-core</a></li><li><a href="#charge">Charged ligands</a></li><li><a href="#neqti">NEQ-TI</a></li></ol></li>
+      <li><a href="#parity">9. Parity and validation</a></li>
+      <li><a href="#limits">10. Known limitations</a></li>
+      <li><a href="#refs">References</a></li>
+    </ol>
+  </nav>
+
+  <article class="prose">
+    <div class="crumbs"><a href="./">Q-FEP</a> / Methods</div>
+    <h1 style="font-size:clamp(1.8rem,1.3rem + 2vw,2.5rem)">Physics and methods</h1>
+    <p class="lead">This page describes the physical model used by the Q engine, the free energy methods behind each workflow, and the tests we used to check the optimised code against the original engine.</p>
+    <p class="muted" style="font-size:.9rem">This describes the <code>ucph</code> branch of <a class="ext" href="https://github.com/mdcubed/Q/tree/ucph">mdcubed/Q</a>: engine in <code>src/q6</code>, workflows in <code>src/QligFEP</code>.</p>
+
+    <h2 id="sbc">1. Spherical boundary conditions</h2>
+    <p>Q simulates a sphere centred on the binding site or the mutated residue instead of a periodic box. A typical sphere has a radius of 25 Å.</p>
+    <ul>
+      <li><strong>Mobile interior and solvent boundary.</strong> Water inside the sphere is held by radial half-harmonic restraints and dipole polarisation restraints (SCAAS). Together they mimic the bulk dielectric at the surface without periodic images.</li>
+      <li><strong>Restrained outer shell.</strong> Atoms beyond the exclusion radius are held by strong positional restraints and left out of the nonbonded cut-off around the mobile region.</li>
+      <li><strong>Neutral outer shell.</strong> Titratable residues near the boundary (typically beyond 22 Å in a 25 Å sphere) are set to neutral protonation states. This avoids unscreened formal charges at the edge and unphysical ion drift.</li>
+      <li><strong>Separate thermostat for excluded atoms.</strong> With <code>excluded_thermostat = separate</code> (the default), the mobile atoms (<em>T</em><sub>free</sub>) and the restrained outer atoms (<em>T</em><sub>excl</sub>) are coupled to independent baths. Before this change, restrained atoms shared the mobile scale factor and could overheat. Bonded terms involving excluded atoms are still evaluated, so the shell keeps a physical geometry.</li>
+    </ul>
+
+    <h2 id="engine">2. Nonbonded engine</h2>
+    <p>The nonbonded energy is split into six pair classes. Only the classical classes use the fast path. Every class involving Q-atoms (the perturbed atoms) stays on the reference FP64 code.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Class</th><th>Meaning</th><th>Fast path</th></tr></thead>
+      <tbody>
+        <tr><td><code>PP</code></td><td>Solute–solute</td><td>SoA pair table, chunked SIMD</td></tr>
+        <tr><td><code>PW</code></td><td>Solute–water</td><td>SoA pair table, chunked SIMD</td></tr>
+        <tr><td><code>WW</code></td><td>Water–water (SPC/TIP3P)</td><td>CSR topology with pre-combined O–O, O–H, H–H constants</td></tr>
+        <tr><td><code>QQ</code>, <code>QP</code>, <code>QW</code></td><td>Q-atom interactions</td><td>Always FP64, reference routines</td></tr>
+      </tbody>
+    </table></div>
+    <p>The kernels are plain Fortran with no assembly or intrinsics. Pair indices and combined Lennard-Jones and charge constants are packed into contiguous arrays when pair lists are built, then processed in chunks of 64. The compiler vectorises these chunks for AVX2, AVX-512 or ARM NEON/SVE. On steps that write no energies, the inner loops skip the energy sums. They are always computed when foreign-Hamiltonian (<code>.fhe</code>) or NEQ work output needs exact energies. With <code>OMP=1</code>, each thread keeps its own force array, so there is no atomic contention.</p>
+
+    <h3 id="lrf">Linked-cell pair lists and the local reaction field</h3>
+    <p>Pair lists are built with a 3-D cell grid instead of an O(N²) scan, and every one of the 27 neighbouring cells is always searched. Electrostatics beyond the charge-group cut-off use Q's local reaction field (LRF), a third-order Taylor expansion of the potential:</p>
+    $$\phi(\mathbf{r}) \approx \phi_0 + \phi_1\cdot\Delta\mathbf{r} + \tfrac12\,\Delta\mathbf{r}^{\mathsf T}\phi_2\,\Delta\mathbf{r} + \tfrac16\,\phi_3[\Delta\mathbf{r},\Delta\mathbf{r},\Delta\mathbf{r}]$$
+    <p>Because the second- and third-order derivative tensors are symmetric, only 20 independent components are needed (1 + 3 + 6 + 10). The new accumulator stores exactly those 20 in FP64 and unpacks them into the full 40-element record. On a complete membrane system, the step-0 LRF energy matched the reference to within the reported precision (|ΔE<sub>LRF</sub>| = 0.00 kcal/mol). Optional multiple-time-step reuse of LRF forces is available through <code>lrf_mts</code>; it defaults to 1, which means no reuse.</p>
+
+    <h3 id="precision">Precision model</h3>
+    <ul>
+      <li><code>nb_precision double</code>: everything in FP64. Energies match the reference to better than 10⁻⁹ kcal/mol. On CPUs with fast FP64 such as Sapphire Rapids, it is about as fast as mixed precision, so the FEP and ABFE presets use it.</li>
+      <li><code>nb_precision mixed</code>: classical pair distances and forces in FP32, accumulation in FP64. Step-0 energies agree with FP64 to within 0.02 kcal/mol.</li>
+      <li><strong>Q-atoms are always FP64.</strong> All alchemical routines run in double precision, whatever <code>fast_nonbond</code> or <code>nb_precision</code> say.</li>
+    </ul>
+
+    <h2 id="constraints">3. Constraints and minimisation</h2>
+    <ul>
+      <li><strong>SETTLE</strong> (Miyamoto &amp; Kollman, 1992): exact, closed-form constraints for rigid three-site water. It fails cleanly instead of propagating NaNs.</li>
+      <li><strong>Sparse LINCS</strong> (Hess et al., 1997): the constraint coupling matrix is stored sparsely, and its inverse is approximated by a truncated series with rotational correction (order 8, 2 iterations, tolerance 10⁻⁶).</li>
+      <li><strong>Solver-neutral keys:</strong> <code>constrain_solvent</code>, <code>constrain_solute</code>, <code>constrain_hydrogens</code> and <code>constraint_algorithm</code>. The legacy <code>shake_*</code> keys still work.</li>
+      <li><strong>FIRE minimiser</strong> (Bitzek et al., 2006): while minimising, bonds to hydrogen are temporarily constrained. Polar hydrogens without Lennard-Jones cores therefore cannot fall into bare Coulomb wells before dynamics starts.</li>
+    </ul>
+
+    <h2 id="hmr">4. Hydrogen mass repartitioning</h2>
+    <p>In classical statistical mechanics at temperature \(T\), the free energy separates into a configurational part and a kinetic part:</p>
+    $$F(\lambda) = -k_BT\ln Z_r(\lambda) \;-\; k_BT\ln Z_p(\{m_i\}),\qquad Z_r(\lambda)=\int e^{-\beta U(\mathbf r;\lambda)}\,d\mathbf r$$
+    <p>Moving mass between bonded atoms leaves \(U(\mathbf r;\lambda)\) unchanged and changes only \(Z_p\). The masses are the same at both end states, so \(Z_p\) cancels in every \(\Delta G\) and \(\Delta\Delta G\): equilibrium free energies are <strong>exactly invariant</strong> to HMR. Only the dynamics change, which allows a longer time step.</p>
+    <p>The implementation follows five rules:</p>
+    <ol>
+      <li><strong>Mass is conserved.</strong> Each solute hydrogen is raised to <code>hmr_mass</code>, and the same amount is taken from its bonded heavy atom.</li>
+      <li><strong>Heavy atoms keep at least 1 amu.</strong> A bond is skipped if the heavy atom would drop below that, and dummy atoms are skipped too.</li>
+      <li><strong>Water is untouched.</strong> SETTLE keeps it rigid.</li>
+      <li><strong>Q-atom HMR is opt-in</strong> (<code>hmr_qatoms</code>). The 3 fs workflow presets switch it on. Bonds whose connectivity changes between alchemical states are never repartitioned.</li>
+      <li><strong>Repartitioned masses are used consistently</strong> in velocity generation, temperature and centre-of-mass removal.</li>
+    </ol>
+    <h3>Why 3 fs and not 4 fs</h3>
+    <p>At 4 fs (<code>hmr_mass</code> = 3.024), protein and membrane test systems failed in LINCS during the last equilibration stage. Two causes were found. The fixed LINCS tolerance of 10⁻⁶ is two orders of magnitude tighter than common defaults. And standard Q protocols constrain only bonds to hydrogen, which leaves fast heavy-atom vibrations unconstrained. The validated preset is:</p>
+<pre>--timestep 3fs   # stepsize 3.0 fs, hmr_mass 2.5, hmr_qatoms on
+                 # fast_nonbond on, nb_precision double, non_bond 16
+                 # equilibration ramps 0.1 → 1.0 → 2.0 → 2.0 → 3.0 fs</pre>
+    <p>All six smoke tests passed with this preset, across water, soluble-protein and membrane systems. Making 4 fs safe through configurable LINCS settings is on the roadmap.</p>
+
+    <h2 id="estimators">5. Free energy estimators</h2>
+    <p>For neighbouring λ windows with energy difference \(\Delta U = U_{\lambda_{i+1}}-U_{\lambda_i}\), Zwanzig's exponential average gives</p>
+    $$\Delta G_{i\to i+1} = -k_BT \ln \big\langle e^{-\beta\Delta U}\big\rangle_{\lambda_i}.$$
+    <p>The Bennett acceptance ratio (BAR) uses both directions and has the lowest variance of these estimators. With \(n_F\) forward and \(n_R\) reverse samples, \(\Delta G\) solves</p>
+    $$\sum_{i=1}^{n_F}\frac{1}{1+\frac{n_F}{n_R}\,e^{\beta(W^F_i-\Delta G)}} \;=\; \sum_{j=1}^{n_R}\frac{1}{1+\frac{n_R}{n_F}\,e^{\beta(W^R_j+\Delta G)}}.$$
+    <p>MBAR generalises BAR to all windows at once and needs the energy of every sample under every λ. The engine writes those foreign-Hamiltonian energies exactly (<code>.fhe</code> files), including for non-linear soft-core schedules, and <code>qligfep_fhe_analyze</code> analyses them directly. For non-equilibrium switching, the Crooks fluctuation theorem links the forward and reverse work distributions:</p>
+    $$\frac{P_F(W)}{P_R(-W)} = e^{\beta(W-\Delta G)}.$$
+
+    <h2 id="qligfep">6. QligFEP: relative binding free energies</h2>
+    <p>A dual-topology transformation A → B is run in a water sphere and in the protein sphere. The relative binding free energy closes the thermodynamic cycle:</p>
+    $$\Delta\Delta G_{\text{bind}}(A\to B) = \Delta G_{\text{protein}}(A\to B) - \Delta G_{\text{water}}(A\to B).$$
+    <ul>
+      <li><strong>Windowed:</strong> a λ ladder analysed with BAR, overlap sampling or Zwanzig. Around closed cycles in the perturbation network, the ΔΔG values should sum to zero. The cycle-closure error is reported per cycle, and node free energies come from a weighted least-squares fit (CCC). <code>--production</code> reduces output to <code>energies.csv</code> plus <code>qfep.out</code> and records provenance.</li>
+      <li><strong>NEQ²:</strong> equilibrium sampling at both end states, followed by many short independent λ switches in both directions. ΔG comes from BAR on the forward and reverse work, and work-distribution overlap is reported (target ≥ 0.3).</li>
+    </ul>
+
+    <h2 id="qresfep">7. QresFEP: residue mutations</h2>
+    <p>A hybrid residue with a shared backbone and separate wild-type and mutant side chains is transformed in two stages. FEP1 removes the wild-type side-chain charges. FEP2 changes the van der Waals and dummy parameters and charges the mutant side chain, starting from the final coordinates of FEP1. Mutations from glycine run the stages in reverse order. The same mutation in a capped reference peptide closes the cycle:</p>
+    $$\Delta\Delta G_{\text{fold}} = \Delta G_{\text{protein}} - \Delta G_{\text{tripeptide}},\qquad \Delta\Delta G_{\text{bind}} = \Delta G_{\text{holo}} - \Delta G_{\text{apo}}.$$
+    <p>Supported reference peptides are AXA, GXG, single-residue and native-neighbour. For charge-changing mutations, the reference sphere is charge-matched. Cofactors and bound ligands keep their charge groups.</p>
+
+    <h2 id="qabfe">8. Q-ABFE: absolute binding free energies</h2>
+    <p>The ligand is decoupled in water and, under Boresch restraints, in the complex. The standard binding free energy is</p>
+    $$\Delta G^\circ_{\text{bind}} = \Delta G_{\text{decouple,solv}} - \Delta G_{\text{decouple,complex}} - \Delta G_{\text{restr,bound}} + \Delta G_{\text{restr,on,bulk}} + \Delta G_{\text{sym}} + \Delta G_{\text{charge}}$$
+    <p>where \(\Delta G_{\text{hyd}} = -\Delta G_{\text{decouple,solv}}\) and \(\Delta G_{\text{sym}} = -k_BT\ln(\sigma_{\text{lig}}/\sigma_{\text{bound}})\le 0\). Each stage uses its own λ schedule: 7 restraint windows, 11 linear electrostatic windows and 21 van der Waals windows that are denser near the decoupled end (…, 0.85, 0.88, 0.91, 0.94, 0.96, 0.98, 0.99, 1.0). Each stage starts from the final coordinates of the previous one.</p>
+
+    <h3 id="boresch">Boresch restraints and the standard state</h3>
+    <p>Six restraints (one distance, two angles, three dihedrals) hold the ligand's position and orientation relative to the protein. The analytical cost of releasing them in bulk at standard concentration (\(V^0 = 1660.539\) Å³; Boresch et al. 2003, Eq. 14) is</p>
+    $$\Delta G_{\text{restr,on,bulk}} = -k_BT\ln\!\left[\frac{\pi\, r_0^2\,\sin\theta_{A0}\,\sin\theta_{B0}\,(k_BT)^3}{V^0\sqrt{K_r K_{\theta_A} K_{\theta_B} K_{\phi_A} K_{\phi_B} K_{\phi_C}}}\right] &gt; 0,$$
+    <p>and it is checked against one-dimensional numerical quadrature. Dihedrals follow the IUPAC convention, with \(\phi\in(-\pi,\pi]\), and use singularity-free analytical gradients (Blondel &amp; Karplus, 1996). Anchors are chosen automatically to stay away from collinearity. At runtime, any angle that drifts below 20° or above 160° is flagged.</p>
+
+    <h3 id="softcore">Soft-core potentials</h3>
+    <ul>
+      <li><strong>Beutler (1994):</strong> \(R_{\text{LJ}}^6 = \alpha_{\text{LJ}}\,\sigma^6(1-w)^2\), \(R_C = \sqrt{\alpha_C}\,(1-w)\).</li>
+      <li><strong>Gapsys (2012):</strong> a cubic core-softened LJ and Coulomb potential below \(R_{\text{LJ}} = \alpha_{\text{LJ}}\big(\tfrac{26}{7}\sigma^6(1-w)\big)^{1/6}\) and \(R_Q = \alpha_Q(1+\sigma_Q|q_iq_j|)(1-w)^{1/6}\). It is finite at \(r=0\). Defaults: \(\alpha_{\text{LJ}} = 0.85\), \(\alpha_Q = 3.0\) Å.</li>
+    </ul>
+    <p>Energies at other λ values are computed exactly for non-linear soft-core too, so MBAR stays valid.</p>
+
+    <h3 id="charge">Charged ligands</h3>
+    <ul>
+      <li><strong>Co-alchemical counter-ion</strong> (<code>coion</code>, recommended): a counter-ion is decoupled together with the ligand, at least 10 Å from ligand and solute and inside the sphere, so the net charge never changes.</li>
+      <li><strong>Poisson–Boltzmann</strong> (<code>pb</code>): APBS finite-size and net-charge corrections, plus an exact per-state Born term evaluated inside the engine and carried into foreign-energy and NEQ work sums:
+        $$E_{\text{Born}} = -c\,q_{\text{sphere}}^2,\qquad c = \frac{k_e\,(1-1/\varepsilon)}{2R}.$$</li>
+    </ul>
+
+    <h3 id="neqti">Non-equilibrium switching (NEQ-TI)</h3>
+    <p>Restraint, electrostatic and van der Waals channels are ramped piecewise-linearly, either coupled or in sequence. The work for each step is</p>
+    $$\Delta W_n = U_Q(\mathbf x_n,\lambda_{n+1}) - U_Q(\mathbf x_n,\lambda_n).$$
+    <p>Only λ-dependent Q-atom terms are evaluated for the work. Classical pairs, LRF, bonded and boundary terms do not depend on λ, so they are skipped. The discrete work is bit-identical, and the evaluation is about twice as fast. Forward and reverse protocols are run symmetrically, and ΔG comes from Crooks/BAR. Work-overlap and asymmetry diagnostics (Hahn &amp; Then, 2009) flag poorly converged targets.</p>
+
+    <h2 id="parity">9. Parity and validation</h2>
+    <p>We compared each optimised code path with the original engine before using it for production runs:</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Check</th><th>Comparison</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td>Constraint unit tests</td><td>SETTLE / LINCS</td><td class="num">512/512 · 215/215 pass</td></tr>
+        <tr><td>Engine regression suite</td><td>Double and mixed parity, 20 ps NVE, LRF, excluded thermostat</td><td class="num">8/8 pass</td></tr>
+        <tr><td>Equilibrium ABFE window</td><td>Fast FP64 vs. reference</td><td class="num">max |ΔE| 1.5 × 10⁻¹⁰ kcal/mol (energies, <code>.fhe</code>, Boresch)</td></tr>
+        <tr><td>NEQ switch</td><td>Fast FP64 vs. reference, final work</td><td class="num">|ΔW| 6.4 × 10⁻⁹ kcal/mol</td></tr>
+        <tr><td>Charged membrane complex (AMBER14sb)</td><td>Fast FP64 vs. reference, 500 steps</td><td class="num">|ΔE| 5.8 × 10⁻⁹ kcal/mol</td></tr>
+        <tr><td>Membrane LRF</td><td>Step-0 LRF energy</td><td class="num">|ΔE<sub>LRF</sub>| = 0.00 kcal/mol</td></tr>
+        <tr><td>3 fs HMR smoke tests</td><td>Water, soluble and membrane systems</td><td class="num">6/6 stable</td></tr>
+      </tbody>
+    </table></div>
+    <div class="note">A full scientific validation is running now, comparing 2 fs and 3 fs HMR across QligFEP, QresFEP and Q-ABFE. <a href="beta/">Follow its progress</a>.</div>
+
+    <h2 id="limits">10. Known limitations</h2>
+    <ul>
+      <li><strong>Arithmetic combining rules.</strong> The SIMD kernels are used only for geometric combining rules (OPLS). AMBER14sb, Lipid21 and OpenFF systems use the scalar FP64 path for classical pairs, so <code>nb_precision mixed</code> has no effect there. They still get the linked-cell lists and the fast LRF.</li>
+      <li><strong>Verlet skin.</strong> Not every pair-list builder supports dynamic rebuilds yet. Keep <code>verlet_skin = 0.0</code> in production.</li>
+      <li><strong>QresFEP with AMBER14sb.</strong> Backbone CA/HA charges vary by residue, so AMBER14sb mutations use standard soft-core. Charge-changing mutations under Beutler or Gapsys soft-core are rejected until per-state Born handling is wired into QresFEP.</li>
+    </ul>
+
+    <h2 id="refs">References</h2>
+    <ul style="font-size:.93rem">
+      <li>Marelius, Kolmodin, Feierberg &amp; Åqvist (1998). Q: a molecular dynamics program for free energy calculations and empirical valence bond simulations in biomolecular systems. <a class="ext" href="https://doi.org/10.1016/S1093-3263(98)80006-5">J. Mol. Graph. Model.</a></li>
+      <li>Jespers et al. (2019). QligFEP: an automated workflow for small molecule free energy calculations in Q. <a class="ext" href="https://doi.org/10.1186/s13321-019-0348-5">J. Cheminform.</a></li>
+      <li>Jespers et al. (2019). QresFEP: an automated protocol for free energy calculations of protein mutations in Q. <a class="ext" href="https://doi.org/10.1021/acs.jctc.9b00538">J. Chem. Theory Comput.</a></li>
+      <li>QresFEP-2 (2025). <a class="ext" href="https://doi.org/10.1038/s42004-025-01771-0">Commun. Chem.</a></li>
+      <li>Alencar Araripe et al. (2026). Doing more with less: accurate and scalable ligand free energy calculations by focusing on the binding site. <a class="ext" href="https://doi.org/10.1021/acs.jcim.5c02932">J. Chem. Inf. Model.</a></li>
+      <li>Boresch, Tettinger, Leitgeb &amp; Karplus (2003). Absolute binding free energies: a quantitative approach for their calculation. J. Phys. Chem. B 107, 9535.</li>
+      <li>Beutler et al. (1994). Avoiding singularities and numerical instabilities in free energy calculations based on molecular simulations. Chem. Phys. Lett. 222, 529.</li>
+      <li>Gapsys, Seeliger &amp; de Groot (2012). New soft-core potential function for molecular dynamics based alchemical free energy calculations. J. Chem. Theory Comput. 8, 2373.</li>
+      <li>Bennett (1976). Efficient estimation of free energy differences from Monte Carlo data. J. Comput. Phys. 22, 245.</li>
+      <li>Shirts &amp; Chodera (2008). Statistically optimal analysis of samples from multiple equilibrium states. J. Chem. Phys. 129, 124105.</li>
+      <li>Crooks (1999). Entropy production fluctuation theorem and the nonequilibrium work relation for free energy differences. Phys. Rev. E 60, 2721.</li>
+      <li>Miyamoto &amp; Kollman (1992). SETTLE: an analytical version of the SHAKE and RATTLE algorithm for rigid water models. J. Comput. Chem. 13, 952.</li>
+      <li>Hess, Bekker, Berendsen &amp; Fraaije (1997). LINCS: a linear constraint solver for molecular simulations. J. Comput. Chem. 18, 1463.</li>
+      <li>Bitzek et al. (2006). Structural relaxation made simple. Phys. Rev. Lett. 97, 170201.</li>
+      <li>Blondel &amp; Karplus (1996). New formulation for derivatives of torsion angles and improper torsion angles in molecular mechanics. J. Comput. Chem. 17, 1132.</li>
+      <li>Hahn &amp; Then (2009). Using bijective maps to improve free-energy estimates. Phys. Rev. E 79, 011113.</li>
+    </ul>
+    <p class="muted" style="font-size:.85rem">Implementation details and file references: <a class="ext" href="https://github.com/mdcubed/Q/tree/ucph/src/q6">src/q6</a> and <a class="ext" href="https://github.com/mdcubed/Q/tree/ucph/src/QligFEP">src/QligFEP</a> on GitHub.</p>
+  </article>
+</div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>Q-FEP · <a class="ext" href="https://github.com/mdcubed">MD³ group</a>, <a class="ext" href="https://drug.ku.dk/">Department of Drug Design and Pharmacology</a>, University of Copenhagen · Built on <a class="ext" href="https://github.com/qusers/Q">Q</a> and QligFEP, with the <a class="ext" href="https://jesperslab.nl/">Jespers Lab</a>, University of Groningen · GPL-3.0</div>
+    <nav aria-label="Footer"><a href="./">Home</a><a href="beta/">Beta countdown</a><a class="ext" href="https://github.com/mdcubed/Q/tree/ucph">Source</a></nav>
+  </div>
+</footer>
+<script src="assets/site.js"></script>
+</body>
+</html>
