@@ -284,8 +284,6 @@ def _write_benzene_inp(
         f"lrf                       {lrf}",
         f"lrf_mts                   {lrf_mts}",
     ]
-    if lambda_scaling:
-        lines.append("lambda_scaling            on")
 
     lines.extend(
         [
@@ -330,6 +328,8 @@ def _write_benzene_inp(
         lines.extend(["", "[boresch_restraints]", boresch_line.strip()])
     if neq_block:
         lines.extend(["", neq_block.strip()])
+    if lambda_scaling:
+        lines.extend(["", "[lambda_scaling]", "scaling_parameter         sigmoidal"])
 
     (workdir / "test.inp").write_text("\n".join(lines) + "\n")
 
