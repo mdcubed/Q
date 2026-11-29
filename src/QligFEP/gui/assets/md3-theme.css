@@ -611,7 +611,21 @@ body {
   justify-content: space-between;
   gap: var(--sp-3);
   flex-wrap: wrap;
-  margin-bottom: var(--sp-3);
+  min-height: 48px;
+  margin-bottom: var(--sp-2);
+}
+
+.md3-card-title-row .md3-icon-btn {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+}
+
+.md3-card-title-row .md3-icon-btn img {
+  width: 16px;
+  height: 16px;
 }
 
 .md3-card-title-row h3,
@@ -1298,25 +1312,101 @@ body {
   overflow: hidden;
 }
 
+.md3-recent-item {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  border-bottom: var(--stroke-1) solid var(--divider);
+}
+
+.md3-recent-item:last-child {
+  border-bottom: 0;
+}
+
 .md3-recent-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-3);
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   min-height: 48px;
   padding: var(--sp-2) var(--sp-4);
   background: transparent;
   border: 0;
-  border-bottom: var(--stroke-1) solid var(--divider);
   text-align: left;
   font-family: var(--font-body);
   font-size: var(--fs-body);
   cursor: pointer;
 }
 
-.md3-recent-row:last-child {
-  border-bottom: 0;
+.md3-recent-item:hover,
+.md3-recent-row:hover {
+  background-color: var(--recessed);
+}
+
+.md3-recent-remove {
+  opacity: 0;
+  align-self: center;
+  margin-right: var(--sp-2);
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-caption);
+  cursor: pointer;
+  transition: opacity 120ms ease;
+}
+
+.md3-recent-item:hover .md3-recent-remove,
+.md3-recent-item:focus-within .md3-recent-remove {
+  opacity: 1;
+}
+
+.md3-recent-remove:hover {
+  background-color: var(--bad-tint);
+  color: var(--bad-text);
+}
+
+.md3-strip-chip {
+  cursor: pointer;
+  border: var(--stroke-1) solid var(--divider);
+  min-height: 26px;
+  min-width: 28px;
+  transition: border-color 120ms ease;
+}
+
+.md3-strip-chip:hover {
+  border-color: var(--accent);
+}
+
+@keyframes md3-shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.md3-skeleton {
+  display: block;
+  width: 100%;
+  min-height: 20px;
+  border-radius: var(--radius-control);
+  background: linear-gradient(90deg, var(--chrome) 25%, var(--recessed) 50%, var(--chrome) 75%);
+  background-size: 200% 100%;
+  animation: md3-shimmer 1.5s infinite linear;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .md3-skeleton {
+    animation: none;
+    background: var(--chrome);
+  }
+}
+
+.md3-setup-step:not([open]) .md3-viewer-placeholder {
+  display: none;
 }
 
 .md3-recent-row:hover {
@@ -2633,7 +2723,8 @@ body.md3-resizing {
 
 #md3-root.md3-app-shell .ag-header-cell-text {
   white-space: normal;
-  overflow-wrap: break-word;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 #md3-root.md3-app-shell .ag-row {
@@ -2646,12 +2737,43 @@ body.md3-resizing {
   background-color: var(--page) !important;
 }
 
-#md3-root.md3-app-shell .ag-row:hover {
+#md3-root.md3-app-shell .ag-row:hover,
+#md3-root.md3-app-shell .ag-row-hover {
+  background-color: var(--recessed) !important;
+}
+
+#md3-root.md3-app-shell .ag-row.is-selected,
+.md3-table tr.is-selected {
+  box-shadow: inset 3px 0 0 var(--accent);
   background-color: var(--recessed) !important;
 }
 
 #md3-root.md3-app-shell .ag-cell {
   color: var(--text-body) !important;
+}
+
+.md3-results-table-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.md3-drawer-tabs .tab,
+.md3-drawer-body .tab {
+  border: 0 !important;
+  border-bottom: 2px solid transparent !important;
+  background-color: transparent !important;
+  color: var(--text-caption) !important;
+  padding: var(--sp-2) var(--sp-3) !important;
+  font-family: var(--font-body);
+  font-size: var(--fs-body);
+}
+
+.md3-drawer-tabs .tab--selected,
+.md3-drawer-body .tab--selected {
+  border-bottom-color: var(--accent) !important;
+  color: var(--text-heading) !important;
+  font-weight: 700 !important;
 }
 
 /* ================================================= Responsive breakpoints */

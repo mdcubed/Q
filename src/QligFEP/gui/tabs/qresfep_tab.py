@@ -66,6 +66,7 @@ from ..services.qresfep_service import (
     build_stage_convergence_figure,
     compute_3d_heatmap_colors,
     compute_qresfep_summary_stats,
+    discover_qresfep_temperatures,
     export_or_run_qresfep_setup,
     format_qresfep_status_reason,
     generate_alanine_scan,
@@ -84,10 +85,10 @@ except ImportError:
 SELECTED_MUTATION_STORE = "md3-selected-mutation-store"
 
 QRESFEP_ESTIMATOR_OPTIONS = [
-    {"label": "dG_bar (BAR)", "value": "dG_bar"},
-    {"label": "dG (Zwanzig Avg)", "value": "dG"},
-    {"label": "dG_forward", "value": "dG_forward"},
-    {"label": "dG_reverse", "value": "dG_reverse"},
+    {"label": "BAR", "value": "dG_bar"},
+    {"label": "Zwanzig Avg", "value": "dG"},
+    {"label": "Forward", "value": "dG_forward"},
+    {"label": "Reverse", "value": "dG_reverse"},
 ]
 
 QRESFEP_FLAG_DEFS = (
@@ -283,8 +284,8 @@ def build_qresfep_ag_grid_columns() -> List[Dict[str, Any]]:
             "checkboxSelection": True,
             "headerCheckboxSelection": True,
             "sortable": True,
-            "minWidth": 88,
-            "flex": 1.2,
+            "pinned": "left",
+            "minWidth": 112,
             "cellStyle": {"paddingLeft": "4px", "paddingRight": "6px", "fontSize": "12px"},
         },
         dict(
@@ -373,28 +374,33 @@ def _render_triage_table(
         excluded_mutations=excluded_mutations,
     )
     if dag is not None:
+        is_short = len(formatted) <= 12
+        grid_opts = {
+            "rowSelection": "multiple",
+            "suppressRowClickSelection": True,
+            "rowHeight": 32,
+            "headerHeight": 42,
+            "wrapHeaderText": True,
+            "autoHeaderHeight": True,
+            "autoSizeStrategy": {"type": "fitCellContents"},
+            "tooltipShowDelay": 600,
+            "tooltipHideDelay": 100,
+        }
+        if is_short:
+            grid_opts["domLayout"] = "autoHeight"
         grid_kwargs = dict(
             id="qresfep-triage-grid",
             rowData=formatted,
             columnDefs=build_qresfep_ag_grid_columns(),
-            columnSize="sizeToFit",
-            defaultColDef={"resizable": True, "sortable": True, "suppressMenuHide": True},
+            columnSize="autoSize",
+            defaultColDef={"resizable": True, "sortable": True, "suppressMenuHide": True, "wrapHeaderText": True, "autoHeaderHeight": True},
             getRowId="params.data.mutation",
             rowClassRules={
                 "is-excluded": "params.data.excluded",
                 "is-selected": "params.data.selected",
             },
-            dashGridOptions={
-                "rowSelection": "multiple",
-                "suppressRowClickSelection": True,
-                "rowHeight": 32,
-                "headerHeight": 42,
-                "wrapHeaderText": True,
-                "autoHeaderHeight": True,
-                "tooltipShowDelay": 600,
-                "tooltipHideDelay": 100,
-            },
-            style={"height": "440px", "width": "100%"},
+            dashGridOptions=grid_opts,
+            style={"width": "100%"} if is_short else {"height": "460px", "width": "100%"},
         )  # type: Dict[str, Any]
         try:
             return dag.AgGrid(**grid_kwargs)
@@ -700,10 +706,13 @@ def _render_qresfep_viewer(
     *,
     theme: str = "light",
     nonce: Any = 0,
+    asrun: bool = False,
 ) -> List[Any]:
-    """Render 160 px sphere placeholder until a PDB is loaded, or WebGL/Mol* once loaded."""
+    """Render 160 px sphere placeholder until a PDB is loaded, or WebGL/Mol* (1-line fallback in As-run)."""
     has_pdb = bool(spec and (spec.get("pdb_path") or spec.get("pdb_text")))
     if not has_pdb:
+        if asrun:
+            return [html.P("Prepared PDB: unknown (no 3D scene recorded)", className="md3-caption")]
         return [
             build_viewer_placeholder(
                 "Load a protein to preview the sphere",
@@ -711,6 +720,9 @@ def _render_qresfep_viewer(
             )
         ]
     if get_dash_modules().get("dash_molstar") is None:
+        if asrun:
+            pdb_name = Path(str(spec.get("pdb_path") or "")).name if spec else "protein.pdb"
+            return [html.P(f"3D structure: {pdb_name} (3D viewer requires WebGL)", className="md3-caption")]
         return [
             html.Div(
                 id="qresfep-setup-mol-webgl-fallback",
@@ -914,6 +926,7 @@ def _build_qresfep_asrun(
     html: Any,
     dcc: Any,
     *,
+    theme: str = "light",
     project_dir: str,
     provenance: Mapping[str, Any],
 ) -> List[Any]:
@@ -961,7 +974,16 @@ def _build_qresfep_asrun(
                     build_provenance_row("Mutation Chain", fields.get("chain"), hint_key="qres.setup.chain"),
                     build_provenance_row("Experimental CSV", fields.get("experimental_csv")),
                 ],
-            )
+            ),
+            html.Div(
+                style={"marginTop": "8px"},
+                children=_render_qresfep_viewer(
+                    html,
+                    {"pdb_path": struct_val} if struct_val else None,
+                    theme=theme,
+                    asrun=True,
+                ),
+            ),
         ],
         open_=True,
         completed=bool(struct_val),
@@ -1826,19 +1848,28 @@ def _build_qresfep_mode_b(
     status_counts, flag_opts = qresfep_status_and_flag_counts(initial_rows)
     has_exp = int((stats_payload.get("metrics") or {}).get("n_exp") or 0) > 0
 
+    disk_temps = discover_qresfep_temperatures(proj_dir) if proj_dir else ["298"]
+    cur_temp = str(initial_summary.get("temperature") or disk_temps[0] or "298")
+    if cur_temp not in disk_temps:
+        disk_temps = sorted(set(list(disk_temps) + [cur_temp]), key=lambda t: int(t) if t.isdigit() else 9999)
+    temp_opts = [{"label": f"{t} K", "value": t} for t in disk_temps]
     temp_ctrl = with_hint(
         html.Div(
             id="qresfep-temp-ctrl-wrap",
             style={"display": "inline-flex", "alignItems": "center", "gap": "6px"},
             children=[
                 html.Label("T (K)", htmlFor="qresfep-temperature-input", className="md3-caption"),
-                dcc.Input(
-                    id="qresfep-temperature-input",
-                    type="text",
-                    value=str(initial_summary.get("temperature") or "298"),
-                    debounce=True,
-                    className="md3-input",
-                    style={"width": "68px"},
+                html.Div(
+                    style={"minWidth": "96px"},
+                    children=[
+                        dcc.Dropdown(
+                            id="qresfep-temperature-input",
+                            options=temp_opts,
+                            value=cur_temp,
+                            clearable=False,
+                            searchable=False,
+                        )
+                    ],
                 ),
             ],
         ),
@@ -2029,6 +2060,7 @@ def build_qresfep_tab(
             mode_a_children = _build_qresfep_asrun(
                 html,
                 dcc,
+                theme=theme,
                 project_dir=proj_path,
                 provenance=prov,
             )
@@ -2667,7 +2699,7 @@ def register_qresfep_callbacks(
         )
 
         has_exp_active = int((stats_payload.get("metrics") or {}).get("n_exp") or 0) > 0
-        counts_children = build_summary_count_children(stats_payload, item_label="mutations")
+        counts_children = build_summary_count_children(stats_payload, item_label="mutations", prefix="qresfep")
         stat_nodes = build_summary_stat_nodes(
             _qresfep_strip_stats(stats_payload),
             has_experimental=has_exp_active,
@@ -3081,6 +3113,23 @@ def register_qresfep_callbacks(
         if not n_dup:
             return (no_update,)
         return ({"intent": "duplicate", "source_path": proj_dir or "", "nonce": int(time.time() * 1000)},)
+
+    @app.callback(
+        [Output("qresfep-status-filter", "value")],
+        [Input({"type": "qresfep-strip-chip", "index": ALL}, "n_clicks")],
+        [State("qresfep-status-filter", "value")],
+    )
+    def _click_qresfep_strip_chip(clicks: Any, cur_status: Optional[str]) -> Tuple[Any]:
+        trig = getattr(callback_context, "triggered", None) or []
+        if not trig or not trig[0].get("value"):
+            return (no_update,)
+        try:
+            key = str(json.loads(str(trig[0]["prop_id"]).rsplit(".", 1)[0]).get("index") or "")
+        except (TypeError, ValueError):
+            return (no_update,)
+        if not key:
+            return (no_update,)
+        return ("all" if str(cur_status or "all") == key else key,)
 
 
 __all__ = ["build_qresfep_tab", "register_qresfep_callbacks"]

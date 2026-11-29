@@ -82,6 +82,7 @@ from .components.home_views import (
     METHOD_VIEW_ID,
     QUICKPICK_TYPE,
     RECENT_PICK_TYPE,
+    RECENT_REMOVE_TYPE,
     SETTINGS_CLOSE_BTN_ID,
     SETTINGS_CLUSTERS_SECTION_ID,
     SETTINGS_ENV_SECTION_ID,
@@ -95,6 +96,7 @@ from .components.home_views import (
     VIEW_METHOD_SELECT,
     VIEW_WORKSPACE,
     WORKSPACE_VIEW_ID,
+    _build_home_recent_rows,
     build_exp_data_modal,
     build_export_fig_modal,
     build_help_modals,
@@ -109,6 +111,7 @@ from .components.home_views import (
     method_card_id,
     normalize_mode,
     remember_recent_project,
+    remove_recent_project,
     settings_modal_style,
     workflow_to_method,
 )
@@ -363,9 +366,10 @@ def _preload_project_dataset(
         out = dict(project_info)
         out["n_edges"] = len(edges)
         out["n_nodes"] = len(payload.get("nodes") or [])
-        out["n_flagged"] = sum(
-            1 for e in edges if str(e.get("grade") or "").upper() in ("FAIR", "BAD", "FAILED")
-        )
+        out["n_bad"] = sum(1 for e in edges if str(e.get("grade") or "").upper() in ("BAD", "FAILED"))
+        out["n_fair"] = sum(1 for e in edges if str(e.get("grade") or "").upper() == "FAIR")
+        out["n_good"] = sum(1 for e in edges if str(e.get("grade") or "").upper() == "GOOD")
+        out["n_flagged"] = out["n_bad"] + out["n_fair"]
         return out
 
     if wf == "qresfep":
@@ -377,8 +381,12 @@ def _preload_project_dataset(
             use_cache=use_cache,
             progress_cb=progress_cb,
         )
+        rows = payload.get("triage_rows") or []
         out = dict(project_info)
-        out["n_mutations"] = len(payload.get("triage_rows") or [])
+        out["n_mutations"] = len(rows)
+        out["n_bad"] = sum(1 for r in rows if str(r.get("status") or "").upper() in ("BAD", "FAILED"))
+        out["n_fair"] = sum(1 for r in rows if str(r.get("status") or "").upper() == "FAIR")
+        out["n_good"] = sum(1 for r in rows if str(r.get("status") or "").upper() == "GOOD")
         return out
 
     if wf == "qabfe_batch":
@@ -390,8 +398,12 @@ def _preload_project_dataset(
             cache=use_cache,
             progress_cb=progress_cb,
         )
+        trows = payload.get("targets") or []
         out = dict(project_info)
-        out["n_targets"] = len(payload.get("targets") or [])
+        out["n_targets"] = len(trows)
+        out["n_bad"] = sum(1 for r in trows if str(r.get("grade") or "").lower() in ("bad", "failed"))
+        out["n_fair"] = sum(1 for r in trows if str(r.get("grade") or "").lower() == "fair")
+        out["n_good"] = sum(1 for r in trows if str(r.get("grade") or "").lower() == "good")
         return out
 
     if wf == "qabfe":
@@ -1114,23 +1126,57 @@ def _register_shell_callbacks(
             Output(PROJECT_SWITCHER_BTN_ID, "title"),
             Output(WORKFLOW_PILL_ID, "children"),
             Output(JOBS_COUNT_ID, "children"),
+            Output(JOBS_COUNT_ID, "style"),
             Output(JOBS_SPINNER_ID, "style"),
             Output(JOBS_BTN_ID, "className"),
             Output(SWITCHER_RECENTS_ID, "children"),
+            Output("md3-home-recent-list", "children"),
         ],
-        [Input("md3-load-job-store", "data"), Input("md3-progress-interval", "n_intervals")],
+        [
+            Input("md3-load-job-store", "data"),
+            Input("md3-progress-interval", "n_intervals"),
+            Input({"type": RECENT_REMOVE_TYPE, "index": ALL}, "n_clicks"),
+        ],
         [State("md3-project-store", "data")],
     )
     def _poll_project_load(
         load_job: Optional[Dict[str, Any]],
         _n_intervals: Optional[int],
+        _rm_clicks: Any,
         _cur_project: Optional[Dict[str, Any]],
     ) -> Tuple[Any, ...]:
+        trig = getattr(callback_context, "triggered", None) or []
         all_jobs = runner.list_jobs()
         active_jobs = sum(1 for j in all_jobs if j.status in (JobStatus.PENDING, JobStatus.RUNNING))
-        badge_num = str(active_jobs if active_jobs else len(all_jobs))
+        count_val = active_jobs if active_jobs else len(all_jobs)
+        badge_num = str(count_val) if count_val > 0 else ""
+        badge_style = {"display": "inline-flex"} if count_val > 0 else {"display": "none"}
         spinner_s = {"display": "inline-block"} if active_jobs else {"display": "none"}
         btn_cls = "md3-btn-ghost md3-jobs-btn is-active" if active_jobs else "md3-btn-ghost md3-jobs-btn"
+
+        if trig and RECENT_REMOVE_TYPE in str(trig[0].get("prop_id") or "") and trig[0].get("value"):
+            try:
+                rm_path = str(json.loads(str(trig[0]["prop_id"]).rsplit(".", 1)[0]).get("index") or "")
+            except (TypeError, ValueError):
+                rm_path = ""
+            if rm_path:
+                remove_recent_project(rm_path)
+            entries = load_recent_project_entries(limit=8)
+            return (
+                no_update,
+                no_update,
+                no_update,
+                no_update,
+                no_update,
+                no_update,
+                no_update,
+                badge_num,
+                badge_style,
+                spinner_s,
+                btn_cls,
+                render_switcher_recents(entries),
+                _build_home_recent_rows(entries),
+            )
 
         idle = (
             True,
@@ -1141,8 +1187,10 @@ def _register_shell_callbacks(
             no_update,
             no_update,
             badge_num,
+            badge_style,
             spinner_s,
             btn_cls,
+            no_update,
             no_update,
         )
         if not load_job or not load_job.get("job_id"):
@@ -1169,8 +1217,10 @@ def _register_shell_callbacks(
                 proj_path,
                 pill,
                 badge_num,
+                badge_style,
                 {"display": "inline-block"},
                 "md3-btn-ghost md3-jobs-btn is-active",
+                no_update,
                 no_update,
             )
 
@@ -1185,7 +1235,9 @@ def _register_shell_callbacks(
                     workflow=final_info.get("workflow"),
                     status_summary=format_project_status_summary(final_info),
                 )
-            recents_ui = render_switcher_recents(load_recent_project_entries(limit=8))
+            entries = load_recent_project_entries(limit=8)
+            recents_ui = render_switcher_recents(entries)
+            home_recents_ui = _build_home_recent_rows(entries)
             return (
                 True,
                 {"display": "none"},
@@ -1194,10 +1246,12 @@ def _register_shell_callbacks(
                 final_name,
                 final_path,
                 final_pill,
-                str(len(all_jobs)),
+                badge_num,
+                badge_style,
                 {"display": "none"},
                 "md3-btn-ghost md3-jobs-btn",
                 recents_ui,
+                home_recents_ui,
             )
 
         return (
@@ -1208,9 +1262,11 @@ def _register_shell_callbacks(
             proj_name,
             proj_path,
             pill,
-            str(len(all_jobs)),
+            badge_num,
+            badge_style,
             {"display": "none"},
             "md3-btn-ghost md3-jobs-btn",
+            no_update,
             no_update,
         )
 

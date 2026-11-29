@@ -486,7 +486,7 @@ def build_cytoscape_stylesheet(
                 "text-halign": "center",
                 "text-wrap": "wrap",
                 "font-family": "Arial, Helvetica, sans-serif",
-                "font-size": "12px",
+                "font-size": "13px",
                 "font-weight": "bold",
                 "color": tok["text"],
                 "background-color": node_bg,
@@ -514,7 +514,7 @@ def build_cytoscape_stylesheet(
                 "text-background-color": node_bg,
                 "text-background-opacity": 0.94,
                 "text-background-padding": "3px",
-                "font-size": "12px",
+                "font-size": "13px",
                 "font-weight": "bold",
                 "color": tok["text"],
             },
@@ -576,7 +576,15 @@ def build_cytoscape_stylesheet(
         },
         {
             "selector": "edge:selected",
-            "style": {"width": 5, "line-color": selected_color, "target-arrow-color": selected_color},
+            "style": {
+                "width": 4,
+                "line-color": selected_color,
+                "target-arrow-color": selected_color,
+                "line-style": "solid",
+                "underlay-color": selected_color,
+                "underlay-opacity": 0.24,
+                "underlay-padding": 5,
+            },
         },
     ]
     if selected_edge:
@@ -585,9 +593,13 @@ def build_cytoscape_stylesheet(
             {
                 "selector": 'edge[id = "{0}"]'.format(safe),
                 "style": {
-                    "width": 6,
+                    "width": 4,
                     "line-color": selected_color,
                     "target-arrow-color": selected_color,
+                    "line-style": "solid",
+                    "underlay-color": selected_color,
+                    "underlay-opacity": 0.24,
+                    "underlay-padding": 5,
                     "font-weight": "bold",
                     "z-index": 99,
                 },

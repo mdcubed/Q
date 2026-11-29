@@ -211,6 +211,7 @@ HINTS = {
     "modal.export.apply": "Remember format, journal width, DPI, and background preferences locally.",
     "modal.export.cancel": "Close without exporting (Esc).",
     "drawer.pin": "Pin detail drawer beside the results table instead of overlaying it.",
+    "drawer.open_setup": "Jump to this project's As-run Setup perturbation map with this edge highlighted.",
     "card.maximize": "Expand this card to fill the workspace (Esc to restore).",
     "card.collapse": "Collapse or expand the correlation panel.",
     "settings.reset_layout": "Reset all panel splitters and drawer docking back to default sizes.",

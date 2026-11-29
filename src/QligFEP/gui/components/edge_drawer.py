@@ -955,7 +955,7 @@ def build_qlig_convergence_tab(edge_bundle: Dict[str, Any], *, theme: str = "lig
 def build_qlig_windows_tab(
     edge_bundle: Dict[str, Any],
     *,
-    leg: str = "2.protein",
+    leg: str = "1.water",
     theme: str = "light",
 ) -> List[Any]:
     """Lazy Windows tab: per-window δΔG & energy terms (or 1-line empty state for NEQ)."""
@@ -964,17 +964,17 @@ def build_qlig_windows_tab(
     if edge_bundle.get("protocol") == "neq":
         return [
             html.Div(
-                "Per-window ΔG(λ) applies to Equilibrium runs (this edge uses NEQ switching).",
+                "Per-window \u0394G(\u03bb) applies to Equilibrium runs (this edge uses NEQ switching).",
                 className="md3-empty-state",
             )
         ]
-    chosen_leg = leg if leg in ("1.water", "2.protein") else "2.protein"
+    chosen_leg = leg if leg in ("1.water", "2.protein") else "1.water"
     fig = build_window_energy_breakdown_figure(edge_bundle, leg=chosen_leg, theme=theme, show_title=False)
     tok = get_md3_plot_tokens(theme)
     fig.update_layout(
         height=470,
         legend=_legend_above(tok, y=1.12),
-        margin={"l": 56, "r": 16, "t": 92, "b": 48},
+        margin={"l": 56, "r": 16, "t": 64, "b": 48},
     )
     leg_picker = html.Div(
         style={"display": "flex", "alignItems": "center", "justifyContent": "space-between", "marginBottom": "8px"},
@@ -984,8 +984,8 @@ def build_qlig_windows_tab(
                 id="qlig-drawer-windows-leg",
                 className="md3-segmented",
                 options=[
-                    {"label": "2.protein", "value": "2.protein"},
                     {"label": "1.water", "value": "1.water"},
+                    {"label": "2.protein", "value": "2.protein"},
                 ],
                 value=chosen_leg,
             ),
@@ -1114,7 +1114,7 @@ def build_qlig_drawer_tab_body(
     nodes_lookup: Optional[Dict[str, Dict[str, Any]]] = None,
     *,
     active_tab: str = "convergence",
-    leg: str = "2.protein",
+    leg: str = "1.water",
     receptor_path: Optional[str] = None,
     theme: str = "light",
 ) -> List[Any]:

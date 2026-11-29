@@ -119,7 +119,8 @@ _PLOT_THEMES = {
         "rev_color": "#EA6302",
         "bar_color": "#028E99",
         "exp_marker": "#0B1A33",
-        "band_fill": "rgba(2, 142, 153, 0.12)",
+        "band_fill": "rgba(140, 151, 169, 0.22)",
+        "band2_fill": "rgba(140, 151, 169, 0.12)",
     },
     "dark": {
         "paper_bg": "#112A52",
@@ -133,7 +134,8 @@ _PLOT_THEMES = {
         "rev_color": "#EA6302",
         "bar_color": "#028E99",
         "exp_marker": "#F3EEDF",
-        "band_fill": "rgba(212, 175, 90, 0.14)",
+        "band_fill": "rgba(140, 151, 169, 0.22)",
+        "band2_fill": "rgba(140, 151, 169, 0.12)",
     },
 }
 
@@ -994,6 +996,26 @@ def _infer_expected_replicates(fep_dir: Optional[Path], temperature: str) -> int
     return max_rep
 
 
+def discover_qresfep_temperatures(project_dir: Union[str, Path]) -> List[str]:
+    """Return sorted numeric temperature directory names found under ``protein/`` or ``tripeptide/``."""
+    root = Path(project_dir)
+    if not root.is_dir():
+        return ["298"]
+    temps = set()
+    for leg in ("protein", "tripeptide", "holo", "apo"):
+        ldir = root / leg
+        if not ldir.is_dir():
+            continue
+        for fdir in ldir.glob("FEP_*"):
+            for sname in ("FEP1", "FEP2"):
+                sdir = fdir / sname
+                if sdir.is_dir():
+                    for tdir in sdir.iterdir():
+                        if tdir.is_dir() and tdir.name.isdigit():
+                            temps.add(tdir.name)
+    return sorted(temps, key=lambda t: int(t)) if temps else ["298"]
+
+
 def _detect_temperature(root: Path, requested: str) -> str:
     req = str(requested or "298").strip()
     candidates = []  # type: List[str]
@@ -1740,13 +1762,17 @@ def build_ddg_bar_figure(
     layout_kw = {
         "template": tpl if theme == "light" else None,
         "xaxis": dict(title="Mutation (ordered by residue position)", gridcolor=pal["grid"]),
-        "yaxis": dict(title="\u0394\u0394G_fold (kcal/mol)", gridcolor=pal["grid"]),
+        "yaxis": dict(title="\u0394\u0394G<sub>fold</sub> (kcal/mol)", gridcolor=pal["grid"]),
         "paper_bgcolor": pal["paper_bg"],
         "plot_bgcolor": pal["plot_bg"],
         "font": dict(family="Arial, Helvetica, sans-serif", size=12, color=pal["ink"]),
         "height": 470,
-        "margin": dict(l=58, r=18, t=56 if show_title else 48, b=64),
-        "legend": dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
+        "margin": dict(l=58, r=18, t=56 if show_title else 8, b=72),
+        "legend": (
+            dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0)
+            if show_title
+            else dict(orientation="h", yanchor="top", y=-0.22, xanchor="left", x=0.0)
+        ),
         "clickmode": "event+select",
     }
     if show_title:
@@ -1822,7 +1848,19 @@ def build_exp_scatter_figure(
     lo = float(min(exp_vals.min(), calc_vals.min())) - 0.8
     hi = float(max(exp_vals.max(), calc_vals.max())) + 0.8
 
-    # ±1.0 kcal/mol shaded corridor (Plotly 4.9.0 compatible scatter fill)
+    # ±2.0 and ±1.0 kcal/mol neutral grey corridors matching qfep template
+    fig.add_trace(
+        go.Scatter(
+            x=[lo, hi, hi, lo],
+            y=[lo - 2.0, hi - 2.0, hi + 2.0, lo + 2.0],
+            fill="toself",
+            fillcolor=pal.get("band2_fill", "rgba(140, 151, 169, 0.12)"),
+            line=dict(color="rgba(0,0,0,0)"),
+            name="\u00b12.0 kcal/mol",
+            showlegend=False,
+            hoverinfo="skip",
+        )
+    )
     fig.add_trace(
         go.Scatter(
             x=[lo, hi, hi, lo],
@@ -1830,7 +1868,8 @@ def build_exp_scatter_figure(
             fill="toself",
             fillcolor=pal["band_fill"],
             line=dict(color="rgba(0,0,0,0)"),
-            name="\u00b11.0 kcal/mol band",
+            name="\u00b11.0 kcal/mol",
+            showlegend=False,
             hoverinfo="skip",
         )
     )
@@ -1954,14 +1993,25 @@ def build_exp_scatter_figure(
 
     layout_kw = {
         "template": tpl if theme == "light" else None,
-        "xaxis": dict(title="\u0394\u0394G exp (kcal/mol)", range=[lo, hi], gridcolor=pal["grid"]),
-        "yaxis": dict(title="\u0394\u0394G calc (kcal/mol)", range=[lo, hi], gridcolor=pal["grid"]),
+        "xaxis": dict(title="\u0394\u0394G<sub>exp</sub> (kcal/mol)", range=[lo, hi], constrain="domain", gridcolor=pal["grid"]),
+        "yaxis": dict(
+            title="\u0394\u0394G<sub>calc</sub> (kcal/mol)",
+            range=[lo, hi],
+            scaleanchor="x",
+            scaleratio=1,
+            constrain="domain",
+            gridcolor=pal["grid"],
+        ),
         "paper_bgcolor": pal["paper_bg"],
         "plot_bgcolor": pal["plot_bg"],
         "font": dict(family="Arial, Helvetica, sans-serif", size=12, color=pal["ink"]),
         "height": 380,
-        "margin": dict(l=58, r=20, t=56 if show_title else 48, b=52),
-        "legend": dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
+        "margin": dict(l=58, r=20, t=56 if show_title else 8, b=72),
+        "legend": (
+            dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0)
+            if show_title
+            else dict(orientation="h", yanchor="top", y=-0.22, xanchor="left", x=0.0)
+        ),
         "clickmode": "event+select",
     }
     if show_title:
@@ -2006,7 +2056,7 @@ def build_heatmap_strip_figure(
     fig.add_trace(
         go.Heatmap(
             x=x_labels,
-            y=["\u0394\u0394G_fold"],
+            y=["\u0394\u0394G<sub>fold</sub>"],
             z=[z_vals],
             zmin=-vmax,
             zmax=vmax,

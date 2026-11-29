@@ -583,13 +583,32 @@ def build_correlation_figure(
             )
 
     apply_md3_figure_theme(fig, theme=theme)
+    legend_cfg = (
+        layout_extra["legend"]
+        if show_title
+        else {
+            "orientation": "h",
+            "x": 0.0,
+            "xanchor": "left",
+            "y": -0.22,
+            "yanchor": "top",
+            "bgcolor": "rgba(0,0,0,0)",
+            "font": {"family": QFEP_FONT_FAMILY, "size": 12, "color": tok["body"]},
+        }
+    )
     fig_layout = {
-        "xaxis": {"title": {"text": x_title}, "range": [lo, hi]},
-        "yaxis": {"title": {"text": y_title}, "range": [lo, hi]},
+        "xaxis": {"title": {"text": x_title}, "range": [lo, hi], "constrain": "domain"},
+        "yaxis": {
+            "title": {"text": y_title},
+            "range": [lo, hi],
+            "scaleanchor": "x",
+            "scaleratio": 1,
+            "constrain": "domain",
+        },
         "hovermode": "closest",
         "height": int(height),
-        "legend": layout_extra["legend"],
-        "margin": layout_extra["margin"] if show_title else {"l": 64, "r": 24, "t": 56, "b": 48},
+        "legend": legend_cfg,
+        "margin": layout_extra["margin"] if show_title else {"l": 64, "r": 24, "t": 8, "b": 72},
     }
     if show_title:
         fig_layout["title"] = dict(layout_extra["title"], text=title_prefix + " Correlation")

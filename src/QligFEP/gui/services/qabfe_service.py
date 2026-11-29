@@ -163,8 +163,10 @@ def _apply_md3_layout(
         and float(ann.y) >= 0.98
         for ann in (getattr(fig.layout, "annotations", None) or ())
     )
-    top_margin = (88 if has_title else 82) if has_subplot_titles else (58 if has_title else 48)
-    legend_y = 1.13 if has_subplot_titles else 1.02
+    top_margin = (88 if has_title else 82) if has_subplot_titles else (58 if has_title else 8)
+    legend_y = 1.13 if has_subplot_titles else (1.02 if has_title else -0.22)
+    legend_yanchor = "bottom" if (has_title or has_subplot_titles) else "top"
+    bottom_margin = 52 if (has_title or has_subplot_titles) else 72
     layout_kw: Dict[str, Any] = {
         "template": tpl,
         "font": {
@@ -175,10 +177,10 @@ def _apply_md3_layout(
         "paper_bgcolor": tok["paper_bgcolor"],
         "plot_bgcolor": tok["plot_bgcolor"],
         "height": height,
-        "margin": {"l": 60, "r": int(margin_r), "t": top_margin, "b": 52},
+        "margin": {"l": 60, "r": int(margin_r), "t": top_margin, "b": bottom_margin},
         "legend": {
             "orientation": "h",
-            "yanchor": "bottom",
+            "yanchor": legend_yanchor,
             "y": legend_y,
             "xanchor": "left",
             "x": 0.0,
@@ -2200,11 +2202,11 @@ def build_batch_dg_bar_figure(
     excluded_targets: Optional[Sequence[str]] = None,
     show_title: bool = True,
 ) -> go.Figure:
-    """Build target-ordered ``ΔG_bind ± SEM`` bar chart for Q-ABFE batch overview."""
+    """Build value-sorted horizontal dot-and-whisker ``ΔG<sub>bind</sub> ± SEM`` chart for Q-ABFE batch overview."""
     tok = _theme_tokens(theme)
     excl_set = set(str(t) for t in (excluded_targets or ()))
-    rows = list(batch_data.get("targets") or [])
-    if not rows:
+    raw_rows = list(batch_data.get("targets") or [])
+    if not raw_rows:
         fig = go.Figure()
         fig.add_annotation(
             text="No Q-ABFE targets loaded",
@@ -2217,16 +2219,24 @@ def build_batch_dg_bar_figure(
         )
         return _apply_md3_layout(
             fig,
-            title="Batch \u0394G_bind by Target" if show_title else "",
+            title="Batch \u0394G<sub>bind</sub> by Target" if show_title else "",
             theme=theme,
             height=460,
         )
 
+    rows = sorted(
+        raw_rows,
+        key=lambda r: (
+            r.get("dg_calc_kcal") is None,
+            float(r["dg_calc_kcal"]) if r.get("dg_calc_kcal") is not None else 0.0,
+        ),
+        reverse=True,
+    )
     names = [str(r["name"]) for r in rows]
-    y_vals = [float(r["dg_calc_kcal"]) if r.get("dg_calc_kcal") is not None else 0.0 for r in rows]
+    x_vals = [float(r["dg_calc_kcal"]) if r.get("dg_calc_kcal") is not None else 0.0 for r in rows]
     sem_vals = [float(r["sem_kcal"] or 0.0) for r in rows]
     colors: List[str] = []
-    opacities: List[float] = []
+    sizes: List[int] = []
     line_widths: List[float] = []
     line_colors: List[str] = []
     hover_texts: List[str] = []
@@ -2237,14 +2247,12 @@ def build_batch_dg_bar_figure(
         is_sel = selected_target is not None and nm == selected_target
         if is_excl:
             colors.append(GRADE_COLORS["missing"])
-            opacities.append(0.38)
         elif r.get("dg_calc_kcal") is None:
             colors.append(GRADE_COLORS["missing"])
-            opacities.append(0.95)
         else:
             colors.append(GRADE_COLORS.get(grade, GRADE_COLORS["missing"]))
-            opacities.append(0.95)
-        line_widths.append(2.8 if is_sel else 0.8)
+        sizes.append(13 if is_sel else 10)
+        line_widths.append(2.5 if is_sel else 1.0)
         line_colors.append(tok["heading_color"] if is_sel else tok["paper_bgcolor"])
         dg_txt = (
             f"{_fmt_minus_kcal(r['dg_calc_kcal'])} \u00b1 {float(r.get('sem_kcal') or 0.0):.2f} kcal/mol"
@@ -2262,13 +2270,14 @@ def build_batch_dg_bar_figure(
 
     fig = go.Figure()
     fig.add_trace(
-        go.Bar(
-            x=names,
-            y=y_vals,
+        go.Scatter(
+            x=x_vals,
+            y=names,
             customdata=names,
-            error_y={"type": "data", "array": sem_vals, "visible": True, "color": tok["heading_color"]},
-            marker={"color": colors, "opacity": opacities, "line": {"color": line_colors, "width": line_widths}},
-            name="Calculated \u0394G",
+            mode="markers",
+            error_x={"type": "data", "array": sem_vals, "visible": True, "color": tok["heading_color"], "thickness": 1.6},
+            marker={"color": colors, "size": sizes, "line": {"color": line_colors, "width": line_widths}},
+            name="Calculated \u0394G<sub>bind</sub>",
             hovertext=hover_texts,
             hoverinfo="text",
         )
@@ -2278,11 +2287,11 @@ def build_batch_dg_bar_figure(
     if exp_pts:
         fig.add_trace(
             go.Scatter(
-                x=[p[0] for p in exp_pts],
-                y=[p[1] for p in exp_pts],
+                x=[p[1] for p in exp_pts],
+                y=[p[0] for p in exp_pts],
                 customdata=[p[0] for p in exp_pts],
                 mode="markers",
-                name="Experimental \u0394G",
+                name="Experimental \u0394G<sub>bind</sub>",
                 marker={"symbol": "diamond-open", "size": 10, "color": tok["heading_color"], "line": {"width": 2}},
                 hovertext=[f"{p[0]} \u00b7 Exp \u0394G {_fmt_minus_kcal(p[1])} kcal/mol" for p in exp_pts],
                 hoverinfo="text",
@@ -2291,25 +2300,27 @@ def build_batch_dg_bar_figure(
 
     fig.add_shape(
         type="line",
-        xref="paper",
-        yref="y",
+        xref="x",
+        yref="paper",
         x0=0.0,
-        x1=1.0,
+        x1=0.0,
         y0=0.0,
-        y1=0.0,
+        y1=1.0,
         line={"color": tok["muted_color"], "width": 1.1, "dash": "dash"},
     )
     has_abfe = any(str(r.get("mode", "abfe")) != "hydration" for r in rows)
-    yaxis_lbl = "\u0394G_bind (kcal/mol)" if has_abfe else "\u0394G_hyd (kcal/mol)"
+    xaxis_lbl = "\u0394G<sub>bind</sub> (kcal/mol)" if has_abfe else "\u0394G<sub>hyd</sub> (kcal/mol)"
     fig.update_layout(clickmode="event+select")
-    return _apply_md3_layout(
+    fig = _apply_md3_layout(
         fig,
-        title="Batch \u0394G_bind by Target" if show_title else "",
+        title="Batch \u0394G<sub>bind</sub> by Target" if show_title else "",
         theme=theme,
-        xaxis_title="Target",
-        yaxis_title=yaxis_lbl,
+        xaxis_title=xaxis_lbl,
+        yaxis_title="",
         height=470,
     )
+    fig.update_yaxes(automargin=True)
+    return fig
 
 
 def build_batch_correlation_figure(
@@ -2368,15 +2379,16 @@ def build_batch_correlation_figure(
     grid = np.array([lo, hi], dtype=float)
 
     fig = go.Figure()
-    # +-2 kcal/mol and +-1 kcal/mol bands
+    # +-2 kcal/mol and +-1 kcal/mol neutral grey bands (matching qfep template)
     fig.add_trace(
         go.Scatter(
             x=np.concatenate([grid, grid[::-1]]).tolist(),
             y=np.concatenate([grid + 2.0, (grid - 2.0)[::-1]]).tolist(),
             fill="toself",
-            fillcolor="rgba(131, 149, 177, 0.14)",
+            fillcolor="rgba(140, 151, 169, 0.12)",
             line={"width": 0},
             name="\u00b12 kcal/mol band",
+            showlegend=False,
             hoverinfo="skip",
         )
     )
@@ -2385,9 +2397,10 @@ def build_batch_correlation_figure(
             x=np.concatenate([grid, grid[::-1]]).tolist(),
             y=np.concatenate([grid + 1.0, (grid - 1.0)[::-1]]).tolist(),
             fill="toself",
-            fillcolor="rgba(2, 142, 153, 0.14)",
+            fillcolor="rgba(140, 151, 169, 0.22)",
             line={"width": 0},
             name="\u00b11 kcal/mol band",
+            showlegend=False,
             hoverinfo="skip",
         )
     )
@@ -2525,14 +2538,17 @@ def build_batch_correlation_figure(
             font={"size": 11, "color": tok["heading_color"]},
         )
     fig.update_layout(clickmode="event+select")
-    return _apply_md3_layout(
+    fig = _apply_md3_layout(
         fig,
-        title="Batch ABFE \u0394G_calc vs \u0394G_exp Correlation" if show_title else "",
+        title="Batch ABFE \u0394G<sub>calc</sub> vs \u0394G<sub>exp</sub> Correlation" if show_title else "",
         theme=theme,
-        xaxis_title="\u0394G_exp (kcal/mol)",
-        yaxis_title="\u0394G_calc (kcal/mol)",
+        xaxis_title="\u0394G<sub>exp</sub> (kcal/mol)",
+        yaxis_title="\u0394G<sub>calc</sub> (kcal/mol)",
         height=380,
     )
+    fig.update_xaxes(range=[lo, hi], constrain="domain")
+    fig.update_yaxes(range=[lo, hi], scaleanchor="x", scaleratio=1, constrain="domain")
+    return fig
 
 
 def build_qabfe_resubmit_plan(

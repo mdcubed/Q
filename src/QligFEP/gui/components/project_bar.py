@@ -444,7 +444,12 @@ def build_topbar(
                 ),
                 render_icon("jobs", size=16, color=ICON_COLOR_PRIMARY),
                 html.Span("Jobs"),
-                html.Span(str(badge_count), id=JOBS_COUNT_ID, className="md3-jobs-count"),
+                html.Span(
+                    str(badge_count) if badge_count else "",
+                    id=JOBS_COUNT_ID,
+                    className="md3-jobs-count",
+                    style={"display": "inline-flex" if badge_count else "none"},
+                ),
             ],
         ),
         "topbar.jobs",

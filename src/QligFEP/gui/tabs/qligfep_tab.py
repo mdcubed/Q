@@ -423,8 +423,8 @@ def build_ag_grid_column_defs() -> List[Dict[str, Any]]:
             "checkboxSelection": True,
             "headerCheckboxSelection": True,
             "sortable": True,
-            "minWidth": 138,
-            "flex": 1.35,
+            "pinned": "left",
+            "minWidth": 148,
             "cellStyle": {"paddingLeft": "4px", "paddingRight": "6px", "fontSize": "12px"},
         },
         dict(
@@ -478,25 +478,30 @@ def _render_triage_table(
 ) -> Any:
     """Render ``dash-ag-grid`` when installed or accessible MD³ HTML table fallback."""
     if dag is not None:
+        is_short = len(rows) <= 12
+        grid_opts = {
+            "rowSelection": "multiple",
+            "suppressRowClickSelection": True,
+            "rowHeight": 32,
+            "headerHeight": 42,
+            "wrapHeaderText": True,
+            "autoHeaderHeight": True,
+            "autoSizeStrategy": {"type": "fitCellContents"},
+            "tooltipShowDelay": 600,
+            "tooltipHideDelay": 100,
+        }
+        if is_short:
+            grid_opts["domLayout"] = "autoHeight"
         grid_kwargs = dict(
             id="qlig-triage-grid",
             rowData=list(rows),
             columnDefs=build_ag_grid_column_defs(),
-            columnSize="sizeToFit",
+            columnSize="autoSize",
             defaultColDef={"resizable": True, "sortable": True, "wrapHeaderText": True, "autoHeaderHeight": True},
             getRowId="params.data.edge_id",
             rowClassRules={"is-excluded": "params.data.excluded", "is-selected": "params.data.selected"},
-            dashGridOptions={
-                "rowSelection": "multiple",
-                "suppressRowClickSelection": True,
-                "rowHeight": 32,
-                "headerHeight": 42,
-                "wrapHeaderText": True,
-                "autoHeaderHeight": True,
-                "tooltipShowDelay": 600,
-                "tooltipHideDelay": 100,
-            },
-            style={"height": "420px", "width": "100%"},
+            dashGridOptions=grid_opts,
+            style={"width": "100%"} if is_short else {"height": "460px", "width": "100%"},
         )  # type: Dict[str, Any]
         if selected_edge and any(r["edge_id"] == selected_edge for r in rows):
             grid_kwargs["scrollTo"] = {"rowId": selected_edge}
@@ -1057,13 +1062,16 @@ def _render_setup_3d_viewer(
     sphere_center: Optional[str] = None,
     reset_clicks: Optional[int] = 0,
     theme: str = "light",
+    asrun: bool = False,
     html: Any = None,
 ) -> Any:
-    """Return 160 px placeholder until receptor PDB is loaded; else 3D viewer or WebGL fallback."""
+    """Return 160 px placeholder until receptor PDB is loaded; else 3D viewer or 1-line WebGL fallback."""
     if html is None:
         html = get_dash_modules()["html"]
     rec_clean = str(receptor or "").strip()
     if not rec_clean:
+        if asrun:
+            return [html.P("Receptor PDB: unknown (no 3D scene recorded)", className="md3-caption")]
         return [
             build_viewer_placeholder(
                 "Load a protein to preview the sphere",
@@ -1072,6 +1080,18 @@ def _render_setup_3d_viewer(
         ]
     dash_molstar = get_dash_modules().get("dash_molstar")
     if dash_molstar is None or not hasattr(dash_molstar, "MolstarViewer"):
+        rad_txt = "{0:.1f} \u00c5".format(float(sphere_radius) if sphere_radius else 25.0)
+        if asrun:
+            return [
+                html.P(
+                    "3D scene: {0} \u00b7 Sphere {1} (3D viewer requires WebGL)".format(
+                        Path(rec_clean).name or rec_clean,
+                        rad_txt,
+                    ),
+                    id="qlig-asrun-3d-line",
+                    className="md3-caption",
+                )
+            ]
         return [
             html.Div(
                 className="md3-viewer-placeholder",
@@ -1079,9 +1099,9 @@ def _render_setup_3d_viewer(
                 children=[
                     html.Span("3D view needs WebGL", className="md3-setting-label"),
                     html.Span(
-                        "Receptor: {0} \u00b7 Sphere {1:.1f} \u00c5".format(
+                        "Receptor: {0} \u00b7 Sphere {1}".format(
                             Path(rec_clean).name or rec_clean,
-                            float(sphere_radius) if sphere_radius else 25.0,
+                            rad_txt,
                         ),
                         className="md3-caption",
                     ),
@@ -1307,6 +1327,7 @@ def _render_mode_a_asrun(
     provenance: Mapping[str, Any],
     results_payload: Mapping[str, Any],
     node_positions: Optional[Mapping[str, Any]] = None,
+    selected_edge: Optional[str] = None,
 ) -> Any:
     """Build QligFEP As-run read-only Setup from provenance & shared perturbation map (§2.1–2.3)."""
     fields = provenance.get("fields") or {}
@@ -1356,6 +1377,16 @@ def _render_mode_a_asrun(
                     build_provenance_row("Cysbonds", fields.get("cysbonds"), hint_key="qlig.setup.cysbonds"),
                     build_provenance_row("Water threshold", fields.get("wath"), hint_key="qlig.setup.wath"),
                 ],
+            ),
+            html.Div(
+                style={"marginTop": "8px"},
+                children=_render_setup_3d_viewer(
+                    receptor=(fields.get("receptor_pdb") or {}).get("value"),
+                    sphere_radius=(fields.get("sphere_radius") or {}).get("value") or 25.0,
+                    theme=theme,
+                    asrun=True,
+                    html=html,
+                ),
             ),
             html.Div(
                 style={"marginTop": "8px"},
@@ -1420,6 +1451,7 @@ def _render_mode_a_asrun(
         mode="setup",
         layout_name="cose",
         height="460px",
+        selected_edge=selected_edge,
         show_title=False,
         node_positions=node_positions,
     )
@@ -3232,6 +3264,16 @@ def _render_mode_b(
         extra_actions=[
             with_hint(
                 html.Button(
+                    "Open in Setup",
+                    id="qlig-drawer-open-setup-btn",
+                    n_clicks=0,
+                    type="button",
+                    className="md3-btn-secondary",
+                ),
+                "drawer.open_setup",
+            ),
+            with_hint(
+                html.Button(
                     "Add Cycle Closure",
                     id="qlig-drawer-add-closure-btn",
                     n_clicks=0,
@@ -3240,7 +3282,7 @@ def _render_mode_b(
                     style={"display": "none"},
                 ),
                 "drawer.add_closure",
-            )
+            ),
         ],
     )
 
@@ -3374,6 +3416,7 @@ def build_qligfep_tab(
                 provenance=prov,
                 results_payload=results_payload,
                 node_positions=node_positions,
+                selected_edge=intent_dict.get("selected_edge"),
             )
             res_payload_data = results_payload
         else:
@@ -3816,7 +3859,7 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
         recomputed = _recompute(project_payload, excl_state)
         edges = recomputed.get("edges", [])
         cnt = _status_counts(edges)
-        counts_children = build_summary_count_children(cnt, item_label="edges")
+        counts_children = build_summary_count_children(cnt, item_label="edges", prefix="qlig")
         kpis, has_ddg, has_dg = _active_corr_kpis(
             recomputed,
             estimator=estimator or "CCC-BAR",
@@ -4257,7 +4300,7 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
             edge_bundle,
             None,
             active_tab="windows",
-            leg=leg or "2.protein",
+            leg=leg or "1.water",
             theme="light",
         )
         # Last child is qlig-drawer-windows-graph-wrap
@@ -5168,6 +5211,7 @@ def register_qligfep_callbacks(app: Any) -> None:
         [
             Input("qlig-results-extend-btn", "n_clicks"),
             Input("qlig-drawer-add-closure-btn", "n_clicks"),
+            Input("qlig-drawer-open-setup-btn", "n_clicks"),
         ],
         [
             State("qlig-project-data-store", "data"),
@@ -5177,6 +5221,7 @@ def register_qligfep_callbacks(app: Any) -> None:
     def _trigger_qlig_results_extend_intent(
         n_res_ext: Optional[int],
         n_closure: Optional[int],
+        n_open_setup: Optional[int],
         proj_payload: Optional[Dict[str, Any]],
         selected_edge: Optional[str],
     ) -> Tuple[Any]:
@@ -5186,7 +5231,26 @@ def register_qligfep_callbacks(app: Any) -> None:
             return ({"intent": "extend", "source_path": root, "nonce": int(time.time() * 1000)},)
         if trig == "qlig-drawer-add-closure-btn" and n_closure:
             return ({"intent": "extend", "source_path": root, "focus_edge": selected_edge, "nonce": int(time.time() * 1000)},)
+        if trig == "qlig-drawer-open-setup-btn" and n_open_setup:
+            return ({"intent": "as_run", "source_path": root, "selected_edge": selected_edge, "nonce": int(time.time() * 1000)},)
         return (no_update,)
+
+    @app.callback(
+        [Output("qlig-status-filter", "value")],
+        [Input({"type": "qlig-strip-chip", "index": ALL}, "n_clicks")],
+        [State("qlig-status-filter", "value")],
+    )
+    def _click_qlig_strip_chip(clicks: Any, cur_status: Optional[str]) -> Tuple[Any]:
+        trig = getattr(dash_mods["callback_context"], "triggered", None) or []
+        if not trig or not trig[0].get("value"):
+            return (no_update,)
+        try:
+            key = str(json.loads(str(trig[0]["prop_id"]).rsplit(".", 1)[0]).get("index") or "")
+        except (TypeError, ValueError):
+            return (no_update,)
+        if not key:
+            return (no_update,)
+        return ("all" if str(cur_status or "all") == key else key,)
 
     @app.callback(
         [Output({"type": "md3-hook-setup-intent", "index": "qlig-ext"}, "data")],

@@ -16,7 +16,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Union
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Union
 
 from .. import TOOL_LABELS, get_dash_modules, tool_logo_data_uri
 from .hints import with_hint
@@ -48,6 +48,7 @@ HOME_DOCS_BTN_ID = "md3-home-docs-btn"
 HOME_CITE_BTN_ID = "md3-home-cite-btn"
 QUICKPICK_TYPE = "md3-quickpick"
 RECENT_PICK_TYPE = "md3-recent-pick"
+RECENT_REMOVE_TYPE = "md3-recent-remove"
 
 METHOD_VIEW_ID = "md3-method-view"
 METHOD_BACK_BTN_ID = "md3-method-back-btn"
@@ -463,15 +464,31 @@ def _format_last_opened(ts: Any) -> str:
 
 
 def format_project_status_summary(project_info: Dict[str, Any]) -> str:
-    """Produce a concise one-line status string from loaded project info."""
+    """Produce a concise one-line status string using per-tier glyph counts (§4.3)."""
     if not project_info.get("exists"):
         return "Missing folder"
+    n_bad = project_info.get("n_bad")
+    n_fair = project_info.get("n_fair")
+    n_good = project_info.get("n_good")
+    glyphs = []  # type: List[str]
+    if n_bad is not None and int(n_bad) > 0:
+        glyphs.append(f"\u2715 {int(n_bad)}")
+    if n_fair is not None and int(n_fair) > 0:
+        glyphs.append(f"\u25b2 {int(n_fair)}")
+    if n_good is not None and int(n_good) > 0:
+        glyphs.append(f"\u25cf {int(n_good)}")
+    if glyphs:
+        return " ".join(glyphs)
     if project_info.get("n_edges") is not None:
         n_edges = int(project_info["n_edges"])
         n_flagged = project_info.get("n_flagged")
         if n_flagged is not None and int(n_flagged) > 0:
-            return f"{n_edges} edges \u00b7 {int(n_flagged)} flagged"
-        return f"{n_edges} edges"
+            ok_n = max(0, n_edges - int(n_flagged))
+            parts = [f"\u25b2 {int(n_flagged)}"]
+            if ok_n > 0:
+                parts.append(f"\u25cf {ok_n}")
+            return " ".join(parts)
+        return f"\u25cf {n_edges}" if n_edges > 0 else "0 edges"
     if project_info.get("n_mutations") is not None:
         return f"{int(project_info['n_mutations'])} mutations"
     if project_info.get("n_targets") is not None:
@@ -479,6 +496,48 @@ def format_project_status_summary(project_info: Dict[str, Any]) -> str:
     if project_has_results(project_info):
         return "Results ready"
     return "Setup only"
+
+
+def _is_batch_child(path_str: str, all_resolved: Sequence[Path]) -> bool:
+    """True when another entry in ``all_resolved`` is an ancestor (batch parent) of ``path_str``."""
+    try:
+        cur = Path(path_str).resolve()
+    except OSError:
+        return False
+    for other in all_resolved:
+        if other != cur and other in cur.parents:
+            return True
+    return False
+
+
+def remove_recent_project(
+    project_path: str,
+    path: Optional[Union[str, Path]] = None,
+) -> None:
+    """Remove ``project_path`` from ``~/.qgui/recent_projects.json`` (best-effort, never raises)."""
+    target = Path(path) if path else _recent_projects_path()
+    try:
+        if not target.is_file():
+            return
+        existing = json.loads(target.read_text(encoding="utf-8"))
+        if not isinstance(existing, list):
+            return
+        try:
+            rm_res = str(Path(project_path).resolve())
+        except OSError:
+            rm_res = str(project_path)
+        kept = []
+        for entry in existing:
+            ep = str(entry.get("path") if isinstance(entry, dict) else entry)
+            try:
+                ep_res = str(Path(ep).resolve())
+            except OSError:
+                ep_res = ep
+            if ep != str(project_path) and ep_res != rm_res:
+                kept.append(entry)
+        target.write_text(json.dumps(kept, indent=2), encoding="utf-8")
+    except (OSError, ValueError, TypeError):
+        return
 
 
 def load_recent_projects(limit: int = 8, path: Optional[Union[str, Path]] = None) -> List[str]:
@@ -510,8 +569,9 @@ def load_recent_project_entries(
     except (OSError, ValueError):
         return []
 
-    out = []  # type: List[Dict[str, Any]]
+    raw_entries = []  # type: List[Dict[str, Any]]
     seen = set()
+    resolved_all = []  # type: List[Path]
     for item in data if isinstance(data, list) else []:
         if isinstance(item, dict):
             p_str = str(item.get("path") or "")
@@ -527,18 +587,22 @@ def load_recent_project_entries(
         if not p_obj.is_dir():
             continue
         try:
-            key = str(p_obj.resolve())
+            res_p = p_obj.resolve()
+            key = str(res_p)
         except OSError:
+            res_p = p_obj
             key = p_str
         if key in seen:
             continue
         seen.add(key)
-
+        resolved_all.append(res_p)
         info = detect_project_layout(p_str)
         wf = str(info.get("workflow") or "unknown")
         badge = _METHOD_BADGES.get(wf, "Folder")
         status_txt = stored_summary or format_project_status_summary(info)
-        out.append(
+        if "flagged" in status_txt:
+            status_txt = format_project_status_summary(info)
+        raw_entries.append(
             {
                 "path": p_str,
                 "name": p_obj.name or p_str,
@@ -548,9 +612,8 @@ def load_recent_project_entries(
                 "status_summary": status_txt,
             }
         )
-        if len(out) >= limit:
-            break
-    return out
+    out = [rec for rec in raw_entries if not _is_batch_child(rec["path"], resolved_all)]
+    return out[:limit]
 
 
 def remember_recent_project(
@@ -613,6 +676,68 @@ def discover_demo_projects(limit: int = 6) -> List[Dict[str, str]]:
     return out
 
 
+def _build_home_recent_rows(rec_entries: Sequence[Mapping[str, Any]]) -> List[Any]:
+    """Render Recent Projects row list with hover remove buttons."""
+    html = get_dash_modules()["html"]
+    recent_rows = []  # type: List[Any]
+    seen_recent = set()
+    for rec in rec_entries:
+        p_str = str(rec.get("path") or "")
+        if not p_str:
+            continue
+        try:
+            r_key = str(Path(p_str).resolve())
+        except OSError:
+            r_key = p_str
+        if r_key in seen_recent:
+            continue
+        seen_recent.add(r_key)
+        nm = str(rec.get("name") or Path(p_str).name)
+        recent_rows.append(
+            html.Div(
+                className="md3-recent-item",
+                children=[
+                    with_hint(
+                        html.Button(
+                            id={"type": RECENT_PICK_TYPE, "index": p_str},
+                            n_clicks=0,
+                            type="button",
+                            className="md3-recent-row",
+                            children=[
+                                html.Span(str(rec.get("method_badge") or "Folder"), className="md3-recent-badge"),
+                                html.Div(
+                                    className="md3-recent-main",
+                                    children=[html.Span(nm, className="md3-recent-name")],
+                                ),
+                                html.Div(
+                                    className="md3-recent-meta",
+                                    children=[
+                                        html.Span(str(rec.get("status_summary") or ""), className="md3-recent-status"),
+                                        html.Span(str(rec.get("last_opened_label") or ""), className="md3-caption"),
+                                    ],
+                                ),
+                            ],
+                        ),
+                        "topbar.recent_item",
+                        text=p_str,
+                    ),
+                    with_hint(
+                        html.Button(
+                            "\u2715",
+                            id={"type": RECENT_REMOVE_TYPE, "index": p_str},
+                            n_clicks=0,
+                            type="button",
+                            className="md3-recent-remove",
+                            **{"aria-label": f"Remove {nm} from recent projects"},
+                        ),
+                        "home.recent.remove",
+                    ),
+                ],
+            )
+        )
+    return recent_rows
+
+
 def build_home_view(
     *,
     theme: str = "light",
@@ -648,48 +773,7 @@ def build_home_view(
                 )
     else:
         rec_entries = load_recent_project_entries(limit=8)
-
-    recent_rows = []  # type: List[Any]
-    seen_recent = set()
-    for rec in rec_entries:
-        p_str = str(rec.get("path") or "")
-        if not p_str:
-            continue
-        try:
-            r_key = str(Path(p_str).resolve())
-        except OSError:
-            r_key = p_str
-        if r_key in seen_recent:
-            continue
-        seen_recent.add(r_key)
-        recent_rows.append(
-            with_hint(
-                html.Button(
-                    id={"type": RECENT_PICK_TYPE, "index": p_str},
-                    n_clicks=0,
-                    type="button",
-                    className="md3-recent-row",
-                    children=[
-                        html.Span(str(rec.get("method_badge") or "Folder"), className="md3-recent-badge"),
-                        html.Div(
-                            className="md3-recent-main",
-                            children=[
-                                html.Span(str(rec.get("name") or Path(p_str).name), className="md3-recent-name"),
-                            ],
-                        ),
-                        html.Div(
-                            className="md3-recent-meta",
-                            children=[
-                                html.Span(str(rec.get("status_summary") or ""), className="md3-recent-status"),
-                                html.Span(str(rec.get("last_opened_label") or ""), className="md3-caption"),
-                            ],
-                        ),
-                    ],
-                ),
-                "topbar.recent_item",
-                text=p_str,
-            )
-        )
+    recent_rows = _build_home_recent_rows(rec_entries)
 
     demo_chips = []  # type: List[Any]
     seen_demos = set()
@@ -783,7 +867,7 @@ def build_home_view(
                             html.Span("Recent Projects"),
                         ],
                     ),
-                    html.Div(className="md3-recent-list", children=recent_rows),
+                    html.Div(id="md3-home-recent-list", className="md3-recent-list", children=recent_rows),
                 ],
             )
         )
@@ -1703,6 +1787,7 @@ __all__ = [
     "MODE_SETUP",
     "QUICKPICK_TYPE",
     "RECENT_PICK_TYPE",
+    "RECENT_REMOVE_TYPE",
     "SECTION_INDEX_ID",
     "SETTINGS_CLOSE_BTN_ID",
     "SETTINGS_CLUSTERS_SECTION_ID",
@@ -1749,6 +1834,7 @@ __all__ = [
     "method_logo_id",
     "normalize_mode",
     "remember_recent_project",
+    "remove_recent_project",
     "render_dispatch_result",
     "settings_modal_style",
     "status_pill",

@@ -43,8 +43,9 @@ def build_summary_count_children(
     counts: Optional[Dict[str, int]] = None,
     *,
     item_label: str = "items",
+    prefix: Optional[str] = None,
 ) -> List[Any]:
-    """Build summary count readout omitting zero-count status pills (§1.7)."""
+    """Build summary count readout omitting zero-count status pills (§1.7 / v3.1 clickable chips)."""
     html = get_dash_modules()["html"]
     cnt = dict(counts or {})
     total_n = int(cnt.get("total", 0))
@@ -56,9 +57,20 @@ def build_summary_count_children(
     ):
         n = int(cnt.get(key, 0))
         if n > 0:
+            if prefix:
+                chip = html.Button(
+                    f"{glyph} {n}",
+                    id={"type": f"{prefix}-strip-chip", "index": key},
+                    n_clicks=0,
+                    type="button",
+                    className=f"md3-status-pill md3-strip-chip {cls}",
+                    **{"aria-label": f"Filter table by {lbl} ({n})"},
+                )
+            else:
+                chip = html.Span(f"{glyph} {n}", className=f"md3-status-pill {cls}")
             children.append(
                 with_hint(
-                    html.Span(f"{glyph} {n}", className=f"md3-status-pill {cls}"),
+                    chip,
                     "results.status." + key,
                     text=f"{n} {lbl}. Click to filter.",
                 )
@@ -94,12 +106,14 @@ def build_summary_stat_nodes(
 
     stat_nodes = []  # type: List[Any]
     for st in raw_stats:
-        lbl = str(st.get("label") or "")
+        raw_lbl = st.get("label")
+        lbl = "" if raw_lbl is None else (raw_lbl if isinstance(raw_lbl, str) else "")
         raw_val = st.get("value")
         val = str(raw_val).strip() if raw_val is not None else ""
         if not val or val in ("\u2014", "-", "—"):
             continue
-        tip = str(st.get("tooltip") or f"{lbl}: {val}")
+        tip_lbl = str(st.get("plain_label") or lbl or "Stat")
+        tip = str(st.get("tooltip") or f"{tip_lbl}: {val}")
         span_kwargs = {"className": "md3-stat-readout"}  # type: Dict[str, Any]
         if st.get("id"):
             span_kwargs["id"] = st["id"]
@@ -107,7 +121,7 @@ def build_summary_stat_nodes(
             with_hint(
                 html.Span(
                     children=[
-                        html.Span(lbl, className="md3-caption"),
+                        html.Span(raw_lbl if not isinstance(raw_lbl, str) else lbl, className="md3-caption"),
                         html.Strong(val),
                     ],
                     **span_kwargs,
@@ -163,7 +177,7 @@ def build_summary_strip(
     counts_node = html.Div(
         id=f"{prefix}-strip-counts",
         className="md3-summary-counts",
-        children=build_summary_count_children(counts, item_label=item_label),
+        children=build_summary_count_children(counts, item_label=item_label, prefix=prefix),
     )
     left_group.append(counts_node)
 
@@ -847,6 +861,7 @@ def build_detail_drawer(
         body_children.append(
             dcc.Tabs(
                 id=f"{prefix}-drawer-tabs",
+                className="md3-drawer-tabs",
                 value=default_tab,
                 children=tabs_children,
             )

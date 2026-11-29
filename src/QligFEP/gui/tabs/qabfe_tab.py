@@ -124,6 +124,29 @@ def _render_qc_badge(html: Any, text: str, grade: str) -> Any:
     return html.Span(f"{sym} {text}", className=_badge_class(grade))
 
 
+def _format_sub_text(html: Any, text: str) -> Any:
+    """Render `_bind` / `_hyd` / `O_adj` with real HTML `<sub>` elements."""
+    if "_bind" in text:
+        parts = text.split("_bind")
+        out = []  # type: List[Any]
+        for idx, part in enumerate(parts):
+            if idx > 0:
+                out.append(html.Sub("bind"))
+            if part:
+                out.append(part)
+        return out
+    if "_hyd" in text:
+        parts = text.split("_hyd")
+        out = []
+        for idx, part in enumerate(parts):
+            if idx > 0:
+                out.append(html.Sub("hyd"))
+            if part:
+                out.append(part)
+        return out
+    return text
+
+
 def _render_cycle_table(html: Any, rows: Sequence[Mapping[str, Any]]) -> Any:
     if not rows:
         return build_empty_state(
@@ -137,7 +160,7 @@ def _render_cycle_table(html: Any, rows: Sequence[Mapping[str, Any]]) -> Any:
             html.Th("Raw \u0394G (kcal/mol)", className="md3-num md3-greek"),
             html.Th("Signed (kcal/mol)", className="md3-num md3-greek"),
             html.Th("SEM", className="md3-num"),
-            html.Th("Min O_adj", className="md3-num"),
+            html.Th(["Min ", html.Span("O", className="md3-italic"), html.Sub("adj")], className="md3-num"),
             html.Th("QC Status"),
         ]
     )
@@ -153,8 +176,8 @@ def _render_cycle_table(html: Any, rows: Sequence[Mapping[str, Any]]) -> Any:
         body_rows.append(
             html.Tr(
                 [
-                    html.Td(html.Code(str(row.get("component", "")))),
-                    html.Td(str(row.get("cycle_label", "")), className="md3-greek"),
+                    html.Td(html.Code(_format_sub_text(html, str(row.get("component", ""))))),
+                    html.Td(_format_sub_text(html, str(row.get("cycle_label", ""))), className="md3-greek"),
                     html.Td(raw_str, className="md3-num md3-greek"),
                     html.Td(signed_str, className="md3-num md3-greek"),
                     html.Td(sem_str, className="md3-num"),
@@ -321,17 +344,16 @@ def build_qabfe_ag_grid_columns() -> List[Dict[str, Any]]:
             "checkboxSelection": True,
             "headerCheckboxSelection": True,
             "sortable": True,
-            "minWidth": 86,
-            "flex": 1.25,
+            "pinned": "left",
+            "minWidth": 148,
             "cellStyle": {"paddingLeft": "4px", "paddingRight": "6px", "fontSize": "12px"},
         },
         dict(
             num,
             field="dg_calc_sem",
-            headerName="\u0394G_bind (kcal/mol)",
+            headerName="\u0394G bind (kcal/mol)",
             headerTooltip=hint_text("table.col.dg_bind"),
-            minWidth=96,
-            flex=1.15,
+            minWidth=104,
             wrapHeaderText=True,
         ),
         dict(
@@ -356,10 +378,9 @@ def build_qabfe_ag_grid_columns() -> List[Dict[str, Any]]:
         dict(
             num,
             field="min_overlap",
-            headerName="Min ovlp.",
+            headerName="Min overlap",
             headerTooltip=hint_text("table.col.min_overlap"),
-            minWidth=74,
-            flex=0.85,
+            minWidth=86,
             wrapHeaderText=True,
         ),
         {
@@ -413,28 +434,33 @@ def _render_batch_table(
         excluded_targets=excluded_targets,
     )
     if dag is not None:
+        is_short = len(formatted) <= 12
+        grid_opts = {
+            "rowSelection": "multiple",
+            "suppressRowClickSelection": True,
+            "rowHeight": 32,
+            "headerHeight": 42,
+            "wrapHeaderText": True,
+            "autoHeaderHeight": True,
+            "autoSizeStrategy": {"type": "fitCellContents"},
+            "tooltipShowDelay": 600,
+            "tooltipHideDelay": 100,
+        }
+        if is_short:
+            grid_opts["domLayout"] = "autoHeight"
         grid_kwargs = dict(
             id="qabfe-triage-grid",
             rowData=formatted,
             columnDefs=build_qabfe_ag_grid_columns(),
-            columnSize="sizeToFit",
-            defaultColDef={"resizable": True, "sortable": True, "suppressMenuHide": True},
+            columnSize="autoSize",
+            defaultColDef={"resizable": True, "sortable": True, "suppressMenuHide": True, "wrapHeaderText": True, "autoHeaderHeight": True},
             getRowId="params.data.name",
             rowClassRules={
                 "is-excluded": "params.data.excluded",
                 "is-selected": "params.data.selected",
             },
-            dashGridOptions={
-                "rowSelection": "multiple",
-                "suppressRowClickSelection": True,
-                "rowHeight": 32,
-                "headerHeight": 42,
-                "wrapHeaderText": True,
-                "autoHeaderHeight": True,
-                "tooltipShowDelay": 600,
-                "tooltipHideDelay": 100,
-            },
-            style={"height": "440px", "width": "100%"},
+            dashGridOptions=grid_opts,
+            style={"width": "100%"} if is_short else {"height": "460px", "width": "100%"},
         )  # type: Dict[str, Any]
         try:
             return dag.AgGrid(**grid_kwargs)
@@ -639,11 +665,13 @@ def _resolve_qabfe_hmr(
     return ts, mass
 
 
-def _qabfe_viewer(spec: Optional[Mapping[str, Any]], *, theme: str, nonce: Any = 0) -> List[Any]:
-    """Render 160 px sphere placeholder until protein & anchors load, or WebGL/Mol* once loaded."""
+def _qabfe_viewer(spec: Optional[Mapping[str, Any]], *, theme: str, nonce: Any = 0, asrun: bool = False) -> List[Any]:
+    """Render 160 px sphere placeholder until protein & anchors load, or WebGL/Mol* (1-line in As-run)."""
     html = get_dash_modules()["html"]
     has_struct = bool(spec and (spec.get("pdb_path") or spec.get("pdb_text") or spec.get("protein_anchors")))
     if not has_struct:
+        if asrun:
+            return [html.P("Protein PDB: unknown (no 3D scene recorded)", className="md3-caption")]
         return [
             build_viewer_placeholder(
                 "Load a protein to preview the sphere",
@@ -651,6 +679,9 @@ def _qabfe_viewer(spec: Optional[Mapping[str, Any]], *, theme: str, nonce: Any =
             )
         ]
     if get_dash_modules().get("dash_molstar") is None:
+        if asrun:
+            pdb_name = Path(str(spec.get("pdb_path") or "")).name if spec else "protein.pdb"
+            return [html.P(f"3D complex: {pdb_name} (3D viewer requires WebGL)", className="md3-caption")]
         return [
             html.Div(
                 id="md3-qabfe-mol-webgl-fallback",
@@ -878,6 +909,7 @@ def _build_qabfe_asrun(
     html: Any,
     dcc: Any,
     *,
+    theme: str = "light",
     project_dir: str,
     provenance: Mapping[str, Any],
 ) -> List[Any]:
@@ -937,6 +969,14 @@ def _build_qabfe_asrun(
                 ],
             ),
             *( [html.Div(className="md3-files-list", children=t_chips)] if t_chips else [] ),
+            html.Div(
+                style={"marginTop": "8px"},
+                children=_qabfe_viewer(
+                    {"pdb_path": (fields.get("protein_pdb") or {}).get("value")} if (fields.get("protein_pdb") or {}).get("value") else None,
+                    theme=theme,
+                    asrun=True,
+                ),
+            ),
         ],
         open_=True,
         completed=bool(targets),
@@ -1853,7 +1893,11 @@ def _build_qabfe_analyze_children(
         status_counts, flag_opts = qabfe_status_and_flag_counts(targets)
         has_exp = int((stats_payload.get("metrics") or {}).get("n_with_exp") or 0) > 0
         has_abfe = any(str(r.get("mode", "abfe")) != "hydration" for r in targets)
-        bar_title = "\u0394G_bind by Target" if has_abfe else "\u0394G_hyd by Target"
+        bar_title = (
+            [html.Span(["\u0394G", html.Sub("bind"), " by Target"])]
+            if has_abfe
+            else [html.Span(["\u0394G", html.Sub("hyd"), " by Target"])]
+        )
 
         summary_strip = build_summary_strip(
             "qabfe",
@@ -2000,7 +2044,8 @@ def _build_qabfe_analyze_children(
     }
     dg_val = data.get("dg_total_kcal")
     sem_val = data.get("sem_kcal")
-    dg_lbl = "\u0394G_hyd" if data.get("mode") == "hydration" else "\u0394G_bind"
+    dg_lbl = ["\u0394G", html.Sub("hyd")] if data.get("mode") == "hydration" else ["\u0394G", html.Sub("bind")]
+    dg_plain = "\u0394G_hyd" if data.get("mode") == "hydration" else "\u0394G_bind"
     dg_str = f"{_fmt_num(dg_val, signed=True)} \u00b1 {_fmt_num(sem_val)}" if dg_val is not None else "\u2014"
     stages_str = (
         f"{data.get('n_stages_present', 0)}/{data.get('n_stages_expected', 0)}" if has_run else "\u2014"
@@ -2008,7 +2053,7 @@ def _build_qabfe_analyze_children(
     min_ov_str = _fmt_num(compute_run_min_overlap(data))
     reason_str = format_qabfe_status_reason(data, short=False)
     single_stats = [
-        {"label": dg_lbl, "value": dg_str, "tooltip": reason_str or "Calculated free energy"},
+        {"label": dg_lbl, "plain_label": dg_plain, "value": dg_str, "tooltip": reason_str or "Calculated free energy"},
         {"label": "Stages", "value": stages_str, "tooltip": "Completed stages or legs"},
         {"label": "Min overlap", "value": min_ov_str, "tooltip": "Minimum adjacent overlap"},
     ]
@@ -2152,7 +2197,7 @@ def build_qabfe_tab(
             and has_existing_run_or_manifest(proj_path, wf or "qabfe")
         ):
             prov = load_setup_provenance(proj_path, wf if wf in ("qabfe", "qabfe_batch") else "qabfe")
-            setup_children = _build_qabfe_asrun(html, dcc, project_dir=proj_path, provenance=prov)
+            setup_children = _build_qabfe_asrun(html, dcc, theme=theme, project_dir=proj_path, provenance=prov)
         else:
             setup_children = _build_qabfe_setup_children(
                 html, dcc, theme=theme, user_path=user_path, env=env_info
@@ -2809,7 +2854,7 @@ def register_qabfe_callbacks(
         )
 
         has_exp_active = int((stats_payload.get("metrics") or {}).get("n_with_exp") or 0) > 0
-        counts_children = build_summary_count_children(stats_payload, item_label="targets")
+        counts_children = build_summary_count_children(stats_payload, item_label="targets", prefix="qabfe")
         stat_nodes = build_summary_stat_nodes(
             _qabfe_batch_strip_stats(stats_payload),
             has_experimental=has_exp_active,
@@ -3316,6 +3361,23 @@ def register_qabfe_callbacks(
         if not n_dup:
             return no_update
         return {"intent": "duplicate", "source_path": proj_dir or "", "nonce": int(time.time() * 1000)}
+
+    @app.callback(
+        [Output("qabfe-status-filter", "value")],
+        [Input({"type": "qabfe-strip-chip", "index": ALL}, "n_clicks")],
+        [State("qabfe-status-filter", "value")],
+    )
+    def _click_qabfe_strip_chip(clicks: Any, cur_status: Optional[str]) -> Tuple[Any]:
+        trig = getattr(callback_context, "triggered", None) or []
+        if not trig or not trig[0].get("value"):
+            return (no_update,)
+        try:
+            key = str(json.loads(str(trig[0]["prop_id"]).rsplit(".", 1)[0]).get("index") or "")
+        except (TypeError, ValueError):
+            return (no_update,)
+        if not key:
+            return (no_update,)
+        return ("all" if str(cur_status or "all") == key else key,)
 
 
 __all__ = ["build_qabfe_tab", "register_qabfe_callbacks"]
