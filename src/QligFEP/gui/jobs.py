@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import math
 import os
 import subprocess
 import threading
@@ -11,6 +12,26 @@ from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Union
+
+
+def format_eta(eta_s: Optional[float]) -> str:
+    """Format an ETA duration in seconds into a concise human-readable string."""
+    if eta_s is None:
+        return "—"
+    try:
+        secs = float(eta_s)
+    except (TypeError, ValueError):
+        return "—"
+    if not math.isfinite(secs) or secs < 0.0:
+        return "—"
+    total_sec = int(round(secs))
+    if total_sec < 60:
+        return "{0}s".format(total_sec)
+    minutes, rem = divmod(total_sec, 60)
+    if minutes < 60:
+        return "{0}m {1:02d}s".format(minutes, rem)
+    hours, rem_min = divmod(minutes, 60)
+    return "{0}h {1:02d}m".format(hours, rem_min)
 
 
 class JobStatus:
@@ -114,6 +135,11 @@ class JobRecord:
         error: Optional[str] = None,
         result: Any = None,
         metadata: Optional[Dict[str, Any]] = None,
+        progress_pct: float = 0.0,
+        step_label: str = "",
+        completed_items: int = 0,
+        total_items: int = 0,
+        eta_s: Optional[float] = None,
     ) -> None:
         self.job_id = job_id
         self.name = name
@@ -128,6 +154,19 @@ class JobRecord:
         self.error = error
         self.result = result
         self.metadata = dict(metadata or {})
+        self.progress_pct = float(progress_pct)
+        self.step_label = str(step_label)
+        self.completed_items = int(completed_items)
+        self.total_items = int(total_items)
+        self.eta_s = eta_s
+
+    @property
+    def elapsed_s(self) -> float:
+        """Elapsed wall seconds since ``started_at`` (or ``0.0`` if not yet started)."""
+        if self.started_at is None:
+            return 0.0
+        end = self.finished_at if self.finished_at is not None else time.time()
+        return max(0.0, float(end - self.started_at))
 
     def copy(self) -> "JobRecord":
         """Return a shallow snapshot copy of this JobRecord."""
@@ -145,6 +184,11 @@ class JobRecord:
             error=self.error,
             result=self.result,
             metadata=dict(self.metadata),
+            progress_pct=self.progress_pct,
+            step_label=self.step_label,
+            completed_items=self.completed_items,
+            total_items=self.total_items,
+            eta_s=self.eta_s,
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -162,6 +206,13 @@ class JobRecord:
             "cwd": self.cwd,
             "error": self.error,
             "metadata": dict(self.metadata),
+            "progress_pct": self.progress_pct,
+            "step_label": self.step_label,
+            "completed_items": self.completed_items,
+            "total_items": self.total_items,
+            "eta_s": self.eta_s,
+            "eta_formatted": format_eta(self.eta_s),
+            "elapsed_s": round(self.elapsed_s, 3),
         }
 
 
@@ -364,6 +415,41 @@ class JobRunner:
         """Shut down the worker executor cleanly."""
         self._executor.shutdown(wait=wait)
 
+    def update_progress(
+        self,
+        job_id: str,
+        done: int,
+        total: int,
+        label: str = "",
+    ) -> None:
+        """Update progress counters, percentage, step label, and ETA for a running job."""
+        now = time.time()
+        with self._lock:
+            rec = self._jobs.get(job_id)
+            if rec is None:
+                return
+            tot = max(0, int(total))
+            comp = max(0, int(done))
+            if tot > 0:
+                comp = min(comp, tot)
+                pct = round(100.0 * float(comp) / float(tot), 1)
+            else:
+                pct = 0.0
+
+            eta = None  # type: Optional[float]
+            if tot > 0 and comp >= tot:
+                eta = 0.0
+            elif tot > 0 and comp > 0 and rec.started_at is not None:
+                elapsed = max(0.0, now - rec.started_at)
+                if elapsed > 0.0:
+                    eta = elapsed * float(tot - comp) / float(comp)
+
+            rec.completed_items = comp
+            rec.total_items = tot
+            rec.progress_pct = pct
+            rec.step_label = str(label)
+            rec.eta_s = eta
+
     def _append_log(self, job_id: str, line: str) -> None:
         with self._lock:
             job_buf = self._job_logs.get(job_id)
@@ -396,6 +482,11 @@ class JobRunner:
             rec.returncode = returncode
             rec.error = error
             rec.result = result
+            if status == JobStatus.COMPLETED:
+                rec.progress_pct = 100.0
+                if rec.total_items > 0:
+                    rec.completed_items = rec.total_items
+                rec.eta_s = 0.0
 
 
-__all__ = ["JobRecord", "JobRunner", "JobStatus", "LogRingBuffer"]
+__all__ = ["JobRecord", "JobRunner", "JobStatus", "LogRingBuffer", "format_eta"]

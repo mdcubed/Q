@@ -255,7 +255,7 @@ def build_qabfe_tab(
     dcc = dash_mods["dcc"]
     html = dash_mods["html"]
 
-    proj_path = str((project_state or {}).get("path") or "")
+    proj_path = str((project_state or {}).get("resolved_root") or (project_state or {}).get("path") or "")
     wf = str((project_state or {}).get("workflow") or "")
     profiles = get_all_profiles(user_path=user_path)
     cluster_options = [{"label": name, "value": name} for name in sorted(profiles)]
@@ -597,6 +597,7 @@ def register_qabfe_callbacks(
     Output = dash_mods["Output"]
     State = dash_mods["State"]
     callback_context = dash_mods["callback_context"]
+    no_update = dash_mods["no_update"]
 
     @app.callback(
         [Output("md3-qabfe-setup-panel", "style"), Output("md3-qabfe-analyze-panel", "style")],
@@ -805,11 +806,13 @@ def register_qabfe_callbacks(
             Output("md3-qabfe-resubmit-stages", "options"),
             Output("md3-qabfe-batch-table", "children"),
             Output("md3-qabfe-batch-corr-graph", "figure"),
+            Output("md3-qabfe-project-dir", "value"),
         ],
         [
             Input("md3-qabfe-load-btn", "n_clicks"),
             Input("md3-qabfe-recompute-btn", "n_clicks"),
             Input("md3-qabfe-batch-target-select", "value"),
+            Input("md3-project-store", "data"),
         ],
         [
             State("md3-qabfe-project-dir", "value"),
@@ -821,24 +824,38 @@ def register_qabfe_callbacks(
         load_clicks: Optional[int],
         recompute_clicks: Optional[int],
         selected_target: Optional[str],
+        project_state: Optional[Mapping[str, Any]],
         project_dir: Optional[str],
         exp_path: Optional[str],
         current_batch: Optional[Dict[str, Any]],
     ):
         triggered = getattr(callback_context, "triggered", None) or []
         trig_id = triggered[0].get("prop_id", "").split(".", 1)[0] if triggered else ""
-        if not (load_clicks or recompute_clicks or trig_id == "md3-qabfe-batch-target-select"):
-            return {}, {}, [], None, [], None, [], _render_batch_table(html, {}), build_batch_correlation_figure({})
+        if trig_id == "md3-project-store":
+            wf = str((project_state or {}).get("workflow") or "")
+            state_dir = str((project_state or {}).get("resolved_root") or (project_state or {}).get("path") or "")
+            if wf not in ("qabfe", "qabfe_batch") or not state_dir or not Path(state_dir).exists():
+                return (no_update,) * 10
+            target_dir = state_dir
+            sync_dir_val: Any = state_dir
+        elif trig_id == "md3-qabfe-batch-target-select" and current_batch and selected_target:
+            target_dir = str(project_dir or "")
+            sync_dir_val = no_update
+        elif load_clicks or recompute_clicks:
+            target_dir = str(project_dir or (project_state or {}).get("resolved_root") or (project_state or {}).get("path") or "")
+            sync_dir_val = no_update
+        else:
+            return {}, {}, [], None, [], None, [], _render_batch_table(html, {}), build_batch_correlation_figure({}), no_update
 
         if trig_id == "md3-qabfe-batch-target-select" and current_batch and selected_target:
             runs = current_batch.get("runs") or {}
             run_data = runs.get(selected_target, {})
             batch_data = current_batch
         else:
-            if not project_dir:
-                return {}, {}, [], None, [], None, [], _render_batch_table(html, {}), build_batch_correlation_figure({})
+            if not target_dir:
+                return {}, {}, [], None, [], None, [], _render_batch_table(html, {}), build_batch_correlation_figure({}), no_update
             recompute = (trig_id == "md3-qabfe-recompute-btn")
-            p = Path(project_dir)
+            p = Path(target_dir)
             if not recompute:
                 batch_probe = load_qabfe_batch(p, exp_data=exp_path or None)
                 if len(batch_probe.get("targets", [])) > 1 or (
@@ -873,6 +890,7 @@ def register_qabfe_callbacks(
             resubmit_opts,
             _render_batch_table(html, batch_data),
             build_batch_correlation_figure(batch_data),
+            sync_dir_val,
         )
 
     @app.callback(

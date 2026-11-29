@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../docs/assets/qfep-overlap-lockup-dark.svg">
+    <img src="../../docs/assets/qfep-overlap-lockup-light.svg" alt="Q-FEP GUI — Interactive MD³ Workbench" width="320">
+  </picture>
+</p>
+
 # Q-FEP GUI Tutorial — Interactive MD³ Workbench
 
 [Q](../../README.md) · [All Tutorials](../README.md) · [QABFE Walkthrough](../qabfe/README.md) · [GUI Reference](../../docs/qfep_gui.md)
@@ -32,8 +39,15 @@ Start the Dash server on `http://127.0.0.1:8050`:
 qfep-gui --project /path/to/fep_project --theme light --host 127.0.0.1 --port 8050
 ```
 
-- `--theme {light,dark}`: **Light** (`#FBF9F3` cream + navy/blue, default for tables & maps) or **Dark** (`#0B1A33` navy + cream/gold).
-- `--project <dir>`: Auto-loads `qfep_project.json` or auto-detects `QligFEP` (`1.water` + `2.protein`), `QresFEP` (`protein` + `tripeptide`), and `QABFE` (`run_manifest.json`, `water` + `complex`, or batch parent directories).
+- `--theme {light,dark}`: **Light** (`#FBF9F3` cream + navy/blue, default for tables & maps) or **Dark** (`#0B1A33` navy + cream/gold accents).
+- `--project <dir>`: Auto-loads `qfep_project.json` or auto-detects `QligFEP` (`1.water` + `2.protein` / `4_fep/`), `QresFEP` (`protein` + `tripeptide` / `legs/`), and `QABFE` (`run_manifest.json`, `water` + `complex`, or batch parent directories).
+
+### Interactive Workspace Browser, Progress/ETA Dock & Curated Demo Pack
+
+Instead of copying long cluster paths manually, click **`Browse…`** in the workspace bar:
+- **Bookmarks & Workflow Badges:** Jump straight to **Demo Data**, **Tutorials**, **Current Workspace**, or **Home**, filter folders live, walk breadcrumbs, and preview detected workflows before loading.
+- **Non-Blocking Load with Progress & ETA:** Clicking **Select & Load Folder** (or **Load Project**) runs analysis asynchronously inside `JobRunner`, displaying an animated `#md3-progress-banner` (`%`, active step, elapsed wall time, and ETA) above a sticky bottom **Activity Dock** (`md3-activity-dock`) with expandable **Job Logs**. Once finished, the matching tab (`QligFEP`, `QresFEP`, or `QABFE`) activates automatically.
+- **6-Dataset Demo Pack (`gui_demo_data/`, `~34 MB`):** Click the **Demo Data** bookmark to inspect lightweight real ILF Grid benchmarks (`01_qligfep_windowed_tyk2`, `02_qligfep_windowed_5ht2a_2cb_2ch`, `03_qligfep_neq_tyk2`, `04_qresfep_t4l`, `05_qabfe_eq_batch`, and `06_qabfe_neq`).
 
 ### HPC Cluster Launch via SSH Tunnel
 

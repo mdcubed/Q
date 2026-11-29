@@ -17,7 +17,7 @@ import shlex
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -870,6 +870,21 @@ def _serialize_stage_payload(stage_payload: Mapping[str, Any]) -> Dict[str, Any]
     }
 
 
+def _emit_progress(
+    progress_cb: Optional[Callable[[int, int, str], None]],
+    done: int,
+    total: int,
+    label: str,
+) -> None:
+    """Safely invoke an optional ``progress_cb(done, total, label)`` callback."""
+    if progress_cb is None:
+        return
+    try:
+        progress_cb(int(done), max(1, int(total)), str(label))
+    except Exception:
+        pass
+
+
 def _compute_qresfep_project_uncached(
     root: Path,
     *,
@@ -877,15 +892,19 @@ def _compute_qresfep_project_uncached(
     estimator: str,
     exp_path: Optional[Path],
     thresholds: Any,
+    progress_cb: Optional[Callable[[int, int, str], None]] = None,
 ) -> Dict[str, Any]:
     from QligFEP.analysis_qc import grade_convergence
     from QligFEP.analyze_resfep import collect as collect_resfep, read_resfep_stage_profiles
 
+    _emit_progress(progress_cb, 1, 4, "Scanning QresFEP mutations...")
     prot_dir = root / "protein"
     trip_dir = root / "tripeptide"
     effective_temp = _detect_temperature(root, temperature)
 
     results = collect_resfep(prot_dir, trip_dir, effective_temp) if (prot_dir.is_dir() or trip_dir.is_dir()) else []
+    total_steps = max(3, len(results) + 2)
+    _emit_progress(progress_cb, 1, total_steps, f"Found {len(results)} mutations...")
 
     exp_map = {}  # type: Dict[str, float]
     exp_metrics = {"n_exp": 0, "rmse": None, "mue": None, "r": None}  # type: Dict[str, Any]
@@ -901,8 +920,9 @@ def _compute_qresfep_project_uncached(
     triage_rows = []  # type: List[Dict[str, Any]]
     mutation_records = {}  # type: Dict[str, Dict[str, Any]]
 
-    for rec in results:
+    for idx, rec in enumerate(results, start=1):
         mut = rec.mutation
+        _emit_progress(progress_cb, idx, total_steps, f"Reading mutation {mut} ({idx}/{len(results)})")
         p_fep = prot_dir / f"FEP_{mut}"
         t_fep = trip_dir / f"FEP_{mut}"
         p_exists = p_fep.is_dir()
@@ -1058,6 +1078,7 @@ def _compute_qresfep_project_uncached(
     if not pdb_candidates and (root / "work").is_dir():
         pdb_candidates = sorted((root / "work").glob("*/protein.pdb"))
 
+    _emit_progress(progress_cb, total_steps, total_steps, "QresFEP project ready")
     return {
         "project_dir": str(root),
         "temperature": effective_temp,
@@ -1093,6 +1114,7 @@ def load_qresfep_project(
     experimental_csv: Optional[Union[str, Path]] = None,
     thresholds: Optional[Any] = None,
     use_cache: bool = True,
+    progress_cb: Optional[Callable[[int, int, str], None]] = None,
 ) -> Dict[str, Any]:
     """Load and summarize a QresFEP project tree cleanly (with mtime caching when enabled)."""
     raw_dir = str(project_dir or "").strip()
@@ -1114,6 +1136,12 @@ def load_qresfep_project(
         }
 
     from QligFEP.analysis_qc import QCThresholds
+    from QligFEP.project import discover_project
+
+    discovery = discover_project(root)
+    resolved_root = discovery.get("resolved_root")
+    if resolved_root:
+        root = Path(resolved_root)
 
     exp_path = _resolve_experimental_csv(root, experimental_csv)
     cfg_thresholds = thresholds or QCThresholds()
@@ -1125,6 +1153,7 @@ def load_qresfep_project(
             estimator=estimator,
             exp_path=exp_path,
             thresholds=cfg_thresholds,
+            progress_cb=progress_cb,
         )
 
     source_paths = []  # type: List[Path]
@@ -1138,17 +1167,23 @@ def load_qresfep_project(
 
     cache = ProjectCache(root, schema_version="qresfep_v1")
     cache_key = f"qresfep_{temperature}_{estimator}_{exp_path.name if exp_path else 'noexp'}"
-    return cache.get_or_compute(
-        cache_key,
-        source_paths,
-        lambda: _compute_qresfep_project_uncached(
+    computed = [False]
+
+    def _run_uncached() -> Dict[str, Any]:
+        computed[0] = True
+        return _compute_qresfep_project_uncached(
             root,
             temperature=temperature,
             estimator=estimator,
             exp_path=exp_path,
             thresholds=cfg_thresholds,
-        ),
-    )
+            progress_cb=progress_cb,
+        )
+
+    result = cache.get_or_compute(cache_key, source_paths, _run_uncached)
+    if not computed[0]:
+        _emit_progress(progress_cb, 1, 1, "Loaded cached QresFEP project")
+    return result
 
 
 def compute_3d_heatmap_colors(

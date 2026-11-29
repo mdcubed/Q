@@ -27,6 +27,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 
 PROTEIN_LEGS = ('2.protein', 'protein', 'holo')
 SLURM_OUT = re.compile(r'^slurm\.run(\d+)\..*\.(\d+)\.out$')
@@ -467,16 +468,62 @@ SWITCH_LOG = re.compile(r'^neq_[01]_\d+\.log$')
 EXCLUDED_WARN_K = 400.0
 
 
+class _ArchivedLog:
+    """Lightweight read-only view over one `.log` member inside `logs_rep*.tar.gz`."""
+
+    def __init__(self, archive_path, member_name, mtime=0.0):
+        self.archive_path = archive_path
+        self.member_name = member_name
+        self.name = Path(member_name).name
+        self.mtime = float(mtime)
+
+    def _read_bytes(self):
+        with tarfile.open(self.archive_path, 'r:gz') as tf:
+            member = tf.getmember(self.member_name)
+            fh = tf.extractfile(member)
+            return fh.read() if fh is not None else b''
+
+
 def read_head(path, size=131072):
+    if isinstance(path, _ArchivedLog):
+        return path._read_bytes()[:size].decode('utf-8', 'replace')
     with path.open('rb') as handle:
         return handle.read(size).decode('utf-8', 'replace')
 
 
 def read_tail(path, size=65536):
+    if isinstance(path, _ArchivedLog):
+        data = path._read_bytes()
+        return data[max(0, len(data) - size):].decode('utf-8', 'replace')
     with path.open('rb') as handle:
         handle.seek(0, os.SEEK_END)
         handle.seek(max(0, handle.tell() - size))
         return handle.read().decode('utf-8', 'replace')
+
+
+def _iter_run_logs(runs):
+    """Collect plain ``*.log`` files and archived logs from ``*logs_rep*.tar.gz``."""
+    items = []
+    seen = set()
+    for run in runs:
+        for log in run.glob('*.log'):
+            items.append((log.stat().st_mtime, log.name, log))
+            seen.add((str(run), log.name))
+        for arc in sorted(list(run.glob('logs_rep*.tar.gz')) + list(run.glob('eq_logs_rep*.tar.gz'))):
+            try:
+                with tarfile.open(arc, 'r:gz') as tf:
+                    for member in tf.getmembers():
+                        if not member.isfile() or not member.name.endswith('.log'):
+                            continue
+                        bname = Path(member.name).name
+                        if (str(run), bname) in seen:
+                            continue
+                        seen.add((str(run), bname))
+                        items.append((float(member.mtime or arc.stat().st_mtime), bname, _ArchivedLog(arc, member.name, member.mtime)))
+            except (tarfile.TarError, OSError):
+                continue
+    items.sort(key=lambda t: (t[0], t[1]))
+    return [t[2] for t in items]
 
 
 def log_finished(path):
@@ -539,7 +586,7 @@ def diagnose(directory, rep, record, stages, switches_expected):
     runs = run_directories(directory, rep)
     if record['state'] not in ('done', 'failed', 'incomplete') or not runs:
         return diag
-    logs = sorted((log for run in runs for log in run.glob('*.log')), key=lambda p: p.stat().st_mtime)
+    logs = _iter_run_logs(runs)
     if switches_expected:
         switches = [log for log in logs if SWITCH_LOG.match(log.name)]
         finished = [log for log in switches if log_finished(log)]

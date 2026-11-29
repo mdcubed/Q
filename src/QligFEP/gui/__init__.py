@@ -1,9 +1,9 @@
 """Q-FEP GUI package — MD³ workbench shell, caching, jobs, and HPC adapters.
 
-All static assets (CSS, SVG marks) are loaded via ``importlib.resources`` (with
-``pkgutil.get_data`` fallback on Python < 3.9) so the ``gui`` subtree remains
-self-contained and relocatable. Importing this package never requires optional
-``[gui]`` dependencies (``dash``, ``plotly``, etc.).
+All static assets (CSS, SVG marks, Q-FEP overlap logos) are loaded via
+``importlib.resources`` (with ``pkgutil.get_data`` fallback on Python < 3.9) so
+the ``gui`` subtree remains self-contained and relocatable. Importing this
+package never requires optional ``[gui]`` dependencies (``dash``, ``plotly``, etc.).
 """
 
 import base64
@@ -17,6 +17,16 @@ except ImportError:  # Python < 3.7 fallback
     _importlib_resources = None
 
 LOGO_VARIANTS = ("blue", "dark", "solid")
+QFEP_LOGO_VARIANTS = (
+    "blue",
+    "dark",
+    "light",
+    "lockup-blue",
+    "lockup-dark",
+    "lockup-light",
+    "mono",
+    "small",
+)
 
 
 class GuiDependencyError(ImportError):
@@ -50,12 +60,14 @@ def get_dash_modules() -> Dict[str, Any]:
         raise GuiDependencyError(require_gui_message("dash")) from exc
 
     try:
-        from dash import Input, Output, State, callback_context, dcc, html
+        from dash import ALL, Input, Output, State, callback_context, dcc, html
     except ImportError:
         import dash_core_components as dcc  # type: ignore
         import dash_html_components as html  # type: ignore
         from dash import callback_context
-        from dash.dependencies import Input, Output, State
+        from dash.dependencies import ALL, Input, Output, State
+
+    no_update = getattr(dash, "no_update", None)
 
     try:
         import dash_bootstrap_components as dbc
@@ -71,10 +83,12 @@ def get_dash_modules() -> Dict[str, Any]:
         "dash": dash,
         "html": html,
         "dcc": dcc,
+        "ALL": ALL,
         "Input": Input,
         "Output": Output,
         "State": State,
         "callback_context": callback_context,
+        "no_update": no_update,
         "dbc": dbc,
         "dash_molstar": dash_molstar,
     }
@@ -131,15 +145,32 @@ def logo_data_uri(variant: str = "blue") -> str:
     return f"data:image/svg+xml;base64,{encoded}"
 
 
+def load_qfep_logo_svg(variant: str = "lockup-light") -> str:
+    """Load a vendored Q-FEP overlap SVG logo (``lockup-light``, ``lockup-dark``, etc.)."""
+    if variant not in QFEP_LOGO_VARIANTS:
+        raise ValueError(f"Invalid Q-FEP logo variant {variant!r}; expected one of {QFEP_LOGO_VARIANTS}")
+    return read_asset_text("logos", f"qfep-overlap-{variant}.svg")
+
+
+def qfep_logo_data_uri(variant: str = "lockup-light") -> str:
+    """Return an offline base64 SVG data URI for the requested Q-FEP overlap logo variant."""
+    svg_bytes = load_qfep_logo_svg(variant).encode("utf-8")
+    encoded = base64.b64encode(svg_bytes).decode("ascii")
+    return f"data:image/svg+xml;base64,{encoded}"
+
+
 __all__ = [
     "GuiDependencyError",
     "LOGO_VARIANTS",
+    "QFEP_LOGO_VARIANTS",
     "get_asset_path",
     "get_dash_modules",
     "has_dash",
     "load_logo_svg",
+    "load_qfep_logo_svg",
     "load_theme_css",
     "logo_data_uri",
+    "qfep_logo_data_uri",
     "read_asset_text",
     "require_gui_message",
 ]

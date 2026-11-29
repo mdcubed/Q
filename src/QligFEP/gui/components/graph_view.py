@@ -265,9 +265,21 @@ def build_cytoscape_stylesheet(theme: str = "light") -> List[Dict[str, Any]]:
         {
             "selector": "node.has-image",
             "style": {
+                "shape": "round-rectangle",
+                "width": "112px",
+                "height": "112px",
+                "background-color": "#FFFFFF",
                 "background-image": "data(depiction_uri)",
                 "background-fit": "contain",
-                "background-clip": "node",
+                "background-width": "82%",
+                "background-height": "76%",
+                "text-valign": "bottom",
+                "text-halign": "center",
+                "text-margin-y": "6px",
+                "text-background-color": node_bg,
+                "text-background-opacity": 0.9,
+                "text-background-padding": "2px",
+                "color": tok["text"],
             },
         },
         {
@@ -378,6 +390,7 @@ def build_network_fallback_figure(
         )
 
     tok = get_md3_plot_tokens(theme)
+    has_any_image = any(bool(e["data"].get("depiction_uri")) for e in node_elems)
     fig.add_trace(
         go.Scatter(
             x=[pos[e["data"]["id"]][0] for e in node_elems],
@@ -386,8 +399,9 @@ def build_network_fallback_figure(
             text=[e["data"]["id"] for e in node_elems],
             textposition="bottom center",
             marker={
-                "size": 22,
-                "color": tok["plot_bg"],
+                "symbol": "square" if has_any_image else "circle",
+                "size": 58 if has_any_image else 22,
+                "color": "#FFFFFF" if has_any_image else tok["plot_bg"],
                 "line": {"width": 2.5, "color": tok["accent"]},
                 "opacity": [1.0 if e["data"]["active"] else 0.35 for e in node_elems],
             },
@@ -398,13 +412,51 @@ def build_network_fallback_figure(
         )
     )
 
+    layout_images = []  # type: List[Dict[str, Any]]
+    for e in node_elems:
+        uri = e["data"].get("depiction_uri")
+        if uri:
+            nx, ny = pos[e["data"]["id"]]
+            layout_images.append(
+                {
+                    "source": uri,
+                    "xref": "x",
+                    "yref": "y",
+                    "x": nx,
+                    "y": ny,
+                    "sizex": 90.0,
+                    "sizey": 72.0,
+                    "xanchor": "center",
+                    "yanchor": "middle",
+                    "sizing": "contain",
+                    "opacity": 1.0 if e["data"]["active"] else 0.35,
+                    "layer": "above",
+                }
+            )
+
     apply_md3_figure_theme(fig, theme=theme)
+    xaxis_cfg = {"visible": False, "showgrid": False, "zeroline": False}  # type: Dict[str, Any]
+    yaxis_cfg = {
+        "visible": False,
+        "showgrid": False,
+        "zeroline": False,
+        "scaleanchor": "x",
+        "scaleratio": 1,
+    }  # type: Dict[str, Any]
+    if pos:
+        xs_all = [p[0] for p in pos.values()]
+        ys_all = [p[1] for p in pos.values()]
+        pad = 95.0 if has_any_image else 60.0
+        xaxis_cfg["range"] = [min(xs_all) - pad, max(xs_all) + pad]
+        yaxis_cfg["range"] = [min(ys_all) - pad, max(ys_all) + pad]
+
     fig.update_layout(
         title="Perturbation Map (Colorblind-Safe Convergence Encoding)",
-        xaxis={"visible": False, "showgrid": False, "zeroline": False},
-        yaxis={"visible": False, "showgrid": False, "zeroline": False, "scaleanchor": "x", "scaleratio": 1},
+        xaxis=xaxis_cfg,
+        yaxis=yaxis_cfg,
+        images=layout_images,
         hovermode="closest",
-        height=440,
+        height=480 if has_any_image else 440,
     )
     return fig
 

@@ -1460,12 +1460,16 @@ class QresFEP:
         template = Path(CONFIGS["INPUT_DIR"]) / "run_resfep.sh"
         target = self.inputfiles / f"run{self.cluster}.sh"
 
-        substitutions = dict(CLUSTER_DICT[self.cluster])
+        cluster_cfg = CLUSTER_DICT[self.cluster]
+        substitutions = {k: v for k, v in cluster_cfg.items() if isinstance(v, str)}
         substitutions["FEPS"] = " ".join(FEP_STAGES)
         substitutions["JOBNAME"] = f"{self.system[0]}_{self.name}"
         substitutions["TOTAL_JOBS"] = str(self.replicates * len(self.temperature.split(",")))
         substitutions["TEMP_VAR"] = self.temperature.replace(",", " ")
         substitutions["RANDOM_SEEDS"] = " ".join(str(seed) for seed in self.seeds)
+        substitutions["SCRATCH_DIR_VAR"] = str(cluster_cfg.get("SCRATCH_DIR", "") or "")
+        substitutions["ARCHIVE_LOGS_VAR"] = "1" if cluster_cfg.get("ARCHIVE_LOGS", False) else "0"
+        substitutions["COMPACT_OUTPUTS_VAR"] = "1" if cluster_cfg.get("COMPACT_OUTPUTS", False) else "0"
         # Stage 2 restarts from stage 1's last window.
         substitutions["RESTARTFILE"] = f"{stage_files[0][-1]}.re"
 

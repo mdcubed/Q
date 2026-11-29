@@ -526,8 +526,9 @@ def build_qligfep_tab(
     dcc = dash_mods["dcc"]
     html = dash_mods["html"]
 
-    proj_path = (project_state or {}).get("path") or ""
-    if proj_path and Path(proj_path).is_dir():
+    wf = str((project_state or {}).get("workflow") or "qligfep")
+    proj_path = (project_state or {}).get("resolved_root") or (project_state or {}).get("path") or ""
+    if proj_path and Path(proj_path).is_dir() and wf in ("", "qligfep"):
         project_payload = load_qligfep_project(proj_path, use_cache=True)
     else:
         project_payload = {
@@ -587,6 +588,52 @@ def register_qligfep_callbacks(app: Any) -> None:
     State = dash_mods["State"]
     html = dash_mods["html"]
     dcc = dash_mods["dcc"]
+    no_update = dash_mods["no_update"]
+
+    @app.callback(
+        [
+            Output("qlig-project-data-store", "data"),
+            Output("qlig-cycle-select", "options"),
+            Output("qlig-exclude-edges", "options"),
+            Output("qlig-exclude-nodes", "options"),
+            Output("qlig-inspect-edge-select", "options"),
+            Output("qlig-inspect-edge-select", "value"),
+            Output("qlig-resubmit-edges", "options"),
+            Output("qlig-resubmit-edges", "value"),
+        ],
+        [Input("md3-project-store", "data")],
+    )
+    def _sync_qligfep_from_project_store(project_state: Optional[Dict[str, Any]]) -> Tuple[Any, ...]:
+        wf = str((project_state or {}).get("workflow") or "")
+        proj_path = str((project_state or {}).get("resolved_root") or (project_state or {}).get("path") or "")
+        if wf not in ("", "qligfep", "unknown") or not proj_path or not Path(proj_path).is_dir():
+            return (no_update,) * 8
+
+        payload = load_qligfep_project(proj_path, use_cache=True)
+        edges = payload.get("edges", [])
+        nodes = payload.get("nodes", [])
+        cycles = payload.get("cycles", [])
+        edge_options = [
+            {"label": "{0} ({1})".format(e["edge_id"], e["badge"]), "value": e["edge_id"]}
+            for e in edges
+        ]
+        node_options = [{"label": n["node_id"], "value": n["node_id"]} for n in nodes]
+        cycle_options = [
+            {"label": "{0} | err={1}".format(c["cycle_label"], format_signed_kcal(c.get("closure_error"))), "value": idx}
+            for idx, c in enumerate(cycles)
+        ]
+        default_edge_id = edges[0]["edge_id"] if edges else None
+        resubmit_vals = [e["edge_id"] for e in edges if e.get("needs_resubmit")]
+        return (
+            payload,
+            cycle_options,
+            edge_options,
+            node_options,
+            edge_options,
+            default_edge_id,
+            edge_options,
+            resubmit_vals,
+        )
 
     @app.callback(
         [Output("qlig-mode-a-wrapper", "style"), Output("qlig-mode-b-wrapper", "style")],
@@ -613,8 +660,9 @@ def register_qligfep_callbacks(app: Any) -> None:
             Input("qlig-triage-filter", "value"),
             Input("qlig-corr-estimator", "value"),
             Input("qlig-corr-options", "value"),
+            Input("qlig-project-data-store", "data"),
         ],
-        [State("qlig-project-data-store", "data"), State("md3-theme-store", "data")],
+        [State("md3-theme-store", "data")],
     )
     def _update_mode_b_views(
         label_mode: Optional[str],
@@ -671,8 +719,8 @@ def register_qligfep_callbacks(app: Any) -> None:
 
     @app.callback(
         Output("qlig-edge-drawer", "children"),
-        [Input("qlig-inspect-edge-select", "value")],
-        [State("qlig-project-data-store", "data"), State("md3-theme-store", "data")],
+        [Input("qlig-inspect-edge-select", "value"), Input("qlig-project-data-store", "data")],
+        [State("md3-theme-store", "data")],
     )
     def _update_edge_drawer(
         edge_id: Optional[str],

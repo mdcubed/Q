@@ -7,6 +7,7 @@ import os
 import shutil
 import stat
 import subprocess
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -90,6 +91,109 @@ def resolve_eq_stage_md_params(timestep: str, idx_eq: int) -> tuple[float, float
     eq_dt = 0.2 if idx_eq == 1 else stepsize
     eq_bc = 0.2 if idx_eq == 1 else (max(2.0, stepsize) if idx_eq <= 4 else 10.0)
     return eq_dt, eq_bc, None
+
+
+def render_scratch_preamble(cluster_cfg: Mapping[str, Any]) -> list[str]:
+    """Return shared bash scratch resolution + failure-sync/EXPRESS LOG trap helpers."""
+    scratch_base = str(cluster_cfg.get("SCRATCH_DIR", "") or "")
+    archive_logs = 1 if cluster_cfg.get("ARCHIVE_LOGS", False) else 0
+    compact_outputs = 1 if cluster_cfg.get("COMPACT_OUTPUTS", False) else 0
+    return [
+        f'SCRATCH_BASE="{scratch_base}"',
+        f"ARCHIVE_LOGS={archive_logs}",
+        f"COMPACT_OUTPUTS={compact_outputs}",
+        "",
+        "resolve_scratch_base() {",
+        '    local base="$1"',
+        '    local user_tag="${USER:-$(id -un 2>/dev/null || echo user)}"',
+        '    local candidate=""',
+        '    local probe=""',
+        '    for parent in "$base" "${TMPDIR:-/tmp}"; do',
+        '        if [ -z "$parent" ]; then continue; fi',
+        '        candidate="${parent%/}/$user_tag"',
+        '        if mkdir -p "$candidate" 2>/dev/null; then',
+        '            probe="$candidate/.qfep_write_probe.$$.$RANDOM"',
+        '            if : > "$probe" 2>/dev/null; then',
+        '                rm -f -- "$probe"',
+        '                printf \'%s\\n\' "$candidate"',
+        "                return 0",
+        "            fi",
+        "        fi",
+        "    done",
+        "    return 1",
+        "}",
+        "",
+        'active_scratch_dir=""',
+        'active_rundir=""',
+        "starttime=$(date +%s)",
+        "starttime_readable=$(date)",
+        "",
+        "write_footer() {",
+        "    rc=$?",
+        '    if [ "$rc" -ne 0 ] && [ -n "${active_scratch_dir:-}" ] && [ -d "$active_scratch_dir" ] && [ -n "${active_rundir:-}" ] && [ "$active_scratch_dir" != "$active_rundir" ]; then',
+        '        mkdir -p "$active_rundir"',
+        '        for diag in "$active_scratch_dir"/*.log "$active_scratch_dir"/*.tar.gz "$active_scratch_dir"/*.gz \\',
+        '                    "$active_scratch_dir"/qfep.out "$active_scratch_dir"/*.status \\',
+        '                    "$active_scratch_dir"/*.work "$active_scratch_dir"/*.done; do',
+        '            if [ -f "$diag" ]; then cp -f -- "$diag" "$active_rundir/" 2>/dev/null || true; fi',
+        "        done",
+        "    fi",
+        '    if [ -n "${active_scratch_dir:-}" ] && [ -d "$active_scratch_dir" ] && [ "$active_scratch_dir" != "${active_rundir:-}" ]; then',
+        '        rm -rf -- "$active_scratch_dir" 2>/dev/null || true',
+        "    fi",
+        "    endtime=$(date +%s)",
+        "    runtime=$((endtime - starttime))",
+        '    echo "#    EXPRESS LOG for jobid: ${SLURM_JOB_ID:-local}"',
+        '    echo "#    Slurm tasks: ${SLURM_NTASKS:-1}"',
+        '    echo "#    Starttime: $starttime_readable"',
+        '    echo "#    Endtime: $(date)"',
+        '    echo "#    Runtime: $((runtime / 3600))h:$((runtime % 3600 / 60))m:$((runtime % 60))s"',
+        '    echo "#    Random seed: ${seed:-unknown}"',
+        '    echo "#    Replicate Number: ${run_num:-${rep:-unknown}}"',
+        '    echo "#    Working Directory: ${workdir:-unknown}"',
+        '    echo "#    Exit status: $rc"',
+        "}",
+        "trap write_footer EXIT",
+    ]
+
+
+def render_scratch_enter(stage_tag: str) -> list[str]:
+    """Return bash lines entering local scratch when ``SCRATCH_BASE`` is configured."""
+    return [
+        'mkdir -p "$rundir"',
+        'active_rundir="$rundir"',
+        'execdir="$rundir"',
+        'if [ -n "$SCRATCH_BASE" ]; then',
+        '    if scratch_root=$(resolve_scratch_base "$SCRATCH_BASE"); then',
+        f'        execdir="$scratch_root/qfep_${{SLURM_JOB_ID:-$$}}_${{SLURM_ARRAY_TASK_ID:-0}}_{stage_tag}"',
+        '        mkdir -p "$execdir"',
+        '        active_scratch_dir="$execdir"',
+        "    else",
+        '        active_scratch_dir=""',
+        "    fi",
+        "else",
+        '    active_scratch_dir=""',
+        "fi",
+        'cd "$execdir"',
+    ]
+
+
+def render_scratch_sync() -> list[str]:
+    """Return bash lines syncing preserved outputs from ``active_scratch_dir`` back to ``$rundir``."""
+    return [
+        'if [ -n "${active_scratch_dir:-}" ] && [ "$active_scratch_dir" != "$rundir" ]; then',
+        "    sync_files=()",
+        '    for sf in *; do',
+        '        if [ -f "$sf" ]; then sync_files+=("$sf"); fi',
+        "    done",
+        '    if [ ${#sync_files[@]} -gt 0 ]; then',
+        '        cp -f -- "${sync_files[@]}" "$rundir/"',
+        "    fi",
+        '    cd "$rundir"',
+        '    rm -rf -- "$active_scratch_dir"',
+        '    active_scratch_dir=""',
+        "fi",
+    ]
 
 
 @dataclass
@@ -883,7 +987,8 @@ class QABFESetup:
                 f'workdir="{stage_dir.resolve()}"',
                 'inputfiles="$workdir/inputfiles"',
                 'rundir="$workdir/FEP1/$temperature/$run_num"',
-                'mkdir -p "$rundir" && cd "$rundir"',
+                *render_scratch_preamble(cluster_cfg),
+                *render_scratch_enter(f"abfe_{leg_name}_{stage_kind}"),
                 'cp "$inputfiles"/*.inp "$inputfiles"/*.top "$inputfiles"/*.fep .',
                 'sed -i "s/T_VAR/$temperature/g" *.inp',
                 'sed -i "s/FEP_VAR/FEP1.fep/g" *.inp',
@@ -900,11 +1005,54 @@ class QABFESetup:
         lines.append('if [ ! -f eq5.done ]; then')
         for eqf in eq_files:
             lines.append(f"  {mpirun} {eqf}.inp > {eqf}.log")
+            lines.append(
+                f'  grep -q "terminated normally" "{eqf}.log" 2>/dev/null || {{ echo "ERROR: {eqf}.log incomplete" >&2; exit 1; }}'
+            )
         lines.append("  touch eq5.done")
         lines.append("fi")
         for mdf in md_files:
             lines.append(f"{mpirun} {mdf}.inp > {mdf}.log")
-        lines.append("")
+        lines.extend(
+            [
+                "",
+                "incomplete_md=()",
+                f"for mdf in {' '.join(md_files)}; do",
+                '    if ! grep -q "terminated normally" "${mdf}.log" 2>/dev/null; then incomplete_md+=("${mdf}.log"); fi',
+                "done",
+                'if [ ${#incomplete_md[@]} -gt 0 ]; then',
+                '    echo "ERROR: QABFE logs incomplete: ${incomplete_md[*]}" >&2',
+                "    exit 1",
+                "fi",
+            ]
+        )
+        final_re_name = f"{md_files[-1]}.re" if md_files else "eq5.re"
+        lines.extend(
+            [
+                f'final_re_keep="{final_re_name}"',
+                'if [ "${COMPACT_OUTPUTS:-0}" -eq 1 ]; then',
+                '    if [ "${ARCHIVE_LOGS:-0}" -eq 1 ]; then',
+                "        log_files=()",
+                "        for lf in eq*.log md*.log; do",
+                '            if [ -f "$lf" ]; then log_files+=("$lf"); fi',
+                "        done",
+                '        if [ ${#log_files[@]} -gt 0 ]; then',
+                '            tar -czf "logs_rep${run_num}.tar.gz" "${log_files[@]}"',
+                '            rm -f -- "${log_files[@]}"',
+                "        fi",
+                "    fi",
+                "    for gf in *.dcd *.en *.top *.inp *.fep; do",
+                '        if [ -e "$gf" ]; then rm -f -- "$gf"; fi',
+                "    done",
+                "    for rf in *.re; do",
+                '        if [ ! -e "$rf" ]; then continue; fi',
+                '        if [ "$rf" = "$final_re_keep" ]; then continue; fi',
+                '        rm -f -- "$rf"',
+                "    done",
+                "fi",
+                *render_scratch_sync(),
+                "",
+            ]
+        )
 
         script_path = stage_dir / f"run{self.cfg.cluster}.sh"
         script_path.write_text("\n".join(lines))

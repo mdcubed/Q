@@ -46,7 +46,14 @@ from .charge_correction import (
     select_coion_water,
     write_cwt_parameters,
 )
-from .setup import TIMESTEP_FS, resolve_eq_stage_md_params, validate_timestep_and_perf
+from .setup import (
+    TIMESTEP_FS,
+    render_scratch_enter,
+    render_scratch_preamble,
+    render_scratch_sync,
+    resolve_eq_stage_md_params,
+    validate_timestep_and_perf,
+)
 from .restraint_math import (
     KB_KCAL,
     BoreschParams,
@@ -931,7 +938,8 @@ class QNEQABFESetup:
                 f'workdir="{stage_dir.resolve()}"',
                 'inputfiles="$workdir/inputfiles"',
                 'rundir="$workdir/$temperature/$run_num"',
-                'mkdir -p "$rundir" && cd "$rundir"',
+                *render_scratch_preamble(cluster_cfg),
+                *render_scratch_enter(f"neqeq_{job_name}"),
                 'cp "$inputfiles"/*.inp "$inputfiles"/*.top . 2>/dev/null || true',
                 'if [ -f "$inputfiles/FEP1.fep" ]; then cp "$inputfiles/FEP1.fep" .; fi',
                 'sed -i "s/T_VAR/$temperature/g" *.inp',
@@ -942,7 +950,48 @@ class QNEQABFESetup:
         )
         for st in steps:
             lines.append(f"{runner} {st}.inp > {st}.log")
-        lines.append("")
+        final_eq_re = f"{steps[-1]}.re" if steps else "eq_prod.re"
+        lines.extend(
+            [
+                "",
+                "incomplete_eq=()",
+                f"for st in {' '.join(steps)}; do",
+                '    if ! grep -q "terminated normally" "${st}.log" 2>/dev/null; then incomplete_eq+=("${st}.log"); fi',
+                "done",
+                'if [ ${#incomplete_eq[@]} -gt 0 ]; then',
+                '    echo "ERROR: NEQ end-state eq logs incomplete: ${incomplete_eq[*]}" >&2',
+                "    exit 1",
+                "fi",
+                f'final_re_keep="{final_eq_re}"',
+                'if [ "${COMPACT_OUTPUTS:-0}" -eq 1 ]; then',
+                '    if [ "${ARCHIVE_LOGS:-0}" -eq 1 ]; then',
+                "        eq_logs=()",
+                "        for lf in eq*.log; do",
+                '            if [ -f "$lf" ]; then eq_logs+=("$lf"); fi',
+                "        done",
+                '        if [ ${#eq_logs[@]} -gt 0 ]; then',
+                '            tar -czf "logs_eq_rep${run_num}.tar.gz" "${eq_logs[@]}"',
+                '            rm -f -- "${eq_logs[@]}"',
+                "        fi",
+                "    fi",
+                "    for gf in *.en *.top *.inp *.fep; do",
+                '        if [ -e "$gf" ]; then rm -f -- "$gf"; fi',
+                "    done",
+                "    for df in *.dcd; do",
+                '        if [ ! -e "$df" ]; then continue; fi',
+                '        if [ "$df" = "eq_prod.dcd" ] || [ "$df" = "prod.dcd" ]; then continue; fi',
+                '        rm -f -- "$df"',
+                "    done",
+                "    for rf in *.re; do",
+                '        if [ ! -e "$rf" ]; then continue; fi',
+                '        if [ "$rf" = "$final_re_keep" ]; then continue; fi',
+                '        rm -f -- "$rf"',
+                "    done",
+                "fi",
+                *render_scratch_sync(),
+                "",
+            ]
+        )
 
         script_path = stage_dir / f"run{self.cfg.cluster}.sh"
         script_path.write_text("\n".join(lines))
@@ -1018,7 +1067,8 @@ class QNEQABFESetup:
                 'inputfiles="$workdir/inputfiles"',
                 f'snapdir="{eq_source_dir.resolve()}/$temperature/$rep/snapshots"',
                 'rundir="$workdir/$temperature/$rep/$sw"',
-                'mkdir -p "$rundir" && cd "$rundir"',
+                *render_scratch_preamble(cluster_cfg),
+                *render_scratch_enter(f"qneq_{leg_name}_{direction}"),
                 'cp "$inputfiles/switch.inp" "$inputfiles/dualtop.top" "$inputfiles/FEP1.fep" .',
                 'if [ -f "$snapdir/snap_${sw}.re" ]; then cp "$snapdir/snap_${sw}.re" start.re; else echo "ERROR: Missing snapshot $snapdir/snap_${sw}.re" >&2; exit 1; fi',
                 f"seed=$(( ({int(self.cfg.random_seed)} + task_id * 17) % 32000 + 1 ))",
@@ -1028,6 +1078,16 @@ class QNEQABFESetup:
                 "",
                 "# Run serial qdyn with zero MPI overhead",
                 "$qdyn switch.inp > switch.log",
+                'grep -q "terminated normally" switch.log 2>/dev/null || { echo "ERROR: switch $sw incomplete" >&2; exit 1; }',
+                'if [ "${COMPACT_OUTPUTS:-0}" -eq 1 ]; then',
+                '    if [ "${ARCHIVE_LOGS:-0}" -eq 1 ] && [ -f switch.log ]; then',
+                "        gzip -f switch.log",
+                "    fi",
+                "    for gf in *.dcd *.en *.re *.top *.inp *.fep start.re; do",
+                '        if [ -e "$gf" ]; then rm -f -- "$gf"; fi',
+                "    done",
+                "fi",
+                *render_scratch_sync(),
                 "",
             ]
         )

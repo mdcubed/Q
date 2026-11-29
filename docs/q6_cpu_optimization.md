@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/qfep-overlap-dark.svg">
+    <img src="assets/qfep-overlap-blue.svg" alt="Q6 — Q-FEP Engine" width="110">
+  </picture>
+</p>
+
 # Q6 CPU Optimization & Cross-HPC Build Guide
 
 This document describes the portable Fortran CPU optimizations in Q6 (`src/q6`), how to build optimized binaries across HPC clusters, the `[MD]` input keywords, and recommended execution patterns for FEP/ABFE ensembles and single-trajectory equilibrations.
@@ -110,8 +117,20 @@ export OMP_PLACES=cores
 /path/to/qdyn_omp equil.inp > equil.log
 ```
 
-### Scratch I/O (`$TMPDIR`)
-Stage topology, restart, and trajectory outputs on node-local NVMe/SSD scratch (`$TMPDIR`) during the run and copy back only final logs/restarts/energy files to shared Lustre/GPFS storage to avoid metadata bottlenecks during large ensemble arrays.
+### Node-Local Scratch Staging (`/scratch` / `$TMPDIR`) & Output Compaction (`ILF` / `ILF_SERIAL`)
+On ILFGrid, both `ILF` and `ILF_SERIAL` in `src/QligFEP/settings/settings.py` enable `"SCRATCH_DIR": "/scratch"`, `"ARCHIVE_LOGS": True`, and `"COMPACT_OUTPUTS": True`:
+
+- **Zero shared-storage metadata storms:** All 5 Slurm runners (`QligFEP` Eq & NEQ², `QresFEP`, `QABFE` Eq & NEQ-TI) stage each replicate/array task into node-local `/scratch/$USER` (falling back cleanly to `${TMPDIR:-/tmp}/$USER` if `/scratch` is unavailable), keeping heavy trajectory/energy I/O off `/projects/...`.
+- **Validated compaction on exit:** Once `qdyn`/`qdynp` completes cleanly, logs are packed into `logs_rep<N>.tar.gz` (`eq_logs_rep<N>.tar.gz` / `switch.log.gz` for NEQ), analysis files (`qfep.out`, `energies.csv`, `qfep.inp`, `neq_*.log`, `foreign_bar.*`, `*.en.fhe`, `*.en.boresch`, `*.work`, final restart `.re`, `eq5.done`) are preserved, and bulky `*.dcd`, `*.en`, intermediate `*.re`, `*.top`, `*.inp`, and `*.fep` files are pruned before syncing back. On any non-zero failure, full diagnostic logs + `EXPRESS LOG` footer are synced back first.
+- **Archive-aware diagnostics & post-hoc cleanup:** `qfep_workflow --check` inspects both plain logs and `logs_rep*.tar.gz` / `eq_logs_rep*.tar.gz` archives transparently. To reclaim space/inodes in existing completed campaigns, run:
+
+```bash
+qfep_compact /path/to/campaign --dry-run          # preview reclaimable bytes & inodes
+qfep_compact /path/to/campaign                    # compact verified completed replicates
+qfep_compact /path/to/campaign --include-re --keep-en
+```
+
+*(Incomplete or failed replicates are never modified by `qfep_compact`.)*
 
 ---
 

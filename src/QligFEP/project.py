@@ -9,13 +9,11 @@ empty, or still-running directories:
   stages, OR a multi-ligand batch parent directory containing multiple ABFE projects).
 """
 
-from __future__ import annotations
-
 import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 QFEP_PROJECT_SCHEMA = "qfep_project/v1"
 PROJECT_MANIFEST_NAME = "qfep_project.json"
@@ -36,7 +34,7 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _safe_read_json(path: Path) -> tuple[dict[str, Any] | None, str | None]:
+def _safe_read_json(path: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """Read a JSON object safely without raising on missing or corrupt files."""
     if not path.is_file():
         return None, None
@@ -60,7 +58,7 @@ def _json_sanitize(obj: Any) -> Any:
     return obj
 
 
-def load_project_manifest(path_or_dir: Path | str) -> dict[str, Any] | None:
+def load_project_manifest(path_or_dir: Union[Path, str]) -> Optional[Dict[str, Any]]:
     """Load ``qfep_project.json`` from a file path or project directory, or ``None``."""
     p = Path(path_or_dir)
     manifest_path = p / PROJECT_MANIFEST_NAME if p.is_dir() else p
@@ -69,8 +67,8 @@ def load_project_manifest(path_or_dir: Path | str) -> dict[str, Any] | None:
 
 
 def save_project_manifest(
-    project_dir: Path | str,
-    manifest: dict[str, Any],
+    project_dir: Union[Path, str],
+    manifest: Dict[str, Any],
     *,
     filename: str = PROJECT_MANIFEST_NAME,
 ) -> Path:
@@ -88,9 +86,9 @@ def save_project_manifest(
     return out_path
 
 
-def _find_mapping_jsons(root: Path) -> list[str]:
+def _find_mapping_jsons(root: Path) -> List[str]:
     """Return candidate QligFEP mapping JSON paths (excluding ``qfep_project.json`` / ``*_ddG.json``)."""
-    candidates: list[str] = []
+    candidates = []  # type: List[str]
     for p in sorted(root.glob("*.json")):
         if p.name in {PROJECT_MANIFEST_NAME, "run_manifest.json", "boresch_params.json", "abfe_results.json"}:
             continue
@@ -102,15 +100,15 @@ def _find_mapping_jsons(root: Path) -> list[str]:
     return candidates
 
 
-def _discover_qligfep(root: Path) -> dict[str, Any]:
+def _discover_qligfep(root: Path) -> Dict[str, Any]:
     """Inspect a ``1.water`` / ``2.protein`` QligFEP directory tree."""
     water_dir = root / "1.water"
     protein_dir = root / "2.protein"
     legs_present = [name for name, d in (("1.water", water_dir), ("2.protein", protein_dir)) if d.is_dir()]
 
-    edge_map: dict[str, dict[str, Any]] = {}
+    edge_map = {}  # type: Dict[str, Dict[str, Any]]
     is_neq = False
-    temperatures: set[str] = set()
+    temperatures = set()  # type: Set[str]
 
     for leg_name in legs_present:
         leg_dir = root / leg_name
@@ -124,18 +122,24 @@ def _discover_qligfep(root: Path) -> dict[str, Any]:
             entry["legs"].append(leg_name)
             entry[leg_name] = str(edge_dir)
 
-            if (edge_dir / "inputfiles" / "run_neq.sh").exists() or any(edge_dir.glob("FEP*/**/neq_*.log")):
+            if (
+                (edge_dir / "inputfiles" / "run_neq.sh").exists()
+                or any(edge_dir.glob("**/neq_*.log"))
+            ):
                 is_neq = True
 
             rep_count = 0
             fep_stages = sorted(p for p in edge_dir.glob("FEP[0-9]*") if p.is_dir())
             if fep_stages:
-                for tdir in sorted(p for p in fep_stages[0].iterdir() if p.is_dir()):
-                    temperatures.add(tdir.name)
-                    rep_count = max(
-                        rep_count,
-                        sum(1 for r in tdir.iterdir() if r.is_dir() and r.name.isdigit()),
-                    )
+                tdirs = sorted(p for p in fep_stages[0].iterdir() if p.is_dir())
+            else:
+                tdirs = sorted(p for p in edge_dir.iterdir() if p.is_dir() and p.name.isdigit())
+            for tdir in tdirs:
+                temperatures.add(tdir.name)
+                rep_count = max(
+                    rep_count,
+                    sum(1 for r in tdir.iterdir() if r.is_dir() and r.name.isdigit()),
+                )
             entry["n_replicates"][leg_name] = rep_count
 
     mapping_jsons = _find_mapping_jsons(root)
@@ -155,16 +159,25 @@ def _discover_qligfep(root: Path) -> dict[str, Any]:
     }
 
 
-def _discover_qresfep(root: Path) -> dict[str, Any]:
-    """Inspect a ``protein`` / ``tripeptide`` QresFEP directory tree."""
+def _discover_qresfep(root: Path) -> Dict[str, Any]:
+    """Inspect a ``protein`` / ``tripeptide`` (or ``holo`` / ``apo``) QresFEP tree."""
     protein_dir = root / "protein"
     tripeptide_dir = root / "tripeptide"
+    holo_dir = root / "holo"
+    apo_dir = root / "apo"
     legs_present = [
-        name for name, d in (("protein", protein_dir), ("tripeptide", tripeptide_dir)) if d.is_dir()
+        name
+        for name, d in (
+            ("protein", protein_dir),
+            ("tripeptide", tripeptide_dir),
+            ("holo", holo_dir),
+            ("apo", apo_dir),
+        )
+        if d.is_dir()
     ]
 
-    mutations: dict[str, dict[str, Any]] = {}
-    temperatures: set[str] = set()
+    mutations = {}  # type: Dict[str, Dict[str, Any]]
+    temperatures = set()  # type: Set[str]
 
     for leg_name in legs_present:
         leg_dir = root / leg_name
@@ -172,7 +185,11 @@ def _discover_qresfep(root: Path) -> dict[str, Any]:
             if not fep_dir.is_dir():
                 continue
             m = _RESFEP_DIR_RE.match(fep_dir.name)
-            mut_name = f"{m.group(1)}{m.group(2)}{m.group(3)}" if m else fep_dir.name.removeprefix("FEP_")
+            mut_name = (
+                f"{m.group(1)}{m.group(2)}{m.group(3)}"
+                if m
+                else (fep_dir.name[4:] if fep_dir.name.startswith("FEP_") else fep_dir.name)
+            )
             rec = mutations.setdefault(
                 mut_name,
                 {
@@ -223,9 +240,9 @@ def _looks_like_qabfe_single(directory: Path) -> bool:
     return False
 
 
-def _discover_qabfe_single(root: Path) -> dict[str, Any]:
+def _discover_qabfe_single(root: Path) -> Dict[str, Any]:
     """Inspect a single QABFE directory (eq or neq, abfe or hydration)."""
-    warnings: list[str] = []
+    warnings = []  # type: List[str]
     manifest, err_m = _safe_read_json(root / "run_manifest.json")
     if err_m:
         warnings.append(err_m)
@@ -233,7 +250,7 @@ def _discover_qabfe_single(root: Path) -> dict[str, Any]:
     if err_r:
         warnings.append(err_r)
 
-    stages_found: list[str] = []
+    stages_found = []  # type: List[str]
     is_neq = False
     for leg in ("water", "complex"):
         leg_dir = root / leg
@@ -273,23 +290,25 @@ def _discover_qabfe_single(root: Path) -> dict[str, Any]:
     }
 
 
-def discover_project(root_dir: Path | str) -> dict[str, Any]:
+def discover_project(root_dir: Union[Path, str]) -> Dict[str, Any]:
     """Auto-discover QligFEP, QresFEP, or QABFE project layout from a directory path.
 
     Safely handles missing, partial, or unrecognized directories without raising uncaught
-    exceptions; returns diagnostic ``warnings`` instead.
+    exceptions; returns diagnostic ``warnings`` instead and populates ``resolved_root`` when
+    descending into canonical layout subdirectories (e.g. ``4_fep/`` or ``legs/``).
     """
     root = Path(root_dir)
-    base: dict[str, Any] = {
+    base = {
         "schema_version": QFEP_PROJECT_SCHEMA,
         "name": root.name,
         "root": str(root),
+        "resolved_root": str(root),
         "exists": root.is_dir(),
         "workflow": "unknown",
         "protocol": None,
         "partial": False,
         "warnings": [],
-    }
+    }  # type: Dict[str, Any]
     if not root.is_dir():
         base["warnings"].append(f"Directory does not exist: {root}")
         return base
@@ -299,13 +318,32 @@ def discover_project(root_dir: Path | str) -> dict[str, Any]:
         base["warnings"].append(err)
 
     has_qligfep = (root / "1.water").is_dir() or (root / "2.protein").is_dir()
-    has_qresfep = (root / "protein").is_dir() or (root / "tripeptide").is_dir()
+    sub_4fep = root / "4_fep"
+    has_4fep_qligfep = (
+        sub_4fep.is_dir() and ((sub_4fep / "1.water").is_dir() or (sub_4fep / "2.protein").is_dir())
+    )
+    has_qresfep = (
+        (root / "protein").is_dir()
+        or (root / "tripeptide").is_dir()
+        or (root / "holo").is_dir()
+        or (root / "apo").is_dir()
+    )
+    sub_legs = root / "legs"
+    has_legs_qresfep = sub_legs.is_dir() and any(
+        (sub_legs / leg).is_dir() for leg in ("protein", "tripeptide", "holo", "apo")
+    )
     has_qabfe_single = _looks_like_qabfe_single(root)
 
     if has_qligfep:
         info = _discover_qligfep(root)
+    elif has_4fep_qligfep:
+        info = _discover_qligfep(sub_4fep)
+        base["resolved_root"] = str(sub_4fep)
     elif has_qresfep:
         info = _discover_qresfep(root)
+    elif has_legs_qresfep:
+        info = _discover_qresfep(sub_legs)
+        base["resolved_root"] = str(sub_legs)
     elif has_qabfe_single:
         info = _discover_qabfe_single(root)
     else:
@@ -315,7 +353,7 @@ def discover_project(root_dir: Path | str) -> dict[str, Any]:
             if _looks_like_qabfe_single(child):
                 sub_info = _discover_qabfe_single(child)
                 sub_targets.append({"name": child.name, "root": str(child), **sub_info})
-        if sub_targets:
+        if len(sub_targets) >= 2:
             info = {
                 "workflow": "qabfe_batch",
                 "protocol": (
@@ -327,6 +365,10 @@ def discover_project(root_dir: Path | str) -> dict[str, Any]:
                 "targets": sub_targets,
                 "warnings": [w for t in sub_targets for w in t.get("warnings", [])],
             }
+        elif len(sub_targets) == 1:
+            single = sub_targets[0]
+            info = {k: v for k, v in single.items() if k not in {"name", "root"}}
+            base["resolved_root"] = str(single["root"])
         else:
             info = {}
             if manifest and manifest.get("workflow"):
@@ -343,10 +385,10 @@ def discover_project(root_dir: Path | str) -> dict[str, Any]:
 
 
 def load_or_discover_project(
-    root_dir: Path | str,
+    root_dir: Union[Path, str],
     *,
     save_manifest: bool = False,
-) -> dict[str, Any]:
+) -> Dict[str, Any]:
     """Discover a project under ``root_dir``, merge ``qfep_project.json``, optionally save it."""
     discovered = discover_project(root_dir)
     if save_manifest and discovered["exists"]:

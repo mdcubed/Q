@@ -17,6 +17,17 @@ starttime_readable=$(date)
 # Keep in sync with run.sh; parsed by QligFEP.IO.read_slurm_diagnostics.
 write_footer() {
     rc=$?
+    if [ "$rc" -ne 0 ] && [ -n "${active_scratch_dir:-}" ] && [ -d "$active_scratch_dir" ] && [ -n "${active_rundir:-}" ] && [ "$active_scratch_dir" != "$active_rundir" ]; then
+        mkdir -p "$active_rundir"
+        for diag in "$active_scratch_dir"/*.log "$active_scratch_dir"/*.tar.gz "$active_scratch_dir"/*.gz \
+                    "$active_scratch_dir"/qfep.out "$active_scratch_dir"/*.status \
+                    "$active_scratch_dir"/*.work "$active_scratch_dir"/*.done; do
+            [ -f "$diag" ] && cp -f -- "$diag" "$active_rundir/" 2>/dev/null || true
+        done
+    fi
+    if [ -n "${active_scratch_dir:-}" ] && [ -d "$active_scratch_dir" ] && [ "$active_scratch_dir" != "${active_rundir:-}" ]; then
+        rm -rf -- "$active_scratch_dir" 2>/dev/null || true
+    fi
     endtime=$(date +%s)
     runtime=$((endtime - starttime))
     echo "#    EXPRESS LOG for jobid: $SLURM_JOB_ID"
@@ -45,6 +56,32 @@ else
 fi
 inputfiles=$workdir/inputfiles
 fepfile=FEPS
+QFEP_SCRATCH_BASE="SCRATCH_DIR_VAR"
+QFEP_ARCHIVE_LOGS=ARCHIVE_LOGS_VAR
+QFEP_COMPACT_OUTPUTS=COMPACT_OUTPUTS_VAR
+
+resolve_scratch_base() {
+    local base="$1"
+    local user_tag="${USER:-$(id -un 2>/dev/null || echo user)}"
+    local candidate=""
+    local probe=""
+    for parent in "$base" "${TMPDIR:-/tmp}"; do
+        [ -n "$parent" ] || continue
+        candidate="${parent%/}/$user_tag"
+        if mkdir -p "$candidate" 2>/dev/null; then
+            probe="$candidate/.qfep_write_probe.$$.$RANDOM"
+            if : > "$probe" 2>/dev/null; then
+                rm -f -- "$probe"
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+active_scratch_dir=""
+active_rundir=""
 ncores=$SLURM_NTASKS
 
 # Debug prints
@@ -102,9 +139,22 @@ mpi_map="--map-by core --bind-to core"
 
 rundir=$workdir/$temperature/$run_num
 mkdir -p $rundir
-cd $rundir || exit
+active_rundir="$rundir"
+execdir="$rundir"
+if [ -n "$QFEP_SCRATCH_BASE" ]; then
+    if scratch_root=$(resolve_scratch_base "$QFEP_SCRATCH_BASE"); then
+        execdir="$scratch_root/qfep_${SLURM_JOB_ID:-$$}_${SLURM_ARRAY_TASK_ID:-0}_neq"
+        mkdir -p "$execdir"
+        active_scratch_dir="$execdir"
+    else
+        active_scratch_dir=""
+    fi
+else
+    active_scratch_dir=""
+fi
+cd "$execdir" || exit
 
-echo "Running NEQ in $rundir"
+echo "Running NEQ in $execdir (output dir: $rundir)"
 echo "Parameters T=$temperature, replicate=$run_num, seed=$seed, neq_reps=$neq_reps"
 echo
 
@@ -208,3 +258,30 @@ elif [ "$nsw_ok" -lt "$nsw" ]; then
 fi
 
 #CLEANUP
+if [ "${QFEP_COMPACT_OUTPUTS:-0}" -eq 1 ]; then
+    if [ "${QFEP_ARCHIVE_LOGS:-0}" -eq 1 ]; then
+        eq_archive_logs=()
+        for lf in eq*.log; do
+            if [ -f "$lf" ]; then eq_archive_logs+=("$lf"); fi
+        done
+        if [ ${#eq_archive_logs[@]} -gt 0 ]; then
+            tar -czf "eq_logs_rep${run_num}.tar.gz" "${eq_archive_logs[@]}"
+            rm -f -- "${eq_archive_logs[@]}"
+        fi
+    fi
+    for gf in *.dcd *.en *.re *.top eq*.inp relax_*.inp neq_*_run*.inp neq_*.inp switch_list.txt neq_launch.sh; do
+        if [ -e "$gf" ]; then rm -f -- "$gf"; fi
+    done
+fi
+if [ -n "${active_scratch_dir:-}" ] && [ "$active_scratch_dir" != "$rundir" ]; then
+    sync_files=()
+    for sf in *; do
+        if [ -f "$sf" ]; then sync_files+=("$sf"); fi
+    done
+    if [ ${#sync_files[@]} -gt 0 ]; then
+        cp -f -- "${sync_files[@]}" "$rundir/"
+    fi
+    cd "$rundir" || exit
+    rm -rf -- "$active_scratch_dir"
+    active_scratch_dir=""
+fi

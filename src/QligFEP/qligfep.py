@@ -1656,9 +1656,13 @@ class QligFEP:
         src = CONFIGS["INPUT_DIR"] + "/run_neq.sh"
         tgt = writedir + "/run" + self.cluster + ".sh"
 
-        replacements = dict(CLUSTER_DICT[self.cluster])
+        cluster_cfg = CLUSTER_DICT[self.cluster]
+        replacements = {k: v for k, v in cluster_cfg.items() if isinstance(v, str)}
         replacements["FEPS"] = "FEP1.fep"
         replacements["NEQ_REPS"] = str(self.neq_reps)
+        replacements["SCRATCH_DIR_VAR"] = str(cluster_cfg.get("SCRATCH_DIR", "") or "")
+        replacements["ARCHIVE_LOGS_VAR"] = "1" if cluster_cfg.get("ARCHIVE_LOGS", False) else "0"
+        replacements["COMPACT_OUTPUTS_VAR"] = "1" if cluster_cfg.get("COMPACT_OUTPUTS", False) else "0"
         n_switches = 2 * self.neq_reps
         ncores = max(n_switches, int(replacements["NTASKS"]))
         replacements["NTASKS"] = str(ncores)
@@ -1816,8 +1820,12 @@ class QligFEP:
             else "time $qdyn"
         )
 
-        replacements = dict(CLUSTER_DICT[self.cluster])
+        cluster_cfg = CLUSTER_DICT[self.cluster]
+        replacements = {k: v for k, v in cluster_cfg.items() if isinstance(v, str)}
         replacements["FEPS"] = "FEP1.fep"
+        replacements["SCRATCH_DIR_VAR"] = str(cluster_cfg.get("SCRATCH_DIR", "") or "")
+        replacements["ARCHIVE_LOGS_VAR"] = "1" if cluster_cfg.get("ARCHIVE_LOGS", False) else "0"
+        replacements["COMPACT_OUTPUTS_VAR"] = "1" if cluster_cfg.get("COMPACT_OUTPUTS", False) else "0"
         temps = [t.strip() for t in str(self.temperature).split(",") if t.strip()]
         nonlinear = getattr(self, "softcore_method", "standard") in {"gapsys", "beutler"}
         in_qfep_block = False

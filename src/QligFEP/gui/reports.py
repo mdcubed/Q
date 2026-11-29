@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from QligFEP import __version__
 
-from . import load_theme_css, logo_data_uri
+from . import load_theme_css, logo_data_uri, qfep_logo_data_uri
 
 MD3_PUBLICATION_PALETTE = (
     "#202B3E",
@@ -184,7 +184,8 @@ def _render_report_shell(
 
     css_text = load_theme_css()
     logo_uri = logo_data_uri("dark" if theme == "dark" else "blue")
-    favicon_uri = logo_data_uri("solid")
+    qfep_uri = qfep_logo_data_uri("lockup-dark" if theme == "dark" else "lockup-light")
+    favicon_uri = qfep_logo_data_uri("small")
     generated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
     ramp_divs = "".join(f'<div class="md3-ramp-step-{i}"></div>' for i in range(1, 11))
 
@@ -209,8 +210,11 @@ def _render_report_shell(
   <div class="md3-ramp-strip">{ramp_divs}</div>
   <header class="md3-navbar">
     <div class="md3-brand-block">
-      <h1 class="md3-product-title">Q-FEP \u00b7 {_html.escape(workflow_label)}</h1>
-      <div class="md3-provenance-badge">Q6 \u00b7 QligFEP \u00b7 QresFEP \u00b7 QABFE \u2014 <strong>qusers/Q</strong> | MD\u00b3 Group</div>
+      <img src="{qfep_uri}" alt="Q-FEP" class="md3-qfep-lockup">
+      <div class="md3-brand-meta">
+        <h1 class="md3-product-title">Q-FEP \u00b7 {_html.escape(workflow_label)}</h1>
+        <div class="md3-provenance-badge">Q6 \u00b7 QligFEP \u00b7 QresFEP \u00b7 QABFE \u2014 <strong>qusers/Q</strong> | MD\u00b3 Group</div>
+      </div>
     </div>
     <div class="md3-navbar-right">
       <div class="md3-logo-slot"><img src="{logo_uri}" alt="MD\u00b3 Group" class="md3-logo-mark"></div>

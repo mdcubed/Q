@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/qfep-overlap-lockup-dark.svg">
+    <img src="assets/qfep-overlap-lockup-light.svg" alt="Q-FEP GUI — Interactive MD³ Workbench" width="320">
+  </picture>
+</p>
+
 # Q-FEP GUI — Interactive Workbench User Guide
 
 **Q-FEP GUI** is an offline-first, Plotly Dash + MD³-themed workbench uniting **QligFEP** (ligand RBFE), **QresFEP** (protein residue mutation FEP), and **QABFE** (absolute binding & hydration free energy), plus **Cluster Profiles** management.
@@ -40,8 +47,15 @@ Optional startup flags:
 qfep-gui --project /path/to/fep_project --theme light --host 127.0.0.1 --port 8050
 ```
 
-- `--theme {light,dark}`: Light theme (Navy & Blue on Cream `#FBF9F3`, default for tables & maps) or Dark theme (Cream & Gold on Navy `#0B1A33`).
-- `--project <dir>`: Auto-loads `qfep_project.json` or auto-detects `QligFEP` (`1.water` + `2.protein`), `QresFEP` (`protein` + `tripeptide`), and `QABFE` (`run_manifest.json` / `water` + `complex` / batch parent directories).
+- `--theme {light,dark}`: Light theme (Navy & Blue on Cream `#FBF9F3`, default for tables & maps) or Dark theme (Cream & Navy `#0B1A33` with Gold accents).
+- `--project <dir>`: Auto-loads `qfep_project.json` or auto-detects `QligFEP` (`1.water` + `2.protein` / `4_fep/`), `QresFEP` (`protein` + `tripeptide` / `legs/`), and `QABFE` (`run_manifest.json` / `water` + `complex` / batch parent directories).
+
+### Interactive Workspace Browser, Progress/ETA Dock & Demo Pack
+
+- **Header & Workspace Bar:** Displays the theme-synchronized `Q-FEP` lockup alongside the **Workspace** input, **`Browse…`** modal trigger, **`Load Project`** button, live workflow status pill, and segmented **Setup & Export | Load & Analyze** switcher.
+- **Directory Browser (`Browse…`):** Browse server/local folders with breadcrumbs, quick filter, parent navigation, workflow badges, and one-click bookmarks (**Demo Data**, **Tutorials**, **Current Workspace**, **Home**). Clicking **Select & Load Folder** updates the workspace bar and closes the modal.
+- **Non-Blocking Load & Activity Dock:** Dataset parsing executes asynchronously in `JobRunner` while an animated progress banner shows `%`, step label, elapsed wall time, and ETA (`md3-progress-banner`). Completion automatically syncs `md3-project-store` and activates the matching workflow tab (`QligFEP`, `QresFEP`, or `QABFE`), while the bottom **Activity Dock** (`md3-activity-dock`) provides instant access to streaming Job Logs.
+- **Lightweight Demo Data Pack (`gui_demo_data/`):** Pick **`Demo Data`** inside `Browse…` (or pass `--project ../gui_demo_data/<folder>`) to explore all 6 pre-completed datasets (`~34 MB` total): `01_qligfep_windowed_tyk2`, `02_qligfep_windowed_5ht2a_2cb_2ch`, `03_qligfep_neq_tyk2`, `04_qresfep_t4l`, `05_qabfe_eq_batch`, and `06_qabfe_neq`.
 
 ---
 

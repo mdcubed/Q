@@ -1,4 +1,4 @@
-"""Persistent project bar, workflow mode switcher, theme toggle, and job log drawer."""
+"""Persistent workspace bar, workflow status pill, progress banner, and bottom activity dock."""
 
 import json
 from pathlib import Path
@@ -6,16 +6,26 @@ from typing import Any, Dict, Optional, Sequence, Union
 
 from .. import get_dash_modules
 
+_WORKFLOW_LABELS = {
+    "qligfep": "QligFEP",
+    "qresfep": "QresFEP",
+    "qabfe": "QABFE",
+    "qabfe_batch": "QABFE Batch",
+}
+
 
 def detect_project_layout(project_dir: Optional[Union[str, Path]]) -> Dict[str, Any]:
     """Safely inspect ``project_dir`` for QligFEP, QresFEP, or QABFE layouts.
 
-    Returns a normalized summary dictionary and never raises on missing paths.
+    Delegates to :func:`QligFEP.project.discover_project` when available (preserving
+    ``resolved_root`` auto-descent into ``4_fep/``, ``legs/``, or batch parents), with
+    a pure-stdlib fallback. Never raises on missing or partial paths.
     """
     if not project_dir:
         return {
             "exists": False,
             "path": "",
+            "resolved_root": "",
             "workflow": "unknown",
             "has_manifest": False,
             "summary": "No project directory selected",
@@ -26,13 +36,44 @@ def detect_project_layout(project_dir: Optional[Union[str, Path]]) -> Dict[str, 
         return {
             "exists": False,
             "path": str(root),
+            "resolved_root": str(root),
             "workflow": "unknown",
             "has_manifest": False,
             "summary": f"Path not found: {root}",
         }
 
     manifest_path = root / "qfep_project.json"
-    if manifest_path.is_file():
+    has_manifest = manifest_path.is_file()
+
+    try:
+        from QligFEP.project import discover_project
+
+        disc = discover_project(root)
+        wf = str(disc.get("workflow") or "unknown")
+        resolved = str(disc.get("resolved_root") or root)
+        proto = disc.get("protocol")
+        lbl = _WORKFLOW_LABELS.get(wf, wf.upper() if wf != "unknown" else "Directory")
+        if resolved != str(root) and wf != "unknown":
+            summary = f"Detected {lbl} ({proto or 'eq'}) via {Path(resolved).name}/"
+        elif wf != "unknown":
+            summary = f"Detected {lbl} ({proto or 'eq'})"
+        elif has_manifest:
+            summary = f"Loaded qfep_project.json ({wf})"
+        else:
+            summary = f"Directory ready ({root.name})"
+        return {
+            "exists": True,
+            "path": str(root),
+            "resolved_root": resolved,
+            "workflow": wf,
+            "protocol": proto,
+            "has_manifest": has_manifest,
+            "summary": summary,
+        }
+    except Exception:
+        pass
+
+    if has_manifest:
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -41,6 +82,7 @@ def detect_project_layout(project_dir: Optional[Union[str, Path]]) -> Dict[str, 
         return {
             "exists": True,
             "path": str(root),
+            "resolved_root": str(root),
             "workflow": workflow,
             "has_manifest": True,
             "summary": f"Loaded qfep_project.json ({workflow})",
@@ -50,15 +92,27 @@ def detect_project_layout(project_dir: Optional[Union[str, Path]]) -> Dict[str, 
         return {
             "exists": True,
             "path": str(root),
+            "resolved_root": str(root),
             "workflow": "qligfep",
             "has_manifest": False,
             "summary": "Detected QligFEP directory (1.water + 2.protein)",
+        }
+
+    if (root / "4_fep").is_dir() and ((root / "4_fep" / "1.water").is_dir() or (root / "4_fep" / "2.protein").is_dir()):
+        return {
+            "exists": True,
+            "path": str(root),
+            "resolved_root": str(root / "4_fep"),
+            "workflow": "qligfep",
+            "has_manifest": False,
+            "summary": "Detected QligFEP via 4_fep/",
         }
 
     if (root / "protein").is_dir() and (root / "tripeptide").is_dir():
         return {
             "exists": True,
             "path": str(root),
+            "resolved_root": str(root),
             "workflow": "qresfep",
             "has_manifest": False,
             "summary": "Detected QresFEP directory (protein + tripeptide)",
@@ -68,6 +122,7 @@ def detect_project_layout(project_dir: Optional[Union[str, Path]]) -> Dict[str, 
         return {
             "exists": True,
             "path": str(root),
+            "resolved_root": str(root),
             "workflow": "qabfe",
             "has_manifest": False,
             "summary": "Detected QABFE run directory",
@@ -77,6 +132,7 @@ def detect_project_layout(project_dir: Optional[Union[str, Path]]) -> Dict[str, 
         return {
             "exists": True,
             "path": str(root),
+            "resolved_root": str(root),
             "workflow": "qabfe",
             "has_manifest": False,
             "summary": "Detected QABFE legs (water + complex)",
@@ -85,10 +141,21 @@ def detect_project_layout(project_dir: Optional[Union[str, Path]]) -> Dict[str, 
     return {
         "exists": True,
         "path": str(root),
+        "resolved_root": str(root),
         "workflow": "unknown",
         "has_manifest": False,
         "summary": f"Directory ready ({root.name})",
     }
+
+
+def workflow_pill_text(layout_info: Dict[str, Any]) -> str:
+    """Format a compact CryoSPARC-style status pill label from ``detect_project_layout``."""
+    wf = str(layout_info.get("workflow") or "unknown")
+    if wf == "unknown":
+        return "No Workspace Loaded" if not layout_info.get("path") else "Unclassified Folder"
+    lbl = _WORKFLOW_LABELS.get(wf, wf.upper())
+    proto = layout_info.get("protocol")
+    return f"{lbl} · {str(proto).upper()}" if proto else lbl
 
 
 def build_project_bar(
@@ -99,7 +166,7 @@ def build_project_bar(
     hpc_tier: str = "offline",
     log_count: int = 0,
 ) -> Any:
-    """Build the persistent MD³ project loader, mode switcher, and theme toolbar."""
+    """Build the persistent MD³ workspace loader bar with directory browser & mode switch."""
     dash_mods = get_dash_modules()
     dcc = dash_mods["dcc"]
     html = dash_mods["html"]
@@ -110,13 +177,13 @@ def build_project_bar(
 
     return html.Div(
         id="md3-project-bar",
-        className="md3-project-bar",
+        className="md3-project-bar md3-workspace-bar",
         children=[
             html.Div(
-                style={"display": "flex", "alignItems": "center", "gap": "8px", "flexWrap": "wrap"},
+                className="md3-workspace-left",
                 children=[
                     html.Label(
-                        "Project Root:",
+                        "Workspace:",
                         htmlFor="md3-project-input",
                         style={"fontWeight": "700", "fontSize": "0.875rem"},
                     ),
@@ -126,13 +193,25 @@ def build_project_bar(
                         value=project_path,
                         placeholder="/path/to/fep_project",
                         className="md3-input",
-                        style={"minWidth": "300px"},
+                        style={"minWidth": "280px"},
+                    ),
+                    html.Button(
+                        "Browse\u2026",
+                        id="md3-browse-project-btn",
+                        n_clicks=0,
+                        className="md3-btn-secondary",
+                        title="Open interactive folder browser with Demo Data & Tutorial bookmarks",
                     ),
                     html.Button(
                         "Load Project",
                         id="md3-load-project-btn",
                         n_clicks=0,
                         className="md3-btn",
+                    ),
+                    html.Span(
+                        workflow_pill_text(layout_info),
+                        id="md3-workflow-pill",
+                        className="md3-workflow-pill",
                     ),
                     html.Span(
                         layout_info["summary"],
@@ -142,16 +221,26 @@ def build_project_bar(
                 ],
             ),
             html.Div(
-                style={"display": "flex", "alignItems": "center", "gap": "10px", "flexWrap": "wrap"},
+                className="md3-workspace-right",
                 children=[
-                    dcc.RadioItems(
-                        id="md3-mode-switch",
-                        options=[
-                            {"label": " Setup & Export", "value": "setup"},
-                            {"label": " Load & Analyze", "value": "analyze"},
+                    html.Div(
+                        className="md3-segmented-control",
+                        children=[
+                            dcc.RadioItems(
+                                id="md3-mode-switch",
+                                options=[
+                                    {"label": " Setup & Export", "value": "setup"},
+                                    {"label": " Load & Analyze", "value": "analyze"},
+                                ],
+                                value=mode,
+                                labelStyle={
+                                    "display": "inline-block",
+                                    "marginRight": "10px",
+                                    "fontSize": "0.84rem",
+                                    "fontWeight": "700",
+                                },
+                            )
                         ],
-                        value=mode,
-                        labelStyle={"display": "inline-block", "marginRight": "10px", "fontSize": "0.85rem"},
                     ),
                     html.Span(
                         tier_label,
@@ -159,17 +248,42 @@ def build_project_bar(
                         className="md3-provenance-badge",
                     ),
                     html.Button(
-                        f"Job Logs ({log_count})",
-                        id="md3-toggle-logs-btn",
-                        n_clicks=0,
-                        className="md3-btn-secondary",
-                    ),
-                    html.Button(
                         next_theme_label,
                         id="md3-theme-toggle-btn",
                         n_clicks=0,
                         className="md3-btn-secondary",
                     ),
+                ],
+            ),
+        ],
+    )
+
+
+def build_progress_banner(*, is_active: bool = False) -> Any:
+    """Build the animated background loading progress banner with step label & ETA."""
+    dash_mods = get_dash_modules()
+    html = dash_mods["html"]
+
+    return html.Div(
+        id="md3-progress-banner",
+        className="md3-progress-banner",
+        style={"display": "block" if is_active else "none"},
+        children=[
+            html.Div(
+                className="md3-progress-header",
+                children=[
+                    html.Strong("Loading workspace\u2026", id="md3-progress-label"),
+                    html.Span("0% \u00b7 Elapsed 0.0s \u00b7 ETA \u2014", id="md3-progress-stats", className="md3-caption"),
+                ],
+            ),
+            html.Div(
+                className="md3-progress-track",
+                children=[
+                    html.Div(
+                        id="md3-progress-fill",
+                        className="md3-progress-fill",
+                        style={"width": "0%"},
+                    )
                 ],
             ),
         ],
@@ -213,4 +327,58 @@ def build_job_log_drawer(
     )
 
 
-__all__ = ["build_job_log_drawer", "build_project_bar", "detect_project_layout"]
+def build_activity_dock(
+    *,
+    logs: Optional[Sequence[str]] = None,
+    jobs: Optional[Sequence[Dict[str, Any]]] = None,
+    is_open: bool = False,
+) -> Any:
+    """Build the sticky CryoSPARC-style bottom Activity Dock housing the job log drawer."""
+    dash_mods = get_dash_modules()
+    html = dash_mods["html"]
+
+    log_lines = list(logs or [])
+    job_list = list(jobs or [])
+    running_count = sum(1 for j in job_list if j.get("status") == "RUNNING")
+    pill_text = f"Running: {running_count}" if running_count else "Idle"
+    latest_summary = (
+        f"Latest: {job_list[0].get('name', '')} ({job_list[0].get('status', '')})"
+        if job_list
+        else "Activity Dock \u00b7 Background jobs & non-blocking dataset loads stream here"
+    )
+
+    return html.Div(
+        id="md3-activity-dock",
+        className="md3-activity-dock",
+        children=[
+            html.Div(
+                className="md3-activity-dock-bar",
+                children=[
+                    html.Div(
+                        style={"display": "flex", "alignItems": "center", "gap": "10px", "flexWrap": "wrap"},
+                        children=[
+                            html.Span(pill_text, id="md3-activity-pill", className="md3-provenance-badge"),
+                            html.Span(latest_summary, id="md3-activity-summary", className="md3-caption"),
+                        ],
+                    ),
+                    html.Button(
+                        f"Job Logs ({len(log_lines)})",
+                        id="md3-toggle-logs-btn",
+                        n_clicks=0,
+                        className="md3-btn-secondary",
+                    ),
+                ],
+            ),
+            build_job_log_drawer(logs=log_lines, jobs=job_list, is_open=is_open),
+        ],
+    )
+
+
+__all__ = [
+    "build_activity_dock",
+    "build_job_log_drawer",
+    "build_progress_banner",
+    "build_project_bar",
+    "detect_project_layout",
+    "workflow_pill_text",
+]

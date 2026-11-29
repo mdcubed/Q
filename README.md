@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/qfep-overlap-lockup-dark.svg">
+    <img src="docs/assets/qfep-overlap-lockup-light.svg" alt="Q-FEP — Free Energy Perturbation Suite" width="360">
+  </picture>
+</p>
+
 # Q
 
 qusers/Q (unified `mdcubed/Q` `ucph` development branch) is the repository for the Q molecular dynamics engine and accompanying free energy workflows: **Q engine (`q6`)**, **QligFEP**, **QresFEP**, **QABFE**, and **Q-FEP GUI**.
@@ -204,7 +211,7 @@ CLUSTER_DICT = {
 ```
 
 Pass the profile name, such as `MY_HPC`, to a QligFEP or QresFEP setup command
-with `--cluster`.
+with `--cluster`. On ILFGrid, `ILF` and `ILF_SERIAL` enable `"SCRATCH_DIR": "/scratch"`, `"ARCHIVE_LOGS": True`, and `"COMPACT_OUTPUTS": True` so Slurm runners automatically stage jobs onto node-local `/scratch/$USER` (fallback `$TMPDIR/$USER`) and archive/compact completed outputs back to shared storage.
 
 ## Q engine executables
 
@@ -279,7 +286,10 @@ The package provides these shared preparation tools:
 ### Q-FEP GUI
 
 - `qfep-gui` launches the MD³ Plotly Dash workbench (`--host`, `--port`, `--project`,
-  `--theme light|dark`; requires `pip install -e ".[gui]"`).
+  `--theme light|dark`; requires `pip install -e ".[gui]"`). Features an interactive
+  folder browser (`Browse…` with **Demo Data** & **Tutorials** bookmarks), non-blocking
+  progress/ETA loading with a bottom Activity Dock, auto-tab workflow switching, and a
+  lightweight 6-dataset demo pack (`gui_demo_data/`, `~34 MB` across Eq/NEQ QligFEP, QresFEP, and QABFE).
 
 ### Workflow tools
 
@@ -294,13 +304,17 @@ and are what the tutorials use (`src/QligFEP/pipeline`):
 - `qresfep_setup` prepares QresFEP mutation legs from the same inputs:
   protein/tripeptide, or holo/apo/tripeptide with a bound ligand.
 - `qfep_workflow` submits the prepared FEP directories, reports their state
-  (`--status`), diagnoses every replicate from its logs (`--check`), builds a
-  folder of the usable replicates for the analysers (`--stage`) and resubmits
-  failed replicates (`--retry`, optionally `--reseed`).
+  (`--status`), diagnoses every replicate from its logs (`--check`, supporting both
+  plain logs and compacted `logs_rep*.tar.gz` archives), builds a folder of the
+  usable replicates for the analysers (`--stage`) and resubmits failed replicates
+  (`--retry`, optionally `--reseed`).
 - `qfep_analysis windowed|neq|resfep` runs check, stage, the analyser and the
   convergence analysis in one go and writes a summary table.
 - `qfep_convergence windowed|neq` draws per-replicate and per-window
   convergence figures and flags outlier or unconverged replicates.
+- `qfep_compact <root_dir> [--dry-run] [--include-re] [--keep-en]` safely compacts
+  already-completed QligFEP/QresFEP/QABFE directories (`logs_rep*.tar.gz` archives,
+  pruning `*.dcd`/`*.en`/redundant `*.re` while never touching incomplete replicates).
 - `qparams_ffld` writes OPLS_2005 ligand parameters from Schrödinger's
   `ffld_server`; `qpick_frame` picks the MD frame closest to the mean ligand pose.
 

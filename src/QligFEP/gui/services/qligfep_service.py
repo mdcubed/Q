@@ -5,10 +5,10 @@ import json
 import math
 import os
 import stat
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 from scipy.optimize import brentq
@@ -245,30 +245,66 @@ def _load_mapping_payload(root: Path, mapping_json: Optional[Union[str, Path]] =
     }
 
 
+def _emit_progress(
+    progress_cb: Optional[Callable[[int, int, str], None]],
+    done: int,
+    total: int,
+    label: str,
+) -> None:
+    """Safely invoke an optional ``progress_cb(done, total, label)`` callback."""
+    if progress_cb is None:
+        return
+    try:
+        progress_cb(int(done), max(1, int(total)), str(label))
+    except Exception:
+        pass
+
+
 def _extract_node_metadata(mapping: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
     """Normalize node metadata (experimental dG, SMILES, charge) from mapping JSON."""
     nodes = {}  # type: Dict[str, Dict[str, Any]]
-    for raw in mapping.get("nodes", []) or []:
-        if not isinstance(raw, Mapping):
-            continue
-        node_id = str(raw.get("id") or raw.get("name") or "")
-        if not node_id:
-            continue
+    raw_nodes = mapping.get("nodes")
+    items = []  # type: List[Tuple[str, Mapping[str, Any]]]
+    if isinstance(raw_nodes, Mapping):
+        for key, val in raw_nodes.items():
+            if isinstance(val, Mapping):
+                node_id = str(val.get("id") or val.get("name") or key or "").strip()
+                if node_id:
+                    items.append((node_id, val))
+    elif isinstance(raw_nodes, Iterable) and not isinstance(raw_nodes, (str, bytes)):
+        for raw in raw_nodes:
+            if not isinstance(raw, Mapping):
+                continue
+            node_id = str(raw.get("id") or raw.get("name") or "").strip()
+            if node_id:
+                items.append((node_id, raw))
+
+    for node_id, raw in items:
         payload = raw.get("payload", {}) if isinstance(raw.get("payload"), Mapping) else {}
-        exp_val = (
-            raw.get("dg_value")
-            if raw.get("dg_value") is not None
-            else raw.get("dGexpt", payload.get("dGexpt", raw.get("dg_exp")))
-        )
+        exp_val = None
+        for candidate in (
+            raw.get("dg_value"),
+            raw.get("dGexpt"),
+            raw.get("dg_exp"),
+            payload.get("dg_value"),
+            payload.get("dGexpt"),
+            payload.get("dg_exp"),
+        ):
+            if candidate is not None:
+                exp_val = candidate
+                break
         try:
             dg_exp = float(exp_val) if exp_val is not None and np.isfinite(float(exp_val)) else None
         except (ValueError, TypeError):
             dg_exp = None
+        charge = raw.get("formal_charge")
+        if charge is None:
+            charge = raw.get("charge", payload.get("formal_charge", payload.get("charge")))
         nodes[node_id] = {
             "node_id": node_id,
             "dg_exp": dg_exp,
             "smiles": raw.get("smiles") or payload.get("smiles"),
-            "formal_charge": raw.get("formal_charge", payload.get("charge")),
+            "formal_charge": charge,
         }
 
     for edge in mapping.get("edges", []) or []:
@@ -284,6 +320,101 @@ def _extract_node_metadata(mapping: Mapping[str, Any]) -> Dict[str, Dict[str, An
                     "formal_charge": None,
                 }
     return nodes
+
+
+def _extract_sdf_smiles(
+    root: Union[str, Path],
+    needed_nodes: Optional[Iterable[str]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Fallback SMILES and formal charge extractor from ``*.sdf`` ligand files using RDKit."""
+    try:
+        from rdkit import Chem
+    except Exception:
+        return {}
+
+    needed_set = (
+        {str(n).strip() for n in needed_nodes if str(n).strip()}
+        if needed_nodes is not None
+        else None
+    )
+    if needed_set is not None and not needed_set:
+        return {}
+    needed_lower = {n.lower(): n for n in needed_set} if needed_set is not None else {}
+
+    base = Path(root)
+    search_dirs = []  # type: List[Path]
+    seen_dirs = set()
+    for cand in (base, base / "3_ligands", base.parent / "3_ligands", base.parent / "inputs"):
+        try:
+            resolved = cand.resolve()
+        except OSError:
+            resolved = cand
+        if resolved in seen_dirs:
+            continue
+        seen_dirs.add(resolved)
+        if cand.is_dir():
+            search_dirs.append(cand)
+
+    extracted = {}  # type: Dict[str, Dict[str, Any]]
+    for sdir in search_dirs:
+        try:
+            sdf_paths = sorted(sdir.glob("*.sdf"))
+        except OSError:
+            continue
+        for sdf_path in sdf_paths:
+            if needed_set is not None and len(extracted) >= len(needed_set):
+                return extracted
+            try:
+                suppl = Chem.SDMolSupplier(str(sdf_path), removeHs=False)
+            except Exception:
+                continue
+            if suppl is None:
+                continue
+            stem = sdf_path.stem
+            for mol in suppl:
+                if mol is None:
+                    continue
+                mol_name = ""
+                try:
+                    if mol.HasProp("_Name"):
+                        mol_name = str(mol.GetProp("_Name")).strip()
+                except Exception:
+                    mol_name = ""
+
+                matched_id = None
+                if needed_set is None:
+                    matched_id = mol_name or stem
+                else:
+                    for probe in (mol_name, stem):
+                        if not probe:
+                            continue
+                        if probe in needed_set:
+                            matched_id = probe
+                            break
+                        lower_hit = needed_lower.get(probe.lower())
+                        if lower_hit:
+                            matched_id = lower_hit
+                            break
+                if not matched_id or matched_id in extracted:
+                    continue
+                try:
+                    charge = int(Chem.GetFormalCharge(mol))
+                except Exception:
+                    charge = None
+                try:
+                    draw_mol = Chem.RemoveHs(mol)
+                except Exception:
+                    draw_mol = mol
+                try:
+                    smiles = Chem.MolToSmiles(draw_mol)
+                except Exception:
+                    continue
+                if smiles:
+                    extracted[matched_id] = {
+                        "smiles": smiles,
+                        "formal_charge": charge,
+                    }
+    return extracted
 
 
 def _normalize_part1_profile(
@@ -391,14 +522,20 @@ def _read_leg_directory(edge_dir: Optional[Path], leg_name: str, is_neq_hint: bo
         }
 
     fep_stages = sorted(p.name for p in edge_dir.glob("FEP[0-9]*") if p.is_dir())
-    fep_stage = fep_stages[0] if fep_stages else "FEP1"
-    stage_dir = edge_dir / fep_stage
-    temp_dirs = sorted(p for p in stage_dir.iterdir() if p.is_dir()) if stage_dir.is_dir() else []
+    if fep_stages:
+        fep_stage = fep_stages[0]  # type: Optional[str]
+        stage_dir = edge_dir / fep_stage
+        temp_dirs = sorted(p for p in stage_dir.iterdir() if p.is_dir()) if stage_dir.is_dir() else []
+    else:
+        fep_stage = None
+        stage_dir = edge_dir
+        temp_dirs = sorted(p for p in edge_dir.iterdir() if p.is_dir() and p.name.isdigit())
     temperature = temp_dirs[0].name if temp_dirs else "298"
     temp_dir = stage_dir / temperature
 
     inputs = sorted((edge_dir / "inputfiles").glob("md*.inp")) if (edge_dir / "inputfiles").is_dir() else []
-    input_n_lambdas = max(0, len(fep_stages) * (len(inputs) - 1)) if inputs else None
+    stage_factor = len(fep_stages) if fep_stages else 1
+    input_n_lambdas = max(0, stage_factor * (len(inputs) - 1)) if inputs else None
 
     slurm_by_rep = {}  # type: Dict[str, Dict[str, Any]]
     for slurm_out in sorted(edge_dir.glob("slurm*.out")):
@@ -428,7 +565,7 @@ def _read_leg_directory(edge_dir: Optional[Path], leg_name: str, is_neq_hint: bo
     is_neq = bool(
         is_neq_hint
         or (edge_dir / "inputfiles" / "run_neq.sh").exists()
-        or any(edge_dir.glob("FEP*/**/neq_*.log"))
+        or any(edge_dir.glob("**/neq_*.log"))
     )
 
     energies_by_method = {m: [] for m in methods}  # type: Dict[str, List[float]]
@@ -891,35 +1028,72 @@ def load_qligfep_project(
     use_cache: bool = True,
     max_workers: int = 8,
     thresholds: Optional[Any] = None,
+    progress_cb: Optional[Callable[[int, int, str], None]] = None,
 ) -> Dict[str, Any]:
     """Load and analyze a QligFEP Eq or NEQ project directory with mtime caching."""
     from QligFEP.project import discover_project
 
-    root = Path(project_dir)
-    discovery = discover_project(root)
+    raw_root = Path(project_dir)
+    discovery = discover_project(raw_root)
+    resolved_root = discovery.get("resolved_root")
+    root = Path(resolved_root) if resolved_root else raw_root
     mapping = _load_mapping_payload(root, mapping_json=mapping_json)
     mapping_path = mapping.get("_mapping_path")
 
+    edge_specs = mapping.get("edges", []) or []
+    total_steps = max(3, len(edge_specs) + 3)
+    _emit_progress(progress_cb, 1, total_steps, "Scanning {0} QligFEP edges...".format(len(edge_specs)))
+
     tracked_files = _collect_source_files(root, mapping_path)
-    cache = ProjectCache(root, schema_version="qligfep-gui-v1") if use_cache and root.is_dir() else None
+    cache = ProjectCache(root, schema_version="qligfep-gui-v2") if use_cache and root.is_dir() else None
 
     def _compute_raw() -> Dict[str, Any]:
         is_neq_hint = discovery.get("protocol") == "neq"
-        edge_specs = mapping.get("edges", []) or []
         raw_edges = {}  # type: Dict[str, Dict[str, Any]]
         if edge_specs:
             workers = max(1, min(int(max_workers), len(edge_specs)))
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                results = list(
-                    pool.map(lambda spec: _read_single_edge_bundle(root, spec, is_neq_hint), edge_specs)
-                )
-            for res in results:
-                raw_edges[res["edge_id"]] = res
+                future_to_idx = {
+                    pool.submit(_read_single_edge_bundle, root, spec, is_neq_hint): idx
+                    for idx, spec in enumerate(edge_specs)
+                }
+                ordered = [None] * len(edge_specs)  # type: List[Optional[Dict[str, Any]]]
+                completed = 0
+                for fut in as_completed(future_to_idx):
+                    idx = future_to_idx[fut]
+                    res = fut.result()
+                    ordered[idx] = res
+                    completed += 1
+                    _emit_progress(
+                        progress_cb,
+                        1 + completed,
+                        total_steps,
+                        "Reading edge {0} ({1}/{2})".format(res["edge_id"], completed, len(edge_specs)),
+                    )
+            for res in ordered:
+                if res is not None:
+                    raw_edges[res["edge_id"]] = res
 
         nodes_meta = _extract_node_metadata(mapping)
+        missing_smiles_nodes = [nid for nid, meta in nodes_meta.items() if not meta.get("smiles")]
+        if missing_smiles_nodes:
+            sdf_meta = _extract_sdf_smiles(root, missing_smiles_nodes)
+            for nid, extra in sdf_meta.items():
+                if nid in nodes_meta:
+                    if not nodes_meta[nid].get("smiles") and extra.get("smiles"):
+                        nodes_meta[nid]["smiles"] = extra["smiles"]
+                    if nodes_meta[nid].get("formal_charge") is None and extra.get("formal_charge") is not None:
+                        nodes_meta[nid]["formal_charge"] = extra["formal_charge"]
+
         mol_inputs = {
             nid: meta["smiles"] for nid, meta in nodes_meta.items() if meta.get("smiles")
         }
+        _emit_progress(
+            progress_cb,
+            total_steps - 2,
+            total_steps,
+            "Generating 2D depictions ({0} ligands)...".format(len(mol_inputs)),
+        )
         depictions = depict_ligands_svg_uris(mol_inputs)
         return {
             "project_root": str(root),
@@ -931,11 +1105,22 @@ def load_qligfep_project(
         }
 
     if cache is not None:
-        base_payload = cache.get_or_compute("qligfep_raw", tracked_files, _compute_raw)
+        computed = [False]
+
+        def _compute_and_mark() -> Dict[str, Any]:
+            computed[0] = True
+            return _compute_raw()
+
+        base_payload = cache.get_or_compute("qligfep_raw", tracked_files, _compute_and_mark)
+        if not computed[0] and edge_specs:
+            _emit_progress(progress_cb, total_steps - 2, total_steps, "Loaded cached edge energies")
     else:
         base_payload = _compute_raw()
 
-    return _recompute_summary(base_payload, thresholds=thresholds)
+    _emit_progress(progress_cb, total_steps - 1, total_steps, "Solving cycle closure & QC triage...")
+    summary = _recompute_summary(base_payload, thresholds=thresholds)
+    _emit_progress(progress_cb, total_steps, total_steps, "QligFEP project ready")
+    return summary
 
 
 def recompute_with_exclusions(

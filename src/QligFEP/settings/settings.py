@@ -190,6 +190,9 @@ ILF = {
             "module load openmpi/4.1.0",
         ]
     ),
+    "SCRATCH_DIR": "/scratch",
+    "ARCHIVE_LOGS": True,
+    "COMPACT_OUTPUTS": True,
     **Q_PATHS,
 }
 
@@ -208,6 +211,9 @@ ILF_SERIAL = {
             "module load openmpi/4.1.0",
         ]
     ),
+    "SCRATCH_DIR": "/scratch",
+    "ARCHIVE_LOGS": True,
+    "COMPACT_OUTPUTS": True,
     "USE_MPI": False,
     "QDYN": "qdyn=" + str((BIN / "qdyn").absolute()),
     "QDYNP": Q_PATHS["QDYNP"],

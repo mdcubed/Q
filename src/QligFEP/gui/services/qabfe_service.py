@@ -13,7 +13,7 @@ import sys
 import tempfile
 import types
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import plotly.graph_objects as go
@@ -731,6 +731,21 @@ def _analyze_partial_eq_stages(
     }
 
 
+def _emit_progress(
+    progress_cb: Optional[Callable[[int, int, str], None]],
+    done: int,
+    total: int,
+    label: str,
+) -> None:
+    """Safely invoke an optional ``progress_cb(done, total, label)`` callback."""
+    if progress_cb is None:
+        return
+    try:
+        progress_cb(int(done), max(1, int(total)), str(label))
+    except Exception:
+        pass
+
+
 def load_qabfe_run(
     project_dir: Union[Path, str],
     *,
@@ -739,6 +754,7 @@ def load_qabfe_run(
     temperature: Optional[float] = None,
     skip: int = 0,
     stride: int = 1,
+    progress_cb: Optional[Callable[[int, int, str], None]] = None,
 ) -> Dict[str, Any]:
     """Safely load a single QABFE run (Eq or NEQ, complete, partial, or setup-only)."""
     root = Path(project_dir)
@@ -761,12 +777,14 @@ def load_qabfe_run(
             "neq_work_traces": {},
         }
 
+    _emit_progress(progress_cb, 1, 4, f"Scanning QABFE directory ({root.name})...")
     sources = _collect_cache_sources(root)
     cache_key = f"qabfe_run_v1_{int(recompute)}_{temperature}_{skip}_{stride}"
     if cache and not recompute and sources:
         pcache = ProjectCache(root)
         cached = pcache.get(cache_key, sources)
         if isinstance(cached, dict):
+            _emit_progress(progress_cb, 4, 4, f"Loaded cached QABFE run ({root.name})")
             return cached
 
     from QligFEP.project import discover_project
@@ -783,6 +801,7 @@ def load_qabfe_run(
     expected_keys = _QABFE_HYD_STAGE_KEYS if mode == "hydration" else _QABFE_EQ_STAGE_KEYS
     warnings = list(discovered.get("warnings", []))
 
+    _emit_progress(progress_cb, 2, 4, f"Analyzing {protocol.upper()} QABFE energies...")
     results: Dict[str, Any] = {}
     if protocol == "neq":
         res_json = _safe_read_json(root / "neq_abfe_results.json")
@@ -838,6 +857,7 @@ def load_qabfe_run(
     missing_stages = list(results.get("missing_stages", []))
     qc_flags = sorted(set(results.get("qc_flags", [])))
 
+    _emit_progress(progress_cb, 3, 4, "Reading Boresch restraint logs...")
     boresch_logs = _load_boresch_logs_for_run(root)
     if boresch_logs["collinear_risk"] and "COLLINEAR_RISK" not in qc_flags:
         qc_flags.append("COLLINEAR_RISK")
@@ -907,6 +927,7 @@ def load_qabfe_run(
             ProjectCache(root).set(cache_key, sources, payload)
         except OSError:
             pass
+    _emit_progress(progress_cb, 4, 4, f"QABFE run ready ({root.name})")
     return payload
 
 
@@ -963,6 +984,7 @@ def load_qabfe_batch(
     exp_data: Optional[Union[Mapping[str, Any], Path, str]] = None,
     cache: bool = True,
     temperature: Optional[float] = None,
+    progress_cb: Optional[Callable[[int, int, str], None]] = None,
 ) -> Dict[str, Any]:
     """Load a multi-ligand batch QABFE parent directory safely, including partial runs."""
     root = Path(batch_dir)
@@ -1001,9 +1023,13 @@ def load_qabfe_batch(
             ):
                 candidate_dirs.append(child)
 
+    total_steps = max(2, len(candidate_dirs) + 1)
+    _emit_progress(progress_cb, 1, total_steps, f"Found {len(candidate_dirs)} QABFE targets...")
+
     rows: List[Dict[str, Any]] = []
     runs: Dict[str, Dict[str, Any]] = {}
-    for cdir in candidate_dirs:
+    for idx, cdir in enumerate(candidate_dirs, start=1):
+        _emit_progress(progress_cb, idx, total_steps, f"Loading {cdir.name} ({idx}/{len(candidate_dirs)})")
         run_info = load_qabfe_run(cdir, cache=cache, temperature=temperature)
         name = cdir.name
         runs[name] = run_info
@@ -1063,6 +1089,7 @@ def load_qabfe_batch(
             metrics["kendall_tau"] = float(kt)
             metrics["spearman_rho"] = float(sr)
 
+    _emit_progress(progress_cb, total_steps, total_steps, "QABFE batch ready")
     return {
         "exists": True,
         "batch_dir": str(root),
@@ -2147,6 +2174,9 @@ def build_qabfe_resubmit_plan(
     )
 
 
+load_qabfe_project = load_qabfe_run
+
+
 __all__ = [
     "GRADE_COLORS",
     "GRADE_SYMBOLS",
@@ -2161,6 +2191,7 @@ __all__ = [
     "export_qabfe_cluster_bundle",
     "find_low_adjacent_overlaps",
     "load_qabfe_batch",
+    "load_qabfe_project",
     "load_qabfe_run",
     "preview_boresch_anchors",
 ]

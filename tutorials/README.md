@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/qfep-overlap-lockup-dark.svg">
+    <img src="../docs/assets/qfep-overlap-lockup-light.svg" alt="Q-FEP — Free Energy Perturbation Suite" width="320">
+  </picture>
+</p>
+
 # Free-energy perturbation with Q
 
 [Q](../README.md) · [Soluble: T4 lysozyme](soluble/README.md) · [Membrane: 5-HT2A](membrane/README.md) · [Absolute BFE: QABFE](qabfe/README.md) · [Q-FEP GUI](gui/README.md)
@@ -149,7 +156,11 @@ qresfep_setup ... -c ILF_SERIAL --timestep 3fs --hmr-mass 2.5 --fast-nonbond on 
 qabfe ... -c ILF_SERIAL --timestep 3fs --hmr-mass 2.5 --fast-nonbond on --nb-precision double --prod-steps 33333
 ```
 
-See [`../docs/q6_cpu_optimization.md`](../docs/q6_cpu_optimization.md) and [`../docs/physics_and_implementation.md`](../docs/physics_and_implementation.md) for parity gates (`max|ΔE| ~ 1e-10`), `VDW_ARITHMETIC` (`AMBER14sb`) behavior, and build details.
+3. **Node-local `/scratch` staging & output compaction (`ILF` / `ILF_SERIAL`):**
+   - `ILF` and `ILF_SERIAL` automatically run MD in node-local `/scratch/$USER` (falling back to `$TMPDIR/$USER`), archive verbose logs into `logs_rep*.tar.gz` / `eq_logs_rep*.tar.gz`, prune multi-GB `*.dcd` / `*.en` / redundant `*.re` files once validated, and sync compact results back to `/projects/...`.
+   - `qfep_workflow --check` reads compacted archives automatically; use `qfep_compact <root_dir> [--dry-run]` to reclaim disk/inodes in older finished campaigns.
+
+See [`../docs/q6_cpu_optimization.md`](../docs/q6_cpu_optimization.md) and [`../docs/physics_and_implementation.md`](../docs/physics_and_implementation.md) for parity gates (`max|ΔE| ~ 1e-10`), `VDW_ARITHMETIC` (`AMBER14sb`) behavior, and build details. For an immediate interactive tour without cluster submissions, launch `qfep-gui` and click **`Browse…` → `Demo Data`** (`gui_demo_data/`).
 
 ## Before you start
 

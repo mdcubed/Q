@@ -22,6 +22,32 @@ else
 fi
 inputfiles=$workdir/inputfiles
 fepfiles=(FEPS)
+QFEP_SCRATCH_BASE="SCRATCH_DIR_VAR"
+QFEP_ARCHIVE_LOGS=ARCHIVE_LOGS_VAR
+QFEP_COMPACT_OUTPUTS=COMPACT_OUTPUTS_VAR
+
+resolve_scratch_base() {
+    local base="$1"
+    local user_tag="${USER:-$(id -un 2>/dev/null || echo user)}"
+    local candidate=""
+    local probe=""
+    for parent in "$base" "${TMPDIR:-/tmp}"; do
+        [ -n "$parent" ] || continue
+        candidate="${parent%/}/$user_tag"
+        if mkdir -p "$candidate" 2>/dev/null; then
+            probe="$candidate/.qfep_write_probe.$$.$RANDOM"
+            if : > "$probe" 2>/dev/null; then
+                rm -f -- "$probe"
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+active_scratch_dir=""
+active_rundir=""
 
 # Validate inputs
 if [ -z "$runs" ] || [ "$runs" -eq 0 ]; then
@@ -83,6 +109,18 @@ starttime_readable=$(date)
 write_footer() {
     rc=$?
     rm -f -- "$bridge_restart"
+    if [ "$rc" -ne 0 ] && [ -n "${active_scratch_dir:-}" ] && [ -d "$active_scratch_dir" ] && [ -n "${active_rundir:-}" ] && [ "$active_scratch_dir" != "$active_rundir" ]; then
+        mkdir -p "$active_rundir"
+        for diag in "$active_scratch_dir"/*.log "$active_scratch_dir"/*.tar.gz "$active_scratch_dir"/*.gz \
+                    "$active_scratch_dir"/qfep.out "$active_scratch_dir"/foreign_bar.* \
+                    "$active_scratch_dir"/energies.csv "$active_scratch_dir"/*.status \
+                    "$active_scratch_dir"/*.work "$active_scratch_dir"/*.done; do
+            [ -f "$diag" ] && cp -f -- "$diag" "$active_rundir/" 2>/dev/null || true
+        done
+    fi
+    if [ -n "${active_scratch_dir:-}" ] && [ -d "$active_scratch_dir" ] && [ "$active_scratch_dir" != "${active_rundir:-}" ]; then
+        rm -rf -- "$active_scratch_dir" 2>/dev/null || true
+    fi
     endtime=$(date +%s)
     runtime=$((endtime - starttime))
     echo "#    EXPRESS LOG for jobid: $SLURM_JOB_ID"
@@ -115,9 +153,22 @@ cd $tempdir || exit
 
 rundir=$tempdir/$run_num
 mkdir -p $rundir
-cd $rundir || exit
+active_rundir="$rundir"
+execdir="$rundir"
+if [ -n "$QFEP_SCRATCH_BASE" ]; then
+    if scratch_root=$(resolve_scratch_base "$QFEP_SCRATCH_BASE"); then
+        execdir="$scratch_root/qfep_${SLURM_JOB_ID:-$$}_${SLURM_ARRAY_TASK_ID:-0}_fep${stage}"
+        mkdir -p "$execdir"
+        active_scratch_dir="$execdir"
+    else
+        active_scratch_dir=""
+    fi
+else
+    active_scratch_dir=""
+fi
+cd "$execdir" || exit
 
-echo "Running FEP stage $stage in $rundir"
+echo "Running FEP stage $stage in $execdir (output dir: $rundir)"
 echo "Parameters T=$temperature, replicate=$run_num, seed=$seed"
 
 cp $inputfiles/md_${stage}_*.inp .
@@ -134,7 +185,11 @@ else
         echo "ERROR: FEP1 bridge restart is missing or empty: $bridge_restart"
         exit 1
     fi
-    mv -- "$bridge_restart" "$rundir/eq5.re"
+    if [ "$execdir" = "$rundir" ]; then
+        mv -- "$bridge_restart" "$rundir/eq5.re"
+    else
+        mv -- "$bridge_restart" "$execdir/eq5.re"
+    fi
 fi
 sed -i "s/T_VAR/$temperature/" *.inp
 sed -i "s/FEP_VAR/$fepfile/" *.inp
@@ -148,7 +203,9 @@ validate_qdyn_logs \
     "${eq_logs[@]}"
 printf 'status=ok\ntemperature=%s\nreplicate=%s\nseed=%s\nlogs_checked=%s\n' \
     "$temperature" "$run_num" "$seed" "${#eq_logs[@]}" > equilibration.status
-rm -f -- "${eq_logs[@]}"
+if [ "${QFEP_ARCHIVE_LOGS:-0}" -ne 1 ] && [ "${QFEP_COMPACT_OUTPUTS:-0}" -ne 1 ]; then
+    rm -f -- "${eq_logs[@]}"
+fi
 #RUN_1_FILES
 else
 #RUN_2_FILES
@@ -202,4 +259,31 @@ fi
 # Cleanup must stay inside the stage loop and follow all qdyn/qfep validation. On failure,
 # the current stage's energy, restart, input, topology and log files remain for diagnosis.
 #CLEANUP
+if [ "${QFEP_COMPACT_OUTPUTS:-0}" -eq 1 ]; then
+    if [ "${QFEP_ARCHIVE_LOGS:-0}" -eq 1 ]; then
+        log_files=()
+        for lf in eq*.log md_${stage}_*.log; do
+            if [ -f "$lf" ]; then log_files+=("$lf"); fi
+        done
+        if [ ${#log_files[@]} -gt 0 ]; then
+            tar -czf "logs_rep${run_num}.tar.gz" "${log_files[@]}"
+            rm -f -- "${log_files[@]}"
+        fi
+    fi
+    for gf in *.dcd *.en *.re *.top eq*.inp md*.inp *.fep; do
+        if [ -e "$gf" ]; then rm -f -- "$gf"; fi
+    done
+fi
+if [ -n "${active_scratch_dir:-}" ] && [ "$active_scratch_dir" != "$rundir" ]; then
+    sync_files=()
+    for sf in *; do
+        if [ -f "$sf" ]; then sync_files+=("$sf"); fi
+    done
+    if [ ${#sync_files[@]} -gt 0 ]; then
+        cp -f -- "${sync_files[@]}" "$rundir/"
+    fi
+    cd "$rundir" || exit
+    rm -rf -- "$active_scratch_dir"
+    active_scratch_dir=""
+fi
 done
