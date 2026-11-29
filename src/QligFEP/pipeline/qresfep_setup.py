@@ -389,9 +389,9 @@ def parse_args(argv=None):
     s.add_argument('--center', type=float, nargs=3, metavar=('X', 'Y', 'Z'),
                    help='one sphere centre for all mutations (default: the ligand centre with '
                         '--ligands, else one sphere per mutated residue)')
-    s.add_argument('--timestep', default='2fs', choices=('1fs', '2fs', '4fs'),
+    s.add_argument('--timestep', default='2fs', choices=('1fs', '2fs', '3fs', '4fs'),
                    help='timestep (default 2fs; 4fs requires --hmr-mass > 0)')
-    s.add_argument('--holo-timestep', choices=('1fs', '2fs', '4fs'),
+    s.add_argument('--holo-timestep', choices=('1fs', '2fs', '3fs', '4fs'),
                    help='a different timestep for the holo leg only')
     s.add_argument('--hmr-mass', type=float, default=0.0,
                    help='target H mass (amu) for HMR (0.0 disables; e.g. 3.024 for 4fs)')

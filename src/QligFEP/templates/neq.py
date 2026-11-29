@@ -19,6 +19,17 @@ NEQ_ENDPOINT_2FS_PARAMS = dict(
     interval_trajectory=100000000,
 )
 
+NEQ_ENDPOINT_3FS_PARAMS = dict(
+    stepsize=3.0,
+    temperature="T_VAR",
+    bath_coupling=10.0,
+    constrain_hydrogens=True,
+    constrain_solute=True,
+    interval_output=10,
+    interval_trajectory=100000000,
+    interval_non_bond=16,
+)
+
 NEQ_ENDPOINT_4FS_PARAMS = dict(
     stepsize=4.0,
     temperature="T_VAR",
@@ -42,7 +53,7 @@ NEQ_ENDPOINT_1FS_PARAMS = dict(
 
 
 def get_neq_endpoint_config(
-    timestep: Literal["1fs", "2fs", "4fs"],
+    timestep: Literal["1fs", "2fs", "3fs", "4fs"],
     shell_radius: int,
     steps: int,
     hmr_mass: float = 0.0,
@@ -66,15 +77,16 @@ def get_neq_endpoint_config(
     Returns:
         MDParameters for a relax/eq6/neq .inp file
     """
-    if timestep not in {"1fs", "2fs", "4fs"}:
+    if timestep not in {"1fs", "2fs", "3fs", "4fs"}:
         raise ValueError(f"Unsupported timestep: {timestep!r}")
-    if timestep == "4fs" and hmr_mass <= 0.0:
-        raise ValueError("timestep='4fs' requires hmr_mass > 0.0 (e.g. 3.024)")
+    if timestep in {"3fs", "4fs"} and hmr_mass <= 0.0:
+        raise ValueError(f"timestep={timestep!r} requires hmr_mass > 0.0 (e.g. 2.5 for 3fs, 3.024 for 4fs)")
     if fast_nonbond == "on" and nb_precision is None:
         nb_precision = "double"
     base_map = {
         "1fs": NEQ_ENDPOINT_1FS_PARAMS,
         "2fs": NEQ_ENDPOINT_2FS_PARAMS,
+        "3fs": NEQ_ENDPOINT_3FS_PARAMS,
         "4fs": NEQ_ENDPOINT_4FS_PARAMS,
     }
     base_params = base_map[timestep]
@@ -83,6 +95,7 @@ def get_neq_endpoint_config(
         steps=steps,
         shell_radius=shell_radius,
         hmr_mass=hmr_mass,
+        hmr_qatoms=hmr_mass > 0.0,
         fast_nonbond=fast_nonbond,
         nb_precision=nb_precision,
     )

@@ -129,7 +129,7 @@ def parse_arguments() -> argparse.Namespace:
         "--timestep",
         dest="timestep",
         default="2fs",
-        choices=["1fs", "2fs", "4fs"],
+        choices=["1fs", "2fs", "3fs", "4fs"],
         help="Simulation timestep; SHAKE/LINCS on hydrogens follows it (4fs requires --hmr-mass > 0). Defaults to 2fs.",
     )
     optional.add_argument(

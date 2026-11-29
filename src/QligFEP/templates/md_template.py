@@ -75,6 +75,7 @@ class MDParameters:
 
     # Q6 CPU optimization & Hydrogen Mass Repartitioning (omitted when default/None)
     hmr_mass: float = 0.0  # amu; 0.0 disables HMR
+    hmr_qatoms: bool = False  # repartition Q-atom X-H bonds as well as environment
     fast_nonbond: str | None = None  # "on" or "off"; None omits (engine default)
     nb_precision: str | None = None  # "double" or "mixed"; None omits (engine default)
 
@@ -185,6 +186,7 @@ def render_md_input(
         f"foreign_hamiltonian_mode  {foreign_hamiltonian_mode}\n" if foreign_lambdas else ""
     )
     hmr_setting = f"hmr_mass                  {params.hmr_mass}\n" if params.hmr_mass > 0.0 else ""
+    hmr_qatoms_setting = "hmr_qatoms                on\n" if params.hmr_qatoms else ""
     fast_nonbond_setting = (
         f"fast_nonbond              {params.fast_nonbond}\n"
         if params.fast_nonbond is not None
@@ -210,6 +212,7 @@ constraint_algorithm      {params.constraint_algorithm}
 lrf                       {onoff(params.lrf)}
 separate_scaling          {onoff(params.separate_scaling)}
 {hmr_setting}\
+{hmr_qatoms_setting}\
 {fast_nonbond_setting}\
 {nb_precision_setting}\
 {foreign_mode_setting}\

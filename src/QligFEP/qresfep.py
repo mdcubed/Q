@@ -279,12 +279,12 @@ class QresFEP:
             )
         if softcore_method not in SOFTCORE_METHODS:
             raise MutationError(f"Unsupported softcore method: {softcore_method!r}")
-        if timestep not in {"1fs", "2fs", "4fs"}:
+        if timestep not in {"1fs", "2fs", "3fs", "4fs"}:
             raise ValueError(f"Unsupported timestep: {timestep!r}")
         if hmr_mass < 0.0:
             raise ValueError(f"hmr_mass must be >= 0.0, got {hmr_mass}")
-        if timestep == "4fs" and hmr_mass <= 0.0:
-            raise ValueError("timestep='4fs' requires hmr_mass > 0.0 (e.g. 3.024)")
+        if timestep in {"3fs", "4fs"} and hmr_mass <= 0.0:
+            raise ValueError(f"timestep={timestep!r} requires hmr_mass > 0.0 (e.g. 2.5 for 3fs, 3.024 for 4fs)")
         if fast_nonbond is not None and fast_nonbond not in {"on", "off"}:
             raise ValueError(f"Unsupported fast_nonbond: {fast_nonbond!r}")
         if nb_precision is not None and nb_precision not in {"double", "mixed"}:

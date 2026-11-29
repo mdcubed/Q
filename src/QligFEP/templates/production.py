@@ -35,6 +35,18 @@ PRODUCTION_2FS_PARAMS = dict(
     interval_non_bond=25,
 )
 
+PRODUCTION_3FS_PARAMS = dict(
+    steps=3333,
+    stepsize=3.0,
+    temperature="T_VAR",
+    bath_coupling=10.0,
+    constrain_hydrogens=True,
+    interval_output=25,
+    interval_energy=10,
+    interval_trajectory=100,
+    interval_non_bond=16,
+)
+
 PRODUCTION_4FS_PARAMS = dict(
     steps=2500,
     stepsize=4.0,
@@ -61,7 +73,7 @@ PRODUCTION_1FS_PARAMS = dict(
 
 
 def get_production_config(
-    timestep: Literal["1fs", "2fs", "4fs"],
+    timestep: Literal["1fs", "2fs", "3fs", "4fs"],
     shell_radius: int,
     distance_restraint_force: float = 0.5,
     hmr_mass: float = 0.0,
@@ -88,22 +100,24 @@ def get_production_config(
     Returns:
         ProductionConfig for md_*.inp files
     """
-    if timestep not in {"1fs", "2fs", "4fs"}:
+    if timestep not in {"1fs", "2fs", "3fs", "4fs"}:
         raise ValueError(f"Unsupported timestep: {timestep!r}")
-    if timestep == "4fs" and hmr_mass <= 0.0:
-        raise ValueError("timestep='4fs' requires hmr_mass > 0.0 (e.g. 3.024)")
+    if timestep in {"3fs", "4fs"} and hmr_mass <= 0.0:
+        raise ValueError(f"timestep={timestep!r} requires hmr_mass > 0.0 (e.g. 2.5 for 3fs, 3.024 for 4fs)")
     if fast_nonbond == "on" and nb_precision is None:
         nb_precision = "double"
 
     base_map = {
         "1fs": PRODUCTION_1FS_PARAMS,
         "2fs": PRODUCTION_2FS_PARAMS,
+        "3fs": PRODUCTION_3FS_PARAMS,
         "4fs": PRODUCTION_4FS_PARAMS,
     }
     base_params = base_map[timestep]
     merged_params = {
         **base_params,
         "hmr_mass": hmr_mass,
+        "hmr_qatoms": hmr_mass > 0.0,
         "fast_nonbond": fast_nonbond,
         "nb_precision": nb_precision,
         **overrides,

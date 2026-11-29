@@ -113,7 +113,7 @@ def parser():
     g.add_argument('--replicates', type=int, default=10, help='replicates per leg (default: 10)')
     g.add_argument('--windows', type=int, default=100, help='lambda windows (default: 100)')
     g.add_argument('--sampling', default='sigmoidal', help='lambda spacing (default: sigmoidal)')
-    g.add_argument('--timestep', default='2fs', choices=['1fs', '2fs', '4fs'])
+    g.add_argument('--timestep', default='2fs', choices=['1fs', '2fs', '3fs', '4fs'])
     g.add_argument('--hmr-mass', type=float, default=0.0,
                    help='Target H mass (amu) for HMR (0.0 disables; e.g. 3.024 for 4fs)')
     g.add_argument('--fast-nonbond', choices=['on', 'off'], default=None,

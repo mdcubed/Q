@@ -141,7 +141,7 @@ def parse_arguments(program: str) -> argparse.Namespace:
         "-ts",
         "--timestep",
         dest="timestep",
-        choices=["1fs", "2fs", "4fs"],
+        choices=["1fs", "2fs", "3fs", "4fs"],
         default="2fs",
         help="Simulation timestep, default 2fs (4fs requires --hmr-mass > 0)",
     )

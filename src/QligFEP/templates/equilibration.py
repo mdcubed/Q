@@ -100,42 +100,67 @@ EQ5_2FS_PARAMS = dict(
     interval_output=25,
 )
 
-# 4fs timestep variants (HMR)
-EQ2_4FS_PARAMS = dict(
-    steps=2500,
-    stepsize=4.0,
+# 3fs/4fs HMR equilibration: ramp safely through eq1-eq4 before switching to 3.0/4.0 fs at eq5.
+EQ1_HMR_PARAMS = dict(
+    steps=10000,
+    stepsize=0.1,
+    temperature=1,
+    bath_coupling=0.2,
+    constrain_hydrogens=False,
+    interval_output=5,
+    interval_non_bond=25,
+)
+
+EQ2_HMR_PARAMS = dict(
+    steps=10000,
+    stepsize=1.0,
     temperature=50,
-    bath_coupling=4.0,
+    bath_coupling=2.0,
     constrain_hydrogens=True,
     interval_output=5,
-    interval_non_bond=12,
+    interval_non_bond=25,
 )
 
-EQ3_4FS_PARAMS = dict(
-    steps=2500,
-    stepsize=4.0,
+EQ3_HMR_PARAMS = dict(
+    steps=5000,
+    stepsize=2.0,
     temperature=150,
-    bath_coupling=4.0,
+    bath_coupling=2.0,
     constrain_hydrogens=True,
     interval_output=5,
-    interval_non_bond=12,
+    interval_non_bond=25,
 )
 
-EQ4_4FS_PARAMS = dict(
-    steps=2500,
-    stepsize=4.0,
+EQ4_HMR_PARAMS = dict(
+    steps=5000,
+    stepsize=2.0,
     temperature=275,
-    bath_coupling=4.0,
+    bath_coupling=2.0,
     constrain_hydrogens=True,
     interval_output=5,
-    interval_non_bond=12,
+    interval_non_bond=25,
+)
+
+EQ1_4FS_PARAMS = EQ1_HMR_PARAMS
+EQ2_4FS_PARAMS = EQ2_HMR_PARAMS
+EQ3_4FS_PARAMS = EQ3_HMR_PARAMS
+EQ4_4FS_PARAMS = EQ4_HMR_PARAMS
+
+EQ5_3FS_PARAMS = dict(
+    steps=33333,
+    stepsize=3.0,
+    temperature="T_VAR",
+    bath_coupling=3.0,
+    constrain_hydrogens=True,
+    interval_output=25,
+    interval_non_bond=16,
 )
 
 EQ5_4FS_PARAMS = dict(
     steps=25000,
     stepsize=4.0,
     temperature="T_VAR",
-    bath_coupling=10.0,
+    bath_coupling=4.0,
     constrain_hydrogens=True,
     interval_output=25,
     interval_non_bond=12,
@@ -182,11 +207,19 @@ EQ5_1FS_PARAMS = dict(
 # Config tuples: (name, params_dict, seq_restraint_force, dr_force, use_water_restraint)
 # ======================================================================================
 
+_CONFIGS_3FS = [
+    ("eq1", EQ1_HMR_PARAMS, 10.0, 1.5, False),
+    ("eq2", EQ2_HMR_PARAMS, 10.0, 1.5, False),
+    ("eq3", EQ3_HMR_PARAMS, 5.0, 1.5, False),
+    ("eq4", EQ4_HMR_PARAMS, 2.5, 1.5, False),
+    ("eq5", EQ5_3FS_PARAMS, 0.0, None, True),  # dr_force=None means use production dr_force
+]
+
 _CONFIGS_4FS = [
-    ("eq1", EQ1_PARAMS, 10.0, 1.5, False),
-    ("eq2", EQ2_4FS_PARAMS, 10.0, 1.5, False),
-    ("eq3", EQ3_4FS_PARAMS, 5.0, 1.5, False),
-    ("eq4", EQ4_4FS_PARAMS, 2.5, 1.5, False),
+    ("eq1", EQ1_HMR_PARAMS, 10.0, 1.5, False),
+    ("eq2", EQ2_HMR_PARAMS, 10.0, 1.5, False),
+    ("eq3", EQ3_HMR_PARAMS, 5.0, 1.5, False),
+    ("eq4", EQ4_HMR_PARAMS, 2.5, 1.5, False),
     ("eq5", EQ5_4FS_PARAMS, 0.0, None, True),  # dr_force=None means use production dr_force
 ]
 
@@ -242,7 +275,8 @@ RESFEP_EQ4_PARAMS = dict(
 _RESFEP_EQ5_BY_TIMESTEP = {
     "1fs": (EQ5_1FS_PARAMS["steps"], 1.0, False, 25),
     "2fs": (EQ5_2FS_PARAMS["steps"], 2.0, True, 25),
-    "4fs": (EQ5_4FS_PARAMS["steps"], 4.0, True, 12),
+    "3fs": (833333, 3.0, True, 16),
+    "4fs": (625000, 4.0, True, 12),
 }
 
 
@@ -252,17 +286,17 @@ def _validate_perf_options(
     fast_nonbond: str | None,
     nb_precision: str | None,
 ) -> str | None:
-    if timestep not in {"1fs", "2fs", "4fs"}:
+    if timestep not in {"1fs", "2fs", "3fs", "4fs"}:
         raise ValueError(f"Unsupported timestep: {timestep!r}")
-    if timestep == "4fs" and hmr_mass <= 0.0:
-        raise ValueError("timestep='4fs' requires hmr_mass > 0.0 (e.g. 3.024)")
+    if timestep in {"3fs", "4fs"} and hmr_mass <= 0.0:
+        raise ValueError(f"timestep={timestep!r} requires hmr_mass > 0.0 (e.g. 2.5 for 3fs, 3.024 for 4fs)")
     if fast_nonbond == "on" and nb_precision is None:
         return "double"
     return nb_precision
 
 
 def get_resfep_equilibration_configs(
-    timestep: Literal["1fs", "2fs", "4fs"],
+    timestep: Literal["1fs", "2fs", "3fs", "4fs"],
     shell_radius: int,
     eq5_steps: int | None = None,
     separate_scaling: bool = True,
@@ -320,6 +354,7 @@ def get_resfep_equilibration_configs(
                     **params,
                     "separate_scaling": separate_scaling,
                     "hmr_mass": hmr_mass,
+                    "hmr_qatoms": hmr_mass > 0.0,
                     "fast_nonbond": fast_nonbond,
                     "nb_precision": nb_precision,
                 },
@@ -334,7 +369,7 @@ def get_resfep_equilibration_configs(
 
 
 def get_equilibration_configs(
-    timestep: Literal["1fs", "2fs", "4fs"],
+    timestep: Literal["1fs", "2fs", "3fs", "4fs"],
     shell_radius: int,
     minimize: bool = False,
     hmr_mass: float = 0.0,
@@ -363,12 +398,13 @@ def get_equilibration_configs(
         List of EquilibrationConfig for eq1 through eq5
     """
     nb_precision = _validate_perf_options(timestep, hmr_mass, fast_nonbond, nb_precision)
-    configs_by_ts = {"1fs": _CONFIGS_1FS, "2fs": _CONFIGS_2FS, "4fs": _CONFIGS_4FS}
+    configs_by_ts = {"1fs": _CONFIGS_1FS, "2fs": _CONFIGS_2FS, "3fs": _CONFIGS_3FS, "4fs": _CONFIGS_4FS}
     raw_configs = configs_by_ts[timestep]
     configs = []
     for name, params, seq_force, dr_force, use_water in raw_configs:
         stage_params = dict(params)
         stage_params["hmr_mass"] = hmr_mass
+        stage_params["hmr_qatoms"] = hmr_mass > 0.0
         stage_params["fast_nonbond"] = fast_nonbond
         stage_params["nb_precision"] = nb_precision
         if name == "eq1":
