@@ -340,7 +340,7 @@ def format_edge_triage_rows(
         reason = e.get("status_reason") or status_reason(e)
         short_reason = _short_status_reason(reason)
         status_display = "{0} \u00b7 {1}".format(status_text, reason) if reason else status_text
-        status_table = "{0} \u00b7 {1}".format(status_text, short_reason) if short_reason else status_text
+        status_table = status_text
         calc_val, calc_sem = _estimator_calc_sem(e, estimator)
         exp_val = e.get("ddg_exp")
         if calc_val is not None and math.isfinite(float(calc_val)):
@@ -774,14 +774,34 @@ def _toggle(dcc: Any, component_id: str, on: bool) -> Any:
     )
 
 
-def _setting_row(html: Any, label: str, help_text: str, control: Any) -> Any:
+_SIM_TOGGLE_HINTS = {
+    "qlig-hmr": "qlig.setup.hmr",
+    "qlig-fast-nonbond": "qlig.setup.fast_nonbond",
+    "qlig-compact-outputs": "qlig.setup.compact",
+    "qlig-fire-min": "qlig.setup.minimize",
+    "qlig-production": "qlig.setup.production",
+}
+
+
+def _setting_row(
+    html: Any,
+    label: str,
+    help_text: str,
+    control: Any,
+    *,
+    wide: bool = False,
+    hint_key: Optional[str] = None,
+) -> Any:
+    cls = "md3-setting-row md3-setting-row--compact" + (" is-wide" if wide else "")
+    label_node = with_hint(
+        html.Span(label, className="md3-setting-label"),
+        hint_key,
+        text=(None if hint_key else (help_text or label)),
+    )
     return html.Div(
-        className="md3-setting-row",
+        className=cls,
         children=[
-            html.Div(
-                className="md3-setting-text",
-                children=[html.Div(label, className="md3-setting-label"), html.Div(help_text, className="md3-setting-help")],
-            ),
+            html.Div(className="md3-setting-text", children=[label_node]),
             control,
         ],
     )
@@ -1082,19 +1102,21 @@ def compute_qlig_setup_summary(
 
     rec_clean = str(receptor or "").strip()
     rec_lbl = Path(rec_clean).name if rec_clean else "No protein loaded"
-    if n_nodes:
+    if n_nodes and rec_clean:
         step1_sum = "{0} ligands \u00b7 {1}".format(n_nodes, rec_lbl)
+    elif n_nodes:
+        step1_sum = "{0} ligands".format(n_nodes)
     elif rec_clean:
-        step1_sum = "No ligands \u00b7 {0}".format(rec_lbl)
+        step1_sum = rec_lbl
     else:
-        step1_sum = "Load ligands and receptor"
+        step1_sum = ""
 
     if n_edges:
         step2_sum = "{0} ligands \u00b7 {1} edges \u00b7 {2} cycles".format(n_nodes, n_edges, n_cycles)
     elif n_nodes:
-        step2_sum = "{0} ligands \u00b7 add perturbation edges".format(n_nodes)
+        step2_sum = "{0} ligands".format(n_nodes)
     else:
-        step2_sum = "Build or edit the perturbation map"
+        step2_sum = ""
 
     ff_clean = str(ff or "OPLS2015")
     proto_clean = str(protocol or "eq").lower()
@@ -1241,7 +1263,7 @@ def _render_mode_a(
                 dcc.Input(
                     id="qlig-ligands-sdf",
                     type="text",
-                    placeholder="Path to .sdf or .smi, or inline SMILES name pairs",
+                    placeholder="Ligands file (.sdf, .smi, or SMILES)",
                     className="md3-input",
                     style={"flex": "1 1 260px"},
                 ),
@@ -1275,7 +1297,7 @@ def _render_mode_a(
                 dcc.Input(
                     id="qlig-receptor-pdb",
                     type="text",
-                    placeholder="receptor.pdb path",
+                    placeholder="Protein PDB",
                     debounce=True,
                     className="md3-input",
                     style={"flex": "1 1 200px"},
@@ -1283,7 +1305,7 @@ def _render_mode_a(
                 dcc.Input(
                     id="qlig-sphere-center",
                     type="text",
-                    placeholder="Center X,Y,Z or ref ligand",
+                    placeholder="Center X,Y,Z or ligand",
                     debounce=True,
                     className="md3-input",
                     style={"flex": "1 1 170px"},
@@ -1343,6 +1365,7 @@ def _render_mode_a(
         open_=True,
         completed=summary_info["step1_done"],
         summary_id="qlig-step-inputs-summary",
+        hint_key="qlig.setup.step_inputs",
     )
 
     # ---- Step 2: Perturbation map (full-width >= 480 px + on-map toolbar) ----
@@ -1482,10 +1505,10 @@ def _render_mode_a(
             ],
         ),
         html.P(
-            "Click two ligands to enable Add Edge, or click an edge to Remove or Suggest Intermediate.",
+            "",
             id="qlig-map-selection-hint",
             className="md3-caption",
-            style={"margin": "8px 0 0"},
+            style={"margin": "6px 0 0"},
         ),
         build_folded_group(
             "Edge list",
@@ -1503,30 +1526,38 @@ def _render_mode_a(
         open_=has_nodes or has_edges,
         completed=summary_info["step2_done"],
         summary_id="qlig-step-map-summary",
+        hint_key="qlig.setup.step_map",
     )
 
-    # ---- Step 3: Simulation (essential rows + folded Performance & Advanced) ----
+    # ---- Step 3: Simulation (compact 2-col grid + folded Performance & Advanced) ----
     toggles = [
-        _setting_row(html, label, help_text, _toggle(dcc, tid, default_on))
+        _setting_row(html, label, help_text, _toggle(dcc, tid, default_on), hint_key=_SIM_TOGGLE_HINTS.get(tid))
         for tid, label, help_text, default_on in SIM_TOGGLES
     ]
     perf_group = build_folded_group(
         "Performance & storage",
-        toggles
-        + [
-            _setting_row(
-                html,
-                "Scratch dir",
-                "Node-local scratch base ('off' disables).",
-                dcc.Input(
-                    id="qlig-scratch-dir",
-                    type="text",
-                    value="",
-                    placeholder="/scratch or $TMPDIR",
-                    className="md3-input",
-                    style={"width": "150px"},
-                ),
-            ),
+        [
+            html.Div(
+                className="md3-sim-grid",
+                children=toggles
+                + [
+                    _setting_row(
+                        html,
+                        "Scratch dir",
+                        "Node-local scratch base ('off' disables).",
+                        dcc.Input(
+                            id="qlig-scratch-dir",
+                            type="text",
+                            value="",
+                            placeholder="/scratch or $TMPDIR",
+                            className="md3-input",
+                            style={"width": "150px"},
+                        ),
+                        wide=True,
+                        hint_key="qlig.setup.scratch",
+                    ),
+                ],
+            )
         ],
         open_=False,
         group_id="qlig-sim-perf-fold",
@@ -1534,80 +1565,122 @@ def _render_mode_a(
     adv_group = build_folded_group(
         "Advanced overrides",
         [
-            _setting_row(
-                html,
-                "\u03bb sampling",
-                "Window spacing schedule.",
-                dcc.Dropdown(
-                    id="qlig-sampling",
-                    options=[{"label": x, "value": x} for x in ("sigmoidal", "linear", "exponential", "reverse_exponential")],
-                    value="sigmoidal",
-                    clearable=False,
-                    searchable=False,
-                    style={"width": "155px"},
-                ),
-            ),
-            _setting_row(
-                html,
-                "Timestep override",
-                "Auto = 3 fs with HMR, 2 fs without.",
-                dcc.Dropdown(
-                    id="qlig-timestep",
-                    options=[{"label": "Auto", "value": "auto"}] + [{"label": x, "value": x} for x in ("1fs", "2fs", "3fs", "4fs")],
-                    value="auto",
-                    clearable=False,
-                    searchable=False,
-                    style={"width": "110px"},
-                ),
-            ),
+            html.Div(
+                className="md3-sim-grid",
+                children=[
+                    _setting_row(
+                        html,
+                        "\u03bb sampling",
+                        "Window spacing schedule.",
+                        dcc.Dropdown(
+                            id="qlig-sampling",
+                            options=[
+                                {"label": x, "value": x}
+                                for x in ("sigmoidal", "linear", "exponential", "reverse_exponential")
+                            ],
+                            value="sigmoidal",
+                            clearable=False,
+                            searchable=False,
+                            style={"width": "155px"},
+                        ),
+                        hint_key="qlig.setup.sampling",
+                    ),
+                    _setting_row(
+                        html,
+                        "Timestep override",
+                        "Auto = 3 fs with HMR, 2 fs without.",
+                        dcc.Dropdown(
+                            id="qlig-timestep",
+                            options=[{"label": "Auto", "value": "auto"}]
+                            + [{"label": x, "value": x} for x in ("1fs", "2fs", "3fs", "4fs")],
+                            value="auto",
+                            clearable=False,
+                            searchable=False,
+                            style={"width": "110px"},
+                        ),
+                        hint_key="qlig.setup.timestep",
+                    ),
+                ],
+            )
         ],
         open_=False,
         group_id="qlig-sim-adv-fold",
     )
     step3_children = [
-        _setting_row(
-            html,
-            "Force Field",
-            "Ligand and protein parameter set.",
-            dcc.Dropdown(
-                id="qlig-ff",
-                options=[{"label": x, "value": x} for x in ("OPLS2015", "OPLS2005", "AMBER14sb")],
-                value="OPLS2015",
-                clearable=False,
-                searchable=False,
-                style={"width": "150px"},
-            ),
-        ),
-        _setting_row(
-            html,
-            "Protocol",
-            "Equilibrium \u03bb-windows (BAR) or NEQ switching.",
-            dcc.Dropdown(
-                id="qlig-protocol",
-                options=[{"label": "Equilibrium", "value": "eq"}, {"label": "NEQ Switching", "value": "neq"}],
-                value="eq",
-                clearable=False,
-                searchable=False,
-                style={"width": "150px"},
-            ),
-        ),
-        _setting_row(
-            html,
-            "Replicates",
-            "Independent seeds per leg.",
-            dcc.Input(id="qlig-replicates", type="number", value=5, min=1, className="md3-input", style={"width": "85px"}),
-        ),
-        _setting_row(
-            html,
-            "\u03bb-windows",
-            "Alchemical windows per leg.",
-            dcc.Input(id="qlig-windows", type="number", value=11, min=3, className="md3-input", style={"width": "85px"}),
-        ),
-        _setting_row(
-            html,
-            "Temperature (K)",
-            "Thermostat target bath temperature.",
-            dcc.Input(id="qlig-temperature", type="number", value=300.0, min=50, className="md3-input", style={"width": "85px"}),
+        html.Div(
+            className="md3-sim-grid",
+            children=[
+                _setting_row(
+                    html,
+                    "Force Field",
+                    "Ligand and protein parameter set.",
+                    dcc.Dropdown(
+                        id="qlig-ff",
+                        options=[{"label": x, "value": x} for x in ("OPLS2015", "OPLS2005", "AMBER14sb")],
+                        value="OPLS2015",
+                        clearable=False,
+                        searchable=False,
+                        style={"width": "150px"},
+                    ),
+                    hint_key="qlig.setup.forcefield",
+                ),
+                _setting_row(
+                    html,
+                    "Protocol",
+                    "Equilibrium \u03bb-windows (BAR) or NEQ switching.",
+                    dcc.Dropdown(
+                        id="qlig-protocol",
+                        options=[{"label": "Equilibrium", "value": "eq"}, {"label": "NEQ Switching", "value": "neq"}],
+                        value="eq",
+                        clearable=False,
+                        searchable=False,
+                        style={"width": "150px"},
+                    ),
+                    hint_key="qlig.setup.protocol",
+                ),
+                _setting_row(
+                    html,
+                    "Replicates",
+                    "Independent seeds per leg.",
+                    dcc.Input(
+                        id="qlig-replicates",
+                        type="number",
+                        value=5,
+                        min=1,
+                        className="md3-input",
+                        style={"width": "85px"},
+                    ),
+                    hint_key="qlig.setup.replicates",
+                ),
+                _setting_row(
+                    html,
+                    "\u03bb-windows",
+                    "Alchemical windows per leg.",
+                    dcc.Input(
+                        id="qlig-windows",
+                        type="number",
+                        value=11,
+                        min=3,
+                        className="md3-input",
+                        style={"width": "85px"},
+                    ),
+                    hint_key="qlig.setup.windows",
+                ),
+                _setting_row(
+                    html,
+                    "Temperature (K)",
+                    "Thermostat target bath temperature.",
+                    dcc.Input(
+                        id="qlig-temperature",
+                        type="number",
+                        value=300.0,
+                        min=50,
+                        className="md3-input",
+                        style={"width": "85px"},
+                    ),
+                    hint_key="qlig.setup.temperature",
+                ),
+            ],
         ),
         perf_group,
         adv_group,
@@ -1621,34 +1694,43 @@ def _render_mode_a(
         open_=False,
         completed=summary_info["step3_done"],
         summary_id="qlig-step-sim-summary",
+        hint_key="qlig.setup.step_sim",
     )
 
     # ---- Step 4: Cluster & output ----
     step4_children = [
-        _setting_row(
-            html,
-            "Cluster profile",
-            "Slurm template used for run wrappers.",
-            dcc.Dropdown(
-                id="qlig-cluster",
-                options=cluster_opts,
-                value=default_cluster,
-                clearable=False,
-                style={"width": "170px"},
-            ),
-        ),
-        _setting_row(
-            html,
-            "Output directory",
-            "Folder receiving mapping.json and Slurm wrappers.",
-            dcc.Input(
-                id="qlig-output-dir",
-                type="text",
-                value=project_dir,
-                placeholder="Bundle directory (defaults to open workspace)",
-                className="md3-input",
-                style={"width": "240px"},
-            ),
+        html.Div(
+            className="md3-sim-grid",
+            children=[
+                _setting_row(
+                    html,
+                    "Cluster profile",
+                    "Slurm template used for run wrappers.",
+                    dcc.Dropdown(
+                        id="qlig-cluster",
+                        options=cluster_opts,
+                        value=default_cluster,
+                        clearable=False,
+                        style={"width": "170px"},
+                    ),
+                    hint_key="qlig.setup.cluster",
+                ),
+                _setting_row(
+                    html,
+                    "Output directory",
+                    "Folder receiving mapping.json and Slurm wrappers.",
+                    dcc.Input(
+                        id="qlig-output-dir",
+                        type="text",
+                        value=project_dir,
+                        placeholder="Bundle directory (defaults to open workspace)",
+                        className="md3-input",
+                        style={"width": "220px"},
+                    ),
+                    wide=True,
+                    hint_key="qlig.setup.out_dir",
+                ),
+            ],
         ),
     ]
     step_cluster = build_setup_step(
@@ -1660,6 +1742,7 @@ def _render_mode_a(
         open_=False,
         completed=summary_info["step4_done"],
         summary_id="qlig-step-cluster-summary",
+        hint_key="qlig.setup.step_cluster",
     )
 
     # ---- Sticky Right Column: Review & Write ----
@@ -1967,6 +2050,7 @@ def _render_mode_b(
         stats=_summary_stats_from_kpis(kpis_strip),
         has_experimental=has_experimental and int((kpis_strip or {}).get("n") or 0) >= 2,
         excluded_count=sum(1 for e in edges if e.get("active") is False),
+        add_exp_action_id="qlig-add-exp-csv-btn" if not has_experimental else None,
     )
 
     graph_comp = build_perturbation_graph_component(
@@ -2072,14 +2156,13 @@ def _render_mode_b(
             plots=[ddg_wrap, dg_wrap],
         )
     else:
-        corr_section = build_correlation_card(
-            "qlig",
-            title="Correlation",
-            has_experimental=False,
-            show_mode_toggle=False,
-            empty_message="No experimental data",
-            empty_action_label="Add CSV",
-            empty_action_id="qlig-add-exp-csv-btn",
+        corr_section = html.Div(
+            id="qlig-corr-empty",
+            style={"display": "none"},
+            children=[
+                html.Div(id="qlig-corr-ddg-wrap"),
+                html.Div(id="qlig-corr-dg-wrap"),
+            ],
         )
 
     drawer = build_detail_drawer(
@@ -3289,7 +3372,7 @@ def register_qligfep_callbacks(app: Any) -> None:
             True,
             True,
             True,
-            "Click two ligands to enable Add Edge, or click an edge to Remove or Suggest Intermediate.",
+            "",
         )
 
     map_buttons = {

@@ -530,7 +530,7 @@ def test_build_qligfep_tab_mode_a_b_isolation(tmp_path, monkeypatch):
         "md3-toggle-switch",
         "md3-setup-shell",
         "Write Bundle",
-        "Local bundle (no scheduler detected)",
+        "Local bundle",
     ):
         assert cid in setup, cid
     for cid in (
@@ -546,7 +546,7 @@ def test_build_qligfep_tab_mode_a_b_isolation(tmp_path, monkeypatch):
         assert cid not in setup, cid
 
     analyze = repr(build_qligfep_tab(theme="light", mode="analyze"))
-    for cid in ("qlig-mode-b-panel", "qlig-summary-strip", "qlig-reset-view-btn", "qlig-layout-select", "qlig-triage-grid", "qlig-correlation-card", "qlig-resub-write-btn", "qlig-detail-drawer"):
+    for cid in ("qlig-mode-b-panel", "qlig-summary-strip", "qlig-reset-view-btn", "qlig-layout-select", "qlig-triage-grid", "qlig-add-exp-csv-btn", "qlig-resub-write-btn", "qlig-detail-drawer"):
         assert cid in analyze, cid
     for cid in ("qlig-mode-a-panel", "qlig-insert-int-btn", "qlig-write-bundle-btn", "qlig-setup-network-store"):
         assert cid not in analyze, cid
@@ -554,7 +554,7 @@ def test_build_qligfep_tab_mode_a_b_isolation(tmp_path, monkeypatch):
     monkeypatch.setattr(direct_mod.shutil, "which", _fake_which({"sbatch"}))
     hpc_setup = repr(build_qligfep_tab(mode="setup"))
     assert "Submit to Slurm" in hpc_setup
-    assert "Direct Slurm scheduler detected (sbatch ready)" in hpc_setup
+    assert "Slurm (HPC)" in hpc_setup
 
 
 @needs_rdkit

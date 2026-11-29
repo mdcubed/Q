@@ -215,15 +215,12 @@ def _replicates_pair_str(row: Mapping[str, Any]) -> str:
 
 def _status_display_parts(row: Mapping[str, Any]) -> Tuple[str, str, str]:
     st = str(row.get("status") or "MISSING").upper()
-    short_reason = format_qresfep_status_reason(row, short=True)
     if st == "GOOD":
         return "\u25cf Good", "is-good", "good"
     if st == "FAIR":
-        txt = f"\u25b2 Fair \u00b7 {short_reason}" if short_reason else "\u25b2 Fair"
-        return txt, "is-fair", "fair"
+        return "\u25b2 Fair", "is-fair", "fair"
     if st in ("BAD", "FAILED"):
-        txt = f"\u2715 Bad \u00b7 {short_reason}" if short_reason else "\u2715 Bad"
-        return txt, "is-bad", "bad"
+        return "\u2715 Bad", "is-bad", "bad"
     return "\u25cb Missing", "is-missing", "missing"
 
 
@@ -583,7 +580,7 @@ def _render_structure_tab_body(
                 "qresfep-vmax-btn",
                 "settings",
                 aria_label="Heatmap scale settings",
-                hint_key="qresfep.results.vmax",
+                hint_key="qres.results.vmax",
                 color=ICON_COLOR_HEADING,
             ),
             html.Div(
@@ -652,11 +649,20 @@ def _render_structure_tab_body(
     return html.Div(children=[header_row, viewer_node])
 
 
-def _qresfep_field(html: Any, label: str, control: Any, help_text: str = "") -> Any:
-    children = [html.Div(label, className="md3-field-label"), control]
-    if help_text:
-        children.append(html.Span(help_text, className="md3-field-help"))
-    return html.Div(className="md3-field", children=children)
+def _qresfep_field(
+    html: Any,
+    label: str,
+    control: Any,
+    help_text: str = "",
+    *,
+    hint_key: Optional[str] = None,
+) -> Any:
+    lbl = with_hint(
+        html.Span(label, className="md3-field-label"),
+        hint_key,
+        text=(None if hint_key else (help_text or label)),
+    )
+    return html.Div(className="md3-field", children=[lbl, control])
 
 
 def _default_compact_for_cluster(clusters: Mapping[str, Any], cluster_name: str) -> bool:
@@ -829,9 +835,9 @@ def _compute_qresfep_review_and_steps(
 
     hmr_label = f"{ts_val} HMR" if hmr_on else ts_val
     sphere_lbl = "Shared -cog" if sphere_clean == "shared_cog" else "Per-mutation"
-    pdb_name = Path(pdb_clean).name if pdb_clean else "No PDB loaded"
-    struct_sum = f"{pdb_name} \u00b7 Chain {chain_clean}" if pdb_clean else "No PDB loaded"
-    mut_sum = f"{len(mut_tokens)} mutation(s)" if mut_tokens else "No mutations listed"
+    pdb_name = Path(pdb_clean).name if pdb_clean else ""
+    struct_sum = f"{pdb_name} \u00b7 Chain {chain_clean}" if pdb_clean else ""
+    mut_sum = f"{len(mut_tokens)} mutation(s)" if mut_tokens else ""
     sphere_sum = f"{sphere_lbl} \u00b7 {radius_val:g} \u00c5"
     sim_sum = f"{ff_clean} \u00b7 {rep_val} reps \u00b7 {win_val} \u03bb \u00b7 {temp_val} K"
     cluster_sum = f"{cluster_clean} \u00b7 {workdir_clean}"
@@ -958,10 +964,11 @@ def _build_qresfep_mode_a(
                                     id="qresfep-setup-pdb-input",
                                     type="text",
                                     value="",
-                                    placeholder="/path/to/protein_prepared.pdb",
+                                    placeholder="Protein PDB",
                                     className="md3-input",
                                     style=full,
                                 ),
+                                hint_key="qres.setup.pdb",
                             )
                         ],
                     ),
@@ -977,11 +984,15 @@ def _build_qresfep_mode_a(
                                     value="A",
                                     clearable=False,
                                 ),
+                                hint_key="qres.setup.chain",
                             )
                         ],
                     ),
-                    html.Button(
-                        "Parse PDB", id="qresfep-parse-pdb-btn", n_clicks=0, className="md3-btn-secondary"
+                    with_hint(
+                        html.Button(
+                            "Parse PDB", id="qresfep-parse-pdb-btn", n_clicks=0, className="md3-btn-secondary"
+                        ),
+                        "qres.setup.parse_pdb",
                     ),
                 ],
             ),
@@ -989,7 +1000,7 @@ def _build_qresfep_mode_a(
                 id="qresfep-pdb-parse-status",
                 className="md3-caption",
                 style={"marginTop": "6px"},
-                children="Load a prepared PDB to inspect chains and anchor ligands.",
+                children="",
             ),
             html.Div(
                 style={"marginTop": "12px"},
@@ -1018,6 +1029,7 @@ def _build_qresfep_mode_a(
         ],
         open_=True,
         summary_id="qresfep-step-structure-summary",
+        hint_key="qres.setup.step_struct",
     )
 
     step_mutations = build_setup_step(
@@ -1092,16 +1104,19 @@ def _build_qresfep_mode_a(
             html.Div(
                 style={"display": "flex", "gap": "10px", "alignItems": "center", "marginTop": "10px"},
                 children=[
-                    html.Button(
-                        "Run Alanine Scan",
-                        id="qresfep-alascan-btn",
-                        n_clicks=0,
-                        className="md3-btn-secondary",
+                    with_hint(
+                        html.Button(
+                            "Run Alanine Scan",
+                            id="qresfep-alascan-btn",
+                            n_clicks=0,
+                            className="md3-btn-secondary",
+                        ),
+                        "qres.setup.ala_btn",
                     ),
                     html.Div(
                         id="qresfep-alascan-status",
                         className="md3-caption",
-                        children="Finds residues within cutoff of the ligand or site.",
+                        children="",
                     ),
                 ],
             ),
@@ -1121,13 +1136,14 @@ def _build_qresfep_mode_a(
                                 "fontFamily": "var(--md3-font-mono)",
                             },
                         ),
-                        "One per line or space-separated (e.g. LEU39ALA).",
+                        hint_key="qres.setup.mutations",
                     )
                 ],
             ),
         ],
         open_=False,
         summary_id="qresfep-step-mutations-summary",
+        hint_key="qres.setup.step_mut",
     )
 
     step_sphere = build_setup_step(
@@ -1195,6 +1211,7 @@ def _build_qresfep_mode_a(
                             className="md3-input",
                             style=full,
                         ),
+                        hint_key="qres.setup.radius",
                     ),
                     _qresfep_field(
                         html,
@@ -1209,12 +1226,14 @@ def _build_qresfep_mode_a(
                             className="md3-input",
                             style=full,
                         ),
+                        hint_key="qres.setup.nbo",
                     ),
                 ],
             ),
         ],
         open_=False,
         summary_id="qresfep-step-sphere-summary",
+        hint_key="qres.setup.step_sphere",
     )
 
     step_sim = build_setup_step(
@@ -1223,83 +1242,100 @@ def _build_qresfep_mode_a(
         "Simulation",
         sums["sim"],
         [
-            build_setting_row(
-                "Force Field",
-                "Protein force field for both legs.",
-                dcc.Dropdown(
-                    id="qresfep-ff",
-                    options=[{"label": f, "value": f} for f in QRESFEP_FORCE_FIELDS],
-                    value=QRESFEP_FORCE_FIELD,
-                    clearable=False,
-                ),
-                wide=True,
-            ),
-            build_setting_row(
-                "Replicates",
-                "Independent seeds per mutation leg.",
-                dcc.Input(
-                    id="qresfep-replicates",
-                    type="number",
-                    value=10,
-                    min=1,
-                    className="md3-input",
-                    style={"width": "90px"},
-                ),
-            ),
-            build_setting_row(
-                "\u03bb-Windows / Stage",
-                "FEP windows for each stage.",
-                dcc.Input(
-                    id="qresfep-windows",
-                    type="number",
-                    value=25,
-                    min=2,
-                    className="md3-input",
-                    style={"width": "90px"},
-                ),
-            ),
-            build_setting_row(
-                "Temperature (K)",
-                "Simulation temperature(s), space-separated.",
-                dcc.Input(
-                    id="qresfep-setup-temp",
-                    type="text",
-                    value="298",
-                    className="md3-input",
-                    style={"width": "90px"},
-                ),
+            html.Div(
+                className="md3-sim-grid",
+                children=[
+                    build_setting_row(
+                        "Force Field",
+                        "Protein force field for both legs.",
+                        dcc.Dropdown(
+                            id="qresfep-ff",
+                            options=[{"label": f, "value": f} for f in QRESFEP_FORCE_FIELDS],
+                            value=QRESFEP_FORCE_FIELD,
+                            clearable=False,
+                        ),
+                        hint_key="qres.setup.forcefield",
+                    ),
+                    build_setting_row(
+                        "Replicates",
+                        "Independent seeds per mutation leg.",
+                        dcc.Input(
+                            id="qresfep-replicates",
+                            type="number",
+                            value=10,
+                            min=1,
+                            className="md3-input",
+                            style={"width": "90px"},
+                        ),
+                        hint_key="qres.setup.replicates",
+                    ),
+                    build_setting_row(
+                        "\u03bb-Windows / Stage",
+                        "FEP windows for each stage.",
+                        dcc.Input(
+                            id="qresfep-windows",
+                            type="number",
+                            value=25,
+                            min=2,
+                            className="md3-input",
+                            style={"width": "90px"},
+                        ),
+                        hint_key="qres.setup.windows",
+                    ),
+                    build_setting_row(
+                        "Temperature (K)",
+                        "Simulation temperature(s), space-separated.",
+                        dcc.Input(
+                            id="qresfep-setup-temp",
+                            type="text",
+                            value="298",
+                            className="md3-input",
+                            style={"width": "90px"},
+                        ),
+                        hint_key="qres.setup.temperature",
+                    ),
+                ],
             ),
             build_folded_group(
                 "Performance & storage",
                 [
-                    build_setting_row(
-                        "HMR (3.0 fs / 2.5 amu)",
-                        "Hydrogen mass repartitioning for 3 fs step.",
-                        build_toggle_switch("qresfep-hmr-toggle", value=False),
-                    ),
-                    build_setting_row(
-                        "Fast Nonbonded SIMD",
-                        "Q6 vectorised nonbonded kernel.",
-                        build_toggle_switch("qresfep-fast-nonbond-toggle", value=False),
-                    ),
-                    build_setting_row(
-                        "Compact Outputs & Archive Logs",
-                        "Prune intermediate files and zip logs.",
-                        build_toggle_switch("qresfep-compact-toggle", value=default_compact),
-                    ),
-                    build_setting_row(
-                        "Scratch Dir",
-                        "Optional node-local scratch directory.",
-                        dcc.Input(
-                            id="qresfep-scratch-dir",
-                            type="text",
-                            value="",
-                            placeholder="cluster default",
-                            className="md3-input",
-                            style=full,
-                        ),
-                        wide=True,
-                    ),
+                    html.Div(
+                        className="md3-sim-grid",
+                        children=[
+                            build_setting_row(
+                                "HMR (3.0 fs / 2.5 amu)",
+                                "Hydrogen mass repartitioning for 3 fs step.",
+                                build_toggle_switch("qresfep-hmr-toggle", value=False),
+                                hint_key="qres.setup.hmr",
+                            ),
+                            build_setting_row(
+                                "Fast Nonbonded SIMD",
+                                "Q6 vectorised nonbonded kernel.",
+                                build_toggle_switch("qresfep-fast-nonbond-toggle", value=False),
+                                hint_key="qres.setup.fast_nonbond",
+                            ),
+                            build_setting_row(
+                                "Compact Outputs & Archive Logs",
+                                "Prune intermediate files and zip logs.",
+                                build_toggle_switch("qresfep-compact-toggle", value=default_compact),
+                                hint_key="qres.setup.compact",
+                            ),
+                            build_setting_row(
+                                "Scratch Dir",
+                                "Optional node-local scratch directory.",
+                                dcc.Input(
+                                    id="qresfep-scratch-dir",
+                                    type="text",
+                                    value="",
+                                    placeholder="cluster default",
+                                    className="md3-input",
+                                    style=full,
+                                ),
+                                wide=True,
+                                hint_key="qres.setup.scratch",
+                            ),
+                        ],
+                    )
                 ],
                 open_=False,
                 group_id="qresfep-perf-group",
@@ -1416,6 +1452,7 @@ def _build_qresfep_mode_a(
         ],
         open_=False,
         summary_id="qresfep-step-sim-summary",
+        hint_key="qres.setup.step_sim",
     )
 
     step_cluster = build_setup_step(
@@ -1424,29 +1461,36 @@ def _build_qresfep_mode_a(
         "Cluster & output",
         sums["cluster"],
         [
-            build_setting_row(
-                "Cluster Profile",
-                "Slurm preset (edit in Cluster Profiles).",
-                dcc.Dropdown(
-                    id="qresfep-cluster", options=cluster_options, value=default_cluster, clearable=False
-                ),
-                wide=True,
-            ),
-            build_setting_row(
-                "Output Directory",
-                "Target directory for bundle & scripts.",
-                dcc.Input(
-                    id="qresfep-setup-workdir",
-                    type="text",
-                    value="./qresfep_run",
-                    className="md3-input",
-                    style=full,
-                ),
-                wide=True,
+            html.Div(
+                className="md3-sim-grid",
+                children=[
+                    build_setting_row(
+                        "Cluster Profile",
+                        "Slurm preset (edit in Cluster Profiles).",
+                        dcc.Dropdown(
+                            id="qresfep-cluster", options=cluster_options, value=default_cluster, clearable=False
+                        ),
+                        hint_key="qres.setup.cluster",
+                    ),
+                    build_setting_row(
+                        "Output Directory",
+                        "Target directory for bundle & scripts.",
+                        dcc.Input(
+                            id="qresfep-setup-workdir",
+                            type="text",
+                            value="./qresfep_run",
+                            className="md3-input",
+                            style=full,
+                        ),
+                        wide=True,
+                        hint_key="qres.setup.workdir",
+                    ),
+                ],
             ),
         ],
         open_=False,
         summary_id="qresfep-step-cluster-summary",
+        hint_key="qres.setup.step_cluster",
     )
 
     review_card = build_review_write_card(
@@ -1576,6 +1620,7 @@ def _build_qresfep_mode_b(
         has_experimental=has_exp,
         excluded_count=0,
         extra_controls=[temp_ctrl],
+        add_exp_action_id="qresfep-add-exp-csv-btn" if not has_exp else None,
     )
 
     bar_fig = build_ddg_bar_figure(initial_rows, theme=theme, show_title=False)
@@ -1635,18 +1680,19 @@ def _build_qresfep_mode_b(
             )
         )
 
-    corr_card = build_correlation_card(
-        "qresfep",
-        title="Experimental Correlation",
-        has_experimental=has_exp,
-        show_mode_toggle=False,
-        show_ols=True,
-        show_quadrants=False,
-        export_graph_id="qresfep-exp-scatter-graph",
-        plots=corr_plots,
-        empty_message="No experimental data",
-        empty_action_label="Add CSV",
-        empty_action_id="qresfep-add-exp-csv-btn",
+    corr_card = (
+        build_correlation_card(
+            "qresfep",
+            title="Experimental Correlation",
+            has_experimental=True,
+            show_mode_toggle=False,
+            show_ols=True,
+            show_quadrants=False,
+            export_graph_id="qresfep-exp-scatter-graph",
+            plots=corr_plots,
+        )
+        if has_exp
+        else None
     )
 
     detail_drawer = build_detail_drawer(
@@ -1694,7 +1740,7 @@ def _build_qresfep_mode_b(
         dcc.Store(id="qresfep-resub-targets-store", data=[]),
         summary_strip,
         split_view,
-        corr_card,
+        *( [corr_card] if corr_card is not None else [] ),
         detail_drawer,
         resub_dialog,
         hidden_export_triggers,

@@ -609,7 +609,8 @@ class TestMD3ComplianceAndDashSmoke:
         assert rows[0]["min_overlap"] == "0.22"
         assert rows[0]["status_display"] == "● Good"
         assert rows[0]["selected"] is True
-        assert rows[1]["status_display"] == "✕ Bad · missing stages (3/5)"
+        assert rows[1]["status_display"] == "✕ Bad"
+        assert "missing stages (3/5)" in rows[1]["status_reason_full"]
         assert rows[1]["excluded"] is True
 
         cols = qabfe_tab.build_qabfe_ag_grid_columns()
@@ -683,7 +684,7 @@ class TestMD3ComplianceAndDashSmoke:
         for expected_id in (
             "qabfe-summary-strip",
             "qabfe-results-split",
-            "qabfe-correlation-card",
+            "qabfe-add-exp-csv-btn",
             "qabfe-detail-drawer",
             "qabfe-resub-modal",
             "qabfe-recompute-btn",
@@ -691,6 +692,7 @@ class TestMD3ComplianceAndDashSmoke:
             "md3-qabfe-run-store",
         ):
             assert expected_id in ids, f"Missing expected batch v3 ID: {expected_id}"
+        assert "qabfe-correlation-card" not in ids
 
         # Walk stores to confirm auto-selection of first valid target
         stack = [layout]

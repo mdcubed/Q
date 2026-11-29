@@ -48,14 +48,20 @@ def build_summary_count_children(
     cnt = dict(counts or {})
     total_n = int(cnt.get("total", 0))
     children = [html.Strong(f"{total_n} {item_label}")]  # type: List[Any]
-    for key, glyph, cls in (
-        ("bad", "\u2715", "is-bad"),
-        ("fair", "\u25b2", "is-fair"),
-        ("good", "\u25cf", "is-good"),
+    for key, glyph, cls, lbl in (
+        ("bad", "\u2715", "is-bad", "Bad"),
+        ("fair", "\u25b2", "is-fair", "Fair"),
+        ("good", "\u25cf", "is-good", "Good"),
     ):
         n = int(cnt.get(key, 0))
         if n > 0:
-            children.append(html.Span(f"{glyph} {n}", className=f"md3-status-pill {cls}"))
+            children.append(
+                with_hint(
+                    html.Span(f"{glyph} {n}", className=f"md3-status-pill {cls}"),
+                    "results.status." + key,
+                    text=f"{n} {lbl}. Click to filter.",
+                )
+            )
     return children
 
 
@@ -64,12 +70,26 @@ def build_summary_stat_nodes(
     *,
     has_experimental: Optional[bool] = None,
     empty_stats_text: Optional[str] = "No experimental data",
+    add_exp_action_id: Optional[Union[str, Dict[str, Any]]] = None,
 ) -> List[Any]:
     """Build compact stat readouts, hiding ``—`` placeholders when experimental data is absent (§1.7)."""
     html = get_dash_modules()["html"]
     raw_stats = list(stats or ())
     if has_experimental is False:
-        return [html.Span(str(empty_stats_text), className="md3-caption")] if empty_stats_text else []
+        if add_exp_action_id and empty_stats_text:
+            return [
+                with_hint(
+                    html.Button(
+                        f"{empty_stats_text} \u00b7 Add CSV",
+                        id=add_exp_action_id,
+                        n_clicks=0,
+                        type="button",
+                        className="md3-inline-cta",
+                    ),
+                    "results.add_csv",
+                )
+            ]
+        return [with_hint(html.Span(str(empty_stats_text), className="md3-caption"), "results.no_exp")] if empty_stats_text else []
 
     stat_nodes = []  # type: List[Any]
     for st in raw_stats:
@@ -109,6 +129,7 @@ def build_summary_strip(
     stats: Optional[Sequence[Dict[str, Any]]] = None,
     has_experimental: Optional[bool] = None,
     empty_stats_text: Optional[str] = "No experimental data",
+    add_exp_action_id: Optional[Union[str, Dict[str, Any]]] = None,
     excluded_count: int = 0,
     extra_controls: Optional[Sequence[Any]] = None,
     extra_actions: Optional[Sequence[Dict[str, str]]] = None,
@@ -152,6 +173,7 @@ def build_summary_strip(
         stats,
         has_experimental=has_experimental,
         empty_stats_text=empty_stats_text,
+        add_exp_action_id=add_exp_action_id,
     )
 
     excl_n = int(excluded_count or 0)
@@ -604,7 +626,7 @@ def build_correlation_card(
                 children=[
                     html.Div(
                         style={"display": "flex", "alignItems": "center", "gap": "16px", "flexWrap": "wrap"},
-                        children=[html.H3(title)] + header_controls,
+                        children=[with_hint(html.H3(title, id=f"{prefix}-corr-title"), "results.corr_card")] + header_controls,
                     ),
                     export_btn,
                 ],

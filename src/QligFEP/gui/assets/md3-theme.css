@@ -272,7 +272,8 @@ body {
   font-size: var(--fs-body);
 }
 
-.md3-sr-only {
+.md3-sr-only,
+.sr-only {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -2918,6 +2919,71 @@ body {
 body.md3-hints-off .tooltip,
 body.md3-hints-off .ag-tooltip {
   display: none !important;
+}
+
+/* ---- v3.1 Compact 2-Column Simulation Grid & Inline Strip CTA ---- */
+.md3-sim-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 20px;
+}
+
+.md3-sim-grid .md3-setting-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--divider);
+}
+
+.md3-sim-grid .md3-setting-label,
+.md3-setting-row .md3-setting-label {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--text-heading);
+  cursor: help;
+}
+
+.md3-setting-row--compact {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  padding: 4px 0;
+}
+
+.md3-inline-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 2px 10px;
+  border: 1px solid var(--divider);
+  border-radius: var(--r-ctl);
+  background: var(--chrome);
+  color: var(--label);
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.md3-inline-cta:hover {
+  border-color: var(--accent);
+}
+
+.md3-cli-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+@media (max-width: 820px) {
+  .md3-sim-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

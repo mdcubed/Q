@@ -248,15 +248,12 @@ def filter_qabfe_targets(
 
 def _qabfe_status_display_parts(row: Mapping[str, Any]) -> Tuple[str, str, str]:
     gr = str(row.get("grade") or "missing").lower()
-    short_reason = format_qabfe_status_reason(row, short=True)
     if gr == "good":
         return "\u25cf Good", "is-good", "good"
     if gr == "fair":
-        txt = f"\u25b2 Fair \u00b7 {short_reason}" if short_reason else "\u25b2 Fair"
-        return txt, "is-fair", "fair"
+        return "\u25b2 Fair", "is-fair", "fair"
     if gr == "bad":
-        txt = f"\u2715 Bad \u00b7 {short_reason}" if short_reason else "\u2715 Bad"
-        return txt, "is-bad", "bad"
+        return "\u2715 Bad", "is-bad", "bad"
     return "\u25cb Missing", "is-missing", "missing"
 
 
@@ -789,20 +786,19 @@ def _compute_qabfe_review_and_steps(
     if "skip_pb" in flags:
         cli_tokens.append("--skip-pb")
 
-    lig_lbl = Path(lig_clean).name if lig_clean else "No ligand"
-    prot_lbl = Path(prot_clean).name if prot_clean else ("Not used" if mode_clean == "hydration" else "No protein")
-    inputs_sum = (
-        f"{lig_lbl} \u00b7 {prot_lbl} \u00b7 R={radius_val:g} \u00c5"
-        if (lig_clean or prot_clean)
-        else "No ligand or protein loaded"
-    )
+    lig_lbl = Path(lig_clean).name if lig_clean else ""
+    prot_lbl = Path(prot_clean).name if prot_clean else ("Not used" if mode_clean == "hydration" else "")
+    if lig_clean or prot_clean:
+        inputs_sum = f"{lig_lbl or 'No ligand'} \u00b7 {prot_lbl or 'No protein'} \u00b7 R={radius_val:g} \u00c5"
+    else:
+        inputs_sum = ""
     if boresch_state and boresch_state.get("collinearity_check"):
         col_ok = bool((boresch_state.get("collinearity_check") or {}).get("ok"))
         boresch_sum = "Anchors OK (6 atoms)" if col_ok else "COLLINEAR_RISK detected"
     elif mode_clean == "hydration":
         boresch_sum = "Skipped (hydration)"
     else:
-        boresch_sum = "Anchors not previewed"
+        boresch_sum = ""
 
     calc_lbl = "Hydration" if mode_clean == "hydration" else "ABFE"
     proto_lbl = "NEQ" if proto_clean == "neq" else "EQ"
@@ -924,22 +920,22 @@ def _build_qabfe_setup_children(
                         dcc,
                         "Ligand Structure (.sdf / .pdb)",
                         "md3-qabfe-ligand-path",
-                        placeholder="/path/to/ligand.sdf",
+                        placeholder="Ligand (.sdf / .pdb)",
                     ),
                     _labeled_input(
                         html,
                         dcc,
                         "Protein Complex PDB (abfe)",
                         "md3-qabfe-protein-pdb",
-                        placeholder="/path/to/protein.pdb",
+                        placeholder="Protein PDB",
                     ),
                     _labeled_input(html, dcc, "Ligand Resname", "md3-qabfe-lig-resname", value="LIG"),
                     _labeled_input(
                         html,
                         dcc,
-                        "Sphere Center X Y Z (optional)",
+                        "Sphere Center X Y Z",
                         "md3-qabfe-center",
-                        placeholder="auto from ligand COM",
+                        placeholder="auto (ligand COM)",
                     ),
                     _labeled_input(
                         html,
@@ -986,14 +982,14 @@ def _build_qabfe_setup_children(
                                         dcc,
                                         "Water Sphere PDB",
                                         "md3-qabfe-water-pdb",
-                                        placeholder="optional pre-solvated water.pdb",
+                                        placeholder="optional water.pdb",
                                     ),
                                     _labeled_input(
                                         html,
                                         dcc,
                                         "Trajectory (.dcd/.pdb)",
                                         "md3-qabfe-trajectory-path",
-                                        placeholder="optional anchor refinement traj",
+                                        placeholder="optional anchor traj",
                                     ),
                                     _labeled_input(html, dcc, "Cysbond Spec", "md3-qabfe-cysbond", value="auto"),
                                 ],
@@ -1007,6 +1003,7 @@ def _build_qabfe_setup_children(
         ],
         open_=True,
         summary_id="qabfe-step-inputs-summary",
+        hint_key="qabfe.setup.step_inputs",
     )
 
     step_boresch = build_setup_step(
@@ -1022,11 +1019,14 @@ def _build_qabfe_setup_children(
                     html.Div(
                         style={"display": "flex", "gap": "8px", "alignItems": "center"},
                         children=[
-                            html.Button(
-                                "Preview Anchors",
-                                id="md3-qabfe-preview-anchors-btn",
-                                n_clicks=0,
-                                className="md3-btn-secondary",
+                            with_hint(
+                                html.Button(
+                                    "Preview Anchors",
+                                    id="md3-qabfe-preview-anchors-btn",
+                                    n_clicks=0,
+                                    className="md3-btn-secondary",
+                                ),
+                                "qabfe.setup.preview_anchors",
                             ),
                             with_hint(
                                 html.Button(
@@ -1044,17 +1044,13 @@ def _build_qabfe_setup_children(
             html.Div(id="md3-qabfe-mol-container", children=_qabfe_viewer(None, theme=theme)),
             html.Div(
                 id="md3-qabfe-boresch-preview-summary",
-                style={"marginTop": "10px"},
-                children=[
-                    html.P(
-                        "Selected anchors (p1\u2013p3, l1\u2013l3) and collinearity check appear here.",
-                        className="md3-caption",
-                    )
-                ],
+                style={"marginTop": "8px"},
+                children=[],
             ),
         ],
         open_=False,
         summary_id="qabfe-step-boresch-summary",
+        hint_key="qabfe.setup.step_boresch",
     )
 
     step_sim = build_setup_step(
@@ -1063,107 +1059,124 @@ def _build_qabfe_setup_children(
         "Simulation",
         sums["sim"],
         [
-            build_setting_row(
-                "Calculation",
-                "Binding (complex + water) or hydration only.",
-                dcc.Dropdown(
-                    id="md3-qabfe-mode",
-                    options=[
-                        {"label": "ABFE (complex + water)", "value": "abfe"},
-                        {"label": "Hydration (water)", "value": "hydration"},
-                    ],
-                    value="abfe",
-                    clearable=False,
-                ),
-                wide=True,
-            ),
-            build_setting_row(
-                "Protocol",
-                "Equilibrium MBAR/BAR or NEQ Crooks switching.",
-                dcc.Dropdown(
-                    id="md3-qabfe-protocol",
-                    options=[
-                        {"label": "EQ \u2014 MBAR/BAR", "value": "eq"},
-                        {"label": "NEQ \u2014 TI Crooks", "value": "neq"},
-                    ],
-                    value="eq",
-                    clearable=False,
-                ),
-                wide=True,
-            ),
-            build_setting_row(
-                "Force Field",
-                "Protein and ligand force field family.",
-                dcc.Dropdown(
-                    id="md3-qabfe-ff",
-                    options=[
-                        {"label": ff, "value": ff}
-                        for ff in ("AMBER14sb", "OPLS2015", "OPLS2005", "OPLSAAM", "CHARMM36")
-                    ],
-                    value="AMBER14sb",
-                    clearable=False,
-                ),
-                wide=True,
-            ),
-            build_setting_row(
-                "Replicates",
-                "Independent seeds per stage.",
-                dcc.Input(
-                    id="md3-qabfe-replicates",
-                    type="number",
-                    value=5,
-                    min=1,
-                    className="md3-input",
-                    style={"width": "90px"},
-                ),
-            ),
-            build_setting_row(
-                "Temperature (K)",
-                "Simulation temperature in Kelvin.",
-                dcc.Input(
-                    id="md3-qabfe-temperature",
-                    type="number",
-                    value=298.15,
-                    className="md3-input",
-                    style={"width": "90px"},
-                ),
+            html.Div(
+                className="md3-sim-grid",
+                children=[
+                    build_setting_row(
+                        "Calculation",
+                        "Binding (complex + water) or hydration only.",
+                        dcc.Dropdown(
+                            id="md3-qabfe-mode",
+                            options=[
+                                {"label": "ABFE (complex + water)", "value": "abfe"},
+                                {"label": "Hydration (water)", "value": "hydration"},
+                            ],
+                            value="abfe",
+                            clearable=False,
+                        ),
+                        hint_key="qabfe.setup.calc_mode",
+                    ),
+                    build_setting_row(
+                        "Protocol",
+                        "Equilibrium MBAR/BAR or NEQ Crooks switching.",
+                        dcc.Dropdown(
+                            id="md3-qabfe-protocol",
+                            options=[
+                                {"label": "EQ \u2014 MBAR/BAR", "value": "eq"},
+                                {"label": "NEQ \u2014 TI Crooks", "value": "neq"},
+                            ],
+                            value="eq",
+                            clearable=False,
+                        ),
+                        hint_key="qabfe.setup.protocol",
+                    ),
+                    build_setting_row(
+                        "Force Field",
+                        "Protein and ligand force field family.",
+                        dcc.Dropdown(
+                            id="md3-qabfe-ff",
+                            options=[
+                                {"label": ff, "value": ff}
+                                for ff in ("AMBER14sb", "OPLS2015", "OPLS2005", "OPLSAAM", "CHARMM36")
+                            ],
+                            value="AMBER14sb",
+                            clearable=False,
+                        ),
+                        hint_key="qabfe.setup.forcefield",
+                    ),
+                    build_setting_row(
+                        "Replicates",
+                        "Independent seeds per stage.",
+                        dcc.Input(
+                            id="md3-qabfe-replicates",
+                            type="number",
+                            value=5,
+                            min=1,
+                            className="md3-input",
+                            style={"width": "90px"},
+                        ),
+                        hint_key="qabfe.setup.replicates",
+                    ),
+                    build_setting_row(
+                        "Temperature (K)",
+                        "Simulation temperature in Kelvin.",
+                        dcc.Input(
+                            id="md3-qabfe-temperature",
+                            type="number",
+                            value=298.15,
+                            className="md3-input",
+                            style={"width": "90px"},
+                        ),
+                        hint_key="qabfe.setup.temperature",
+                    ),
+                ],
             ),
             build_folded_group(
                 "Performance & storage",
                 [
-                    build_setting_row(
-                        "HMR (3.0 fs / 2.5 amu)",
-                        "Hydrogen mass repartitioning for 3 fs step.",
-                        build_toggle_switch("md3-qabfe-hmr-toggle", value=True),
-                    ),
-                    build_setting_row(
-                        "HMR on Q-atoms",
-                        "Also repartition perturbed ligand hydrogens.",
-                        build_toggle_switch("md3-qabfe-hmr-qatoms-toggle", value=True),
-                    ),
-                    build_setting_row(
-                        "Fast Nonbonded SIMD",
-                        "Q6 vectorised nonbonded kernel.",
-                        build_toggle_switch("md3-qabfe-fast-nonbond-toggle", value=True),
-                    ),
-                    build_setting_row(
-                        "Compact Outputs & Archive Logs",
-                        "Prune intermediate files and zip logs.",
-                        build_toggle_switch("md3-qabfe-compact-toggle", value=default_compact),
-                    ),
-                    build_setting_row(
-                        "Scratch Dir",
-                        "Optional node-local scratch directory.",
-                        dcc.Input(
-                            id="md3-qabfe-scratch-dir",
-                            type="text",
-                            value="",
-                            placeholder="cluster default",
-                            className="md3-input",
-                            style={"width": "100%"},
-                        ),
-                        wide=True,
-                    ),
+                    html.Div(
+                        className="md3-sim-grid",
+                        children=[
+                            build_setting_row(
+                                "HMR (3.0 fs / 2.5 amu)",
+                                "Hydrogen mass repartitioning for 3 fs step.",
+                                build_toggle_switch("md3-qabfe-hmr-toggle", value=True),
+                                hint_key="qabfe.setup.hmr",
+                            ),
+                            build_setting_row(
+                                "HMR on Q-atoms",
+                                "Also repartition perturbed ligand hydrogens.",
+                                build_toggle_switch("md3-qabfe-hmr-qatoms-toggle", value=True),
+                                hint_key="qabfe.setup.hmr_qatoms",
+                            ),
+                            build_setting_row(
+                                "Fast Nonbonded SIMD",
+                                "Q6 vectorised nonbonded kernel.",
+                                build_toggle_switch("md3-qabfe-fast-nonbond-toggle", value=True),
+                                hint_key="qabfe.setup.fast_nonbond",
+                            ),
+                            build_setting_row(
+                                "Compact Outputs & Archive Logs",
+                                "Prune intermediate files and zip logs.",
+                                build_toggle_switch("md3-qabfe-compact-toggle", value=default_compact),
+                                hint_key="qabfe.setup.compact",
+                            ),
+                            build_setting_row(
+                                "Scratch Dir",
+                                "Optional node-local scratch directory.",
+                                dcc.Input(
+                                    id="md3-qabfe-scratch-dir",
+                                    type="text",
+                                    value="",
+                                    placeholder="cluster default",
+                                    className="md3-input",
+                                    style={"width": "100%"},
+                                ),
+                                wide=True,
+                                hint_key="qabfe.setup.scratch",
+                            ),
+                        ],
+                    )
                 ],
                 open_=False,
                 group_id="qabfe-perf-group",
@@ -1300,6 +1313,7 @@ def _build_qabfe_setup_children(
         ],
         open_=False,
         summary_id="qabfe-step-sim-summary",
+        hint_key="qabfe.setup.step_sim",
     )
 
     step_cluster = build_setup_step(
@@ -1308,29 +1322,36 @@ def _build_qabfe_setup_children(
         "Cluster & output",
         sums["cluster"],
         [
-            build_setting_row(
-                "Cluster Profile",
-                "Slurm preset (edit in Cluster Profiles).",
-                dcc.Dropdown(
-                    id="md3-qabfe-cluster", options=cluster_options, value=default_cluster, clearable=False
-                ),
-                wide=True,
-            ),
-            build_setting_row(
-                "Output Bundle Directory",
-                "Target folder for Q-ABFE bundle & scripts.",
-                dcc.Input(
-                    id="md3-qabfe-out-dir",
-                    type="text",
-                    value="qabfe_run",
-                    className="md3-input",
-                    style={"width": "100%"},
-                ),
-                wide=True,
+            html.Div(
+                className="md3-sim-grid",
+                children=[
+                    build_setting_row(
+                        "Cluster Profile",
+                        "Slurm preset (edit in Cluster Profiles).",
+                        dcc.Dropdown(
+                            id="md3-qabfe-cluster", options=cluster_options, value=default_cluster, clearable=False
+                        ),
+                        hint_key="qabfe.setup.cluster",
+                    ),
+                    build_setting_row(
+                        "Output Bundle Directory",
+                        "Target folder for Q-ABFE bundle & scripts.",
+                        dcc.Input(
+                            id="md3-qabfe-out-dir",
+                            type="text",
+                            value="qabfe_run",
+                            className="md3-input",
+                            style={"width": "100%"},
+                        ),
+                        wide=True,
+                        hint_key="qabfe.setup.out_dir",
+                    ),
+                ],
             ),
         ],
         open_=False,
         summary_id="qabfe-step-cluster-summary",
+        hint_key="qabfe.setup.step_cluster",
     )
 
     review_card = build_review_write_card(
@@ -1345,7 +1366,7 @@ def _build_qabfe_setup_children(
         submit_id="md3-qabfe-write-only-btn",
         bundle_dir="qabfe_run",
         status_id="md3-qabfe-setup-status",
-        status_children=[html.Span("Ready to configure Q-ABFE.")],
+        status_children=[],
     )
 
     return [
@@ -1624,6 +1645,7 @@ def _build_qabfe_analyze_children(
             has_experimental=has_exp,
             excluded_count=0,
             extra_actions=[{"id": "qabfe-recompute-btn", "label": "Recompute estimators"}],
+            add_exp_action_id="qabfe-add-exp-csv-btn" if not has_exp else None,
         )
 
         bar_fig = build_batch_dg_bar_figure(
@@ -1691,18 +1713,19 @@ def _build_qabfe_analyze_children(
                     ],
                 )
             )
-        corr_card = build_correlation_card(
-            "qabfe",
-            title="Experimental Correlation",
-            has_experimental=has_exp,
-            show_mode_toggle=False,
-            show_ols=True,
-            show_quadrants=False,
-            export_graph_id="md3-qabfe-batch-corr-graph",
-            plots=corr_plots,
-            empty_message="No experimental data",
-            empty_action_label="Add CSV",
-            empty_action_id="qabfe-add-exp-csv-btn",
+        corr_card = (
+            build_correlation_card(
+                "qabfe",
+                title="Experimental Correlation",
+                has_experimental=True,
+                show_mode_toggle=False,
+                show_ols=True,
+                show_quadrants=False,
+                export_graph_id="md3-qabfe-batch-corr-graph",
+                plots=corr_plots,
+            )
+            if has_exp
+            else None
         )
 
         detail_drawer = build_detail_drawer(
@@ -1740,7 +1763,7 @@ def _build_qabfe_analyze_children(
         return [
             summary_strip,
             split_view,
-            corr_card,
+            *( [corr_card] if corr_card is not None else [] ),
             detail_drawer,
             resub_dialog,
             hidden_export_triggers,

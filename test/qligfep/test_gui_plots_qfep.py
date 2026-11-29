@@ -92,24 +92,20 @@ def test_qfep_template_is_default_and_plot_area_white(payload, theme):
 
 
 @pytest.mark.parametrize("kind", ["ddg", "dg"])
-def test_legend_above_and_colourbar_outside_right_never_overlap(payload, kind):
+def test_legend_above_and_no_overlapping_colourbar(payload, kind):
     fig, _ = build_correlation_figure(payload, kind=kind, show_ols=True, theme="light")
     legend = fig.layout.legend
     assert legend.orientation == "h"
     assert legend.yanchor == "bottom" and legend.y >= 1.0
-    cbar = _main_trace(fig).marker.colorbar
-    assert cbar.x >= 1.0 and cbar.xanchor == "left"
-    # Colourbar spans paper y in [y - len/2, y + len/2]; it must stay below the legend's bottom edge.
-    top = cbar.y + cbar.len / 2.0
-    assert cbar.yanchor == "middle" and top < legend.y
-    assert fig.layout.margin.r >= 80 and fig.layout.margin.t >= 80
+    assert _main_trace(fig).marker.showscale is False
+    assert fig.layout.margin.t >= 80
 
 
 def test_signed_residual_diverging_colours_and_axis_units(payload):
     fig, _ = build_correlation_figure(payload, kind="ddg", theme="light")
     main = _main_trace(fig)
     assert main.marker.cmid == 0
-    assert main.marker.colorbar.title.text == "Residual (kcal/mol)"
+    assert main.marker.showscale is False
     colors = list(main.marker.color)
     assert min(colors) < 0 < max(colors)
     scale = [tuple(c) for c in main.marker.colorscale]
@@ -131,7 +127,7 @@ def test_reference_bands_use_one_neutral_grey(payload):
     rgb = lambda c: c[c.index("(") + 1:].rsplit(",", 1)[0].replace(" ", "")  # noqa: E731
     assert rgb(band2.fillcolor) == rgb(band1.fillcolor) == rgb(ident.line.color)
     texts = [a.text for a in fig.layout.annotations]
-    assert "y = x" in texts and any("±2" in t for t in texts)
+    assert "y = x" in texts
 
 
 def test_rich_hover_text_and_click_customdata(payload):

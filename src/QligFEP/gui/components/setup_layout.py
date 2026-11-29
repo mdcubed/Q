@@ -51,17 +51,21 @@ def build_setup_step(
     open_: bool = False,
     completed: bool = False,
     summary_id: Optional[str] = None,
+    hint_key: Optional[str] = None,
 ) -> Any:
     """Render a collapsible vertical stepper section (§3.6).
 
-    Completed sections display a checkmark and one-line summary; opening the first
-    incomplete step by default is controlled via ``open_``.
+    Untouched steps omit the right-hand summary; step description lives in the
+    title hover hint (``hint_key``).
     """
     html = get_dash_modules()["html"]
     badge_char = "\u2713" if completed else STEP_CIRCLES.get(int(step_num), str(step_num))
     badge_cls = "md3-step-num is-done" if completed else "md3-step-num"
     summary_kwargs = {"id": summary_id} if summary_id else {}
     details_kwargs = {"open": True} if open_ else {}
+    title_el = html.Span(str(title), className="md3-setup-step-title")
+    if hint_key:
+        title_el = with_hint(title_el, hint_key)
     return html.Details(
         id=step_id,
         className="md3-card md3-setup-step",
@@ -73,7 +77,7 @@ def build_setup_step(
                         className="md3-setup-step-left",
                         children=[
                             html.Span(badge_char, className=badge_cls),
-                            html.Span(str(title), className="md3-setup-step-title"),
+                            title_el,
                         ],
                     ),
                     html.Span(
@@ -132,6 +136,7 @@ def build_review_write_card(
     html = get_dash_modules()["html"]
     env_info = env or get_execution_environment()
     can_submit = bool(env_info.get("can_submit_now"))
+    env_chip_text = "Slurm (HPC)" if can_submit else "Local bundle"
     env_text = (
         "Direct Slurm scheduler detected (sbatch ready)"
         if can_submit
@@ -235,21 +240,27 @@ def build_review_write_card(
             html.Div(
                 className="md3-review-cli-wrap",
                 children=[
-                    html.Div(
-                        style={"display": "flex", "justifyContent": "space-between", "alignItems": "center"},
+                    html.Details(
+                        id=f"{prefix}-review-cli-fold",
+                        className="md3-folded-group",
                         children=[
-                            html.Span("CLI", className="md3-caption"),
-                            icon_button(
-                                f"{prefix}-copy-cli-btn",
-                                "copy",
-                                aria_label="Copy CLI command",
-                                hint_key="review.copy_cli",
-                                color=ICON_COLOR_HEADING,
-                                **{"data-md3-copy-target": f"{prefix}-review-cli"},
+                            html.Summary(
+                                className="md3-folded-summary md3-cli-summary-row",
+                                children=[
+                                    with_hint(html.Span("CLI"), "review.cli_toggle"),
+                                    icon_button(
+                                        f"{prefix}-copy-cli-btn",
+                                        "copy",
+                                        aria_label="Copy CLI command",
+                                        hint_key="review.copy_cli",
+                                        color=ICON_COLOR_HEADING,
+                                        **{"data-md3-copy-target": f"{prefix}-review-cli"},
+                                    ),
+                                ],
                             ),
+                            html.Pre(cli_txt, id=f"{prefix}-review-cli", className="md3-copy-block md3-cli-preview"),
                         ],
                     ),
-                    html.Pre(cli_txt, id=f"{prefix}-review-cli", className="md3-copy-block md3-cli-preview"),
                 ],
             ),
             with_hint(
@@ -257,7 +268,7 @@ def build_review_write_card(
                     id=f"{prefix}-review-env-chip",
                     className="md3-review-env",
                     children=[
-                        html.Span(f"Runs as: {env_text}", className="md3-caption"),
+                        html.Span(env_chip_text, className="md3-status-pill is-missing"),
                         render_icon("info", size=14, color=ICON_COLOR_MUTED),
                     ],
                 ),

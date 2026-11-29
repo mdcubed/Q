@@ -438,11 +438,12 @@ def test_phase3_status_reason_and_results_template(tmp_path):
     node_rule = next(r for r in sheet if r["selector"] == "node")
     assert int(node_rule["style"]["font-size"].replace("px", "")) >= 12
 
-    # Empty experimental data shows crisp empty state, zero empty axes
+    # Empty experimental data moves CTA to summary strip cleanly, zero empty correlation card or axes
     empty_root = build_qligfep_tab(theme="light", mode="analyze")
     assert _find_comp(empty_root, "qlig-corr-empty") is not None
     assert _find_comp(empty_root, "qlig-corr-ddg-plot") is None
-    assert "No experimental data" in repr(_find_comp(empty_root, "qlig-corr-empty"))
+    assert _find_comp(empty_root, "qlig-add-exp-csv-btn") is not None
+    assert "No experimental data" in repr(_find_comp(empty_root, "qlig-summary-strip"))
 
     # NEQ protocol uses NEQ-BAR estimator
     neq_proj = tmp_path / "neq_tpl"

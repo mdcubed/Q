@@ -495,7 +495,8 @@ def test_qresfep_phase4_service_and_table_helpers():
     assert formatted[0]["replicates"] == "5/5 · 5/5"
     assert formatted[0]["status_display"] == "● Good"
     assert formatted[0]["selected"] is True
-    assert formatted[1]["status_display"] == "✕ Bad · protein reps 4/5"
+    assert formatted[1]["status_display"] == "✕ Bad"
+    assert "protein reps 4/5" in formatted[1]["status_reason_full"]
     assert formatted[1]["excluded"] is True
 
     cols = build_qresfep_ag_grid_columns()
@@ -731,7 +732,7 @@ def test_qresfep_tab_layout_and_callbacks_with_mocked_dash(monkeypatch, tmp_path
         "",
         [],
     )
-    assert "No PDB loaded" in s_sum
+    assert s_sum == ""
     assert "1 mutation" in m_sum
     assert "25 Å" in sp_sum
     assert "OPLSAAM" in sim_sum

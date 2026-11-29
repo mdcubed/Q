@@ -314,20 +314,20 @@ def build_setting_row(
     *,
     row_id: Optional[str] = None,
     wide: bool = False,
+    hint_key: Optional[str] = None,
 ) -> Any:
-    """Return a labeled setting row: bold label + one-line helper on the left, control right."""
+    """Return a compact 40 px labeled setting row with explanation moved into a hover hint."""
     html = get_dash_modules()["html"]
     kwargs = {"id": row_id} if row_id else {}
+    label_node = with_hint(
+        html.Span(label, className="md3-setting-label"),
+        hint_key,
+        text=(None if hint_key else (help_text or label)),
+    )
     return html.Div(
-        className="md3-setting-row",
+        className="md3-setting-row md3-setting-row--compact",
         children=[
-            html.Div(
-                className="md3-setting-text",
-                children=[
-                    html.Div(label, className="md3-setting-label"),
-                    html.Div(help_text, className="md3-setting-help"),
-                ],
-            ),
+            html.Div(className="md3-setting-text", children=[label_node]),
             html.Div(
                 control,
                 className="md3-setting-control md3-setting-control-wide" if wide else "md3-setting-control",
@@ -675,7 +675,6 @@ def build_home_view(
                             className="md3-recent-main",
                             children=[
                                 html.Span(str(rec.get("name") or Path(p_str).name), className="md3-recent-name"),
-                                html.Span(p_str, className="md3-caption md3-recent-path"),
                             ],
                         ),
                         html.Div(
@@ -730,49 +729,42 @@ def build_home_view(
                     className="md3-hero-logo",
                 ),
                 html.H1("Free Energy Perturbation Workbench", className="md3-hero-title"),
-                html.P(
-                    "Set up, submit and analyse QligFEP, QresFEP and Q-ABFE campaigns \u2014 "
-                    "offline-first, Slurm-ready.",
-                    className="md3-hero-subtitle",
-                ),
             ],
         ),
         html.Div(
             className="md3-action-grid",
             children=[
-                html.Button(
-                    id=HOME_NEW_BTN_ID,
-                    n_clicks=0,
-                    type="button",
-                    className="md3-action-card",
-                    children=[
-                        html.Span(
-                            render_icon("plus", size=28, color=ICON_COLOR_PRIMARY),
-                            className="md3-action-icon",
-                        ),
-                        html.Span("New Project", className="md3-action-title"),
-                        html.Span(
-                            "Choose a method and build inputs, settings and Slurm scripts.",
-                            className="md3-action-desc",
-                        ),
-                    ],
+                with_hint(
+                    html.Button(
+                        id=HOME_NEW_BTN_ID,
+                        n_clicks=0,
+                        type="button",
+                        className="md3-action-card",
+                        children=[
+                            html.Span(
+                                render_icon("plus", size=28, color=ICON_COLOR_PRIMARY),
+                                className="md3-action-icon",
+                            ),
+                            html.Span("New Project", className="md3-action-title"),
+                        ],
+                    ),
+                    "home.new_project",
                 ),
-                html.Button(
-                    id=HOME_OPEN_BTN_ID,
-                    n_clicks=0,
-                    type="button",
-                    className="md3-action-card",
-                    children=[
-                        html.Span(
-                            render_icon("folder", size=28, color=ICON_COLOR_PRIMARY),
-                            className="md3-action-icon",
-                        ),
-                        html.Span("Open Project", className="md3-action-title"),
-                        html.Span(
-                            "Browse to a run folder; the method is auto-detected and opened in Results.",
-                            className="md3-action-desc",
-                        ),
-                    ],
+                with_hint(
+                    html.Button(
+                        id=HOME_OPEN_BTN_ID,
+                        n_clicks=0,
+                        type="button",
+                        className="md3-action-card",
+                        children=[
+                            html.Span(
+                                render_icon("folder", size=28, color=ICON_COLOR_PRIMARY),
+                                className="md3-action-icon",
+                            ),
+                            html.Span("Open Project", className="md3-action-title"),
+                        ],
+                    ),
+                    "home.open_project",
                 ),
             ],
         ),

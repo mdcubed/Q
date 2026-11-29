@@ -445,20 +445,6 @@ def build_correlation_figure(
         )
     )
     label_font = {"family": QFEP_FONT_FAMILY, "size": 12, "color": tok["in_plot_text"]}
-    x_lab = lo + 0.04 * span
-    for offset, text in ((1.0, "\u00b11"), (2.0, "\u00b12 kcal/mol")):
-        fig.add_annotation(
-            x=x_lab,
-            y=x_lab + offset,
-            xref="x",
-            yref="y",
-            text=text,
-            showarrow=False,
-            xanchor="left",
-            yanchor="bottom",
-            font=label_font,
-            opacity=0.85,
-        )
     fig.add_annotation(
         x=hi - 0.04 * span,
         y=hi - 0.04 * span,
@@ -537,22 +523,7 @@ def build_correlation_figure(
                     "color": [float(p["y_pred"]) - float(p["x_exp"]) for p in main_points],
                     "colorscale": QFEP_DIVERGING_SCALE,
                     "cmid": 0.0,
-                    "showscale": True,
-                    "colorbar": {
-                        "title": {
-                            "text": RESIDUAL_COLORBAR_TITLE,
-                            "side": "right",
-                            "font": {"family": QFEP_FONT_FAMILY, "size": 12, "color": tok["caption"]},
-                        },
-                        "x": 1.02,
-                        "xanchor": "left",
-                        "y": 0.5,
-                        "yanchor": "middle",
-                        "len": 0.85,
-                        "thickness": 12,
-                        "outlinewidth": 0,
-                        "tickfont": {"family": QFEP_FONT_FAMILY, "size": 12, "color": tok["caption"]},
-                    },
+                    "showscale": False,
                     "line": {"width": 1, "color": POINT_OUTLINE_COLOR},
                 },
                 customdata=[p["id"] for p in main_points],
@@ -618,7 +589,7 @@ def build_correlation_figure(
         "hovermode": "closest",
         "height": int(height),
         "legend": layout_extra["legend"],
-        "margin": layout_extra["margin"] if show_title else {"l": 64, "r": 104, "t": 80, "b": 48},
+        "margin": layout_extra["margin"] if show_title else {"l": 64, "r": 24, "t": 56, "b": 48},
     }
     if show_title:
         fig_layout["title"] = dict(layout_extra["title"], text=title_prefix + " Correlation")

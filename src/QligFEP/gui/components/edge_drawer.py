@@ -168,7 +168,7 @@ def _add_leg_profile_traces(
                 fill="toself",
                 fillcolor=_rgba(HYSTERESIS_COLOR, 0.14),
                 line={"width": 0},
-                name="Hysteresis gap |ΔG_f − ΔG_r|" if show_legend else None,
+                name="Hysteresis" if show_legend else None,
                 showlegend=show_legend,
                 hoverinfo="skip",
             ),
@@ -187,7 +187,7 @@ def _add_leg_profile_traces(
                 fill="toself",
                 fillcolor=_rgba(FORWARD_COLOR, 0.14),
                 line={"width": 0},
-                name="Mean ± SD" if show_legend else None,
+                name="\u00b1SD" if show_legend else None,
                 showlegend=show_legend,
                 hoverinfo="skip",
             ),
@@ -202,7 +202,7 @@ def _add_leg_profile_traces(
             mode="lines+markers",
             line={"color": FORWARD_COLOR, "width": 2.5},
             marker={"size": 5, "symbol": "triangle-up"},
-            name="Forward Σ dG_f" if show_legend else None,
+            name="Forward" if show_legend else None,
             showlegend=show_legend,
         ),
         row=row,
@@ -215,7 +215,7 @@ def _add_leg_profile_traces(
             mode="lines+markers",
             line={"color": REVERSE_COLOR, "width": 2.5, "dash": "dash"},
             marker={"size": 5, "symbol": "triangle-down"},
-            name="Reverse Σ dG_r (aligned)" if show_legend else None,
+            name="Reverse" if show_legend else None,
             showlegend=show_legend,
         ),
         row=row,
@@ -228,7 +228,7 @@ def _add_leg_profile_traces(
                 y=bar_mean,
                 mode="lines",
                 line={"color": tok["primary"], "width": 2.0, "dash": "dot"},
-                name="BAR Σ dG" if show_legend else None,
+                name="BAR" if show_legend else None,
                 showlegend=show_legend,
             ),
             row=row,
@@ -904,7 +904,7 @@ def build_neq_work_pair_figure(
 
 
 def build_qlig_leg_status_row(edge_bundle: Dict[str, Any], *, html: Any = None) -> Any:
-    """Leg badges explicitly labelled ``Leg status`` so they never appear to contradict edge status."""
+    """Compact leg status chips (``water ● 3/3``, ``protein ● 3/3``) with ``Leg status`` hover hint."""
     if html is None:
         html = get_dash_modules()["html"]
     chips = []  # type: List[Any]
@@ -912,18 +912,24 @@ def build_qlig_leg_status_row(edge_bundle: Dict[str, Any], *, html: Any = None) 
         leg_data = edge_bundle.get(leg) or {}
         reps = leg_data.get("replicates") or []
         n_ok = sum(1 for r in reps if str(r.get("status") or "").upper() == "SUCCESS")
+        short_leg = leg.split(".", 1)[-1] if "." in leg else leg
+        grade = leg_replicate_grade(leg_data)
         chips.append(
-            html.Div(
-                className="md3-stat-readout",
-                children=[
-                    html.Span(f"{leg} · Leg status", className="md3-caption"),
-                    build_status_pill(leg_replicate_grade(leg_data), html=html),
-                    html.Span(f"{n_ok}/{len(reps)}", className="md3-caption md3-num"),
-                ],
+            with_hint(
+                html.Div(
+                    id=f"qlig-drawer-leg-{short_leg}",
+                    className="md3-stat-readout",
+                    children=[
+                        html.Span(short_leg, className="md3-caption"),
+                        build_status_pill(grade, html=html),
+                        html.Span(f"{n_ok}/{len(reps)}", className="md3-caption md3-num"),
+                    ],
+                ),
+                "drawer.leg_status",
             )
         )
     return html.Div(
-        style={"display": "flex", "alignItems": "center", "gap": "16px", "flexWrap": "wrap", "marginBottom": "10px"},
+        style={"display": "flex", "alignItems": "center", "gap": "12px", "flexWrap": "wrap", "marginBottom": "10px"},
         children=chips,
     )
 

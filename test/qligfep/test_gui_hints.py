@@ -92,3 +92,27 @@ def test_zero_native_html_title_attributes_and_help_hints_switch(tmp_path):
             if getattr(comp, "title", None):
                 leftover_titles.append((type(comp).__name__, getattr(comp, "id", None), comp.title))
     assert leftover_titles == [], f"Found native HTML title= attrs: {leftover_titles}"
+
+
+def test_all_referenced_hint_keys_registered():
+    import ast
+    from pathlib import Path
+
+    gui_root = Path(__file__).resolve().parents[2] / "src" / "QligFEP" / "gui"
+    missing = []
+    for py_file in sorted(gui_root.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fn_name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if fn_name == "with_hint" and len(node.args) >= 2:
+                arg2 = node.args[1]
+                if isinstance(arg2, ast.Constant) and isinstance(arg2.value, str):
+                    if arg2.value not in HINTS:
+                        missing.append((py_file.name, arg2.value))
+            for kw in node.keywords:
+                if kw.arg == "hint_key" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                    if kw.value.value not in HINTS:
+                        missing.append((py_file.name, kw.value.value))
+    assert missing == [], f"Unregistered hint keys: {missing}"
