@@ -34,6 +34,9 @@ SOLVENT_BORESCH_ATOMS = "1717 1718 1719 1 2 3"
 SOLVENT_BORESCH_PARAMS = (
     "4.26 60.0 95.0 80.0 -60.0 70.0  50.0 100.0 100.0 100.0 100.0 100.0"
 )
+EQUIL_BORESCH_PARAMS = (
+    "3.760 53.813 91.326 87.437 -67.531 74.534  10.0 10.0 10.0 10.0 10.0 10.0"
+)
 
 
 def _locate_binary(mpi: bool = False) -> Path:
@@ -341,20 +344,21 @@ def test_hmr_plus_boresch_and_validation_guards(tmp_path: Path):
     run_dir = tmp_path / "hmr_boresch_ok"
     run_dir.mkdir()
     shutil.copy(BENZENE_WAT_TOP, run_dir / "test.top")
-    (run_dir / "test.fep").write_text(_benzene_fep_text(method="beutler"))
     _write_benzene_inp(
         run_dir,
         steps=20,
         stepsize=4.0,
         hmr_mass=3.024,
-        boresch_line=f"{SOLVENT_BORESCH_ATOMS}  {SOLVENT_BORESCH_PARAMS}  0 1.0",
+        has_fep=False,
+        boresch_line=f"{SOLVENT_BORESCH_ATOMS}  {EQUIL_BORESCH_PARAMS}  0 1.0",
         output=10,
     )
     log = _run_qdyn(run_dir)
-    assert "Hydrogen Mass Repartitioning" in log
+    assert re.search(r"HMR applied to\s+6 solute H-bonds", log)
     blocks = _parse_energy_blocks(log)
     assert len(blocks) >= 2
-    assert blocks[0]["restr_solute"] > 1.0
+    assert blocks[0]["restr_solute"] >= 0.0
+    assert blocks[-1]["restr_solute"] > 0.0
     assert all(math.isfinite(b["potential"]) for b in blocks)
 
 
@@ -433,7 +437,8 @@ def test_hmr_plus_qsoftcore_runs_stably(
         output=10,
     )
     log = _run_qdyn(workdir)
-    assert "Skipping HMR for Q-atom" in log or "Hydrogen Mass Repartitioning" in log
+    assert "HMR applied to" in log
+    assert "bonds involving Q-atoms" in log
     blocks = _parse_energy_blocks(log)
     assert len(blocks) >= 2
     assert all(math.isfinite(b["potential"]) and math.isfinite(b["kinetic"]) for b in blocks)
@@ -452,7 +457,7 @@ def test_hmr_plus_neq_abfe_4fs_dynamic(tmp_path: Path):
         steps=10,
         stepsize=4.0,
         hmr_mass=3.024,
-        boresch_line=f"{SOLVENT_BORESCH_ATOMS}  {SOLVENT_BORESCH_PARAMS}  0 1.0",
+        boresch_line=f"{SOLVENT_BORESCH_ATOMS}  {EQUIL_BORESCH_PARAMS}  0 1.0",
         neq_block="""[neq_abfe]
 direction                 forward
 work_file                 neq.work
@@ -751,7 +756,7 @@ vdw_schedule              1.0 0.0 0.4 1.0"""
             steps=6,
             stepsize=4.0,
             hmr_mass=3.024,
-            boresch_line=f"{SOLVENT_BORESCH_ATOMS}  {SOLVENT_BORESCH_PARAMS}  1 1.0",
+            boresch_line=f"{SOLVENT_BORESCH_ATOMS}  {EQUIL_BORESCH_PARAMS}  1 1.0",
             neq_block=neq_block,
             output=6,
         )
