@@ -245,6 +245,9 @@ subroutine qatom_shutdown
   if (allocated(softcore_q_lambda_factor)) deallocate(softcore_q_lambda_factor)
   if (allocated(softcore_enabled)) deallocate(softcore_enabled)
   if (allocated(q_decouple_group)) deallocate(q_decouple_group)
+  if (allocated(sc_lookup)) deallocate(sc_lookup)
+  if (allocated(alpha_max)) deallocate(alpha_max)
+  if (allocated(qtac)) deallocate(qtac)
 end subroutine qatom_shutdown
 
 

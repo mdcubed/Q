@@ -75,7 +75,7 @@ else ifeq ($(COMP),osx)
 	FPP_FLG=        -cpp
 
 	MPIFC=          mpif90
-	OMPI_FC=        ${FC}
+	export OMPI_FC= ${FC}
 	OMPI_FCFLAGS=   ${FFLAGS}
 	MPI=            ${OMPI_FCFLAGS}
 
@@ -123,7 +123,7 @@ else ifeq ($(COMP),amd)
 	FPP_FLG=        -cpp
 
 	MPIFC=          mpif90
-	OMPI_FC=        ${FC}
+	export OMPI_FC= ${FC}
 	OMPI_FCFLAGS=   ${FFLAGS}
 	MPI=            ${OMPI_FCFLAGS}
 
@@ -148,7 +148,7 @@ endif
 	FPP_FLG=        -cpp
 
 	MPIFC=          mpif90
-	OMPI_FC=        ${FC}
+	export OMPI_FC= ${FC}
 	OMPI_FCFLAGS=   ${FFLAGS}
 	MPI=            ${OMPI_FCFLAGS}
 
@@ -177,7 +177,7 @@ endif
 	FPP_FLG=        -cpp
 
 	MPIFC=          mpif90
-	OMPI_FC=        ${FC}
+	export OMPI_FC= ${FC}
 	OMPI_FCFLAGS=   ${FFLAGS}
 	MPI=            ${OMPI_FCFLAGS}
 
@@ -197,7 +197,7 @@ else ifeq ($(COMP),gcc)
 	FPP_FLG=        -cpp
 
 	MPIFC=          mpif90
-	OMPI_FC=        ${FC}
+	export OMPI_FC= ${FC}
 	OMPI_FCFLAGS=   ${FFLAGS}
 	MPI=            ${OMPI_FCFLAGS}
 
@@ -217,7 +217,7 @@ else
 	FPP_FLG=        -cpp
 
 	MPIFC=          mpif90
-	OMPI_FC=        ${FC}
+	export OMPI_FC= ${FC}
 	OMPI_FCFLAGS=   ${FFLAGS}
 	MPI=            ${OMPI_FCFLAGS}
 
@@ -257,7 +257,7 @@ test-lincs: test_lincs
 	./test_lincs
 
 test_lincs_mpi: lincs.o lincs_mpi.o test_lincs_mpi.f90
-	${MPIFC} ${MPIFLAGS} ${FFLAGS} $+ -o $@
+	${MPIFC} ${MPIFLAGS} ${FFLAGS} ${FLIBS} $+ -o $@
 
 # Check the serial kernel and MPI wrapper against the single-rank baseline.
 test-lincs-mpi: test_lincs test_lincs_mpi

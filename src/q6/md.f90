@@ -745,6 +745,7 @@ subroutine md_deallocate
   call cell_grid_free(cl_grid_cgp)
   call lrf_sym_free(cl_lrf_ws)
   deallocate(rstboresch, stat=alloc_status)
+  if (allocated(foreign_lambda)) deallocate(foreign_lambda, stat=alloc_status)
 
 #if defined (USE_MPI)
   !MPI arrays
@@ -1874,15 +1875,15 @@ subroutine get_fep
     if(.not. qatom_load_atoms(fep_file)) then
       call die('failure to load Q-atoms from FEP file.')
     end if
+    if(n_foreign_lambda > 0 .and. (.not. equilibrium_simulation .or. neq_abfe_active)) then
+      call die('[foreign_lambdas] does not yet support NEQ lambda scaling')
+    end if
     if(lambda_dependent_softcore() .or. (decouple_only .and. n_foreign_lambda > 0)) then
       if(nstates /= 2 .or. size(EQ) /= 2) call die('nonlinear softcore or [foreign_lambdas] requires two FEP states and two lambda weights')
       if(.not. all(ieee_is_finite(EQ%lambda))) call die('nonlinear softcore or [foreign_lambdas] requires finite lambda weights')
       if(any(EQ%lambda < 0.0_8) .or. any(EQ%lambda > 1.0_8) .or. &
          abs(sum(EQ%lambda)-1.0_8) > 1.0e-12_8) then
         call die('nonlinear softcore or [foreign_lambdas] lambda weights must be in [0,1] and sum to one')
-      end if
-      if((.not. equilibrium_simulation .or. neq_abfe_active) .and. n_foreign_lambda > 0) then
-        call die('[foreign_lambdas] does not yet support NEQ lambda scaling')
       end if
     else if(n_foreign_lambda > 0) then
       if(nrstr_boresch == 0) then
@@ -1937,6 +1938,10 @@ subroutine get_fep
       qbvdw(:,3) = sqrt( qbvdw(:,3) )
     end if
 
+
+    if (perstate_born .and. wpol_born) then
+      call die('perstate_born_correction on requires charge_correction off')
+    end if
 
     ! Nonlinear softcore is deliberately fail-closed while kernel coverage is limited to
     ! the spherical-boundary path (arithmetic and geometric VdW rules).
@@ -2482,6 +2487,8 @@ subroutine init_nodes
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast verlet_skin')
   call MPI_Bcast(lrf_mts, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast lrf_mts')
+  call MPI_Bcast(equilibrium_simulation, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast equilibrium_simulation')
 
   ! water parameters: crg_ow, crg_hw (used by nonbond_ww)
   call MPI_Bcast(crg_ow, 1, MPI_REAL4, 0, MPI_COMM_WORLD, ierr)
@@ -2620,12 +2627,14 @@ subroutine init_nodes
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast ljcod')
 
   !Broadcast qconn(nstates,nat_solute, nqat)
-  if (nodeid .ne. 0) then
-    allocate(qconn(nstates,nat_solute, nqat),stat=alloc_status)
-    call check_alloc('qconn')
+  if (nstates > 0 .and. nqat > 0) then
+    if (nodeid .ne. 0) then
+      allocate(qconn(nstates,nat_solute, nqat),stat=alloc_status)
+      call check_alloc('qconn')
+    end if
+    call MPI_Bcast(qconn, size(qconn), MPI_INTEGER2, 0, MPI_COMM_WORLD, ierr) ! (TINY)
+    if (ierr .ne. 0) call die('init_nodes/MPI_Bcast qconn')
   end if
-  call MPI_Bcast(qconn, size(qconn), MPI_INTEGER2, 0, MPI_COMM_WORLD, ierr) ! (TINY)
-  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast qconn')
 
 
   ! --- Periodic boundary condition data ---
@@ -2832,82 +2841,81 @@ subroutine init_nodes
 
   if (nodeid .eq. 0) write (*,'(80a)') 'QATOM data'
 
-  ! allocate memory
-  if (nodeid .ne. 0) then
-    allocate(iqseq(nqat), &
-      q_decouple_group(nqat), &
-      qiac(nqat,nstates), &
-      qcrg(nqat,nstates), &
-      qavdw(nqlib,nljtyp), &
-      qbvdw(nqlib,nljtyp), &
-      EQ(nstates), &
-      sc_lookup(nqat,natyps+nqat,nstates), &
-      softcore_enabled(nqat,nstates), &
-      stat=alloc_status)
-    call check_alloc('Q-atom arrays')
-  end if
-
-  !Broadcast sc_lookup(nqat,natyps+nqat,nstates)
-  call MPI_Bcast(sc_lookup, size(sc_lookup), MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
-  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast sc_lookup')
-
-  !Broadcast softcore_method and the method-independent activation mask.
-  call MPI_Bcast(softcore_method, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
-  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast softcore_method')
-  call MPI_Bcast(softcore_enabled, size(softcore_enabled), MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
-  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast softcore_enabled')
-
-  !Broadcast nonlinear softcore scalar parameters and soft lengths
-  if (lambda_dependent_softcore()) then
-    call MPI_Bcast(beutler_alpha_lj, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
-    if(ierr /= 0) call die('init_nodes/MPI_Bcast beutler_alpha_lj')
-    call MPI_Bcast(beutler_alpha_c, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
-    if(ierr /= 0) call die('init_nodes/MPI_Bcast beutler_alpha_c')
-    call MPI_Bcast(gapsys_alpha_lj, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
-    if (ierr .ne. 0) call die('init_nodes/MPI_Bcast gapsys_alpha_lj')
-    call MPI_Bcast(gapsys_alpha_q,  1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
-    if (ierr .ne. 0) call die('init_nodes/MPI_Bcast gapsys_alpha_q')
-    call MPI_Bcast(gapsys_sigma_q,  1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
-    if (ierr .ne. 0) call die('init_nodes/MPI_Bcast gapsys_sigma_q')
-
+  if (nstates > 0) then
     if (nodeid .ne. 0) then
-      allocate(softcore_lj_rsc(nqat, natyps+nqat, nstates))
-      allocate(softcore_q_lambda_factor(nqat, nstates))
+      allocate(EQ(nstates), stat=alloc_status)
+      call check_alloc('Q-atom energy array')
+      if (qvdw_flag .and. nqlib > 0) then
+        allocate(qavdw(nqlib,nljtyp), qbvdw(nqlib,nljtyp), stat=alloc_status)
+        call check_alloc('Q-atom vdW arrays')
+      end if
+      if (nqat > 0) then
+        allocate(iqseq(nqat), &
+          q_decouple_group(nqat), &
+          qiac(nqat,nstates), &
+          qcrg(nqat,nstates), &
+          sc_lookup(nqat,natyps+nqat,nstates), &
+          softcore_enabled(nqat,nstates), &
+          stat=alloc_status)
+        call check_alloc('Q-atom arrays')
+      end if
     end if
-    call MPI_Bcast(softcore_lj_rsc, size(softcore_lj_rsc), MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
-    if (ierr .ne. 0) call die('init_nodes/MPI_Bcast softcore_lj_rsc')
-    call MPI_Bcast(softcore_q_lambda_factor, size(softcore_q_lambda_factor), MPI_REAL8, 0, &
-                   MPI_COMM_WORLD, ierr)
-    if (ierr .ne. 0) call die('init_nodes/MPI_Bcast softcore_q_lambda_factor')
-  end if
 
-  ! integer(AI) ::  iqseq(nqat)
-  !Change to mpi_type_create  (AI)
-  call MPI_Bcast(iqseq, nqat, MPI_INTEGER4, 0, MPI_COMM_WORLD, ierr)
-  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast iqseq')
-  if (nqat > 0) then
-    call MPI_Bcast(q_decouple_group, nqat, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
-    if (ierr .ne. 0) call die('init_nodes/MPI_Bcast q_decouple_group')
-  end if
+    if (nqat > 0) then
+      !Broadcast sc_lookup(nqat,natyps+nqat,nstates) and activation mask
+      call MPI_Bcast(sc_lookup, size(sc_lookup), MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+      if (ierr .ne. 0) call die('init_nodes/MPI_Bcast sc_lookup')
+      call MPI_Bcast(softcore_enabled, size(softcore_enabled), MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+      if (ierr .ne. 0) call die('init_nodes/MPI_Bcast softcore_enabled')
+    end if
 
-  !  integer ::  qiac(nqat,nstates)
-  call MPI_Bcast(qiac, size(qiac), MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
-  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast qiac')
+    !Broadcast softcore_method and nonlinear softcore scalar parameters
+    call MPI_Bcast(softcore_method, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+    if (ierr .ne. 0) call die('init_nodes/MPI_Bcast softcore_method')
+    if (lambda_dependent_softcore()) then
+      call MPI_Bcast(beutler_alpha_lj, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+      if(ierr /= 0) call die('init_nodes/MPI_Bcast beutler_alpha_lj')
+      call MPI_Bcast(beutler_alpha_c, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+      if(ierr /= 0) call die('init_nodes/MPI_Bcast beutler_alpha_c')
+      call MPI_Bcast(gapsys_alpha_lj, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+      if (ierr .ne. 0) call die('init_nodes/MPI_Bcast gapsys_alpha_lj')
+      call MPI_Bcast(gapsys_alpha_q,  1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+      if (ierr .ne. 0) call die('init_nodes/MPI_Bcast gapsys_alpha_q')
+      call MPI_Bcast(gapsys_sigma_q,  1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+      if (ierr .ne. 0) call die('init_nodes/MPI_Bcast gapsys_sigma_q')
 
-  ! real(4) ::  qcrg(nqat,nstates)
-  call MPI_Bcast(qcrg, size(qcrg), MPI_REAL4, 0, MPI_COMM_WORLD, ierr)
-  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast qcrg')
+      if (nqat > 0) then
+        if (nodeid .ne. 0) then
+          allocate(softcore_lj_rsc(nqat, natyps+nqat, nstates))
+          allocate(softcore_q_lambda_factor(nqat, nstates))
+        end if
+        call MPI_Bcast(softcore_lj_rsc, size(softcore_lj_rsc), MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+        if (ierr .ne. 0) call die('init_nodes/MPI_Bcast softcore_lj_rsc')
+        call MPI_Bcast(softcore_q_lambda_factor, size(softcore_q_lambda_factor), MPI_REAL8, 0, &
+                       MPI_COMM_WORLD, ierr)
+        if (ierr .ne. 0) call die('init_nodes/MPI_Bcast softcore_q_lambda_factor')
+      end if
+    end if
 
-  if(qvdw_flag) then
-    !MN20030409-> Havn't tried with qvdw_flag == .true.
-    ! qavdw and qbvdw share the same format: real(8) qxvdw(nqlib,nljtyp)
-    call MPI_Bcast(qavdw, size(qavdw), MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
-    if (ierr .ne. 0) call die('init_nodes/MPI_Bcast qavdw')
-    call MPI_Bcast(qbvdw, size(qbvdw), MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
-    if (ierr .ne. 0) call die('init_nodes/MPI_Bcast qbvdw')
-  end if
+    if (nqat > 0) then
+      call MPI_Bcast(iqseq, nqat, MPI_INTEGER4, 0, MPI_COMM_WORLD, ierr)
+      if (ierr .ne. 0) call die('init_nodes/MPI_Bcast iqseq')
+      call MPI_Bcast(q_decouple_group, nqat, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+      if (ierr .ne. 0) call die('init_nodes/MPI_Bcast q_decouple_group')
+      call MPI_Bcast(qiac, size(qiac), MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+      if (ierr .ne. 0) call die('init_nodes/MPI_Bcast qiac')
+      call MPI_Bcast(qcrg, size(qcrg), MPI_REAL4, 0, MPI_COMM_WORLD, ierr)
+      if (ierr .ne. 0) call die('init_nodes/MPI_Bcast qcrg')
+    end if
 
-  if (nstates .gt. 0) then
+    if(qvdw_flag .and. nqlib > 0) then
+      ! qavdw and qbvdw share the same format: real(8) qxvdw(nqlib,nljtyp)
+      call MPI_Bcast(qavdw, size(qavdw), MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+      if (ierr .ne. 0) call die('init_nodes/MPI_Bcast qavdw')
+      call MPI_Bcast(qbvdw, size(qbvdw), MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+      if (ierr .ne. 0) call die('init_nodes/MPI_Bcast qbvdw')
+    end if
+
     ! Broadcast EQ(:)%lambda
     allocate(temp_lambda(1:nstates), stat=alloc_status)
     call check_alloc('Q-atom energy array')
@@ -5970,19 +5978,22 @@ subroutine foreign_shape_qw(source_lj_scale,source_q_scale,target_lj_scale,targe
   real(8), intent(in) :: target_lj_scale(n_foreign_lambda,nstates)
   real(8), intent(in) :: target_q_scale(n_foreign_lambda,nstates)
   real(8), intent(inout) :: correction(n_foreign_lambda)
-  integer :: jw,iq,i,j,istate,k,iac_ow,iac_hw,iLJO,iLJH,iaci,site
-  real(8) :: dxO,dyO,dzO,dxH1,dyH1,dzH1,dxH2,dyH2,dzH2,r2O,r2H1,r2H2
+  integer :: jw,iq,i,j,istate,k,iac_w(3),iLJW,iaci,site
+  real(8) :: dx,dy,dz,r2_s(3)
   real(8) :: aW,bW,sigma,qi_e,qj_e,qfactor,max_lj_scale,max_q_scale
   real(8) :: rsc_lj_target,rsc_q_target,target_weight,delta,core_radius
   logical :: any_enabled(nqat)
-  ! Per (site, Q-atom, state); site 1 = water oxygen, 2 = water hydrogen.
-  logical :: on(2,nqat,nstates)
-  real(8) :: c12(2,nqat,nstates),c6(2,nqat,nstates),sig(2,nqat,nstates)
-  real(8) :: qq(2,nqat,nstates),qf(2,nqat,nstates),core2(2,nqat,nstates)
+  ! Per (site, Q-atom, state); sites 1..3 = water atoms O, site2, site3.
+  logical :: on(3,nqat,nstates)
+  real(8) :: c12(3,nqat,nstates),c6(3,nqat,nstates),sig(3,nqat,nstates)
+  real(8) :: qq(3,nqat,nstates),qf(3,nqat,nstates),core2(3,nqat,nstates)
+  real(8) :: crg_w(3)
 
-  if(natom <= nat_solute) return
-  iac_ow = iac(nat_solute+1)
-  iac_hw = iac(nat_solute+2)
+  if(natom < nat_solute + 3) return
+  do site = 1, 3
+    iac_w(site) = iac(nat_solute + site)
+    crg_w(site) = real(crg(nat_solute + site), 8)
+  end do
 
   do iq = 1, nqat
     any_enabled(iq) = any(softcore_enabled(iq,1:nstates))
@@ -5992,23 +6003,14 @@ subroutine foreign_shape_qw(source_lj_scale,source_q_scale,target_lj_scale,targe
     max_q_scale = max(source_q_scale(istate),maxval(target_q_scale(:,istate)))
     do iq = 1, nqat
       iaci = iac(iqseq(iq))
-      iLJO = LJcod(iac_ow,iaci)
-      iLJH = LJcod(iac_hw,iaci)
       qi_e = real(qcrg(iq,istate),8)/sqrt(coulomb_constant)
-      do site = 1, 2
-        if(site == 1) then
-          on(site,iq,istate) = softcore_pair_enabled(iq,iac_ow,istate)
-          aW = iaclib(iac_ow)%avdw(iLJO)
-          bW = iaclib(iac_ow)%bvdw(iLJO)
-          qq(site,iq,istate) = qcrg(iq,istate)*crg_ow
-          qj_e = real(crg_ow,8)/sqrt(coulomb_constant)
-        else
-          on(site,iq,istate) = softcore_pair_enabled(iq,iac_hw,istate)
-          aW = iaclib(iac_hw)%avdw(iLJH)
-          bW = iaclib(iac_hw)%bvdw(iLJH)
-          qq(site,iq,istate) = qcrg(iq,istate)*crg_hw
-          qj_e = real(crg_hw,8)/sqrt(coulomb_constant)
-        end if
+      do site = 1, 3
+        iLJW = LJcod(iac_w(site),iaci)
+        on(site,iq,istate) = softcore_pair_enabled(iq,iac_w(site),istate)
+        aW = iaclib(iac_w(site))%avdw(iLJW)
+        bW = iaclib(iac_w(site))%bvdw(iLJW)
+        qq(site,iq,istate) = qcrg(iq,istate)*crg_w(site)
+        qj_e = crg_w(site)/sqrt(coulomb_constant)
         call softcore_lj_pair(qavdw(qiac(iq,istate),1),qbvdw(qiac(iq,istate),1),aW,bW, &
                               c12(site,iq,istate),c6(site,iq,istate),sigma)
         qfactor = nonlinear_charge_factor(qi_e,qj_e)
@@ -6025,71 +6027,43 @@ subroutine foreign_shape_qw(source_lj_scale,source_q_scale,target_lj_scale,targe
     do iq = 1, nqat
       if(.not. any_enabled(iq)) cycle
       i = iqseq(iq)
-      dxO = x(3*j-2)-x(3*i-2)
-      dyO = x(3*j-1)-x(3*i-1)
-      dzO = x(3*j)-x(3*i)
-      dxH1 = x(3*j+1)-x(3*i-2)
-      dyH1 = x(3*j+2)-x(3*i-1)
-      dzH1 = x(3*j+3)-x(3*i)
-      dxH2 = x(3*j+4)-x(3*i-2)
-      dyH2 = x(3*j+5)-x(3*i-1)
-      dzH2 = x(3*j+6)-x(3*i)
-      r2O = dxO*dxO+dyO*dyO+dzO*dzO
-      r2H1 = dxH1*dxH1+dyH1*dyH1+dzH1*dzH1
-      r2H2 = dxH2*dxH2+dyH2*dyH2+dzH2*dzH2
+      do site = 1, 3
+        dx = x(3*j+3*site-5)-x(3*i-2)
+        dy = x(3*j+3*site-4)-x(3*i-1)
+        dz = x(3*j+3*site-3)-x(3*i)
+        r2_s(site) = dx*dx+dy*dy+dz*dz
+      end do
 
       do istate = 1, nstates
-        if(on(1,iq,istate) .and. &
-           (softcore_method == SC_BEUTLER .or. r2O < core2(1,iq,istate))) then
-          do k = 1, n_foreign_lambda
-            if(istate == 1) then
-              target_weight = 1.0_8-foreign_lambda(k)
-            else
-              target_weight = foreign_lambda(k)
-            end if
-            if(r2O <= 0.0_8 .and. target_weight > 1.0e-12_8 .and. &
-               (c12(1,iq,istate) /= 0.0_8 .or. c6(1,iq,istate) /= 0.0_8 .or. &
-                qq(1,iq,istate) /= 0.0_8)) then
-              call die('nonlinear softcore foreign work encountered exact Q-water oxygen overlap')
-            end if
-            if(target_weight == 0.0_8) cycle
-            rsc_lj_target = target_lj_scale(k,istate)*sig(1,iq,istate)
-            rsc_q_target = target_q_scale(k,istate)*qf(1,iq,istate)
-            delta = softcore_lj_energy_difference(c12(1,iq,istate),c6(1,iq,istate), &
-                      source_lj_scale(istate)*sig(1,iq,istate),rsc_lj_target,r2O) + &
-                    softcore_coulomb_energy_difference(qq(1,iq,istate), &
-                      source_q_scale(istate)*qf(1,iq,istate),rsc_q_target,r2O)
-            correction(k) = correction(k)+target_weight*delta
-          end do
-        end if
-
-        if(on(2,iq,istate) .and. (softcore_method == SC_BEUTLER .or. &
-           r2H1 < core2(2,iq,istate) .or. r2H2 < core2(2,iq,istate))) then
-          do k = 1, n_foreign_lambda
-            if(istate == 1) then
-              target_weight = 1.0_8-foreign_lambda(k)
-            else
-              target_weight = foreign_lambda(k)
-            end if
-            if((r2H1 <= 0.0_8 .or. r2H2 <= 0.0_8) .and. target_weight > 1.0e-12_8 .and. &
-               (c12(2,iq,istate) /= 0.0_8 .or. c6(2,iq,istate) /= 0.0_8 .or. &
-                qq(2,iq,istate) /= 0.0_8)) then
-              call die('nonlinear softcore foreign work encountered exact Q-water hydrogen overlap')
-            end if
-            if(target_weight == 0.0_8) cycle
-            rsc_lj_target = target_lj_scale(k,istate)*sig(2,iq,istate)
-            rsc_q_target = target_q_scale(k,istate)*qf(2,iq,istate)
-            delta = softcore_lj_energy_difference(c12(2,iq,istate),c6(2,iq,istate), &
-                      source_lj_scale(istate)*sig(2,iq,istate),rsc_lj_target,r2H1) + &
-                    softcore_coulomb_energy_difference(qq(2,iq,istate), &
-                      source_q_scale(istate)*qf(2,iq,istate),rsc_q_target,r2H1) + &
-                    softcore_lj_energy_difference(c12(2,iq,istate),c6(2,iq,istate), &
-                      source_lj_scale(istate)*sig(2,iq,istate),rsc_lj_target,r2H2) + &
-                    softcore_coulomb_energy_difference(qq(2,iq,istate), &
-                      source_q_scale(istate)*qf(2,iq,istate),rsc_q_target,r2H2)
-            correction(k) = correction(k)+target_weight*delta
-          end do
-        end if
+        do site = 1, 3
+          if(on(site,iq,istate) .and. &
+             (softcore_method == SC_BEUTLER .or. r2_s(site) < core2(site,iq,istate))) then
+            do k = 1, n_foreign_lambda
+              if(istate == 1) then
+                target_weight = 1.0_8-foreign_lambda(k)
+              else
+                target_weight = foreign_lambda(k)
+              end if
+              if(r2_s(site) <= 0.0_8 .and. target_weight > 1.0e-12_8 .and. &
+                 (c12(site,iq,istate) /= 0.0_8 .or. c6(site,iq,istate) /= 0.0_8 .or. &
+                  qq(site,iq,istate) /= 0.0_8)) then
+                if(site == 1) then
+                  call die('nonlinear softcore foreign work encountered exact Q-water oxygen overlap')
+                else
+                  call die('nonlinear softcore foreign work encountered exact Q-water hydrogen overlap')
+                end if
+              end if
+              if(target_weight == 0.0_8) cycle
+              rsc_lj_target = target_lj_scale(k,istate)*sig(site,iq,istate)
+              rsc_q_target = target_q_scale(k,istate)*qf(site,iq,istate)
+              delta = softcore_lj_energy_difference(c12(site,iq,istate),c6(site,iq,istate), &
+                        source_lj_scale(istate)*sig(site,iq,istate),rsc_lj_target,r2_s(site)) + &
+                      softcore_coulomb_energy_difference(qq(site,iq,istate), &
+                        source_q_scale(istate)*qf(site,iq,istate),rsc_q_target,r2_s(site))
+              correction(k) = correction(k)+target_weight*delta
+            end do
+          end if
+        end do
       end do
     end do
   end do
@@ -6163,12 +6137,15 @@ subroutine evaluate_direct_foreign_work(source_h,work)
   type(energies) :: saved_E
   type(q_energies), allocatable :: saved_EQ(:)
   real(8), allocatable :: saved_d(:)
+  logical :: saved_q_only
   integer :: k
 
   allocate(saved_EQ(nstates),saved_d(size(d)))
   saved_E = E
   saved_EQ = EQ
   saved_d = d
+  saved_q_only = neq_q_only_eval
+  neq_q_only_eval = .false.
   foreign_hamiltonian_evaluation = .true.
   do k = 1, n_foreign_lambda
     EQ(1)%lambda = 1.0_8-foreign_lambda(k)
@@ -6177,6 +6154,7 @@ subroutine evaluate_direct_foreign_work(source_h,work)
     if(nodeid == 0) work(k) = E%potential-source_h
   end do
   foreign_hamiltonian_evaluation = .false.
+  neq_q_only_eval = saved_q_only
   E = saved_E
   EQ = saved_EQ
   d = saved_d
@@ -6349,8 +6327,8 @@ subroutine md_run
   ! with exactly two states and only inside the main dynamics loop (where istep is set).
   ! It must also run serially: the dU/dlambda work integral reads EQ(2)-EQ(1) energies
   ! that are only summed on the master rank, so under MPI the slaves would silently
-  ! accumulate garbage work. equilibrium_simulation is .true. on slaves (never broadcast),
-  ! so only the master reaches this die, which aborts all ranks via MPI_Abort.
+  ! accumulate garbage work. Since equilibrium_simulation is broadcast, all ranks
+  ! hit this check together and abort cleanly.
   if (.not. equilibrium_simulation) then
     if (numnodes > 1) call die('lambda_scaling (NEQ) must run serially; use qdyn, not mpirun qdynp')
     if (nstates /= 2) call die('lambda_scaling (NEQ) requires exactly 2 FEP states')
@@ -10151,7 +10129,7 @@ subroutine nbqplis2
   integer                                         :: ig,ia,i,j,iq,i3,nl,inside
   real(8)                                         :: rcut2,r2
   integer                                         :: xspec
-  logical, save                                   :: list_done
+  logical, save                                   :: list_done = .false.
 
 
   !       This routine makes a list of non-bonded atom pairs involving
@@ -12620,79 +12598,54 @@ subroutine nonbon2_qw_softcore
   ! Corrected SBC Q-water evaluator for nonlinear soft-core. LJ and Coulomb
   ! activation are independent, so zero-LJ water hydrogens still receive
   ! Coulomb soft-core. Water-independent pair parameters are built once per
-  ! call; distance terms are shared across both states and both terms.
-  integer :: jw,iq,i,j,istate,iLJO,iLJH,iaci,iac_ow,iac_hw,site
-  ! Per water site (1 = O, 2-3 = H): displacement, distance terms, energies, dV/dr/r.
+  ! call; distance terms are shared across both states and all 3 water sites.
+  integer :: jw,iq,i,j,istate,iLJW,iaci,iac_w(3),site
+  ! Per water site (1 = O, 2..3 = sites 2..3): displacement, distance terms, energies, dV/dr/r.
   real(8) :: dxs(3),dys(3),dzs(3),r2s(3),rs(3),invrs(3),invr2s(3),invr6s(3),dvs(3)
   real(8) :: vel(3),vlj(3)
   real(8) :: dv_lj,dv_el,va,vb,c12,c6,qq,rlj,rq,rsoft
-  real(8) :: aO,bO,aH,bH,sigma,decoupling,qi_e,qO_e,qH_e
+  real(8) :: aW,bW,sigma,decoupling,qi_e,qW_e,crg_w(3)
   logical :: overlap_lj,overlap_q,gapsys
-  ! Per (Q-atom, state) parameters for the oxygen (O) and hydrogen (H) sites.
-  real(8) :: c12O(nqat,nstates),c6O(nqat,nstates),rljO(nqat,nstates),rqO(nqat,nstates)
-  real(8) :: qqO(nqat,nstates)
-  real(8) :: c12H(nqat,nstates),c6H(nqat,nstates),rljH(nqat,nstates),rqH(nqat,nstates)
-  real(8) :: qqH(nqat,nstates)
-  ! Largest switching radius per (Q-atom, state); beyond it both terms are hard.
-  real(8) :: rsO(nqat,nstates),rsH(nqat,nstates)
+  ! Per (site, Q-atom, state) parameters across all 3 solvent sites.
+  real(8) :: c12_s(3,nqat,nstates),c6_s(3,nqat,nstates),rlj_s(3,nqat,nstates)
+  real(8) :: rq_s(3,nqat,nstates),qq_s(3,nqat,nstates),rs_s(3,nqat,nstates)
 
-  iac_ow = iac(nat_solute+1)
-  iac_hw = iac(nat_solute+2)
-  qO_e = real(crg_ow,8)/sqrt(coulomb_constant)
-  qH_e = real(crg_hw,8)/sqrt(coulomb_constant)
-
-  do istate = 1, nstates
-    do iq = 1, nqat
-      iaci = iac(iqseq(iq))
-      iLJO = LJcod(iac_ow,iaci)
-      iLJH = LJcod(iac_hw,iaci)
-      aO = iaclib(iac_ow)%avdw(iLJO)
-      bO = iaclib(iac_ow)%bvdw(iLJO)
-      aH = iaclib(iac_hw)%avdw(iLJH)
-      bH = iaclib(iac_hw)%bvdw(iLJH)
-      qi_e = neq_qcrg(iq,istate)/sqrt(coulomb_constant)
-      decoupling = max(0.0_8,1.0_8-EQ(istate)%lambda)
-
-      call softcore_lj_pair(qavdw(qiac(iq,istate),1),qbvdw(qiac(iq,istate),1),aO,bO, &
-                            c12O(iq,istate),c6O(iq,istate),sigma)
-      if(softcore_pair_enabled(iq,iac_ow,istate)) then
-        if(foreign_hamiltonian_evaluation .or. neq_abfe_active .or. iLJO /= 1) then
-          rljO(iq,istate) = nonlinear_lj_radius(sigma,decoupling)
-          rqO(iq,istate) = nonlinear_coulomb_radius(qi_e,qO_e,decoupling)
-        else
-          rljO(iq,istate) = softcore_lj_rsc(iq,iac_ow,istate)
-          rqO(iq,istate) = softcore_q_lambda_factor(iq,istate)* &
-                           nonlinear_charge_factor(qi_e,qO_e)
-        end if
-      else
-        rljO(iq,istate) = 0.0_8
-        rqO(iq,istate) = 0.0_8
-      end if
-      qqO(iq,istate) = neq_qcrg(iq,istate)*crg_ow
-
-      call softcore_lj_pair(qavdw(qiac(iq,istate),1),qbvdw(qiac(iq,istate),1),aH,bH, &
-                            c12H(iq,istate),c6H(iq,istate),sigma)
-      if(softcore_pair_enabled(iq,iac_hw,istate)) then
-        if(foreign_hamiltonian_evaluation .or. neq_abfe_active .or. iLJH /= 1) then
-          rljH(iq,istate) = nonlinear_lj_radius(sigma,decoupling)
-          rqH(iq,istate) = nonlinear_coulomb_radius(qi_e,qH_e,decoupling)
-        else
-          rljH(iq,istate) = softcore_lj_rsc(iq,iac_hw,istate)
-          rqH(iq,istate) = softcore_q_lambda_factor(iq,istate)* &
-                           nonlinear_charge_factor(qi_e,qH_e)
-        end if
-      else
-        rljH(iq,istate) = 0.0_8
-        rqH(iq,istate) = 0.0_8
-      end if
-      qqH(iq,istate) = neq_qcrg(iq,istate)*crg_hw
-    end do
+  if(natom < nat_solute + 3) return
+  do site = 1, 3
+    iac_w(site) = iac(nat_solute + site)
+    crg_w(site) = real(crg(nat_solute + site), 8)
   end do
 
   do istate = 1, nstates
     do iq = 1, nqat
-      rsO(iq,istate) = max(rljO(iq,istate),rqO(iq,istate))
-      rsH(iq,istate) = max(rljH(iq,istate),rqH(iq,istate))
+      iaci = iac(iqseq(iq))
+      qi_e = neq_qcrg(iq,istate)/sqrt(coulomb_constant)
+      decoupling = max(0.0_8,1.0_8-EQ(istate)%lambda)
+
+      do site = 1, 3
+        iLJW = LJcod(iac_w(site),iaci)
+        aW = iaclib(iac_w(site))%avdw(iLJW)
+        bW = iaclib(iac_w(site))%bvdw(iLJW)
+        qW_e = crg_w(site)/sqrt(coulomb_constant)
+
+        call softcore_lj_pair(qavdw(qiac(iq,istate),1),qbvdw(qiac(iq,istate),1),aW,bW, &
+                              c12_s(site,iq,istate),c6_s(site,iq,istate),sigma)
+        if(softcore_pair_enabled(iq,iac_w(site),istate)) then
+          if(foreign_hamiltonian_evaluation .or. neq_abfe_active .or. iLJW /= 1) then
+            rlj_s(site,iq,istate) = nonlinear_lj_radius(sigma,decoupling)
+            rq_s(site,iq,istate) = nonlinear_coulomb_radius(qi_e,qW_e,decoupling)
+          else
+            rlj_s(site,iq,istate) = softcore_lj_rsc(iq,iac_w(site),istate)
+            rq_s(site,iq,istate) = softcore_q_lambda_factor(iq,istate)* &
+                                   nonlinear_charge_factor(qi_e,qW_e)
+          end if
+        else
+          rlj_s(site,iq,istate) = 0.0_8
+          rq_s(site,iq,istate) = 0.0_8
+        end if
+        qq_s(site,iq,istate) = neq_qcrg(iq,istate)*crg_w(site)
+        rs_s(site,iq,istate) = max(rlj_s(site,iq,istate),rq_s(site,iq,istate))
+      end do
     end do
   end do
   gapsys = softcore_method == SC_GAPSYS
@@ -12712,13 +12665,8 @@ subroutine nonbon2_qw_softcore
 
       do istate = 1, nstates
         do site = 1, 3
-          if(site == 1) then
-            c12 = c12O(iq,istate); c6 = c6O(iq,istate); qq = qqO(iq,istate)
-            rlj = rljO(iq,istate); rq = rqO(iq,istate); rsoft = rsO(iq,istate)
-          else
-            c12 = c12H(iq,istate); c6 = c6H(iq,istate); qq = qqH(iq,istate)
-            rlj = rljH(iq,istate); rq = rqH(iq,istate); rsoft = rsH(iq,istate)
-          end if
+          c12 = c12_s(site,iq,istate); c6 = c6_s(site,iq,istate); qq = qq_s(site,iq,istate)
+          rlj = rlj_s(site,iq,istate); rq = rq_s(site,iq,istate); rsoft = rs_s(site,iq,istate)
           if(gapsys .and. r2s(site) > 0.0_8 .and. rs(site) >= rsoft) then
             ! Hard potential, same arithmetic as eval_gapsys_lj/eval_gapsys_coulomb.
             if(c12 == 0.0_8 .and. c6 == 0.0_8) then
@@ -13666,7 +13614,7 @@ subroutine nonbond_qq
       if (intra_decoupled) then
         r6 = r6_hc
       else
-        r6 = r6_hc+sc_lookup(iq,natyps+jq,istate)   !softcore
+        r6 = r6_hc+sc_lookup(iq,merge(natyps+jq,iacj,jq /= 0),istate)   !softcore
       end if
       r6 = 1._8/r6
       r12  = r6*r6
@@ -13780,7 +13728,7 @@ subroutine nonbond_qq_lib_charges
       if (intra_decoupled) then
         r6   = r2*r2*r2
       else
-        r6   = r2*r2*r2+sc_lookup(iq,natyps+jq,istate)   !sc_lookup is softcore fix MPA
+        r6   = r2*r2*r2+sc_lookup(iq,merge(natyps+jq,iacj,jq /= 0),istate)   !sc_lookup is softcore fix MPA
       end if
       r6   = 1./r6
       r12  = r6*r6
@@ -16136,7 +16084,7 @@ subroutine p_restrain
                       lam_r_eff, energy_raw, &
                       fb_A, fb_B, fb_C, fb_al, fb_bl, fb_cl, b_vals)
 
-    if ( istate .ne. 0 ) then
+    if ( istate .ne. 0 .and. .not. neq_abfe_active ) then
       wgt = EQ(istate)%lambda
     else
       wgt = 1.0_8
@@ -16155,7 +16103,7 @@ subroutine p_restrain
       d(i3+1:i3+3) = d(i3+1:i3+3) - wgt * b_frc(:,k)
     end do
 
-    if ( istate .eq. 0 ) then
+    if ( istate .eq. 0 .or. neq_abfe_active ) then
       do k = 1, nstates
         EQ(k)%restraint = EQ(k)%restraint + energy_raw
       end do
@@ -16221,7 +16169,7 @@ subroutine pot_energy(calc_energy)
 
   ! NEQ: set EQ%lambda from the switching schedule for this step (restored after the
   ! energy evaluation below); dlambda is the step's lambda increment for the work integral.
-  if (.not. equilibrium_simulation) then
+  if (.not. equilibrium_simulation .and. .not. foreign_hamiltonian_evaluation) then
     old_lambda(:) = EQ(1:2)%lambda
     call schedule_lambda(istep,   old_lambda(1), lam)
     call schedule_lambda(istep+1, old_lambda(1), lam_next)
@@ -16414,7 +16362,7 @@ subroutine pot_energy(calc_energy)
 
   ! NEQ: dU/dlambda for the work integral (sign-flipped so the accumulator adds
   ! +dU/dlambda), then restore the endpoint lambdas saved above.
-  if (.not. equilibrium_simulation) then
+  if (.not. equilibrium_simulation .and. .not. foreign_hamiltonian_evaluation) then
     dU = (EQ(2)%q%bond     - EQ(1)%q%bond)     + &
          (EQ(2)%q%angle    - EQ(1)%q%angle)    + &
          (EQ(2)%q%torsion  - EQ(1)%q%torsion)  + &
@@ -16538,11 +16486,7 @@ subroutine pot_energy_nonbonds(calc_energy)
 
     !LRF PBC (lambda-independent: lrf_taylor skips all iqatom /= 0)
     if (use_LRF .and. .not. neq_q_only_eval) then
-      if (fast_nonbond) then
-        call lrf_taylor_fast(x, d, lrf, E%LRF, do_energy)
-      else
-        call lrf_taylor
-      end if
+      call eval_lrf_taylor(do_energy)
     end if
 
   else !simulation sphere SBC
@@ -16606,16 +16550,39 @@ subroutine pot_energy_nonbonds(calc_energy)
 
     ! on demand: taylor expansion of the electric field from charge groups beyond rcutoff
     if (use_LRF .and. .not. neq_q_only_eval) then
-      if (fast_nonbond) then
-        call lrf_taylor_fast(x, d, lrf, E%LRF, do_energy)
-      else
-        call lrf_taylor
-      end if
+      call eval_lrf_taylor(do_energy)
     end if
 
   end if
 
 end subroutine pot_energy_nonbonds
+
+
+!-----------------------------------------------------------------------
+subroutine eval_lrf_taylor(do_energy)
+  ! Dispatch LRF Taylor expansion; preserve lrf_mts caching when fast_nonbond=.true.
+  logical, intent(in) :: do_energy
+
+  if (fast_nonbond) then
+    if (lrf_mts_active) then
+      if (lrf_cache_valid .and. mod(istep, lrf_mts) /= 0) then
+        E%LRF = E%LRF + E_lrf_cached
+        d(1:3*natom) = d(1:3*natom) + d_lrf_cache(1:3*natom)
+      else
+        E_lrf_cached = 0.0_8
+        d_lrf_cache(1:3*natom) = 0.0_8
+        call lrf_taylor_fast(x, d_lrf_cache, lrf, E_lrf_cached, .true.)
+        E%LRF = E%LRF + E_lrf_cached
+        d(1:3*natom) = d(1:3*natom) + d_lrf_cache(1:3*natom)
+        lrf_cache_valid = .true.
+      end if
+    else
+      call lrf_taylor_fast(x, d, lrf, E%LRF, do_energy)
+    end if
+  else
+    call lrf_taylor
+  end if
+end subroutine eval_lrf_taylor
 
 
 !-----------------------------------------------------------------------
@@ -16647,19 +16614,8 @@ subroutine prep_coord
     end if
   end do
 
-  ! Validate [boresch_restraints] atom indices against nat_pro
-  do i = 1, nrstr_boresch
-    if (rstboresch(i)%iA < 1 .or. rstboresch(i)%iA > nat_pro .or. &
-        rstboresch(i)%iB < 1 .or. rstboresch(i)%iB > nat_pro .or. &
-        rstboresch(i)%iC < 1 .or. rstboresch(i)%iC > nat_pro .or. &
-        rstboresch(i)%ja < 1 .or. rstboresch(i)%ja > nat_pro .or. &
-        rstboresch(i)%jb < 1 .or. rstboresch(i)%jb > nat_pro .or. &
-        rstboresch(i)%jc < 1 .or. rstboresch(i)%jc > nat_pro) then
-      write(*,'(a,i0,a,i0)') '>>> ERROR: Boresch restraint ', i, &
-        ' atom index out of range 1..', nat_pro
-      call die('invalid atom index in [boresch_restraints]')
-    end if
-  end do
+  ! Validate [boresch_restraints] atom indices and distinctness
+  call validate_boresch_anchors(.false.)
 
   ! --- Make spherical restraining shell lists based on
   !     the xtop coords.
@@ -16880,6 +16836,8 @@ subroutine prep_sim
 
     end if
   end if
+  ! Now that excl(:) is finalized (including wat_sphere), ensure no Boresch anchor is excluded.
+  call validate_boresch_anchors(.true.)
   ! set the charge group membership for every topology atom only if using LRF or PBC
   if(use_LRF .or. use_PBC) then
     call allocate_lrf_arrays
@@ -17085,7 +17043,11 @@ subroutine qurey_bradley (istate)
     ru = dik - qanglib(ic)%ureyr0
     Eurey = qanglib(ic)%ureyfk*ru**2
     EQ(istate)%q%angle = EQ(istate)%q%angle + Eurey*gamma
-    du = gamma*2*(qanglib(ic)%ureyfk*ru/dik)*EQ(istate)%lambda
+    if (dik > 0.0_8) then
+      du = gamma*2*(qanglib(ic)%ureyfk*ru/dik)*EQ(istate)%lambda
+      d(i3+1:i3+3) = d(i3+1:i3+3) - du*rik(1:3)
+      d(k3+1:k3+3) = d(k3+1:k3+3) + du*rik(1:3)
+    end if
 
 
     if ( icoupl .ne. 0 ) then
@@ -19005,6 +18967,7 @@ subroutine MC_volume()
 
 
   !compute the new potential, in parallel if possible
+  lrf_cache_valid = .false.
   call new_potential( old_E )
 
   if (nodeid .eq. 0) then
@@ -19069,6 +19032,7 @@ subroutine MC_volume()
     end if
   end if
 #endif
+  lrf_cache_valid = .false.
 
 end subroutine MC_volume
 
@@ -19387,8 +19351,35 @@ subroutine parse_boresch_line(line, item, deg2rad_val, max_st, fstat)
     return
   end if
 
-  if (.not. ieee_is_finite(item%lambda_restr)) then
-    write(*,'(a)') '>>> ERROR: [boresch_restraints] non-finite lambda_restr.'
+  if (.not. (ieee_is_finite(item%r0) .and. ieee_is_finite(thA0_deg) .and. &
+           ieee_is_finite(thB0_deg) .and. ieee_is_finite(phA0_deg) .and. &
+           ieee_is_finite(phB0_deg) .and. ieee_is_finite(phC0_deg) .and. &
+           ieee_is_finite(item%kr) .and. ieee_is_finite(item%kthA) .and. &
+           ieee_is_finite(item%kthB) .and. ieee_is_finite(item%kphA) .and. &
+           ieee_is_finite(item%kphB) .and. ieee_is_finite(item%kphC) .and. &
+           ieee_is_finite(item%lambda_restr))) then
+    write(*,'(a)') '>>> ERROR: [boresch_restraints] non-finite restraint parameter.'
+    fstat = 1
+    return
+  end if
+
+  if (item%r0 <= 0.0_8) then
+    write(*,'(a)') '>>> ERROR: [boresch_restraints] r0 must be > 0.'
+    fstat = 1
+    return
+  end if
+
+  if (thA0_deg <= 0.0_8 .or. thA0_deg >= 180.0_8 .or. &
+      thB0_deg <= 0.0_8 .or. thB0_deg >= 180.0_8) then
+    write(*,'(a)') '>>> ERROR: [boresch_restraints] thA0 and thB0 must be strictly in (0, 180) deg.'
+    fstat = 1
+    return
+  end if
+
+  if (item%kr < 0.0_8 .or. item%kthA < 0.0_8 .or. item%kthB < 0.0_8 .or. &
+      item%kphA < 0.0_8 .or. item%kphB < 0.0_8 .or. item%kphC < 0.0_8 .or. &
+      item%lambda_restr < 0.0_8) then
+    write(*,'(a)') '>>> ERROR: [boresch_restraints] force constants and lambda_restr must be >= 0.'
     fstat = 1
     return
   end if
@@ -19399,6 +19390,38 @@ subroutine parse_boresch_line(line, item, deg2rad_val, max_st, fstat)
   item%phB0 = phB0_deg * deg2rad_val
   item%phC0 = phC0_deg * deg2rad_val
 end subroutine parse_boresch_line
+
+
+subroutine validate_boresch_anchors(check_excl)
+  logical, intent(in) :: check_excl
+  integer :: i, p, q, b_idx(6)
+
+  do i = 1, nrstr_boresch
+    b_idx = (/ rstboresch(i)%iA, rstboresch(i)%iB, rstboresch(i)%iC, &
+               rstboresch(i)%ja, rstboresch(i)%jb, rstboresch(i)%jc /)
+    do p = 1, 6
+      if (b_idx(p) < 1 .or. b_idx(p) > natom) then
+        write(*,'(a,i0,a,i0)') '>>> ERROR: Boresch restraint ', i, &
+          ' atom index out of range 1..', natom
+        call die('invalid atom index in [boresch_restraints]')
+      end if
+      if (check_excl) then
+        if (excl(b_idx(p))) then
+          write(*,'(a,i0,a,i0)') '>>> ERROR: Boresch restraint ', i, &
+            ' references excluded atom ', b_idx(p)
+          call die('excluded atom in [boresch_restraints]')
+        end if
+      end if
+      do q = p + 1, 6
+        if (b_idx(p) == b_idx(q)) then
+          write(*,'(a,i0,a,i0)') '>>> ERROR: Boresch restraint ', i, &
+            ' repeats atom index ', b_idx(p)
+          call die('duplicate atom index in [boresch_restraints]')
+        end if
+      end do
+    end do
+  end do
+end subroutine validate_boresch_anchors
 
 
 subroutine boresch_atom_coords(ir, xA, xB, xC, x_a, x_b, x_c)
@@ -19461,14 +19484,13 @@ subroutine write_boresch_log
                       rstboresch(ir)%kphA, rstboresch(ir)%kphB, rstboresch(ir)%kphC, &
                       1.0_8, u_raw, fA, fB, fC, f_a, f_b, f_c, vals)
     istate = rstboresch(ir)%ipsi
-    if (istate == 0) then
+    if (istate == 0 .or. neq_abfe_active) then
       lambda_eff = rstboresch(ir)%lambda_restr
       if (neq_abfe_active) lambda_eff = lambda_eff * neq_lam_restr
     else if (.not. equilibrium_simulation) then
       lambda_eff = neq_lam(istate) * rstboresch(ir)%lambda_restr
     else
       lambda_eff = EQ(istate)%lambda * rstboresch(ir)%lambda_restr
-      if (neq_abfe_active) lambda_eff = lambda_eff * neq_lam_restr
     end if
     u_scaled = lambda_eff * u_raw
     write(18,'(i10,1x,i6,9(1x,es20.12))') istep, ir, vals(1), &
@@ -19482,8 +19504,12 @@ end subroutine write_boresch_log
 pure real(8) function neq_qcrg(iq, istate) result(qval)
   integer, intent(in) :: iq, istate
   if (neq_abfe_active .and. .not. neq_cfg%coupled_lambda .and. nstates == 2) then
-    qval = neq_lam_elec * real(qcrg(iq, 1), 8) + &
-           (1.0_8 - neq_lam_elec) * real(qcrg(iq, 2), 8)
+    if (lambda_dependent_softcore() .and. .not. softcore_enabled(iq, istate)) then
+      qval = real(qcrg(iq, istate), 8)
+    else
+      qval = neq_lam_elec * real(qcrg(iq, 1), 8) + &
+             (1.0_8 - neq_lam_elec) * real(qcrg(iq, 2), 8)
+    end if
   else
     qval = real(qcrg(iq, istate), 8)
   end if
@@ -19657,6 +19683,7 @@ subroutine neq_abfe_step_work(step_idx)
   real(8) :: saved_lam_restr, saved_lam_elec, saved_lam_vdw
   real(8) :: u_curr, u_next, dw, u_prog
 
+  if (neq_q_only_eval) call die('neq_abfe_step_work entered with neq_q_only_eval already active')
   allocate(saved_EQ(nstates), saved_d(size(d)))
   saved_E = E
   saved_EQ = EQ
@@ -19664,13 +19691,15 @@ subroutine neq_abfe_step_work(step_idx)
   saved_lam_restr = neq_lam_restr
   saved_lam_elec  = neq_lam_elec
   saved_lam_vdw   = neq_lam_vdw
-  u_curr = E%q%bond + E%q%angle + E%q%torsion + E%q%improper + &
-           E%qx%el + E%qx%vdw + E%restraint%protein
-  if (perstate_born) then
-    if (.not. neq_cfg%coupled_lambda .and. nstates == 2) then
-      u_curr = u_curr + neq_effective_born_energy()
-    else
-      u_curr = u_curr + dot_product(EQ(1:nstates)%lambda, born_self_state(1:nstates))
+  if (nodeid .eq. 0) then
+    u_curr = E%q%bond + E%q%angle + E%q%torsion + E%q%improper + &
+             E%qx%el + E%qx%vdw + E%restraint%protein
+    if (perstate_born) then
+      if (.not. neq_cfg%coupled_lambda .and. nstates == 2) then
+        u_curr = u_curr + neq_effective_born_energy()
+      else
+        u_curr = u_curr + dot_product(EQ(1:nstates)%lambda, born_self_state(1:nstates))
+      end if
     end if
   end if
 
