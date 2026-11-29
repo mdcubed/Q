@@ -135,7 +135,9 @@ else ifeq ($(COMP),amd)
 ################################################################################
 else ifeq ($(COMP),ilfgrid_spr)
 	FC=             /opt/software/gcc/13.2.0/bin/gfortran
-	FC_OPT=         -O3 -march=sapphirerapids -mtune=sapphirerapids -flto \
+	MARCH?=         x86-64-v3
+	MTUNE?=         generic
+	FC_OPT=         -O3 -march=$(MARCH) -mtune=$(MTUNE) -flto \
 	                -fno-math-errno -fno-trapping-math
 	FFLAGS=         -ffree-line-length-none -fcray-pointer \
 	                -fall-intrinsics -std=legacy \

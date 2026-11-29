@@ -255,6 +255,7 @@ def _write_benzene_inp(
     steps: int = 10,
     stepsize: float = 4.0,
     hmr_mass: float = 3.024,
+    hmr_qatoms: Optional[str] = None,
     fast_nonbond: str = "on",
     nb_precision: str = "double",
     lrf: str = "on",
@@ -279,6 +280,11 @@ def _write_benzene_inp(
         "random_seed               314",
         "bath_coupling             10.0",
         f"hmr_mass                  {hmr_mass}",
+        *(
+            [f"hmr_qatoms                {hmr_qatoms}"]
+            if hmr_qatoms is not None
+            else []
+        ),
         "constrain_solvent         on",
         "constrain_hydrogens       on",
         "constraint_algorithm      lincs settle",
@@ -439,6 +445,30 @@ def test_hmr_plus_qsoftcore_runs_stably(
     log = _run_qdyn(workdir)
     assert "HMR applied to" in log
     assert "bonds involving Q-atoms" in log
+    blocks = _parse_energy_blocks(log)
+    assert len(blocks) >= 2
+    assert all(math.isfinite(b["potential"]) and math.isfinite(b["kinetic"]) for b in blocks)
+
+
+def test_hmr_qatoms_on_repartitions_q_bonds_and_4fs_stable(tmp_path: Path):
+    """Opt-in hmr_qatoms=on repartitions Q-atom X-H bonds and stabilizes 4 fs MD."""
+    workdir = tmp_path / "hmr_qatoms_on"
+    workdir.mkdir()
+    shutil.copy(BENZENE_WAT_TOP, workdir / "test.top")
+    (workdir / "test.fep").write_text(_benzene_fep_text(method="beutler"))
+    _write_benzene_inp(
+        workdir,
+        steps=50,
+        stepsize=4.0,
+        hmr_mass=3.024,
+        hmr_qatoms="on",
+        lam1=0.5,
+        lam2=0.5,
+        output=25,
+    )
+    log = _run_qdyn(workdir)
+    assert "HMR include Q-atoms = on" in log
+    assert re.search(r"HMR applied to\s+6 solute H-bonds", log)
     blocks = _parse_energy_blocks(log)
     assert len(blocks) >= 2
     assert all(math.isfinite(b["potential"]) and math.isfinite(b["kinetic"]) for b in blocks)

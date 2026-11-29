@@ -2489,6 +2489,8 @@ subroutine init_nodes
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast lrf_mts')
   call MPI_Bcast(equilibrium_simulation, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast equilibrium_simulation')
+  call MPI_Bcast(hmr_qatoms, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast hmr_qatoms')
 
   ! water parameters: crg_ow, crg_hw (used by nonbond_ww)
   call MPI_Bcast(crg_ow, 1, MPI_REAL4, 0, MPI_COMM_WORLD, ierr)
@@ -3808,11 +3810,17 @@ logical function initialize()
 13  format ('T-relax time        =',f10.2)
 
     yes = prm_get_real8_by_key('hmr_mass', hmr_mass, 0.0_8)
+    yes = prm_get_logical_by_key('hmr_qatoms', hmr_qatoms, .false.)
     if (hmr_mass < 0.0_8) then
       write(*,'(a)') '>>> ERROR: hmr_mass must be >= 0.0.'
       initialize = .false.
     else if (hmr_mass > 0.0_8) then
       write(*,'(a,f10.4)') 'HMR target H mass   =', hmr_mass
+      if (hmr_qatoms) then
+        write(*,'(a)') 'HMR include Q-atoms = on'
+      else
+        write(*,'(a)') 'HMR include Q-atoms = off'
+      end if
     end if
 
     yes = prm_get_integer_by_key('random_seed', iseed, 1) 
@@ -16858,7 +16866,7 @@ subroutine prep_sim
   !       Prepare an array of inverse masses
   winv(:) = 1./iaclib(iac(:))%mass
   if (hmr_mass > 0.0_8) then
-    call apply_hmr(natom, iqatom, winv)
+    call apply_hmr(natom, iqatom, winv, hmr_qatoms)
   end if
 
 
