@@ -298,8 +298,11 @@ def build_cytoscape_elements(
     ``mode="analyze"`` shows crisp node IDs (with ΔG/Exp in ``tooltip``) and colors edges by
     convergence grade.  ``mode="setup"`` labels edges ``"0.82 (14 MCS)"``, colors them by
     similarity grade and tags virtual intermediates with ``[INT]`` + a dashed border.
+    ``mode="extend"`` dims locked completed/partial edges in solid slate and highlights
+    new/missing edges in dashed accent teal.
     """
-    setup = str(mode or "analyze").lower() == "setup"
+    is_extend = str(mode or "analyze").lower() == "extend"
+    setup = str(mode or "analyze").lower() in ("setup", "extend")
     excl_e = set(excluded_edges or ())
     excl_n = set(excluded_nodes or ())
     cycle_nodes = set(highlighted_cycle[:-1] if highlighted_cycle else ())
@@ -381,7 +384,24 @@ def build_cytoscape_elements(
         is_active = bool(edge.get("active", True)) and eid not in excl_e and src not in excl_n and dst not in excl_n
         in_cycle = (src, dst) in cycle_pairs
 
-        if setup:
+        ext_state = str(edge.get("extend_state") or "").lower()
+        if setup and is_extend and ext_state:
+            ext_styles = {
+                "done": {"color": "#7A8599", "line_style": "solid", "line_width": 2.0, "cls": "extend-done", "tag": "done"},
+                "failed_partial": {"color": "#C13536", "line_style": "dotted", "line_width": 2.5, "cls": "extend-partial", "tag": "partial"},
+                "setup_not_run": {"color": "#2563EB", "line_style": "dashed", "line_width": 2.5, "cls": "extend-setup-not-run", "tag": "set up"},
+                "missing": {"color": "#028E99", "line_style": "dashed", "line_width": 3.2, "cls": "extend-new", "tag": "missing"},
+                "new": {"color": "#028E99", "line_style": "dashed", "line_width": 3.2, "cls": "extend-new", "tag": "new"},
+            }
+            es = ext_styles.get(ext_state, ext_styles["new"])
+            style = {"color": es["color"], "line_style": es["line_style"], "line_width": es["line_width"]}
+            grade = ext_state.upper()
+            classes = [es["cls"]]
+            sim_lbl = format_similarity_label(edge)
+            label = "{0} ({1})".format(sim_lbl, es["tag"]) if sim_lbl != "\u2014" else es["tag"]
+            line_style = es["line_style"]
+            edge_tip = "{0} \u2192 {1} \u00b7 {2} \u00b7 {3}".format(src, dst, es["tag"], sim_lbl)
+        elif setup:
             grade = str(edge.get("sim_grade") or ("UNSCORED" if edge.get("similarity") is None else "GOOD"))
             style = dict(SIMILARITY_EDGE_STYLES.get(grade, SIMILARITY_EDGE_STYLES["UNSCORED"]))
             if edge.get("sim_color"):
@@ -455,7 +475,7 @@ def build_cytoscape_stylesheet(
     highlight_color = "#1F4478" if theme == "light" else "#D4AF5A"
     intermediate_border = "#028E99" if theme == "light" else "#5CC8D0"
     selected_color = "#2A5A99" if theme == "light" else "#D4AF5A"
-    setup = str(mode or "analyze").lower() == "setup"
+    setup = str(mode or "analyze").lower() in ("setup", "extend")
 
     rules = [
         {

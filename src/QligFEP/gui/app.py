@@ -704,11 +704,15 @@ def _register_shell_callbacks(
         if any(cid in trig for cid in card_ids):
             return "setup"
         if "md3-hook-setup-intent" in repr(trig):
-            if isinstance(hook_vals, list) and any(
-                isinstance(v, dict) and v.get("intent") in ("duplicate", "extend", "as_run", "new")
-                for v in hook_vals
-            ):
-                return "setup"
+            if isinstance(hook_vals, list):
+                candidates = [v for v in hook_vals if isinstance(v, dict) and v.get("intent")]
+                if candidates:
+                    candidates.sort(key=lambda d: int(d.get("nonce") or 0))
+                    latest_intent = str(candidates[-1].get("intent") or "").lower()
+                    if latest_intent == "analyze":
+                        return "analyze"
+                    if latest_intent in ("duplicate", "extend", "as_run", "new"):
+                        return "setup"
         if "md3-project-store" in trig and (
             workflow_to_method(project_state.get("workflow")) or project_state.get("exists")
         ):
@@ -735,7 +739,8 @@ def _register_shell_callbacks(
                 candidates = [v for v in hook_vals if isinstance(v, dict) and v.get("intent")]
                 if candidates:
                     candidates.sort(key=lambda d: int(d.get("nonce") or 0))
-                    return dict(candidates[-1])
+                    latest = dict(candidates[-1])
+                    return {} if str(latest.get("intent") or "").lower() == "analyze" else latest
         if "md3-project-store" in trig:
             return {}
         return no_update

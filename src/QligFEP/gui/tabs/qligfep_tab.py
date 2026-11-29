@@ -71,10 +71,12 @@ from ..services.provenance import has_existing_run_or_manifest, load_setup_prove
 from ..services.qligfep_service import (
     build_perturbation_network,
     build_qligfep_setup_plan,
+    classify_qligfep_edge_states,
     compute_ligand_overview,
     compute_pair_similarity,
     design_intermediate_compounds,
     export_qligfep_bundle,
+    export_qligfep_extension,
     generate_qligfep_resubmit,
     insert_intermediate_into_network,
     load_qligfep_project,
@@ -146,6 +148,7 @@ STATUS_PILLS = {
     "BAD": ("\u2715 Bad", "is-bad"),
     "FAILED": ("\u2715 Failed", "is-bad"),
     "MISSING": ("\u25cb Missing", "is-missing"),
+    "SETUP_NOT_RUN": ("\u25cb Set up, not run", "is-missing"),
     "UNSCORED": ("\u25cb Unscored", "is-missing"),
 }
 
@@ -340,7 +343,10 @@ def format_edge_triage_rows(
     """Format edge metrics for AG Grid / fallback triage table display (2-decimal ΔΔG, true minus)."""
     rows = []  # type: List[Dict[str, Any]]
     for e in edges:
-        status_text, status_cls = status_pill_parts(e.get("grade"))
+        if e.get("setup_not_run") and not e.get("has_outputs"):
+            status_text, status_cls = status_pill_parts("SETUP_NOT_RUN")
+        else:
+            status_text, status_cls = status_pill_parts(e.get("grade"))
         reason = e.get("status_reason") or status_reason(e)
         short_reason = _short_status_reason(reason)
         status_display = "{0} \u00b7 {1}".format(status_text, reason) if reason else status_text
@@ -1526,6 +1532,685 @@ def _render_mode_a_asrun(
     )
 
 
+def _project_files_mtime(project_dir: Optional[str]) -> float:
+    """Return max modification timestamp of core project metadata files (0.0 if absent)."""
+    if not project_dir:
+        return 0.0
+    root = Path(str(project_dir))
+    if not root.is_dir():
+        return 0.0
+    best = 0.0
+    for name in ("mapping.json", "qfep_project.json", "run_manifest.json"):
+        p = root / name
+        try:
+            if p.exists():
+                best = max(best, float(p.stat().st_mtime))
+        except OSError:
+            pass
+    try:
+        for p in root.glob("setup_extend_*.sh"):
+            best = max(best, float(p.stat().st_mtime))
+    except OSError:
+        pass
+    return best
+
+
+_EXTEND_STATE_LABELS = {
+    "done": ("Done", "is-good", "Locked (already simulated)"),
+    "failed_partial": ("Partial", "is-bad", "Locked (partial/failed replicates; use Resubmit)"),
+    "setup_not_run": ("Set up, not run", "is-missing", "Input files exist; include in submit script"),
+    "missing": ("Missing", "is-fair", "In mapping.json without leg folders; will set up & submit"),
+    "new": ("New", "is-good", "Added in this session; will set up & submit"),
+}
+
+
+def _annotate_extend_network(
+    project_dir: str,
+    network: Mapping[str, Any],
+    *,
+    session_new_edges: Sequence[Any] = (),
+    new_ligands: Sequence[Any] = (),
+) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    """Annotate ``network['edges']`` with ``extend_state`` and return ``(annotated_net, state_map)``."""
+    net = dict(network or EMPTY_NETWORK)
+    edges = [dict(e) for e in (net.get("edges") or [])]
+    states = classify_qligfep_edge_states(
+        project_dir,
+        edges,
+        session_new_edges=session_new_edges,
+    )
+    annotated_edges = []  # type: List[Dict[str, Any]]
+    for edge in edges:
+        eid = edge.get("edge_id") or "FEP_{0}_{1}".format(edge.get("from"), edge.get("to"))
+        st = states.get(eid, {})
+        edge["edge_id"] = eid
+        edge["extend_state"] = st.get("state", "missing")
+        annotated_edges.append(edge)
+
+    new_lig_names = {
+        str(l.get("name") or l.get("node_id") or l) if isinstance(l, Mapping) else str(l)
+        for l in (new_ligands or ())
+    }
+    nodes = []  # type: List[Dict[str, Any]]
+    for n in net.get("nodes") or []:
+        nd = dict(n)
+        nid = str(nd.get("node_id") or nd.get("name") or nd.get("id") or "")
+        if nid in new_lig_names and nd.get("param_ready") is None:
+            nd["param_ready"] = False
+        nodes.append(nd)
+
+    annotated_net = {
+        **net,
+        "nodes": nodes,
+        "edges": annotated_edges,
+        "session_new_edges": list(session_new_edges or ()),
+        "new_ligands": list(new_ligands or ()),
+    }
+    return annotated_net, states
+
+
+def _build_extend_plan_data(
+    project_dir: str,
+    network: Mapping[str, Any],
+    states: Mapping[str, Mapping[str, Any]],
+    prov: Mapping[str, Any],
+    *,
+    default_cluster: str = "ILF_SERIAL",
+) -> Dict[str, Any]:
+    """Compute setup_edges, submit_only_edges, CLI commands, and confirmation gate flags."""
+    fields = dict((prov or {}).get("fields") or {})
+    meta = dict((prov or {}).get("_meta") or {})
+    setup_edges = []  # type: List[Dict[str, Any]]
+    submit_only_edges = []  # type: List[Dict[str, Any]]
+    for edge in network.get("edges") or []:
+        eid = edge.get("edge_id") or "FEP_{0}_{1}".format(edge.get("from"), edge.get("to"))
+        st = str((states.get(eid) or {}).get("state") or edge.get("extend_state") or "missing")
+        if st in ("new", "missing"):
+            setup_edges.append(edge)
+        elif st == "setup_not_run":
+            submit_only_edges.append(edge)
+
+    core_keys = ("force_field", "protocol", "replicates", "windows", "timestep", "cluster", "sphere_radius")
+    uncertain_params = [
+        k for k in core_keys if (fields.get(k) or {}).get("source", "unknown") in ("inferred", "unknown")
+    ]
+    ff = str((fields.get("force_field") or {}).get("value") or "OPLS2015")
+    if ff not in ("OPLS2015", "OPLS2005", "AMBER14sb"):
+        ff = "OPLS2015"
+    proto = str((fields.get("protocol") or {}).get("value") or "eq").lower()
+    if proto not in ("eq", "neq"):
+        proto = "eq"
+    try:
+        reps = int((fields.get("replicates") or {}).get("value") or 5)
+    except (TypeError, ValueError):
+        reps = 5
+    try:
+        wins = int((fields.get("windows") or {}).get("value") or 11)
+    except (TypeError, ValueError):
+        wins = 11
+    ts = str((fields.get("timestep") or {}).get("value") or "3fs")
+    if ts not in ("1fs", "2fs", "3fs", "4fs"):
+        ts = "3fs"
+    samp = str((fields.get("sampling") or {}).get("value") or "sigmoidal")
+    start = str((fields.get("start") or {}).get("value") or "1")
+    cl = str((fields.get("cluster") or {}).get("value") or default_cluster)
+    if cl not in CLUSTER_DICT and cl not in ("LOCAL", "LOCALP"):
+        cl = default_cluster
+    try:
+        rad = float((fields.get("sphere_radius") or {}).get("value") or 25.0)
+    except (TypeError, ValueError):
+        rad = 25.0
+    hmr_raw = (fields.get("hmr_mass") or {}).get("value")
+    try:
+        hmr_mass = float(hmr_raw) if hmr_raw is not None else (2.5 if ts == "3fs" else 0.0)
+    except (TypeError, ValueError):
+        hmr_mass = 2.5
+    fast_nb = (fields.get("fast_nonbond") or {}).get("value")
+    if fast_nb is None:
+        fast_nb = True
+    compact = (fields.get("compact_outputs") or {}).get("value")
+    scratch = (fields.get("scratch_dir") or {}).get("value")
+    minimize = bool((fields.get("minimize") or {}).get("value") or False)
+    production = bool((fields.get("production") or {}).get("value") or False)
+
+    setup_params = {
+        "force_field": ff,
+        "protocol": proto,
+        "cluster": cl,
+        "replicates": reps,
+        "windows": wins,
+        "sampling": samp,
+        "start": start,
+        "timestep": ts,
+        "sphere_radius": rad,
+        "hmr_mass": hmr_mass,
+        "fast_nonbond": bool(fast_nb),
+        "compact_outputs": compact,
+        "scratch_dir": scratch,
+        "minimize": minimize,
+        "production": production,
+    }
+    plan = build_qligfep_setup_plan(
+        project_dir or ".",
+        {"nodes": network.get("nodes") or [], "edges": setup_edges},
+        **{k: v for k, v in setup_params.items() if v is not None},
+    )
+    involved_nodes = {str(e.get("from")) for e in setup_edges} | {str(e.get("to")) for e in setup_edges}
+    unparam_ligands = [
+        str(n.get("node_id") or n.get("name") or "")
+        for n in (network.get("nodes") or [])
+        if (n.get("param_ready") is False or n.get("is_intermediate"))
+        and (str(n.get("node_id") or n.get("name") or "") in involved_nodes or n in (network.get("new_ligands") or []))
+    ]
+    needs_confirm = bool(uncertain_params or unparam_ligands)
+    return {
+        "setup_edges": setup_edges,
+        "submit_only_edges": submit_only_edges,
+        "setup_params": setup_params,
+        "cli_commands": list(plan.get("cli_commands") or []),
+        "uncertain_params": uncertain_params,
+        "unparam_ligands": unparam_ligands,
+        "needs_confirm": needs_confirm,
+        "meta": meta,
+    }
+
+
+def _render_extend_suggestions_list(
+    suggestions: Sequence[Mapping[str, Any]],
+    *,
+    html: Any,
+    focus_edge: Optional[str] = None,
+) -> List[Any]:
+    if not suggestions:
+        return [html.P("No additional cycle-closure or bridge edges suggested.", className="md3-caption")]
+    cards = []  # type: List[Any]
+    for idx, sug in enumerate(suggestions):
+        src, dst = sug.get("from", ""), sug.get("to", "")
+        sim = sug.get("similarity")
+        sim_txt = "{0:.2f} ({1} MCS)".format(sim, sug.get("mcs_atoms")) if sim is not None else "unscored"
+        focus_badge = (
+            html.Span("Focus closure", className="md3-status-pill is-good", style={"marginLeft": "6px"})
+            if sug.get("closes_focus")
+            else None
+        )
+        cards.append(
+            html.Div(
+                className="md3-intermediate-card",
+                style={"display": "flex", "justifyContent": "space-between", "alignItems": "center", "gap": "8px", "padding": "8px 10px"},
+                children=[
+                    html.Div(
+                        children=[
+                            html.Div(
+                                children=[
+                                    html.Strong("{0} \u2014 {1}".format(src, dst)),
+                                    html.Span(" \u00b7 sim {0}".format(sim_txt), className="md3-caption"),
+                                    focus_badge,
+                                ],
+                            ),
+                            html.Div(str(sug.get("reason") or ""), className="md3-setting-help"),
+                        ]
+                    ),
+                    html.Button(
+                        "Add {0}\u2014{1}".format(src, dst),
+                        id={"type": "qlig-extend-apply-sug", "index": idx},
+                        n_clicks=0,
+                        type="button",
+                        className="md3-btn-secondary",
+                    ),
+                ],
+            )
+        )
+    return cards
+
+
+def _render_extend_edge_table(
+    network: Mapping[str, Any],
+    states: Mapping[str, Mapping[str, Any]],
+    *,
+    html: Any,
+) -> Any:
+    edges = list(network.get("edges") or [])
+    if not edges:
+        return html.P("No edges in network.", className="md3-caption")
+    rows = []  # type: List[Any]
+    for e in edges:
+        eid = e.get("edge_id") or "FEP_{0}_{1}".format(e.get("from"), e.get("to"))
+        st = str((states.get(eid) or {}).get("state") or e.get("extend_state") or "missing")
+        lbl, pill_cls, note = _EXTEND_STATE_LABELS.get(st, ("Missing", "is-fair", ""))
+        sim = e.get("similarity")
+        sim_txt = "{0:.2f}".format(float(sim)) if sim is not None else "\u2014"
+        rows.append(
+            html.Tr(
+                children=[
+                    html.Td(html.Code(eid, className="md3-code")),
+                    html.Td(html.Span(lbl, className="md3-status-pill " + pill_cls)),
+                    html.Td(sim_txt, className="md3-num"),
+                    html.Td(note, className="md3-caption"),
+                ]
+            )
+        )
+    return html.Table(
+        className="md3-mini-table",
+        style={"width": "100%", "marginTop": "8px"},
+        children=[
+            html.Thead(html.Tr([html.Th("Edge"), html.Th("State"), html.Th("Sim"), html.Th("Action")])),
+            html.Tbody(rows),
+        ],
+    )
+
+
+def _render_extend_plan_card_children(
+    plan_data: Mapping[str, Any],
+    *,
+    html: Any,
+    dcc: Any,
+    env_info: Mapping[str, Any],
+    checked_vals: Optional[Sequence[str]] = None,
+    status_children: Any = None,
+) -> Dict[str, Any]:
+    """Build dynamic parts of the Extend plan card (lists, CLI, confirmation visibility)."""
+    setup_edges = list(plan_data.get("setup_edges") or [])
+    submit_only = list(plan_data.get("submit_only_edges") or [])
+    unparam = list(plan_data.get("unparam_ligands") or [])
+    uncertain = list(plan_data.get("uncertain_params") or [])
+    cli_cmds = list(plan_data.get("cli_commands") or [])
+
+    setup_list = (
+        [
+            html.Li(
+                [
+                    html.Code(e.get("edge_id") or "FEP_{0}_{1}".format(e.get("from"), e.get("to")), className="md3-code"),
+                    html.Span(" ({0})".format(e.get("extend_state", "new")), className="md3-caption"),
+                ]
+            )
+            for e in setup_edges
+        ]
+        if setup_edges
+        else [html.Li("None queued yet — add edges on the map.", className="md3-caption")]
+    )
+    submit_list = (
+        [
+            html.Li(
+                html.Code(e.get("edge_id") or "FEP_{0}_{1}".format(e.get("from"), e.get("to")), className="md3-code")
+            )
+            for e in submit_only
+        ]
+        if submit_only
+        else [html.Li("None", className="md3-caption")]
+    )
+    param_warn = (
+        html.Div(
+            className="md3-caption is-warning",
+            children="Parametrization needed (.lib/.prm missing): " + ", ".join(unparam),
+        )
+        if unparam
+        else html.Div("All new ligands have parameters or no unparametrized ligands queued.", className="md3-caption")
+    )
+    confirm_reasons = []  # type: List[str]
+    if uncertain:
+        confirm_reasons.append("inferred/unknown run parameters (" + ", ".join(uncertain[:4]) + ")")
+    if unparam:
+        confirm_reasons.append("ligands needing parameters (" + ", ".join(unparam[:3]) + ")")
+    cli_text = "\n".join(cli_cmds) if cli_cmds else "# No New or Missing edges queued for qligfep setup."
+    return {
+        "setup_list": setup_list,
+        "submit_list": submit_list,
+        "param_warn": param_warn,
+        "cli_text": cli_text,
+        "confirm_reasons": ", ".join(confirm_reasons),
+        "needs_confirm": bool(plan_data.get("needs_confirm")),
+    }
+
+
+def _render_mode_a_extend(
+    *,
+    theme: str,
+    html: Any,
+    dcc: Any,
+    project_dir: str,
+    provenance: Mapping[str, Any],
+    network: Mapping[str, Any],
+    env: Optional[Mapping[str, Any]] = None,
+    node_positions: Optional[Mapping[str, Any]] = None,
+    focus_edge: Optional[str] = None,
+) -> Any:
+    """Build QligFEP Extend Map mode on the shared Setup shell (§2.4)."""
+    env_info = env or detect_execution_environment(None)
+    fields = dict((provenance or {}).get("fields") or {})
+    default_cluster = "ILF_SERIAL" if "ILF_SERIAL" in CLUSTER_DICT else next(iter(CLUSTER_DICT))
+
+    annotated_net, states = _annotate_extend_network(project_dir, network)
+    plan_data = _build_extend_plan_data(project_dir, annotated_net, states, provenance, default_cluster=default_cluster)
+    suggestions = suggest_cycle_closure_edges(annotated_net, max_suggestions=5, focus_edge=focus_edge)
+
+    counts = {k: 0 for k in _EXTEND_STATE_LABELS}
+    for st in states.values():
+        key = str(st.get("state") or "missing")
+        if key in counts:
+            counts[key] += 1
+
+    proj_name = Path(project_dir).name if project_dir else "Workspace"
+    focus_pill = (
+        html.Span("Focus: " + str(focus_edge), className="md3-status-pill is-fair", style={"marginLeft": "8px"})
+        if focus_edge
+        else None
+    )
+    header_bar = html.Div(
+        className="md3-asrun-bar",
+        children=[
+            html.Div(
+                style={"display": "flex", "alignItems": "center", "gap": "8px", "flexWrap": "wrap"},
+                children=[
+                    html.Span("Extending existing QligFEP run", className="md3-setting-label"),
+                    html.Span(proj_name, className="md3-caption"),
+                    focus_pill,
+                ],
+            ),
+            html.Div(
+                style={"display": "flex", "alignItems": "center", "gap": "8px"},
+                children=[
+                    html.Button(
+                        "Back to As-run",
+                        id="qlig-extend-cancel-btn",
+                        n_clicks=0,
+                        type="button",
+                        className="md3-btn-ghost",
+                    ),
+                ],
+            ),
+        ],
+    )
+
+    legend_bar = html.Div(
+        id="qlig-extend-legend",
+        style={"display": "flex", "gap": "6px", "flexWrap": "wrap", "marginBottom": "8px"},
+        children=[
+            html.Span("{0}: {1}".format(lbl, counts[k]), className="md3-status-pill " + cls)
+            for k, (lbl, cls, _) in _EXTEND_STATE_LABELS.items()
+        ],
+    )
+
+    node_opts = _node_options(annotated_net)
+    extend_controls = html.Div(
+        children=[
+            html.Div(
+                style={"display": "flex", "gap": "8px", "flexWrap": "wrap", "alignItems": "center", "marginBottom": "8px"},
+                children=[
+                    dcc.Input(
+                        id="qlig-extend-lig-smiles",
+                        type="text",
+                        placeholder="New ligand SMILES",
+                        className="md3-input",
+                        style={"flex": "1 1 220px"},
+                    ),
+                    dcc.Input(
+                        id="qlig-extend-lig-name",
+                        type="text",
+                        placeholder="Ligand ID (e.g. lig_new)",
+                        className="md3-input",
+                        style={"width": "155px"},
+                    ),
+                    with_hint(
+                        html.Button(
+                            "Add Ligand",
+                            id="qlig-extend-add-lig-btn",
+                            n_clicks=0,
+                            type="button",
+                            className="md3-btn-secondary",
+                        ),
+                        "qlig.extend.add_ligand",
+                    ),
+                    html.Span(id="qlig-extend-lig-status", className="md3-caption"),
+                ],
+            ),
+            html.Div(
+                className="md3-graph-toolbar",
+                style={"display": "flex", "gap": "8px", "flexWrap": "wrap", "alignItems": "center", "marginBottom": "8px"},
+                children=[
+                    dcc.Dropdown(
+                        id="qlig-extend-pair-from",
+                        options=node_opts,
+                        value=None,
+                        placeholder="From ligand",
+                        style={"width": "140px"},
+                    ),
+                    dcc.Dropdown(
+                        id="qlig-extend-pair-to",
+                        options=node_opts,
+                        value=None,
+                        placeholder="To ligand",
+                        style={"width": "140px"},
+                    ),
+                    with_hint(
+                        html.Button(
+                            "Add Edge",
+                            id="qlig-extend-add-edge-btn",
+                            n_clicks=0,
+                            type="button",
+                            className="md3-btn-secondary",
+                        ),
+                        "qlig.map.add_edge",
+                    ),
+                    with_hint(
+                        html.Button(
+                            "Suggest Edges",
+                            id="qlig-extend-suggest-btn",
+                            n_clicks=0,
+                            type="button",
+                            className="md3-btn-secondary",
+                        ),
+                        "qlig.extend.suggest",
+                    ),
+                    with_hint(
+                        html.Button(
+                            "Remove New Edge",
+                            id="qlig-extend-del-edge-btn",
+                            n_clicks=0,
+                            type="button",
+                            className="md3-btn-secondary",
+                        ),
+                        "qlig.map.remove",
+                    ),
+                    dcc.Dropdown(
+                        id="qlig-extend-layout-select",
+                        options=[{"label": l, "value": v} for v, l in [("cose", "CoSE"), ("grid", "Grid"), ("circle", "Circle")]],
+                        value="cose",
+                        clearable=False,
+                        searchable=False,
+                        style={"width": "120px"},
+                    ),
+                    with_hint(
+                        html.Button(
+                            "\u21ba Reset",
+                            id="qlig-extend-reset-view-btn",
+                            n_clicks=0,
+                            type="button",
+                            className="md3-reset-btn",
+                            **{"aria-label": "Reset extend map view"},
+                        ),
+                        "qlig.map.reset",
+                    ),
+                ],
+            ),
+        ]
+    )
+
+    extend_graph = build_perturbation_graph_component(
+        annotated_net,
+        theme=theme,
+        component_id="qlig-extend-cytoscape",
+        mode="extend",
+        layout_name="cose",
+        height="460px",
+        selected_edge=focus_edge,
+        show_title=False,
+        node_positions=node_positions,
+    )
+
+    step_extend_map = build_setup_step(
+        "qlig-extend-step-map",
+        1,
+        "Extend perturbation map",
+        "{0} ligands · {1} edges".format(len(annotated_net.get("nodes") or []), len(annotated_net.get("edges") or [])),
+        [
+            legend_bar,
+            extend_controls,
+            html.Div(
+                id="qlig-extend-suggestions",
+                style={"display": "flex", "flexDirection": "column", "gap": "6px", "marginBottom": "8px"},
+                children=_render_extend_suggestions_list(suggestions, html=html, focus_edge=focus_edge),
+            ),
+            html.Div(id="qlig-extend-graph-container", children=[extend_graph]),
+            html.Div(id="qlig-extend-map-status", className="md3-caption", style={"marginTop": "6px"}),
+            html.Div(id="qlig-extend-edge-table", children=[_render_extend_edge_table(annotated_net, states, html=html)]),
+        ],
+        open_=True,
+        completed=bool(annotated_net.get("edges")),
+        hint_key="qlig.setup.step_map",
+    )
+
+    step_locked_params = build_setup_step(
+        "qlig-extend-step-params",
+        2,
+        "Locked run parameters",
+        "{0} · {1} reps · {2} \u03bb".format(
+            (fields.get("force_field") or {}).get("value") or "Unknown FF",
+            (fields.get("replicates") or {}).get("value") or "?",
+            (fields.get("windows") or {}).get("value") or "?",
+        ),
+        [
+            html.Div(
+                className="md3-sim-grid",
+                children=[
+                    build_provenance_row("Force Field", fields.get("force_field"), hint_key="qlig.setup.forcefield"),
+                    build_provenance_row("Protocol", fields.get("protocol"), hint_key="qlig.setup.protocol"),
+                    build_provenance_row("Replicates", fields.get("replicates"), hint_key="qlig.setup.replicates"),
+                    build_provenance_row("\u03bb-windows", fields.get("windows"), hint_key="qlig.setup.windows"),
+                    build_provenance_row("Timestep", fields.get("timestep"), hint_key="qlig.setup.timestep"),
+                    build_provenance_row("Cluster", fields.get("cluster"), hint_key="qlig.setup.cluster"),
+                    build_provenance_row("Sphere Radius", fields.get("sphere_radius"), unit="\u00c5", hint_key="qlig.setup.radius"),
+                    build_provenance_row("Receptor PDB", fields.get("receptor_pdb"), hint_key="qlig.setup.receptor"),
+                ],
+            )
+        ],
+        open_=False,
+        hint_key="qlig.setup.step_sim",
+    )
+
+    plan_parts = _render_extend_plan_card_children(plan_data, html=html, dcc=dcc, env_info=env_info)
+    needs_confirm = bool(plan_parts["needs_confirm"])
+    confirm_label = (
+        "I confirm the extension parameters ({0})".format(plan_parts["confirm_reasons"])
+        if plan_parts["confirm_reasons"]
+        else "Confirm extension parameters"
+    )
+    extend_plan_card = html.Aside(
+        id="qlig-extend-plan-card",
+        className="md3-card md3-review-card",
+        children=[
+            html.Div(
+                className="md3-review-header",
+                children=[
+                    html.H3("Extend plan", className="md3-section-title"),
+                    html.Span(proj_name, className="md3-caption"),
+                ],
+            ),
+            html.Div(
+                className="md3-review-rows",
+                children=[
+                    html.Div(
+                        style={"marginBottom": "8px"},
+                        children=[
+                            html.Div("Set up and run (New / Missing)", className="md3-setting-label"),
+                            html.Ul(id="qlig-extend-setup-list", style={"margin": "4px 0 0 16px", "padding": 0}, children=plan_parts["setup_list"]),
+                        ],
+                    ),
+                    html.Div(
+                        style={"marginBottom": "8px"},
+                        children=[
+                            html.Div("Run only (Set up, not run)", className="md3-setting-label"),
+                            html.Ul(id="qlig-extend-submit-list", style={"margin": "4px 0 0 16px", "padding": 0}, children=plan_parts["submit_list"]),
+                        ],
+                    ),
+                    html.Div(id="qlig-extend-param-warn", style={"marginBottom": "8px"}, children=[plan_parts["param_warn"]]),
+                ],
+            ),
+            html.Details(
+                open=True,
+                children=[
+                    html.Summary("qligfep commands (new edges only)", className="md3-setting-label"),
+                    html.Pre(id="qlig-extend-cli-preview", className="md3-code-block", children=plan_parts["cli_text"]),
+                ],
+            ),
+            html.Div(
+                id="qlig-extend-confirm-wrap",
+                style={"display": "block" if needs_confirm else "none", "margin": "8px 0"},
+                children=[
+                    with_hint(
+                        dcc.Checklist(
+                            id="qlig-extend-confirm-chk",
+                            options=[{"label": confirm_label, "value": "ok"}],
+                            value=[],
+                        ),
+                        "qlig.extend.confirm",
+                    )
+                ],
+            ),
+            html.Div(
+                className="md3-review-actions",
+                style={"display": "flex", "gap": "8px", "flexWrap": "wrap", "marginTop": "10px"},
+                children=[
+                    with_hint(
+                        html.Button(
+                            "Write Missing Edges",
+                            id="qlig-extend-write-btn",
+                            n_clicks=0,
+                            type="button",
+                            disabled=needs_confirm,
+                            className="md3-btn",
+                        ),
+                        "qlig.extend.write",
+                    ),
+                    html.Button(
+                        "Write and Submit Missing Edges",
+                        id="qlig-extend-submit-btn",
+                        n_clicks=0,
+                        type="button",
+                        disabled=(not env_info["can_submit_now"]) or needs_confirm,
+                        className="md3-btn-secondary",
+                    ),
+                    html.Button(
+                        "View Updated Results",
+                        id="qlig-extend-view-results-btn",
+                        n_clicks=0,
+                        type="button",
+                        className="md3-btn-ghost",
+                    ),
+                ],
+            ),
+            html.Div(id="qlig-extend-write-status", style={"marginTop": "8px"}, children=[]),
+        ],
+    )
+
+    return html.Div(
+        id="qlig-mode-a-panel",
+        className="md3-extend-setup",
+        children=[
+            dcc.Store(id="qlig-extend-network-store", data=annotated_net),
+            dcc.Store(id="qlig-extend-prov-store", data=dict(provenance or {})),
+            dcc.Store(id="qlig-extend-selection-store", data={"edge": focus_edge, "nodes": []}),
+            dcc.Store(id="qlig-extend-suggestions-store", data=suggestions),
+            dcc.Store(id="qlig-extend-focus-store", data=focus_edge),
+            header_bar,
+            build_setup_shell(
+                [step_extend_map, step_locked_params],
+                extend_plan_card,
+                shell_id="qlig-setup-shell",
+            ),
+        ],
+    )
+
+
 def _render_mode_a(
     *,
     theme: str,
@@ -2441,6 +3126,18 @@ def _render_mode_b(
         selected_layout="cose",
         show_reset_btn=True,
         show_fullscreen_btn=True,
+        primary_toolbar_extra=[
+            with_hint(
+                html.Button(
+                    "Extend Map",
+                    id="qlig-results-extend-btn",
+                    n_clicks=0,
+                    type="button",
+                    className="md3-btn-secondary",
+                ),
+                "qlig.map.extend",
+            )
+        ],
         search_placeholder="Filter edges",
         selected_count=0,
     )
@@ -2532,6 +3229,19 @@ def _render_mode_b(
         tabs=list(QLIG_DRAWER_TABS),
         active_tab="convergence",
         tab_body=[],
+        extra_actions=[
+            with_hint(
+                html.Button(
+                    "Add Cycle Closure",
+                    id="qlig-drawer-add-closure-btn",
+                    n_clicks=0,
+                    type="button",
+                    className="md3-btn-secondary",
+                    style={"display": "none"},
+                ),
+                "drawer.add_closure",
+            )
+        ],
     )
 
     proj_root = str(project_payload.get("project_root") or "")
@@ -2547,10 +3257,30 @@ def _render_mode_b(
         output_path=default_out,
     )
 
+    reload_banner = html.Div(
+        id="qlig-reload-banner",
+        className="md3-asrun-bar",
+        style={"display": "none", "marginBottom": "8px"},
+        children=[
+            html.Span("Project updated on disk — reload results to inspect new or extended edges.", className="md3-caption"),
+            with_hint(
+                html.Button(
+                    "Reload results",
+                    id="qlig-reload-btn",
+                    n_clicks=0,
+                    type="button",
+                    className="md3-btn-secondary",
+                ),
+                "results.reload",
+            ),
+        ],
+    )
+
     return html.Div(
         id="qlig-mode-b-panel",
         className="md3-qlig-results",
         children=[
+            reload_banner,
             summary_strip,
             split_section,
             corr_section,
@@ -2597,7 +3327,23 @@ def build_qligfep_tab(
 
     if resolved_mode == "setup":
         env = detect_execution_environment(hpc_backend)
-        if intent == "duplicate":
+        if intent == "extend" and is_qlig_project:
+            ext_dir = str(intent_dict.get("source_path") or proj_path or "")
+            prov = load_setup_provenance(ext_dir, "qligfep")
+            network = load_setup_network_from_project(ext_dir) if ext_dir else dict(EMPTY_NETWORK)
+            setup_panel = _render_mode_a_extend(
+                theme=theme,
+                html=html,
+                dcc=dcc,
+                project_dir=ext_dir,
+                provenance=prov,
+                network=network,
+                env=env,
+                node_positions=node_positions,
+                focus_edge=intent_dict.get("focus_edge"),
+            )
+            res_payload_data = {}
+        elif intent == "duplicate":
             src_dir = str(intent_dict.get("source_path") or proj_path or "")
             prov = load_setup_provenance(src_dir, "qligfep")
             network = load_setup_network_from_project(src_dir) if src_dir else dict(EMPTY_NETWORK)
@@ -2683,6 +3429,8 @@ def build_qligfep_tab(
             dcc.Store(id="qlig-resub-open-store", data={"open": False, "edges": []}),
             dcc.Store(id="qlig-fullscreen-store", data=False),
             dcc.Store(id="qlig-reset-nonce-store", data=0),
+            dcc.Store(id="qlig-project-mtime-store", data=_project_files_mtime(project_payload.get("project_root") or str(proj_path or ""))),
+            dcc.Interval(id="qlig-mtime-poll", interval=4000, n_intervals=0),
             html.Div(
                 id="qlig-mode-b-wrapper",
                 children=[_render_mode_b(project_payload, theme=theme, html=html, dcc=dcc, node_positions=node_positions)],
@@ -2813,20 +3561,29 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
 
     @app.callback(
         Output("qlig-project-data-store", "data"),
-        [Input("md3-project-store", "data")],
+        [
+            Input("md3-project-store", "data"),
+            Input("qlig-reload-btn", "n_clicks"),
+        ],
         [State("qlig-project-data-store", "data")],
     )
     def _sync_qligfep_from_project_store(
         project_state: Optional[Dict[str, Any]],
+        n_reload: Optional[int] = 0,
         current: Optional[Dict[str, Any]] = None,
     ) -> Any:
+        trig = _triggered_id(dash_mods["callback_context"])
         wf = str((project_state or {}).get("workflow") or "")
         proj_path = str((project_state or {}).get("resolved_root") or (project_state or {}).get("path") or "")
+        if not proj_path and current:
+            proj_path = str(current.get("project_root") or "")
         if wf not in ("", "qligfep", "unknown") or not proj_path or not Path(proj_path).is_dir():
             return no_update
-        payload = load_qligfep_project(proj_path, use_cache=True)
+        is_reload = trig == "qlig-reload-btn" and bool(n_reload)
+        payload = load_qligfep_project(proj_path, use_cache=not is_reload)
         if (
-            current
+            not is_reload
+            and current
             and current.get("project_root") == payload.get("project_root")
             and len(current.get("edges", [])) == len(payload.get("edges", []))
         ):
@@ -3376,6 +4133,7 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
             Output("qlig-drawer-reason", "children"),
             Output("qlig-drawer-summary", "children"),
             Output("qlig-drawer-exclude-btn", "children"),
+            Output("qlig-drawer-add-closure-btn", "style"),
         ],
         [
             Input(SELECTED_EDGE_STORE, "data"),
@@ -3391,11 +4149,11 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
         estimator: Optional[str],
     ) -> Tuple[Any, ...]:
         if not selected_edge:
-            return "md3-drawer md3-detail-drawer", "Selection Details", [], "", [], "Exclude"
+            return "md3-drawer md3-detail-drawer", "Selection Details", [], "", [], "Exclude", {"display": "none"}
         recomputed = _recompute(project_payload, excl_state)
         edge = next((e for e in recomputed.get("edges", []) if e.get("edge_id") == selected_edge), None)
         if edge is None:
-            return "md3-drawer md3-detail-drawer", "Selection Details", [], "", [], "Exclude"
+            return "md3-drawer md3-detail-drawer", "Selection Details", [], "", [], "Exclude", {"display": "none"}
 
         src, dst = edge.get("from", ""), edge.get("to", "")
         title = "{0} \u2192 {1}".format(src, dst)
@@ -3440,13 +4198,16 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
             for lbl, val in metrics
         ]
         is_excl = edge.get("active") is False
+        show_closure = str(edge.get("grade") or "").upper() in ("BAD", "FAIR", "FAILED", "MISSING")
+        pill_key = "SETUP_NOT_RUN" if (edge.get("setup_not_run") and not edge.get("has_outputs")) else edge.get("grade")
         return (
             "md3-drawer md3-detail-drawer is-open",
             title,
-            [status_pill(edge.get("grade"), html=html)],
+            [status_pill(pill_key, html=html)],
             reason,
             summary_nodes,
             "Restore" if is_excl else "Exclude",
+            {"display": "inline-flex"} if show_closure else {"display": "none"},
         )
 
     # --- Lazy Detail Drawer tab body (renders active tab only when drawer is open)
@@ -4372,6 +5133,432 @@ def register_qligfep_callbacks(app: Any) -> None:
         if trig == "qlig-asrun-extend-btn" and n_ext:
             return {"intent": "extend", "source_path": proj_dir or "", "nonce": int(time.time() * 1000)}
         return no_update
+
+    @app.callback(
+        [
+            Output("qlig-reload-banner", "style"),
+            Output("qlig-project-mtime-store", "data"),
+        ],
+        [
+            Input("qlig-mtime-poll", "n_intervals"),
+            Input("qlig-project-data-store", "data"),
+        ],
+        [
+            State("qlig-project-data-store", "data"),
+            State("qlig-project-mtime-store", "data"),
+        ],
+    )
+    def _manage_reload_banner(
+        _n_tick: Optional[int],
+        _proj_in: Optional[Dict[str, Any]],
+        proj_state: Optional[Dict[str, Any]],
+        baseline_mtime: Optional[float],
+    ) -> Tuple[Any, Any]:
+        trig = _triggered_id(dash_mods["callback_context"])
+        root = str(((proj_state or _proj_in) or {}).get("project_root") or "")
+        cur_mtime = _project_files_mtime(root)
+        if trig == "qlig-project-data-store":
+            return {"display": "none"}, cur_mtime
+        if trig == "qlig-mtime-poll" and root and cur_mtime > float(baseline_mtime or 0.0) + 1e-6:
+            return {"display": "flex", "marginBottom": "8px"}, no_update
+        return no_update, no_update
+
+    @app.callback(
+        [Output({"type": "md3-hook-setup-intent", "index": "qlig-res"}, "data")],
+        [
+            Input("qlig-results-extend-btn", "n_clicks"),
+            Input("qlig-drawer-add-closure-btn", "n_clicks"),
+        ],
+        [
+            State("qlig-project-data-store", "data"),
+            State(SELECTED_EDGE_STORE, "data"),
+        ],
+    )
+    def _trigger_qlig_results_extend_intent(
+        n_res_ext: Optional[int],
+        n_closure: Optional[int],
+        proj_payload: Optional[Dict[str, Any]],
+        selected_edge: Optional[str],
+    ) -> Tuple[Any]:
+        trig = _triggered_id(dash_mods["callback_context"])
+        root = str((proj_payload or {}).get("project_root") or "")
+        if trig == "qlig-results-extend-btn" and n_res_ext:
+            return ({"intent": "extend", "source_path": root, "nonce": int(time.time() * 1000)},)
+        if trig == "qlig-drawer-add-closure-btn" and n_closure:
+            return ({"intent": "extend", "source_path": root, "focus_edge": selected_edge, "nonce": int(time.time() * 1000)},)
+        return (no_update,)
+
+    @app.callback(
+        [Output({"type": "md3-hook-setup-intent", "index": "qlig-ext"}, "data")],
+        [
+            Input("qlig-extend-cancel-btn", "n_clicks"),
+            Input("qlig-extend-view-results-btn", "n_clicks"),
+        ],
+    )
+    def _trigger_qlig_extend_nav_intent(
+        n_cancel: Optional[int],
+        n_results: Optional[int],
+    ) -> Tuple[Any]:
+        trig = _triggered_id(dash_mods["callback_context"])
+        if trig == "qlig-extend-cancel-btn" and n_cancel:
+            return ({"intent": "as_run", "nonce": int(time.time() * 1000)},)
+        if trig == "qlig-extend-view-results-btn" and n_results:
+            return ({"intent": "analyze", "nonce": int(time.time() * 1000)},)
+        return (no_update,)
+
+    @app.callback(
+        [Output("qlig-extend-selection-store", "data")],
+        [
+            Input("qlig-extend-cytoscape", "tapEdgeData"),
+            Input("qlig-extend-cytoscape", "selectedNodeData"),
+        ],
+        [State("qlig-extend-selection-store", "data")],
+    )
+    def _sync_extend_selection(
+        tap_edge: Optional[Dict[str, Any]],
+        sel_nodes: Optional[List[Dict[str, Any]]],
+        cur_sel: Optional[Dict[str, Any]],
+    ) -> Tuple[Any]:
+        trig = _triggered_id(dash_mods["callback_context"])
+        cur = dict(cur_sel or {"edge": None, "nodes": []})
+        if trig == "qlig-extend-cytoscape" and tap_edge:
+            cur["edge"] = tap_edge.get("edge_id") or tap_edge.get("id")
+        if sel_nodes is not None:
+            cur["nodes"] = [n.get("id") for n in sel_nodes if n.get("id")]
+        return (cur,)
+
+    @app.callback(
+        [
+            Output("qlig-extend-network-store", "data"),
+            Output("qlig-extend-suggestions-store", "data"),
+            Output("qlig-extend-pair-from", "options"),
+            Output("qlig-extend-pair-to", "options"),
+            Output("qlig-extend-lig-status", "children"),
+            Output("qlig-extend-map-status", "children"),
+            Output("qlig-extend-lig-smiles", "value"),
+            Output("qlig-extend-lig-name", "value"),
+        ],
+        [
+            Input("qlig-extend-add-lig-btn", "n_clicks"),
+            Input("qlig-extend-add-edge-btn", "n_clicks"),
+            Input({"type": "qlig-extend-apply-sug", "index": ALL}, "n_clicks"),
+            Input("qlig-extend-del-edge-btn", "n_clicks"),
+            Input("qlig-extend-suggest-btn", "n_clicks"),
+        ],
+        [
+            State("qlig-extend-network-store", "data"),
+            State("qlig-extend-suggestions-store", "data"),
+            State("qlig-extend-lig-smiles", "value"),
+            State("qlig-extend-lig-name", "value"),
+            State("qlig-extend-pair-from", "value"),
+            State("qlig-extend-pair-to", "value"),
+            State("qlig-extend-selection-store", "data"),
+            State("qlig-extend-focus-store", "data"),
+            State("qlig-project-dir-store", "data"),
+        ],
+    )
+    def _mutate_extend_map(
+        n_add_lig: Optional[int],
+        n_add_edge: Optional[int],
+        sug_clicks: Any,
+        n_del_edge: Optional[int],
+        n_suggest: Optional[int],
+        net_data: Optional[Dict[str, Any]],
+        cur_sugs: Optional[List[Dict[str, Any]]],
+        lig_smiles: Optional[str],
+        lig_name: Optional[str],
+        pair_from: Optional[str],
+        pair_to: Optional[str],
+        sel_state: Optional[Dict[str, Any]],
+        focus_edge: Optional[str],
+        project_dir: Optional[str],
+    ) -> Tuple[Any, ...]:
+        ctx = dash_mods["callback_context"]
+        trig = _triggered_id(ctx)
+        if not trig:
+            return (no_update,) * 8
+        net = dict(net_data or EMPTY_NETWORK)
+        session_new = list(net.get("session_new_edges") or [])
+        new_ligs = list(net.get("new_ligands") or [])
+        proj_root = str(project_dir or "")
+        sugs = list(cur_sugs or [])
+        lig_msg = no_update
+        map_msg = no_update
+        clr_smiles = no_update
+        clr_name = no_update
+
+        if trig == "qlig-extend-add-lig-btn" and n_add_lig:
+            smi = str(lig_smiles or "").strip()
+            name = str(lig_name or "").strip()
+            if not smi:
+                return (no_update, no_update, no_update, no_update, "\u26a0 Enter a SMILES string.", no_update, no_update, no_update)
+            existing_ids = {str(n.get("node_id") or n.get("name") or "") for n in (net.get("nodes") or [])}
+            if not name:
+                idx = len(existing_ids) + 1
+                while "lig_new_{0}".format(idx) in existing_ids:
+                    idx += 1
+                name = "lig_new_{0}".format(idx)
+            if name in existing_ids:
+                return (no_update, no_update, no_update, no_update, "\u26a0 Ligand ID already in map: {0}".format(name), no_update, no_update, no_update)
+            val = validate_custom_intermediate(smi, "", "", name=name)
+            if not val.get("valid"):
+                return (no_update, no_update, no_update, no_update, "\u26a0 Invalid SMILES: {0}".format(val.get("error") or ""), no_update, no_update, no_update)
+            has_param = False
+            if proj_root and Path(proj_root).is_dir():
+                has_param = bool(list(Path(proj_root).glob("**/{0}.lib".format(name))) and list(Path(proj_root).glob("**/{0}.prm".format(name))))
+            new_node = {
+                "node_id": name,
+                "name": name,
+                "smiles": val.get("canonical_smiles") or smi,
+                "formal_charge": int(val.get("formal_charge") or 0),
+                "depiction_uri": val.get("depiction_uri"),
+                "param_ready": has_param,
+            }
+            net["nodes"] = list(net.get("nodes") or []) + [new_node]
+            new_ligs.append({"name": name, "smiles": new_node["smiles"], "param_ready": has_param})
+            lig_msg = "Added ligand {0} ({1}).".format(name, "params ready" if has_param else "needs parametrization")
+            clr_smiles, clr_name = "", ""
+            sugs = suggest_cycle_closure_edges(net, max_suggestions=5, focus_edge=focus_edge)
+
+        elif trig == "qlig-extend-add-edge-btn" and n_add_edge:
+            if not pair_from or not pair_to or pair_from == pair_to:
+                return (no_update, no_update, no_update, no_update, no_update, "\u26a0 Select two distinct ligands.", no_update, no_update)
+            net, map_msg = mutate_network_edge(net, "add", pair_from, pair_to)
+            session_new.append([pair_from, pair_to])
+            sugs = suggest_cycle_closure_edges(net, max_suggestions=5, focus_edge=focus_edge)
+
+        elif trig.startswith("{") and "qlig-extend-apply-sug" in trig:
+            if not sug_clicks or not any(sug_clicks):
+                return (no_update,) * 8
+            try:
+                idx = int(json.loads(trig).get("index", -1))
+            except (TypeError, ValueError):
+                idx = -1
+            if 0 <= idx < len(sugs):
+                sug = sugs[idx]
+                net, map_msg = mutate_network_edge(net, "add", sug["from"], sug["to"])
+                session_new.append([sug["from"], sug["to"]])
+                sugs = suggest_cycle_closure_edges(net, max_suggestions=5, focus_edge=focus_edge)
+
+        elif trig == "qlig-extend-del-edge-btn" and n_del_edge:
+            sel_edge = (sel_state or {}).get("edge")
+            if not sel_edge:
+                return (no_update, no_update, no_update, no_update, no_update, "\u26a0 Select a newly added edge on the map to remove.", no_update, no_update)
+            states = classify_qligfep_edge_states(proj_root, net.get("edges") or [], session_new_edges=session_new)
+            st = (states.get(sel_edge) or {}).get("state")
+            if st != "new":
+                return (no_update, no_update, no_update, no_update, no_update, "\u26a0 Only edges added this session can be removed ({0} is {1}).".format(sel_edge, st or "locked"), no_update, no_update)
+            edge_obj = next((e for e in (net.get("edges") or []) if (e.get("edge_id") or "FEP_{0}_{1}".format(e.get("from"), e.get("to"))) == sel_edge), None)
+            if edge_obj:
+                net, map_msg = mutate_network_edge(net, "remove", edge_obj["from"], edge_obj["to"])
+                pair_set = {frozenset((str(edge_obj["from"]), str(edge_obj["to"])))}
+                session_new = [p for p in session_new if len(p) >= 2 and frozenset((str(p[0]), str(p[1]))) not in pair_set]
+                sugs = suggest_cycle_closure_edges(net, max_suggestions=5, focus_edge=focus_edge)
+
+        elif trig == "qlig-extend-suggest-btn" and n_suggest:
+            active_focus = (sel_state or {}).get("edge") or focus_edge
+            sugs = suggest_cycle_closure_edges(net, max_suggestions=5, focus_edge=active_focus)
+            map_msg = "Refreshed {0} cycle-closure suggestion(s).".format(len(sugs))
+
+        else:
+            return (no_update,) * 8
+
+        annotated, _ = _annotate_extend_network(
+            proj_root,
+            net,
+            session_new_edges=session_new,
+            new_ligands=new_ligs,
+        )
+        opts = _node_options(annotated)
+        return (annotated, sugs, opts, opts, lig_msg, map_msg, clr_smiles, clr_name)
+
+    @app.callback(
+        [
+            Output("qlig-extend-graph-container", "children"),
+            Output("qlig-extend-suggestions", "children"),
+            Output("qlig-extend-edge-table", "children"),
+            Output("qlig-extend-legend", "children"),
+            Output("qlig-extend-setup-list", "children"),
+            Output("qlig-extend-submit-list", "children"),
+            Output("qlig-extend-param-warn", "children"),
+            Output("qlig-extend-cli-preview", "children"),
+            Output("qlig-extend-confirm-wrap", "style"),
+            Output("qlig-extend-write-btn", "disabled"),
+            Output("qlig-extend-submit-btn", "disabled"),
+        ],
+        [
+            Input("qlig-extend-network-store", "data"),
+            Input("qlig-extend-suggestions-store", "data"),
+            Input("qlig-extend-layout-select", "value"),
+            Input("qlig-extend-reset-view-btn", "n_clicks"),
+            Input("qlig-extend-confirm-chk", "value"),
+        ],
+        [
+            State("qlig-project-dir-store", "data"),
+            State("qlig-extend-prov-store", "data"),
+            State("qlig-setup-node-positions-store", "data"),
+            State("qlig-extend-focus-store", "data"),
+        ],
+    )
+    def _refresh_extend_view(
+        net_data: Optional[Dict[str, Any]],
+        suggestions: Optional[List[Dict[str, Any]]],
+        layout_name: Optional[str],
+        n_reset: Optional[int],
+        confirm_vals: Optional[List[str]],
+        project_dir: Optional[str],
+        prov: Optional[Dict[str, Any]],
+        node_positions: Optional[Dict[str, Any]],
+        focus_edge: Optional[str],
+    ) -> Tuple[Any, ...]:
+        proj_root = str(project_dir or "")
+        net = dict(net_data or EMPTY_NETWORK)
+        annotated, states = _annotate_extend_network(
+            proj_root,
+            net,
+            session_new_edges=net.get("session_new_edges") or (),
+            new_ligands=net.get("new_ligands") or (),
+        )
+        default_cluster = "ILF_SERIAL" if "ILF_SERIAL" in CLUSTER_DICT else next(iter(CLUSTER_DICT))
+        plan_data = _build_extend_plan_data(proj_root, annotated, states, prov or {}, default_cluster=default_cluster)
+        env_info = detect_execution_environment(backend)
+        parts = _render_extend_plan_card_children(
+            plan_data,
+            html=html,
+            dcc=dcc,
+            env_info=env_info,
+            checked_vals=confirm_vals,
+        )
+
+        counts = {k: 0 for k in _EXTEND_STATE_LABELS}
+        for st in states.values():
+            key = str(st.get("state") or "missing")
+            if key in counts:
+                counts[key] += 1
+        legend_children = [
+            html.Span("{0}: {1}".format(lbl, counts[k]), className="md3-status-pill " + cls)
+            for k, (lbl, cls, _) in _EXTEND_STATE_LABELS.items()
+        ]
+        graph_comp = build_perturbation_graph_component(
+            annotated,
+            theme="light",
+            component_id="qlig-extend-cytoscape",
+            mode="extend",
+            layout_name=layout_name or "cose",
+            height="460px",
+            selected_edge=focus_edge,
+            show_title=False,
+            uirevision="qlig-extend-reset-{0}".format(int(n_reset or 0)),
+            node_positions=node_positions,
+        )
+        needs_confirm = bool(parts["needs_confirm"])
+        confirmed = not needs_confirm or ("ok" in (confirm_vals or []))
+        has_work = bool(plan_data.get("setup_edges") or plan_data.get("submit_only_edges"))
+        write_disabled = (not confirmed) or (not has_work)
+        submit_disabled = write_disabled or (not bool(env_info.get("can_submit_now")))
+        return (
+            [graph_comp],
+            _render_extend_suggestions_list(suggestions or [], html=html, focus_edge=focus_edge),
+            [_render_extend_edge_table(annotated, states, html=html)],
+            legend_children,
+            parts["setup_list"],
+            parts["submit_list"],
+            [parts["param_warn"]],
+            parts["cli_text"],
+            {"display": "block" if needs_confirm else "none", "margin": "8px 0"},
+            write_disabled,
+            submit_disabled,
+        )
+
+    @app.callback(
+        [Output("qlig-extend-write-status", "children")],
+        [
+            Input("qlig-extend-write-btn", "n_clicks"),
+            Input("qlig-extend-submit-btn", "n_clicks"),
+        ],
+        [
+            State("qlig-project-dir-store", "data"),
+            State("qlig-extend-network-store", "data"),
+            State("qlig-extend-prov-store", "data"),
+            State("qlig-extend-confirm-chk", "value"),
+        ],
+    )
+    def _execute_extend_export(
+        n_write: Optional[int],
+        n_submit: Optional[int],
+        project_dir: Optional[str],
+        net_data: Optional[Dict[str, Any]],
+        prov: Optional[Dict[str, Any]],
+        confirm_vals: Optional[List[str]],
+    ) -> Tuple[Any]:
+        trig = _triggered_id(dash_mods["callback_context"])
+        if trig not in ("qlig-extend-write-btn", "qlig-extend-submit-btn"):
+            return (no_update,)
+        if trig == "qlig-extend-write-btn" and not n_write:
+            return (no_update,)
+        if trig == "qlig-extend-submit-btn" and not n_submit:
+            return (no_update,)
+        proj_root = str(project_dir or "")
+        if not proj_root or not Path(proj_root).is_dir():
+            return ([html.P("\u26a0 Open an existing QligFEP workspace first.", className="md3-caption is-warning")],)
+
+        net = dict(net_data or EMPTY_NETWORK)
+        annotated, states = _annotate_extend_network(
+            proj_root,
+            net,
+            session_new_edges=net.get("session_new_edges") or (),
+            new_ligands=net.get("new_ligands") or (),
+        )
+        default_cluster = "ILF_SERIAL" if "ILF_SERIAL" in CLUSTER_DICT else next(iter(CLUSTER_DICT))
+        plan_data = _build_extend_plan_data(proj_root, annotated, states, prov or {}, default_cluster=default_cluster)
+        if plan_data["needs_confirm"] and "ok" not in (confirm_vals or []):
+            return ([html.P("\u26a0 Confirm inferred parameters or unparametrized ligands first.", className="md3-caption is-warning")],)
+
+        target_keys = [
+            e.get("edge_id") or "FEP_{0}_{1}".format(e.get("from"), e.get("to"))
+            for e in (plan_data.get("setup_edges") or []) + (plan_data.get("submit_only_edges") or [])
+        ]
+        if not target_keys:
+            return ([html.P("\u26a0 No New, Missing, or Set-up-not-run edges queued.", className="md3-caption is-warning")],)
+
+        try:
+            res = export_qligfep_extension(
+                proj_root,
+                annotated,
+                target_keys,
+                plan_data["setup_params"],
+                new_ligands=net.get("new_ligands") or (),
+                dry_run=True,
+            )
+        except (ValueError, OSError) as exc:
+            return ([html.P("\u26a0 Extension export refused: {0}".format(exc), className="md3-caption is-warning")],)
+
+        msgs = [
+            html.P(
+                "\u2713 Wrote {0} and {1} (mapping backup: {2}).".format(
+                    Path(res["setup_script"]).name,
+                    Path(res["submit_script"]).name,
+                    Path(res["mapping_backup"]).name if res.get("mapping_backup") else "none",
+                ),
+                className="md3-caption",
+            )
+        ]
+        if res.get("intermediates_smi"):
+            msgs.append(
+                html.P(
+                    "New ligands needing parameters written to {0}.".format(Path(res["intermediates_smi"]).name),
+                    className="md3-caption",
+                )
+            )
+        if trig == "qlig-extend-submit-btn":
+            env = detect_execution_environment(backend)
+            sub_name = Path(res["submit_script"]).name
+            if env.get("can_submit_now") and backend is not None and hasattr(backend, "execute"):
+                backend.execute("bash " + shlex.quote(sub_name), cwd=proj_root)
+                msgs.append(html.P("Submitted via " + sub_name, className="md3-caption"))
+            else:
+                msgs.append(html.P("Run `bash {0}` on your Slurm host to submit missing edges.".format(sub_name), className="md3-caption"))
+        return (msgs,)
 
 
 __all__ = [

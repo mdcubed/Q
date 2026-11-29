@@ -648,6 +648,7 @@ def build_detail_drawer(
     tabs: Optional[Sequence[Dict[str, Any]]] = None,
     active_tab: Optional[str] = None,
     tab_body: Any = None,
+    extra_actions: Optional[Sequence[Any]] = None,
 ) -> Any:
     """Build the 520 px right-side slide-over Detail Drawer (§3.4)."""
     mods = get_dash_modules()
@@ -719,30 +720,34 @@ def build_detail_drawer(
             )
         )
 
+    action_children = [
+        html.Button(
+            "Restore" if is_excluded else "Exclude",
+            id=f"{prefix}-drawer-exclude-btn",
+            n_clicks=0,
+            type="button",
+            className="md3-btn-secondary",
+        ),
+        html.Button(
+            "Resubmit",
+            id=f"{prefix}-drawer-resubmit-btn",
+            n_clicks=0,
+            type="button",
+            className="md3-btn-secondary",
+        ),
+    ]
+    action_children.extend(list(extra_actions or ()))
+    action_children.append(
+        icon_button(
+            f"{prefix}-drawer-export-btn",
+            "export",
+            aria_label="Export selection diagnostics",
+            hint_key="drawer.export",
+        )
+    )
     actions_row = html.Div(
         className="md3-drawer-actions",
-        children=[
-            html.Button(
-                "Restore" if is_excluded else "Exclude",
-                id=f"{prefix}-drawer-exclude-btn",
-                n_clicks=0,
-                type="button",
-                className="md3-btn-secondary",
-            ),
-            html.Button(
-                "Resubmit",
-                id=f"{prefix}-drawer-resubmit-btn",
-                n_clicks=0,
-                type="button",
-                className="md3-btn-secondary",
-            ),
-            icon_button(
-                f"{prefix}-drawer-export-btn",
-                "export",
-                aria_label="Export selection diagnostics",
-                hint_key="drawer.export",
-            ),
-        ],
+        children=action_children,
     )
 
     tab_specs = list(tabs or [])
