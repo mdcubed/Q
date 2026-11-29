@@ -1,34 +1,39 @@
 # Free-energy perturbation with Q
 
-[Q](../README.md) · [Soluble: T4 lysozyme](soluble/README.md) · [Membrane: 5-HT2A](membrane/README.md)
+[Q](../README.md) · [Soluble: T4 lysozyme](soluble/README.md) · [Membrane: 5-HT2A](membrane/README.md) · [Absolute BFE: QABFE](qabfe/README.md) · [Q-FEP GUI](gui/README.md)
 
-These tutorials teach relative free-energy calculations with the Q engine and QligFEP. They start from a structure exported from Schrödinger or GROMACS and end with a free energy you can defend.
+These tutorials teach free-energy calculations with the Q engine and `QligFEP` package across **relative ligand FEP (`QligFEP`)**, **protein mutation FEP (`QresFEP`)**, **absolute binding/hydration FEP (`QABFE`)**, and the **MD³ Q-FEP GUI (`qfep-gui`)**.
 
-**You can follow every step without submitting a job.** Each tutorial ships the output of a finished run with 3 replicates. You prepare the inputs yourself and preview the submission. Then you analyse the precomputed results, using the same commands you will later use on your own runs.
+**You can follow the RBFE/mutation tutorials without submitting a job.** Each soluble and membrane RBFE/mutation tutorial ships the output of a finished run with 3 replicates. You prepare the inputs yourself, preview submission, and analyze precomputed results.
 
-## Two branches: QligFEP and QresFEP
+## Four workflows: QligFEP, QresFEP, QABFE, and Q-FEP GUI
 
-Q has two kinds of relative free-energy calculation. Pick the branch by what you change. Then pick the case study by where your protein lives.
+Pick the workflow by the physical quantity you want to compute:
 
 ```text
-What do you change?
-├── the LIGAND (A → B, same pocket) ......... Branch 1: QligFEP   → ΔΔG_bind between two ligands
-│     ├── windowed λ ladder (reference protocol)        qligfep/
-│     └── non-equilibrium switching, NEQ² (faster)       qligfep_neq/
-└── one AMINO ACID of the protein ........... Branch 2: QresFEP   → ΔΔG_fold and/or ΔΔG_bind of a mutation
-                                                         qresfep/
+What do you want to compute?
+├── Relative binding ΔΔG_bind (Ligand A → B) ... QligFEP
+│     ├── windowed λ ladder (reference BAR/CCC)        qligfep/
+│     └── non-equilibrium switching, NEQ² (Crooks)     qligfep_neq/
+├── Mutation ΔΔG_fold / ΔΔG_bind (WT → Mut) .... QresFEP (2-stage FEP1/FEP2)
+│                                                      qresfep/
+├── Absolute ΔG°_bind or ΔG_hyd (Ligand ↔ Vac) . QABFE (double-decoupling + Boresch)
+│     ├── staged equilibrium (MBAR/BAR)                qabfe/README.md
+│     └── non-equilibrium switching (NEQ-TI)           qabfe/README.md
+└── Interactive Setup, Triage & Reports ........ Q-FEP GUI (qfep-gui)
+                                                       gui/README.md
+
 Where does the protein live?
 ├── in water ............ soluble/    T4 lysozyme (crystal structure → Protein Preparation)
 └── in a membrane ....... membrane/   5-HT2A in a POPC bilayer (frame of an MD simulation)
 ```
 
-| | **Branch 1: QligFEP** (ligand → ligand) | | **Branch 2: QresFEP** (mutation) |
-| --- | --- | --- | --- |
-| | windowed | NEQ² | |
-| **Soluble protein** (T4L) | [benzene → toluene in L99A](soluble/qligfep/README.md) | [same edge, NEQ²](soluble/qligfep_neq/README.md) | [L39A: folding stability](soluble/qresfep/README.md) |
-| **Membrane protein** (5-HT2A) | [2C-B → 2C-H](membrane/qligfep/README.md) | [same edge, NEQ²](membrane/qligfep_neq/README.md) | [S242A: stability and 2C-B binding](membrane/qresfep/README.md) |
+| | **QligFEP** (windowed) | **QligFEP** (NEQ²) | **QresFEP** (mutation) | **QABFE** (Eq & NEQ-TI) | **Q-FEP GUI** |
+| --- | --- | --- | --- | --- | --- |
+| **Soluble (T4L)** | [benzene → toluene](soluble/qligfep/README.md) | [same edge, NEQ²](soluble/qligfep_neq/README.md) | [L39A stability](soluble/qresfep/README.md) | [Hydration & Eq/NEQ ABFE](qabfe/README.md) | [Interactive Workbench](gui/README.md) |
+| **Membrane (5-HT2A)** | [2C-B → 2C-H](membrane/qligfep/README.md) | [same edge, NEQ²](membrane/qligfep_neq/README.md) | [S242A: stability & binding](membrane/qresfep/README.md) | [Membrane ABFE & `coion`](qabfe/README.md) | [SSH Tunnel & Offline Mode](gui/README.md) |
 
-**Suggested order.** Read the concepts below. Then do the soluble windowed QligFEP tutorial, followed by the membrane one. NEQ² and QresFEP build on a windowed tutorial. Do the soluble QresFEP tutorial before the membrane one.
+**Suggested order.** Read the concepts below. Then do the soluble windowed `QligFEP` tutorial, followed by the membrane one (`NEQ²` and `QresFEP` build on windowed setup). Follow [`qabfe/README.md`](qabfe/README.md) for absolute binding/hydration cycles, and [`gui/README.md`](gui/README.md) to manage setups, convergence diagnostics, `resubmit_selected.sh`, and MD³ publication figures interactively.
 
 ## Concepts in one page
 
@@ -112,15 +117,39 @@ Windowed is the reference protocol. NEQ² estimates the same ΔΔG from the same
 
 Every step is one QligFEP console script; each answers `-h` with all its options:
 
-| Step | Ligand FEP (windowed / NEQ²) | Mutation FEP |
-| --- | --- | --- |
-| Preparation | `qligfep_setup` (`--neq` for NEQ²) | `qresfep_setup` |
-| Submission, monitoring, crash diagnosis | `qfep_workflow` (`--status`, `--check`, `--retry`) | `qfep_workflow` |
-| Analysis | `qfep_analysis windowed` / `qfep_analysis neq` | `qfep_analysis resfep` |
-| Convergence figures | `qfep_convergence windowed` / `qfep_convergence neq` | `qfep_convergence windowed` |
-| Extra | `qpick_frame` (choose an MD frame), `qparams_ffld` (OPLS ligand parameters) | `qparams_ffld` |
+| Step | Ligand RBFE (`QligFEP`) | Mutation FEP (`QresFEP`) | Absolute BFE (`QABFE`) |
+| --- | --- | --- | --- |
+| Preparation | `qligfep_setup` (`--neq` for NEQ²) | `qresfep_setup` | `qabfe` (`--protocol eq\|neq`) |
+| Submission, monitoring, crash diagnosis | `qfep_workflow` (`--status`, `--check`, `--retry`) | `qfep_workflow` | `submit_all.sh` / `qfep-gui` |
+| Analysis | `qfep_analysis windowed` / `qfep_analysis neq` | `qfep_analysis resfep` | `qabfe_analyze` (`--protocol eq\|neq`) |
+| Convergence figures & triage | `qfep_convergence windowed` / `qfep_convergence neq` | `qfep_convergence windowed` | `qfep-gui` (QABFE tab) |
+| Extra | `qpick_frame`, `qparams_ffld` | `qparams_ffld` | `qligfep_fhe_analyze` |
 
-They drive Q's own tools (`qprep_prot`, `qparams`, `setupFEP`, `setup_resFEP`, `qligfep_analyze`, `qligfep_neq_analyze`, `qresfep_analyze`) and check every step, so you rarely call those directly. The implementations are in `src/QligFEP/pipeline/`.
+The workflow wrappers drive Q's underlying CLI tools (`qprep_prot`, `qparams`, `setupFEP`, `setup_resFEP`, `qligfep_analyze`, `qligfep_neq_analyze`, `qresfep_analyze`) and check every step. Implementations live in `src/QligFEP/pipeline/`, `src/QligFEP/qabfe/`, and `src/QligFEP/gui/`.
+
+## Speeding up runs: `3 fs` HMR & 1-core serial packing (`ILF_SERIAL`)
+
+Two complementary CPU optimizations dramatically raise throughput without compromising free-energy accuracy:
+
+1. **1-core serial packing (`-c ILF_SERIAL`):** Runs serial `qdyn` (`USE_MPI: False`, `OMP_NUM_THREADS=1`) packed 1 window/task per physical core (`--cpus-per-task=2` on hyperthreaded Slurm nodes), eliminating MPI communication and OpenMP overhead across large λ-window arrays.
+2. **`3.0 fs` Hydrogen Mass Repartitioning (`--timestep 3fs --hmr-mass 2.5 --fast-nonbond on --nb-precision double`):**
+   - Repartitions solute hydrogen masses to `2.5 amu` (with `hmr_qatoms on`, `non_bond 16`, and gradual `eq1..eq4` timestep ramping `0.1 / 1.0 / 2.0 / 2.0 fs` before `3.0 fs` in `eq5`/production), yielding ~50% fewer MD steps per ns on top of SoA/CSR SIMD vectorization (`fast_nonbond on`).
+   - **Why `3 fs` over `4 fs`:** Q6 enforces strict `LINCS tol = 1e-6` with `constrain_solute off`; `4.0 fs` (`hmr_mass=3.024`) hits Verlet/LINCS instabilities in realistic protein/membrane spheres, whereas **`3.0 fs` HMR (`hmr_mass=2.5`) is verified stable across soluble and membrane systems (`4.38–10.67 ns/day` per single core)**.
+
+Example flags for each workflow:
+
+```bash
+# QligFEP (windowed or NEQ²)
+qligfep_setup ... -c ILF_SERIAL --timestep 3fs --hmr-mass 2.5 --fast-nonbond on --nb-precision double --minimize --production
+
+# QresFEP
+qresfep_setup ... -c ILF_SERIAL --timestep 3fs --hmr-mass 2.5 --fast-nonbond on --nb-precision double
+
+# QABFE (100 ps/window -> 33333 steps at 3 fs)
+qabfe ... -c ILF_SERIAL --timestep 3fs --hmr-mass 2.5 --fast-nonbond on --nb-precision double --prod-steps 33333
+```
+
+See [`../docs/q6_cpu_optimization.md`](../docs/q6_cpu_optimization.md) and [`../docs/physics_and_implementation.md`](../docs/physics_and_implementation.md) for parity gates (`max|ΔE| ~ 1e-10`), `VDW_ARITHMETIC` (`AMBER14sb`) behavior, and build details.
 
 ## Before you start
 
@@ -180,6 +209,8 @@ Always submit replicate 1 alone first, as a **smoke test**, and read its equilib
 
 ## Further reading
 
-- `<tool> -h` for every option, and the module docstrings in `src/QligFEP/pipeline/` for what each check means.
+- `<tool> -h` for every option, and module docstrings in `src/QligFEP/pipeline/` and `src/QligFEP/qabfe/`.
+- [Physics, Implementation & Benchmarks](../docs/physics_and_implementation.md) and [Q6 CPU Optimization Guide](../docs/q6_cpu_optimization.md).
+- [QABFE Walkthrough](qabfe/README.md) and [Q-FEP GUI Walkthrough](gui/README.md).
 - [Tyk2](Tyk2/README.md): the Tyk2 series (windowed and NEQ²), set up with Q's own tools step by step.
 - QligFEP: Jespers *et al.*, *J. Cheminform.* 2019, 11, 26. QresFEP-2: Koenekoop *et al.*, *Commun. Chem.* 2025.

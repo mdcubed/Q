@@ -2,6 +2,8 @@
 
 This document describes the portable Fortran CPU optimizations in Q6 (`src/q6`), how to build optimized binaries across HPC clusters, the `[MD]` input keywords, and recommended execution patterns for FEP/ABFE ensembles and single-trajectory equilibrations.
 
+For derivations, force-field/alchemical invariants, and audit gate results, see [`docs/physics_and_implementation.md`](physics_and_implementation.md) and [`docs/q6_roadmap_rfc.md`](q6_roadmap_rfc.md).
+
 ---
 
 ## 1. Cross-HPC Portability
@@ -29,12 +31,15 @@ All commands below are run from `src/q6/`:
 | **Intel oneAPI (`ifx`)** | `make qdyn COMP=ifx` (or with `OMP=1`: `make qdyn COMP=ifx OMP=1`) |
 | **OpenMP-threaded `qdyn` (2–8 threads)** | `make qdyn COMP=gcc_native OMP=1` |
 | **MPI-parallel `qdynp`** | `make mpi COMP=gcc_native` (using loaded `mpif90` matching `FC`) |
-| **ILFGrid Sapphire Rapids preset (GCC 13.2.0)** | `make qdyn COMP=ilfgrid_spr` |
+| **ILFGrid heterogeneous cluster default (GCC 13.2.0, `x86-64-v3`)** | `make qdyn COMP=ilfgrid_spr` |
+| **ILFGrid strict Sapphire Rapids override (AVX-512, `n04fl` only)** | `make qdyn COMP=ilfgrid_spr MARCH=sapphirerapids MTUNE=sapphirerapids` |
 
-#### Key Makefile Variables for `COMP=gcc_native` and `COMP=ifx`
+#### Key Makefile Variables for `COMP=ilfgrid_spr`, `COMP=gcc_native`, and `COMP=ifx`
 
-- `FC`: Fortran compiler executable (defaults to `gfortran` for `gcc_native` and `ifx` for `ifx` when not overridden via environment or command line).
-- `MARCH` (`gcc_native` only): Target microarchitecture passed to `-march=$(MARCH) -mtune=$(MARCH)` (default: `native`).
+- `FC`: Fortran compiler executable (defaults to `/opt/software/gcc/13.2.0/bin/gfortran` for `ilfgrid_spr`, `gfortran` for `gcc_native`, and `ifx` for `ifx` when not overridden).
+- `MARCH` / `MTUNE`:
+  - `COMP=ilfgrid_spr` defaults to **`MARCH ?= x86-64-v3`**, **`MTUNE ?= generic`** (`AUD-039`) so a single shared binary runs without `SIGILL` (`0` AVX-512 `zmm` instructions) across ILFGrid's heterogeneous `cpu_jobs` nodes (`n01fl`/`n03fl` AMD EPYC 7443 Zen 3 AVX2 + `n04fl` Intel Xeon Gold 6442Y SPR).
+  - `COMP=gcc_native` defaults to `MARCH ?= native` (`-march=$(MARCH) -mtune=$(MARCH)`).
 - `EXTRA_FLIBS`: Extra linker flags appended to `FLIBS` (default: empty; useful for `-Wl,-rpath,...` when using GCC modules installed outside `/usr/lib64`).
 - `OMP=1`: Adds `-fopenmp` (`gcc_native`, `ilfgrid_spr`) or `-qopenmp` (`ifx`) to enable OpenMP parallelization inside `nb_fast.f90`.
 - `gcc_native` compiles with `-O3 -march=$(MARCH) -mtune=$(MARCH) -flto -fno-math-errno -fno-trapping-math` and links dynamically (no `-static-libgfortran`).
@@ -43,21 +48,24 @@ All commands below are run from `src/q6/`:
 
 ## 2. Exact `[MD]` Input Keywords Reference
 
-All five optimization keywords are parsed inside the `[MD]` section of the `qdyn` input file (before `[cut-offs]`):
+All six optimization keywords are parsed inside the `[MD]` section of the `qdyn` input file (before `[cut-offs]`):
 
 | Keyword | Type | Accepted Values | Default | Behavior & Notes |
 |---|---|---|---|---|
-| `fast_nonbond` | logical | `on` / `off` (`.true.` / `.false.`) | `on` (`.true.`) | Enables vectorized SoA/CSR nonbonded & compact LRF Taylor kernels (`nb_fast.f90`) for spherical geometric-VdW systems (`nonbond_pp_fast`, `nonbond_pw_fast`, `nonbond_ww_spc_fast`, `lrf_taylor_fast`). Set `off` to fall back to legacy FP64 kernels. |
-| `nb_precision` | string | `mixed` \| `double` (case-insensitive) | `mixed` | Controls working precision of the fast classical nonbonded kernels when `fast_nonbond` is `on`. `double` uses full FP64 arithmetic and matches legacy FP64 energies to `< 1e-9` kcal/mol at step 0. `mixed` evaluates pair forces in FP32 with FP64 energy/force accumulation (step-0 agreement `<= 0.02` kcal/mol). |
-| `hmr_mass` | real(8) | `>= 0.0` (amu) | `0.0` (disabled) | Target mass (amu) for Hydrogen Mass Repartitioning (`hmr.f90`). When `> 0.0` (typically `3.024` amu for a `4.0` fs timestep with SHAKE/LINCS + SETTLE), redistributes mass from bonded solute heavy atoms to solute hydrogens (`0 < m < 2.0` amu). |
-| `verlet_skin` | real(8) | `>= 0.0` (Å) | `0.0` (disabled) | Adds a Verlet buffer skin (Å) around nonbonded cutoffs and uses displacement checks (`verlet_check_rebuild`) to trigger pairlist rebuilds dynamically rather than strictly every `NBcycle` steps. |
-| `lrf_mts` | integer | `>= 1` (steps) | `1` (every step) | Multiple-Time-Step (MTS) stride for Local Reaction Field (LRF) force/energy evaluation. When `> 1`, LRF is evaluated every `lrf_mts` steps and cached LRF forces/energy are reused on intermediate steps. |
+| `fast_nonbond` | logical | `on` / `off` (`.true.` / `.false.`) | `on` (`.true.`) | Enables vectorized SoA/CSR nonbonded & compact LRF Taylor kernels (`nb_fast.f90`) for spherical geometric-VdW systems (`nonbond_pp_fast`, `nonbond_pw_fast`, `nonbond_ww_spc_fast`, `lrf_taylor_fast`). On `VDW_ARITHMETIC` (`AMBER14sb`), `lrf_taylor_fast` + `cell_list` remain active while `PP`/`PW`/`WW` execute scalar FP64 `nonbon2_*`. Set `off` to fall back to legacy kernels. |
+| `nb_precision` | string | `mixed` \| `double` (case-insensitive) | `mixed` (CLI presets default `double`) | Controls working precision of the fast classical nonbonded kernels when `fast_nonbond` is `on` under `VDW_GEOMETRIC`. `double` uses full FP64 arithmetic (`< 1e-9` kcal/mol step-0 parity); `mixed` evaluates pair forces in FP32 with FP64 accumulation (`<= 0.02` kcal/mol). Bitwise no-op on `VDW_ARITHMETIC` (`AMBER14sb`). |
+| `hmr_mass` | real(8) | `>= 0.0` (amu) | `0.0` (disabled) | Target mass (amu) for Hydrogen Mass Repartitioning (`hmr.f90`). **Recommended production HMR:** **`2.5` amu with `stepsize 3.0` (`--timestep 3fs`, `non_bond 16`)**. (`4.0` fs with `3.024` amu exceeds Q6's hardcoded `LINCS` `1.0d-6` tolerance on protein/membrane systems with `constrain_solute off`.) |
+| `hmr_qatoms` | logical | `on` / `off` (`.true.` / `.false.`) | `off` (`.false.`, enabled by `3fs`/`4fs` CLI presets) | Opt-in extension allowing `apply_hmr` to repartition non-redefined Q-atom H-bonds (skipping redefined `[bonds]` `qbnd`). Requires `hmr_mass > 0.0`. |
+| `verlet_skin` | real(8) | `>= 0.0` (Å) | `0.0` (disabled — **recommended**) | Adds a Verlet buffer skin (Å) and displacement trigger (`verlet_check_rebuild`) for classical spherical lists. **Keep `0.0`** in FEP/ABFE production (`AUD-009`), using explicit `non_bond` cadence (e.g., `16` at `3.0 fs`). |
+| `lrf_mts` | integer | `>= 1` (steps) | `1` (every step) | Multiple-Time-Step (MTS) stride for Local Reaction Field (LRF) force/energy evaluation. Keep `1` for production FEP/ABFE. |
 
-### Precision & Alchemical Safety Guarantees
+### Precision, Force-Field & Alchemical Safety Guarantees
 
-- **Q-atoms always remain strictly FP64:** All alchemical / FEP nonbonded routines (`nonbond_qq`, `nonbond_qq_lib_charges`, `nonbond_qp`, `nonbond_qp_box`, `nonbond_qp_qvdw`, `nonbond_qp_qvdw_box`, `nonbond_qw_spc`, `nonbond_qw_spc_box`, `nonbond_qw_3atom`, `nonbond_qw_3atom_box`) execute exclusively in double precision (`real(8)`) regardless of `fast_nonbond` or `nb_precision`.
-- **HMR never modifies Q-atoms or solvent waters:** `apply_hmr` (`src/q6/hmr.f90`) skips solvent waters (`atom > nat_solute`), skips any bond involving a Q-atom (`iqatom(ia) /= 0 .or. iqatom(ja) /= 0`), refuses to reduce any heavy atom below `1.0` amu, and strictly conserves total solute mass (`total_mass_before == total_mass_after`).
-- **Note on `fast/double` vs `fast/mixed`:** On CPUs with high FP64 AVX-512 throughput (such as Intel Sapphire Rapids), `nb_precision double` can be slightly faster than `mixed` at 1–2 fs due to avoiding FP64↔FP32 coordinate/force conversions while preserving bit-tight FP64 accuracy. Benchmark both on your target hardware.
+- **Q-atoms always remain strictly FP64:** All alchemical / FEP nonbonded routines (`nonbond_qq`, `nonbond_qq_lib_charges`, `nonbond_qp`, `nonbond_qp_box`, `nonbond_qp_qvdw`, `nonbond_qp_qvdw_box`, `nonbond_qw_spc`, `nonbond_qw_spc_box`, `nonbond_qw_3atom`, `nonbond_qw_3atom_box`, `nonbon2_qp`, `nonbon2_qw_softcore`) execute exclusively in double precision (`real(8)`) regardless of `fast_nonbond` or `nb_precision`.
+- **`VDW_ARITHMETIC` (`AMBER14sb` / `Lipid21` / `OpenFF`) behavior (`AUD-006`):** `nb_fast.f90` currently vectorizes only `case(VDW_GEOMETRIC)`. Under `case(VDW_ARITHMETIC)`, `PP`/`PW`/`WW` remain on legacy scalar FP64 `nonbon2_*`, so `nb_precision mixed` is identical to `double`, while `cell_list` linked-cell pairlists and `lrf_taylor_fast` continue to run.
+- **HMR invariants:** `apply_hmr` (`src/q6/hmr.f90`) skips solvent waters (`atom > nat_solute`), skips Q-atoms by default (or skips redefined `qbnd` bonds when `hmr_qatoms on`), refuses to drop any heavy atom below `1.0` amu, and strictly conserves total solute mass (`total_mass_before == total_mass_after`).
+- **`3.0 fs` vs. `4.0 fs` HMR (`AUD-040`):** `4.0 fs` (`hmr_mass = 3.024`) passes simple water-box NVE tests (`ala_wat`, `test1/dc1`), but hits `LINCS failed` in `eq5` (`4/4` membrane/complex smoke tests) because `init_lincs` (`md.f90`) hardcodes `accuracy_tolerance = 1.0d-6` and `constrain_solute off` leaves heavy–heavy bonds unconstrained. Use **`3.0 fs` (`hmr_mass = 2.5`, `hmr_qatoms = on`, `non_bond = 16`, `eq1..eq4` ramping `0.1/1.0/2.0/2.0 fs`)** for production protein and membrane runs (`6/6` smoke tests green at `4.39–10.68 ns/day`).
+- **Note on `fast/double` vs `fast/mixed`:** On CPUs with high FP64 AVX-512 throughput (such as Intel Sapphire Rapids), `nb_precision double` can be slightly faster than `mixed` at 1–2 fs due to avoiding FP64↔FP32 coordinate/force conversions while preserving bit-tight FP64 accuracy (`--nb-precision double` is the default across CLI presets).
 
 ---
 
@@ -65,7 +73,7 @@ All five optimization keywords are parsed inside the `[MD]` section of the `qdyn
 
 ### `src/q6/hmr.f90` — Hydrogen Mass Repartitioning (HMR)
 - Classical configurational free-energy differences ($\Delta G$) are invariant to atomic masses (kinetic partition function contributions cancel across alchemical states).
-- Repartitioning solute hydrogen masses to `hmr_mass = 3.024` amu slows fast X–H bending/torsional modes, enabling stable `4.0` fs integration (`stepsize 4.0`) with SHAKE/LINCS + SETTLE (2× timestep speedup over 2 fs, 4× over 1 fs).
+- Repartitioning solute hydrogen masses (`hmr_mass = 2.5` amu for `3.0 fs` production with `hmr_qatoms on`, or `3.024` amu for `4.0 fs` simplified water-box benchmarks) slows fast X–H bending/stretching modes under SHAKE/LINCS + SETTLE.
 
 ### `src/q6/nb_fast.f90` — Vectorized SoA/CSR Nonbonded & LRF Kernels
 - **Precomputed SoA/CSR pair buffers:** Converts legacy pairlist structs into contiguous flat arrays (`pp_i/j/a/b/q`, `pw_i/j/a/b/q`, and CSR `ww_start/end/j` for water–water pairs, eliminating sentinel branching).
@@ -83,8 +91,8 @@ All five optimization keywords are parsed inside the `[MD]` section of the `qdyn
 
 ## 4. HPC Ensemble Execution Guide
 
-### Embarrassingly Parallel FEP / ABFE / NEQ Arrays (Recommended: Serial 1-Core-per-Window)
-FEP, ABFE, and NEQ workflows naturally decompose into dozens to hundreds of independent $\lambda$-windows / replicas. Running **serial `qdyn` (built without `OMP=1`) at 1 core per window** achieves near-100% parallel efficiency with zero threading overhead:
+### Embarrassingly Parallel FEP / ABFE / NEQ Arrays (Recommended: Serial 1-Core-per-Window / `ILF_SERIAL`)
+FEP, ABFE, and NEQ workflows naturally decompose into dozens to hundreds of independent $\lambda$-windows / replicas. Running **serial `qdyn` (built without `OMP=1`) at 1 core per window**—configured on ILFGrid via the **`ILF_SERIAL`** cluster profile (`USE_MPI = False`, `--timestep 3fs --hmr-mass 2.5 --fast-nonbond on --nb-precision double`)—achieves near-100% parallel efficiency with zero threading or MPI communication overhead (versus 8-rank `qdynp` under `ILF` with `--cpus-per-task=2`):
 
 ```bash
 # Example SLURM array / GNU parallel / srun packing
@@ -132,6 +140,7 @@ python3 test/q6/bench_perf.py \
 - **Step-0 energy parity (`fast_nonbond=on`, `nb_precision=mixed` vs. legacy):** `<= 0.02` kcal/mol across all energy terms.
 - **NVE conservation:** Verified over 20 ps at `dt = 2.0` fs and `dt = 4.0` fs with `hmr_mass = 3.024`.
 - **Constraint unit tests:** `test-settle` 512/512 passed; `test-lincs` 215/215 passed.
+- **ABFE / NEQ / RFEP validation gates & `3.0 fs` production HMR:** Gate A1 Eq (`<= 1.51e-10` kcal/mol) & NEQ (`6.35e-09` kcal/mol), Gate A3-short (`5.83e-09` kcal/mol), Gate A4 LRF (`|dE_LRF| = 0.00`), and `6/6` `3.0 fs` HMR (`hmr_mass = 2.5`, `hmr_qatoms = on`) protein/membrane smoke runs (`4.39–10.68 ns/day` on `ILF_SERIAL`); see [`docs/physics_and_implementation.md`](physics_and_implementation.md#5-performance-benchmarks-portability--audit-soundness).
 
 ### Measured Speedup on ILFGrid (Intel Xeon Gold 6442Y Sapphire Rapids, GCC 13.2.0)
 
