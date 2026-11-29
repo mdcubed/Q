@@ -18,7 +18,13 @@ from . import (
 from .components.project_bar import build_job_log_drawer, build_project_bar, detect_project_layout
 from .hpc import HPCBackend, get_hpc_backend
 from .jobs import JobRunner
-from .tabs import TabSpec, default_tab_registry
+from .tabs import (
+    TabSpec,
+    default_tab_registry,
+    register_qabfe_callbacks,
+    register_qligfep_callbacks,
+    register_qresfep_callbacks,
+)
 from .tabs.cluster_tab import get_all_profiles, save_user_profile
 
 
@@ -164,6 +170,8 @@ def create_app(
     initial_project = str(project_dir) if project_dir is not None else ""
     project_info = detect_project_layout(initial_project)
     detected_wf = project_info.get("workflow")
+    if detected_wf == "qabfe_batch":
+        detected_wf = "qabfe"
     initial_tab = detected_wf if detected_wf in registry else next(iter(registry))
 
     app = dash.Dash(
@@ -237,6 +245,14 @@ def create_app(
         registry=registry,
         runner=runner,
         user_clusters_path=user_clusters_path,
+    )
+    register_qligfep_callbacks(app)
+    register_qresfep_callbacks(app, user_clusters_path=user_clusters_path)
+    register_qabfe_callbacks(
+        app,
+        hpc_backend=backend,
+        job_runner=runner,
+        user_path=user_clusters_path,
     )
     return app
 

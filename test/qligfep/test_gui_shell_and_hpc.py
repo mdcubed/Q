@@ -521,7 +521,7 @@ class TestMockedDashAppShell:
         assert list(app.qfep_tab_registry.keys()) == ["qligfep", "qresfep", "qabfe", "cluster"]
         assert "--md3-bg: #FBF9F3" in app.index_string
         assert "data:image/svg+xml;base64," in app.index_string
-        assert len(app.callbacks) == 5
+        assert len(app.callbacks) >= 20
 
         # Invoke registered theme toggle callback directly
         toggle_cb = app.callbacks[0][2]

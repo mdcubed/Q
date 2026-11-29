@@ -1,0 +1,116 @@
+# Q-FEP GUI — Interactive Workbench User Guide
+
+**Q-FEP GUI** is an offline-first, Plotly Dash + MD³-themed workbench uniting **QligFEP** (ligand RBFE), **QresFEP** (protein residue mutation FEP), and **QABFE** (absolute binding & hydration free energy), plus **Cluster Profiles** management.
+
+Base **Q** / **QligFEP** / **QresFEP** / **QABFE** CLI workflows remain completely lightweight and usable without GUI dependencies installed.
+
+---
+
+## 1. Installation
+
+Install the optional `[gui]` extras inside your environment from the `Q` repository root:
+
+```bash
+pip install -e ".[gui]"
+```
+
+This installs `dash>=2.17`, `dash-bootstrap-components>=1.6`, `dash-cytoscape>=1.0`, `dash-ag-grid>=31.0`, `dash-molstar>=1.0`, and `plotly>=5.22`.
+
+Verify the CLI entrypoint works:
+
+```bash
+qfep-gui --help
+```
+
+*(If `[gui]` is not installed, `qfep-gui` prints a clear `pip install -e ".[gui]"` instruction and exits cleanly without breaking base CLI tools.)*
+
+---
+
+## 2. Launching Locally
+
+Launch the workbench on `http://127.0.0.1:8050`:
+
+```bash
+qfep-gui
+```
+
+Optional startup flags:
+
+```bash
+qfep-gui --project /path/to/fep_project --theme light --host 127.0.0.1 --port 8050
+```
+
+- `--theme {light,dark}`: Light theme (Navy & Blue on Cream `#FBF9F3`, default for tables & maps) or Dark theme (Cream & Gold on Navy `#0B1A33`).
+- `--project <dir>`: Auto-loads `qfep_project.json` or auto-detects `QligFEP` (`1.water` + `2.protein`), `QresFEP` (`protein` + `tripeptide`), and `QABFE` (`run_manifest.json` / `water` + `complex` / batch parent directories).
+
+---
+
+## 3. Running on an HPC Cluster via SSH Port-Forwarding
+
+To run `qfep-gui` directly against directories stored on an HPC login or interactive compute node without copying multi-GB trajectories locally:
+
+1. Start an SSH tunnel from your local workstation:
+
+   ```bash
+   ssh -N -L 8050:localhost:8050 <user>@<cluster-login-node>
+   ```
+
+2. In your SSH session on the cluster, start the GUI bound to loopback (`127.0.0.1`):
+
+   ```bash
+   qfep-gui --host 127.0.0.1 --port 8050 --project /projects/.../my_campaign
+   ```
+
+3. Open **`http://127.0.0.1:8050`** in your local browser. All CSS, SVGs, and MD³ branding are bundled inside `QligFEP.gui` via `importlib.resources` with zero external CDN requests, so it works behind firewalled cluster networks.
+
+---
+
+## 4. Tier 1 Offline Mode vs. Tier 2 OpenSSH `ControlMaster` Sync
+
+### Tier 1 — Offline Cluster Bundle Mode (Default)
+
+Works universally with zero SSH configuration:
+
+- **Mode A (Setup & Export):** Generates self-contained submission bundles (`submit_all.sh`, `qfep_project.json`) ready to copy to any cluster.
+- **Mode B (Load Results & Analyze):** Inspects local or pulled-back directories (safely handling partial/running/crashed replicates) and writes targeted `resubmit_selected.sh` scripts (`--array=` failed replicates, extra replicates with fresh random seeds, or extended MD/λ-windows).
+
+### Tier 2 — Opt-In SSH / Slurm Sync (`ControlMaster`)
+
+To enable direct push/submit/`squeue`/pull inside the GUI while remaining compatible with institutional 2FA, YubiKey, and bastion jump hosts:
+
+1. Configure OpenSSH `ControlMaster` in `~/.ssh/config`:
+
+   ```sshconfig
+   Host ilfgrid
+       HostName hpc.example.edu
+       User <your_username>
+       ControlMaster auto
+       ControlPath ~/.ssh/cm-%r@%h:%p
+       ControlPersist 8h
+   ```
+
+2. Authenticate once in your terminal to open the multiplexed socket:
+
+   ```bash
+   ssh -fN ilfgrid
+   ssh -O check ilfgrid
+   ```
+
+3. When an active socket is detected (`ssh -O check` exits `0` under `BatchMode=yes`), Tier 2 `SSHSlurmBackend`:
+   - **Push Bundle:** `rsync -avz` excluding large trajectory files (`*.dcd`, `*.xtc`, `*.trr`).
+   - **Submit / Resubmit:** `sbatch` / `submit_all.sh` / `resubmit_selected.sh`.
+   - **Poll Queue:** Live `squeue` status (`PENDING`, `RUNNING`, `FAILED`).
+   - **Pull Lightweight Results:** Filtered `rsync` fetching only `qfep.out`, `slurm*.out`, `*.boresch`, `*.fhe`, `abfe_results.*`, `neq_*.log`, `run_manifest.json`, and `qfep_project.json` — skipping `.dcd` trajectories unless explicitly requested.
+
+If no `ControlMaster` socket is open, `qfep-gui` silently falls back to Tier 1 Offline Mode without blocking or failing.
+
+---
+
+## 5. Tabs, Visual Accessibility & Offline Reports
+
+- **QligFEP:** Protein/sphere setup, aligned 2D ligand overview, interactive perturbation map (`dash-cytoscape`), basis cycle closure & WLS/MLE `ΔG`, side-by-side forward/reverse `ΔG(λ)`, replicate strip & NEQ work KDE plots, and interactive `ΔΔG`/`ΔG` correlation plots.
+- **QresFEP:** PDB residue parser, Alanine Scan generator, `-cog` vs per-mutation sphere boundary check, 3D mutation `ΔΔG` heatmap, and 4-panel Protein/Tripeptide `FEP1`/`FEP2` stage convergence curves.
+- **QABFE:** `abfe`/`hydration` and `eq`/`neq` setup (`3fs` HMR support), 3D Boresch anchor preview + collinearity warnings (`< 20°` / `> 160°`), thermodynamic cycle waterfall, MBAR overlap matrix `O_ij` (`< 0.03` highlighting), and multi-ligand batch analysis.
+- **Cluster Profiles:** Inspect built-in `CLUSTER_DICT` profiles (`CSB`, `SNELLIUS`, `ILF`, `ILF_SERIAL`, `LOCAL`, etc.) and save custom presets to `~/.qgui/clusters.json`.
+- **Colorblind-Safe Encoding:** Convergence grades pair hue, symbol, and line style (`✓ Good` `#028E99` teal solid, `▲ Fair` `#EA6302` amber dashed, `✕ Bad` `#C13536` crimson dotted, `○ Missing` `#8C97A9` slate thin-dashed) — never red-vs-green.
+- **Offline Reports & Publication Figures (`QligFEP.gui.reports`):** Export standalone zero-CDN HTML convergence reports (`generate_convergence_report`) or MD³ Publication Figure bundles (`export_workflow_publication_bundle`) with `#FFFFFF` backgrounds, `Arial` typography, and the MD³ working palette.

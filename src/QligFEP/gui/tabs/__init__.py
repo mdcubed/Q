@@ -1,8 +1,12 @@
-"""Top-level tab registry for Q-FEP GUI (QligFEP, QresFEP, QABFE, Cluster Profiles)."""
+"""Top-level tab registry for Q-FEP GUI (QligFEP, QresFEP, QABFE, Cluster Profiles).
+
+Tab submodules are imported inside the registry/registration functions rather than
+at package import time so importing ``QligFEP.gui.tabs.cluster_tab`` from service
+modules never triggers a circular import with ``*_tab.py``.
+"""
 
 from typing import Any, Callable, Dict
 
-from .. import get_dash_modules
 from .cluster_tab import build_cluster_tab
 
 
@@ -24,28 +28,46 @@ class TabSpec:
         self.description = description
 
 
-def _make_placeholder_builder(title: str, subtitle: str, eyebrow: str) -> Callable[..., Any]:
-    """Create a clean MD³ placeholder card for tabs wired in Stage B2."""
+def build_qligfep_tab(*args: Any, **kwargs: Any) -> Any:
+    """Build the QligFEP workbench tab."""
+    from .qligfep_tab import build_qligfep_tab as _impl
 
-    def _build(*, theme: str = "light", **_: Any) -> Any:
-        dash_mods = get_dash_modules()
-        html = dash_mods["html"]
-        return html.Div(
-            className="md3-card",
-            children=[
-                html.Div(
-                    className="md3-eyebrow",
-                    children=[html.Span(className="md3-eyebrow-rule"), html.Span(eyebrow)],
-                ),
-                html.H3(title),
-                html.Div(
-                    className="md3-note-rule",
-                    children=[html.P(subtitle, className="md3-body-text")],
-                ),
-            ],
-        )
+    return _impl(*args, **kwargs)
 
-    return _build
+
+def build_qresfep_tab(*args: Any, **kwargs: Any) -> Any:
+    """Build the QresFEP workbench tab."""
+    from .qresfep_tab import build_qresfep_tab as _impl
+
+    return _impl(*args, **kwargs)
+
+
+def build_qabfe_tab(*args: Any, **kwargs: Any) -> Any:
+    """Build the QABFE workbench tab."""
+    from .qabfe_tab import build_qabfe_tab as _impl
+
+    return _impl(*args, **kwargs)
+
+
+def register_qligfep_callbacks(app: Any) -> None:
+    """Register QligFEP callbacks on ``app``."""
+    from .qligfep_tab import register_qligfep_callbacks as _impl
+
+    _impl(app)
+
+
+def register_qresfep_callbacks(app: Any, *args: Any, **kwargs: Any) -> None:
+    """Register QresFEP callbacks on ``app``."""
+    from .qresfep_tab import register_qresfep_callbacks as _impl
+
+    _impl(app, *args, **kwargs)
+
+
+def register_qabfe_callbacks(app: Any, *args: Any, **kwargs: Any) -> None:
+    """Register QABFE callbacks on ``app``."""
+    from .qabfe_tab import register_qabfe_callbacks as _impl
+
+    _impl(app, *args, **kwargs)
 
 
 def default_tab_registry() -> Dict[str, TabSpec]:
@@ -54,27 +76,22 @@ def default_tab_registry() -> Dict[str, TabSpec]:
         TabSpec(
             tab_id="qligfep",
             label="QligFEP",
-            builder=_make_placeholder_builder(
-                title="QligFEP — Ligand Relative Binding Free Energy",
-                subtitle=(
-                    "Setup & Cluster Export | Interactive Perturbation Map, Edge Hysteresis, "
-                    "Cycle-Closure Correction, and Targeted Resubmission."
-                ),
-                eyebrow="Ligand RBFE · Eq & NEQ",
+            builder=lambda *, theme="light", project_state=None, mode="analyze", **_: build_qligfep_tab(
+                theme=theme,
+                project_state=project_state,
+                mode=mode,
             ),
             order=10,
-            description="Ligand RBFE setup, triage, and analysis workbench",
+            description="Ligand RBFE setup, triage, cycle-closure, and analysis workbench",
         ),
         TabSpec(
             tab_id="qresfep",
             label="QresFEP",
-            builder=_make_placeholder_builder(
-                title="QresFEP — Protein Residue Mutation FEP",
-                subtitle=(
-                    "Alanine Scan & Sphere Setup | 3D Mutation Heatmap and 4-Panel "
-                    "Protein/Tripeptide FEP1/FEP2 Convergence."
-                ),
-                eyebrow="Protein Mutation FEP",
+            builder=lambda *, theme="light", project_state=None, mode="analyze", user_path=None, **_: build_qresfep_tab(
+                theme=theme,
+                project_state=project_state,
+                default_mode=mode,
+                user_path=user_path,
             ),
             order=20,
             description="Residue mutation FEP setup, 3D heatmap, and stage diagnostics",
@@ -82,21 +99,22 @@ def default_tab_registry() -> Dict[str, TabSpec]:
         TabSpec(
             tab_id="qabfe",
             label="QABFE",
-            builder=_make_placeholder_builder(
-                title="QABFE — Absolute Binding & Hydration Free Energy",
-                subtitle=(
-                    "Boresch Anchor 3D Preview | Thermodynamic Cycle Waterfall, "
-                    "MBAR Overlap Matrix, and Restraint Diagnostics."
-                ),
-                eyebrow="Absolute BFE · Eq & NEQ",
+            builder=lambda *, theme="light", project_state=None, mode="analyze", user_path=None, **_: build_qabfe_tab(
+                theme=theme,
+                project_state=project_state,
+                mode=mode,
+                user_path=user_path,
             ),
             order=30,
-            description="Absolute binding and hydration free energy setup and diagnostics",
+            description="Absolute binding and hydration free energy setup, MBAR, and Boresch diagnostics",
         ),
         TabSpec(
             tab_id="cluster",
             label="Cluster Profiles",
-            builder=lambda *, theme="light", **kwargs: build_cluster_tab(theme=theme, **kwargs),
+            builder=lambda *, theme="light", user_path=None, **_: build_cluster_tab(
+                theme=theme,
+                user_path=user_path,
+            ),
             order=40,
             description="View built-in CLUSTER_DICT presets and manage ~/.qgui/clusters.json",
         ),
@@ -104,4 +122,14 @@ def default_tab_registry() -> Dict[str, TabSpec]:
     return {t.tab_id: t for t in sorted(tabs, key=lambda spec: spec.order)}
 
 
-__all__ = ["TabSpec", "build_cluster_tab", "default_tab_registry"]
+__all__ = [
+    "TabSpec",
+    "build_cluster_tab",
+    "build_qabfe_tab",
+    "build_qligfep_tab",
+    "build_qresfep_tab",
+    "default_tab_registry",
+    "register_qabfe_callbacks",
+    "register_qligfep_callbacks",
+    "register_qresfep_callbacks",
+]
