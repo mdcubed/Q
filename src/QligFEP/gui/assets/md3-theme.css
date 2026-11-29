@@ -2815,6 +2815,19 @@ body {
   }
 }
 
+.dash-checklist-item,
+.md3-checklist label {
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.modebar-btn {
+  min-width: 24px !important;
+  min-height: 24px !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .md3-app-shell *,
   .md3-app-shell *::before,

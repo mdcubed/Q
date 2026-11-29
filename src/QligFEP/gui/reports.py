@@ -213,7 +213,7 @@ def _render_report_shell(
       <img src="{qfep_uri}" alt="Q-FEP" class="md3-qfep-lockup">
       <div class="md3-brand-meta">
         <h1 class="md3-product-title">Q-FEP \u00b7 {_html.escape(workflow_label)}</h1>
-        <div class="md3-provenance-badge">Q6 \u00b7 QligFEP \u00b7 QresFEP \u00b7 QABFE \u2014 <strong>qusers/Q</strong> | MD\u00b3 Group</div>
+        <div class="md3-provenance-badge">Q6 \u00b7 QligFEP \u00b7 QresFEP \u00b7 Q-ABFE \u2014 <strong>qusers/Q</strong> | MD\u00b3 Group</div>
       </div>
     </div>
     <div class="md3-navbar-right">
@@ -415,7 +415,7 @@ def generate_qresfep_report(
 def generate_qabfe_report(
     project_data: Mapping[str, Any],
     *,
-    title: str = "QABFE Thermodynamic Cycle & Diagnostics Report",
+    title: str = "Q-ABFE Thermodynamic Cycle & Diagnostics Report",
     theme: str = "light",
     output_path: Optional[Union[str, Path]] = None,
 ) -> str:
@@ -521,7 +521,7 @@ def generate_qabfe_report(
 
     html_doc = _render_report_shell(
         title=title,
-        workflow_label="QABFE",
+        workflow_label="Q-ABFE",
         eyebrow="Absolute Binding & Hydration Free Energy",
         theme=theme,
         project_root=root_dir,
@@ -559,7 +559,7 @@ def generate_convergence_report(
     if wf in ("qabfe", "qabfe_batch"):
         return generate_qabfe_report(
             project_data,
-            title=title or "QABFE Thermodynamic Cycle & Diagnostics Report",
+            title=title or "Q-ABFE Thermodynamic Cycle & Diagnostics Report",
             theme=theme,
             output_path=output_path,
         )

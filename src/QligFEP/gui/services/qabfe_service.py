@@ -966,14 +966,14 @@ def load_qabfe_run(
             "neq_work_traces": {},
         }
 
-    _emit_progress(progress_cb, 1, 4, f"Scanning QABFE directory ({root.name})...")
+    _emit_progress(progress_cb, 1, 4, f"Scanning Q-ABFE directory ({root.name})")
     sources = _collect_cache_sources(root)
     cache_key = f"qabfe_run_v1_{int(recompute)}_{temperature}_{skip}_{stride}"
     if cache and not recompute and sources:
         pcache = ProjectCache(root)
         cached = pcache.get(cache_key, sources)
         if isinstance(cached, dict):
-            _emit_progress(progress_cb, 4, 4, f"Loaded cached QABFE run ({root.name})")
+            _emit_progress(progress_cb, 4, 4, f"Loaded cached Q-ABFE run ({root.name})")
             return cached
 
     from QligFEP.project import discover_project
@@ -990,7 +990,7 @@ def load_qabfe_run(
     expected_keys = _QABFE_HYD_STAGE_KEYS if mode == "hydration" else _QABFE_EQ_STAGE_KEYS
     warnings = list(discovered.get("warnings", []))
 
-    _emit_progress(progress_cb, 2, 4, f"Analyzing {protocol.upper()} QABFE energies...")
+    _emit_progress(progress_cb, 2, 4, f"Analyzing {protocol.upper()} Q-ABFE energies")
     results: Dict[str, Any] = {}
     if protocol == "neq":
         res_json = _safe_read_json(root / "neq_abfe_results.json")
@@ -1116,7 +1116,7 @@ def load_qabfe_run(
             ProjectCache(root).set(cache_key, sources, payload)
         except OSError:
             pass
-    _emit_progress(progress_cb, 4, 4, f"QABFE run ready ({root.name})")
+    _emit_progress(progress_cb, 4, 4, f"Q-ABFE run ready ({root.name})")
     return payload
 
 
@@ -1213,7 +1213,7 @@ def load_qabfe_batch(
                 candidate_dirs.append(child)
 
     total_steps = max(2, len(candidate_dirs) + 1)
-    _emit_progress(progress_cb, 1, total_steps, f"Found {len(candidate_dirs)} QABFE targets...")
+    _emit_progress(progress_cb, 1, total_steps, f"Found {len(candidate_dirs)} Q-ABFE targets")
 
     rows: List[Dict[str, Any]] = []
     runs: Dict[str, Dict[str, Any]] = {}
@@ -1278,7 +1278,7 @@ def load_qabfe_batch(
             metrics["kendall_tau"] = float(kt)
             metrics["spearman_rho"] = float(sr)
 
-    _emit_progress(progress_cb, total_steps, total_steps, "QABFE batch ready")
+    _emit_progress(progress_cb, total_steps, total_steps, "Q-ABFE batch ready")
     return {
         "exists": True,
         "batch_dir": str(root),
@@ -2519,7 +2519,7 @@ def build_qabfe_resubmit_plan(
 
     root = Path(project_dir)
     if not selected_stages:
-        raise ValueError("Select at least one QABFE stage (e.g. 'water/1.elec', 'complex/3.vdw') to resubmit")
+        raise ValueError("Select at least one Q-ABFE stage (e.g. 'water/1.elec', 'complex/3.vdw') to resubmit")
 
     targets: List[Any] = []
     for stage_rel in selected_stages:

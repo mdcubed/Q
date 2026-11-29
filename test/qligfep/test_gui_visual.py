@@ -71,7 +71,7 @@ JS_AUDIT_SCRIPT = """(() => {
   function isVisible(el) {
     if (!el || !el.getBoundingClientRect) return false;
     const cs = window.getComputedStyle(el);
-    if (!cs || cs.display === "none" || cs.visibility === "hidden") return false;
+    if (!cs || cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity || "1") === 0) return false;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return false;
     if (cs.position !== "fixed" && el.offsetParent === null && el.tagName !== "BODY" && el.tagName !== "HTML") {
@@ -80,7 +80,7 @@ JS_AUDIT_SCRIPT = """(() => {
     let cur = el.parentElement;
     while (cur) {
       const pcs = window.getComputedStyle(cur);
-      if (pcs.display === "none" || pcs.visibility === "hidden") return false;
+      if (pcs.display === "none" || pcs.visibility === "hidden" || parseFloat(pcs.opacity || "1") === 0) return false;
       cur = cur.parentElement;
     }
     return true;
@@ -88,6 +88,7 @@ JS_AUDIT_SCRIPT = """(() => {
 
   function isHiddenWrapperInput(el) {
     if (!el || el.tagName !== "INPUT") return false;
+    if (el.classList && el.classList.contains("dash-dropdown-focus-target")) return true;
     const t = (el.type || "").toLowerCase();
     if (t !== "radio" && t !== "checkbox") return false;
     const cs = window.getComputedStyle(el);
@@ -257,7 +258,12 @@ JS_AUDIT_SCRIPT = """(() => {
   const smallTargetsLt24 = [];
   for (const el of document.querySelectorAll(TARGET_SEL)) {
     if (!isVisible(el) || isHiddenWrapperInput(el)) continue;
-    const r = el.getBoundingClientRect();
+    let targetEl = el;
+    if (el.tagName === "INPUT" && (el.type === "checkbox" || el.type === "radio")) {
+      const lbl = el.closest("label");
+      if (lbl) targetEl = lbl;
+    }
+    const r = targetEl.getBoundingClientRect();
     if (r.width < 23.5 || r.height < 23.5) {
       const desc = describeEl(el);
       desc.width = Math.round(r.width * 10) / 10;
@@ -703,6 +709,8 @@ def test_js_audit_script_offline_and_metrics_complete():
 def test_capture_gui_suite_all_demos(tmp_path):
     report = capture_gui_suite(tmp_path)
     assert (tmp_path / "metrics.json").is_file()
+    baseline_path = REPO_ROOT.parent / "gui_redesign" / "baseline" / "metrics.json"
+    baseline_views = json.loads(baseline_path.read_text(encoding="utf-8")).get("views", {}) if baseline_path.is_file() else {}
     for view_name in ("home",) + DEMO_DATASETS:
         for w, h in DEFAULT_VIEWPORTS:
             key = f"{view_name}__{w}x{h}"
@@ -712,6 +720,19 @@ def test_capture_gui_suite_all_demos(tmp_path):
                 assert metric_key in entry
             assert entry["page_height"] >= h
             assert (tmp_path / entry["screenshot"]).is_file()
+            assert entry["horizontal_overflow"] == 0, f"{key}: horizontal overflow {entry['horizontal_overflow']}"
+            assert entry["overlapping_clickables"] == [], f"{key}: overlapping {entry['overlapping_clickables']}"
+            assert entry["unnamed_controls"] == [], f"{key}: unnamed {entry['unnamed_controls']}"
+            assert entry["small_targets_lt24"] == [], f"{key}: small targets {entry['small_targets_lt24']}"
+            assert len(entry["font_families"]) <= 3, f"{key}: fonts {entry['font_families']}"
+            assert entry["contrast_violations"] == [], f"{key}: contrast {entry['contrast_violations']}"
+            if view_name in ("01_qligfep_windowed_tyk2", "03_qligfep_neq_tyk2") and (w, h) == (1440, 900):
+                assert entry["page_height"] <= 1400, f"{key}: height {entry['page_height']} > 1400"
+            if view_name != "home" and key in baseline_views:
+                base_ctrls = baseline_views[key]["visible_controls_count"]
+                assert entry["visible_controls_count"] <= 0.5 * base_ctrls, (
+                    f"{key}: controls {entry['visible_controls_count']} > 50% of baseline {base_ctrls}"
+                )
     for ds in DEMO_DATASETS:
         assert not (DEMO_DATA_DIR / ds / CACHE_DIR_NAME).exists()
 

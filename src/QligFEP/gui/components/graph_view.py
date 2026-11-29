@@ -57,7 +57,7 @@ QFEP_SEQUENTIAL_SCALE = "Cividis"
 QFEP_GRAPH_CONFIG = {
     "displayModeBar": "hover",
     "displaylogo": False,
-    "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d", "toggleSpikelines", "hoverClosestCartesian", "hoverCompareCartesian"],
+    "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d", "toggleSpikelines", "hoverClosestCartesian", "hoverCompareCartesian", "sendDataToCloud"],
 }
 
 
