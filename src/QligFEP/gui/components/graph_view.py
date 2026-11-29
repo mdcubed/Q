@@ -1,7 +1,7 @@
 """Interactive perturbation network map (Cytoscape + Plotly fallback) with MD³ styles."""
 
 import math
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import plotly.graph_objects as go
 
@@ -291,6 +291,7 @@ def build_cytoscape_elements(
     excluded_edges: Optional[Iterable[str]] = None,
     excluded_nodes: Optional[Iterable[str]] = None,
     mode: str = "analyze",
+    node_positions: Optional[Mapping[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Convert QligFEP nodes & edges into ``dash-cytoscape`` JSON elements.
 
@@ -346,6 +347,13 @@ def build_cytoscape_elements(
             classes.append("intermediate")
 
         angle = 2.0 * math.pi * float(idx) / float(n_count)
+        pos_override = (node_positions or {}).get(nid) if isinstance(node_positions, Mapping) else None
+        if isinstance(pos_override, Mapping) and pos_override.get("x") is not None and pos_override.get("y") is not None:
+            px, py = float(pos_override["x"]), float(pos_override["y"])
+        elif node.get("x") is not None and node.get("y") is not None:
+            px, py = float(node["x"]), float(node["y"])
+        else:
+            px, py = radius * math.cos(angle), radius * math.sin(angle)
         elements.append(
             {
                 "data": {
@@ -361,7 +369,7 @@ def build_cytoscape_elements(
                     "smiles": node.get("smiles") or "",
                     "is_intermediate": is_int,
                 },
-                "position": {"x": radius * math.cos(angle), "y": radius * math.sin(angle)},
+                "position": {"x": px, "y": py},
                 "classes": " ".join(classes),
             }
         )
@@ -887,6 +895,7 @@ def build_perturbation_graph_component(
     selected_edge: Optional[str] = None,
     show_title: bool = True,
     uirevision: Any = "qfep-network",
+    node_positions: Optional[Mapping[str, Any]] = None,
 ) -> Any:
     """Build ``dash-cytoscape`` interactive perturbation graph or Plotly fallback."""
     dash_mods = get_dash_modules()
@@ -899,16 +908,20 @@ def build_perturbation_graph_component(
         estimator=estimator,
         highlighted_cycle=highlighted_cycle,
         mode=mode,
+        node_positions=node_positions,
     )
     stylesheet = build_cytoscape_stylesheet(theme=theme, mode=mode, selected_edge=selected_edge)
     store = dcc.Store(id=component_id + "-elements-store", data=elements)
 
     if cyto is not None:
+        node_ids = [e["data"]["id"] for e in elements if "source" not in e["data"]]
+        has_all_pos = bool(node_ids and node_positions and all(nid in node_positions for nid in node_ids))
+        eff_layout = "preset" if has_all_pos else layout_name
         graph = cyto.Cytoscape(
             id=component_id,
             elements=elements,
             stylesheet=stylesheet,
-            layout=build_reset_layout(layout_name, 0) if layout_name != "preset" else {"name": "preset", "fit": True, "padding": 28},
+            layout=build_reset_layout(eff_layout, 0) if eff_layout != "preset" else {"name": "preset", "fit": True, "padding": 28},
             style={"width": "100%", "height": height},
             minZoom=0.15,
             maxZoom=3.0,

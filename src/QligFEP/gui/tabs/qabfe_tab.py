@@ -11,6 +11,7 @@ Results view uses the shared method-agnostic ``results_layout.py`` builders:
 import json
 import math
 import shlex
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
@@ -44,12 +45,16 @@ from ..components.results_layout import (
     build_summary_strip,
 )
 from ..components.setup_layout import (
+    build_asrun_header,
     build_folded_group,
+    build_provenance_row,
     build_review_write_card,
+    build_run_record_card,
     build_setup_shell,
     build_setup_step,
     build_viewer_placeholder,
 )
+from ..services.provenance import has_existing_run_or_manifest, load_setup_provenance
 from ..services.qabfe_service import (
     GRADE_COLORS,
     GRADE_SYMBOLS,
@@ -860,6 +865,181 @@ def _render_qabfe_postwrite(html: Any, files: Sequence[str], bundle_dir: str) ->
     return nodes
 
 
+def _qabfe_prov_val(prov: Optional[Mapping[str, Any]], key: str, default: Any) -> Any:
+    entry = (prov or {}).get(key)
+    if not isinstance(entry, Mapping):
+        return default
+    if entry.get("mixed") or entry.get("source") == "unknown" or entry.get("value") in (None, ""):
+        return default
+    return entry.get("value")
+
+
+def _build_qabfe_asrun(
+    html: Any,
+    dcc: Any,
+    *,
+    project_dir: str,
+    provenance: Mapping[str, Any],
+) -> List[Any]:
+    """Build Q-ABFE As-run read-only Setup strictly from provenance (§2.1–2.3)."""
+    fields = provenance.get("fields") or {}
+    meta = provenance.get("_meta") or {}
+    targets = list(meta.get("targets") or [])
+
+    mode_v = (fields.get("mode") or {}).get("value")
+    proto_v = (fields.get("protocol") or {}).get("value")
+    ff_v = (fields.get("force_field") or {}).get("value")
+    rep_v = (fields.get("replicates") or {}).get("value")
+    temp_v = (fields.get("temperature") or {}).get("value")
+    rad_v = (fields.get("sphere_radius") or {}).get("value")
+    cl_v = (fields.get("cluster") or {}).get("value")
+
+    s1_parts = [str(x) for x in ("{0} target(s)".format(len(targets)) if targets else None, "{0} \u00c5".format(rad_v) if rad_v is not None else None) if x]
+    s1_sum = " \u00b7 ".join(s1_parts)
+    bor_v = (fields.get("boresch_anchors") or {}).get("value")
+    s2_sum = "Boresch anchors recorded" if bor_v else ""
+    s3_parts = [
+        str(x)
+        for x in (
+            mode_v,
+            proto_v,
+            ff_v,
+            "{0} reps".format(rep_v) if rep_v is not None else None,
+            "{0} K".format(temp_v) if temp_v is not None else None,
+        )
+        if x
+    ]
+    s3_sum = " \u00b7 ".join(s3_parts)
+    s4_sum = " \u00b7 ".join([str(x) for x in (cl_v, Path(project_dir).name if project_dir else None) if x])
+
+    header_bar = build_asrun_header(
+        "qabfe",
+        setup_date=meta.get("setup_date"),
+        duplicate_btn_id="qabfe-duplicate-new-btn",
+    )
+
+    t_chips = [html.Span(t, className="md3-file-chip") for t in targets] if len(targets) > 1 else []
+    step_inputs = build_setup_step(
+        "qabfe-step-inputs",
+        1,
+        "Ligand, protein and sphere",
+        s1_sum,
+        [
+            html.Div(
+                className="md3-sim-grid",
+                children=[
+                    build_provenance_row("Targets", fields.get("n_targets")),
+                    build_provenance_row("Ligand Structure", fields.get("ligand_path"), hint_key="qabfe.setup.ligand"),
+                    build_provenance_row("Protein Complex PDB", fields.get("protein_pdb"), hint_key="qabfe.setup.protein"),
+                    build_provenance_row("Ligand Resname", fields.get("lig_resname"), hint_key="qabfe.setup.resname"),
+                    build_provenance_row("Sphere Center", fields.get("center"), hint_key="qabfe.setup.center"),
+                    build_provenance_row("Sphere Radius", fields.get("sphere_radius"), unit="\u00c5", hint_key="qabfe.setup.radius"),
+                ],
+            ),
+            *( [html.Div(className="md3-files-list", children=t_chips)] if t_chips else [] ),
+        ],
+        open_=True,
+        completed=bool(targets),
+        summary_id="qabfe-step-inputs-summary",
+        hint_key="qabfe.setup.step_inputs",
+    )
+
+    step_boresch = build_setup_step(
+        "qabfe-step-boresch",
+        2,
+        "Boresch anchors",
+        s2_sum,
+        [
+            html.Div(
+                className="md3-sim-grid",
+                children=[
+                    build_provenance_row("Boresch params", fields.get("boresch_anchors"), hint_key="qabfe.setup.preview_anchors"),
+                ],
+            )
+        ],
+        open_=True,
+        summary_id="qabfe-step-boresch-summary",
+        hint_key="qabfe.setup.step_boresch",
+    )
+
+    step_sim = build_setup_step(
+        "qabfe-step-sim",
+        3,
+        "Simulation",
+        s3_sum,
+        [
+            html.Div(
+                className="md3-sim-grid",
+                children=[
+                    build_provenance_row("Calculation", fields.get("mode"), hint_key="qabfe.setup.calc_mode"),
+                    build_provenance_row("Protocol", fields.get("protocol"), hint_key="qabfe.setup.protocol"),
+                    build_provenance_row("Force Field", fields.get("force_field"), hint_key="qabfe.setup.forcefield"),
+                    build_provenance_row("Replicates", fields.get("replicates"), hint_key="qabfe.setup.replicates"),
+                    build_provenance_row("Temperature", fields.get("temperature"), unit="K", hint_key="qabfe.setup.temperature"),
+                    build_provenance_row("Charge Mode", fields.get("charge_mode")),
+                    build_provenance_row("Softcore", fields.get("softcore_method")),
+                    build_provenance_row("Timestep", fields.get("timestep")),
+                    build_provenance_row("HMR Mass", fields.get("hmr_mass"), unit="amu", hint_key="qabfe.setup.hmr"),
+                    build_provenance_row("HMR Q-atoms", fields.get("hmr_qatoms"), hint_key="qabfe.setup.hmr_qatoms"),
+                    build_provenance_row("Fast Nonbonded", fields.get("fast_nonbond"), hint_key="qabfe.setup.fast_nonbond"),
+                    build_provenance_row("Compact Outputs", fields.get("compact_outputs"), hint_key="qabfe.setup.compact"),
+                    build_provenance_row("Scratch Dir", fields.get("scratch_dir"), hint_key="qabfe.setup.scratch"),
+                ],
+            )
+        ],
+        open_=True,
+        summary_id="qabfe-step-sim-summary",
+        hint_key="qabfe.setup.step_sim",
+    )
+
+    out_entry = {"value": project_dir, "source": "recorded" if (fields.get("cluster") or {}).get("source") == "recorded" else "inferred", "origin": "workspace"}
+    step_cluster = build_setup_step(
+        "qabfe-step-cluster",
+        4,
+        "Cluster & output",
+        s4_sum,
+        [
+            html.Div(
+                className="md3-sim-grid",
+                children=[
+                    build_provenance_row("Cluster Profile", fields.get("cluster"), hint_key="qabfe.setup.cluster"),
+                    build_provenance_row("Output Directory", out_entry, hint_key="qabfe.setup.out_dir"),
+                ],
+            )
+        ],
+        open_=True,
+        summary_id="qabfe-step-cluster-summary",
+        hint_key="qabfe.setup.step_cluster",
+    )
+
+    review_rows = [
+        ("Calculation", str(mode_v or "Unknown")),
+        ("Protocol", str(proto_v or "Unknown")),
+        ("Force Field", str(ff_v or "Unknown")),
+        ("Sampling", "{0} reps \u00b7 {1} K".format(rep_v or "?", temp_v or "?")),
+        ("Cluster", str(cl_v or "Unknown")),
+    ]
+    cli_cmds = list(meta.get("cli_commands") or [])
+    run_card = build_run_record_card(
+        "md3-qabfe",
+        subtitle="Q-ABFE \u00b7 As run",
+        summary_rows=review_rows,
+        cli_command="\n".join(cli_cmds),
+        cli_reconstructed=bool(meta.get("cli_reconstructed")),
+        files_present=list(meta.get("files_present") or []),
+        qfep_version=meta.get("qfep_version"),
+        setup_date=meta.get("setup_date"),
+    )
+    return [
+        header_bar,
+        build_setup_shell(
+            [step_inputs, step_boresch, step_sim, step_cluster],
+            run_card,
+            shell_id="qabfe-setup-shell",
+        ),
+    ]
+
+
 def _build_qabfe_setup_children(
     html: Any,
     dcc: Any,
@@ -867,31 +1047,67 @@ def _build_qabfe_setup_children(
     theme: str,
     user_path: Optional[Union[Path, str]],
     env: Mapping[str, Any],
+    prefill: Optional[Mapping[str, Any]] = None,
+    copy_dir: Optional[str] = None,
 ) -> List[Any]:
     profiles = get_all_profiles(user_path=user_path)
     cluster_options = [{"label": name, "value": name} for name in sorted(profiles)]
     default_cluster = "ILF_SERIAL" if "ILF_SERIAL" in profiles else next(iter(profiles), "ILF")
     default_compact = bool((profiles.get(default_cluster) or {}).get("COMPACT_OUTPUTS", True))
 
+    pf = prefill or {}
+    pf_lig = str(_qabfe_prov_val(pf, "ligand_path", "") or "")
+    pf_prot = str(_qabfe_prov_val(pf, "protein_pdb", "") or "")
+    pf_resname = str(_qabfe_prov_val(pf, "lig_resname", "LIG") or "LIG")
+    pf_rad = float(_qabfe_prov_val(pf, "sphere_radius", 25.0))
+    pf_mode = str(_qabfe_prov_val(pf, "mode", "abfe") or "abfe").lower()
+    if pf_mode not in ("abfe", "hydration"):
+        pf_mode = "abfe"
+    pf_proto = str(_qabfe_prov_val(pf, "protocol", "eq") or "eq").lower()
+    if pf_proto not in ("eq", "neq"):
+        pf_proto = "eq"
+    pf_ff = str(_qabfe_prov_val(pf, "force_field", "AMBER14sb") or "AMBER14sb")
+    if pf_ff not in ("AMBER14sb", "OPLS2015", "OPLS2005", "OPLSAAM", "CHARMM36"):
+        pf_ff = "AMBER14sb"
+    pf_cl = str(_qabfe_prov_val(pf, "cluster", default_cluster) or default_cluster)
+    if pf_cl not in profiles:
+        pf_cl = default_cluster
+    pf_rep = int(_qabfe_prov_val(pf, "replicates", 5))
+    pf_temp = float(_qabfe_prov_val(pf, "temperature", 298.15))
+    pf_charge = str(_qabfe_prov_val(pf, "charge_mode", "auto") or "auto")
+    pf_sc = str(_qabfe_prov_val(pf, "softcore_method", "beutler") or "beutler")
+    pf_ts = str(_qabfe_prov_val(pf, "timestep", "auto") or "auto")
+    if pf_ts not in ("auto", "1fs", "2fs", "3fs", "4fs"):
+        pf_ts = "auto"
+    pf_hmr = _qabfe_prov_val(pf, "hmr_mass", "")
+    pf_hmr_on = bool(pf_hmr) if pf else True
+    pf_hmr_q = bool(_qabfe_prov_val(pf, "hmr_qatoms", True)) if pf else True
+    pf_fast = bool(_qabfe_prov_val(pf, "fast_nonbond", True)) if pf else True
+    pf_comp = bool(_qabfe_prov_val(pf, "compact_outputs", default_compact)) if pf else default_compact
+    pf_scratch = str(_qabfe_prov_val(pf, "scratch_dir", "") or "")
+    pf_out = str(copy_dir or "qabfe_run")
+    pf_ctr_raw = _qabfe_prov_val(pf, "center", None)
+    pf_ctr_str = " ".join(str(x) for x in pf_ctr_raw) if isinstance(pf_ctr_raw, (list, tuple)) else ""
+
     initial_review = _compute_qabfe_review_and_steps(
-        ligand_path="",
-        protein_pdb="",
-        out_dir="qabfe_run",
-        lig_resname="LIG",
-        center_str="",
-        sphere_radius=25.0,
-        mode_val="abfe",
-        protocol_val="eq",
-        charge_mode="auto",
-        softcore="beutler",
-        ff_val="AMBER14sb",
-        timestep="auto",
-        hmr_mass="",
-        fast_nonbond_toggle=["on"],
+        ligand_path=pf_lig,
+        protein_pdb=pf_prot,
+        out_dir=pf_out,
+        lig_resname=pf_resname,
+        center_str=pf_ctr_str,
+        sphere_radius=pf_rad,
+        mode_val=pf_mode,
+        protocol_val=pf_proto,
+        charge_mode=pf_charge,
+        softcore=pf_sc,
+        ff_val=pf_ff,
+        timestep=pf_ts,
+        hmr_mass=pf_hmr,
+        fast_nonbond_toggle=["on"] if pf_fast else [],
         nb_precision="double",
-        cluster_val=default_cluster,
-        replicates=5,
-        temperature=298.15,
+        cluster_val=pf_cl,
+        replicates=pf_rep,
+        temperature=pf_temp,
         n_restr="",
         n_elec="",
         n_vdw="",
@@ -899,9 +1115,9 @@ def _build_qabfe_setup_children(
         n_switches=100,
         switch_steps=250000,
         setup_flags=[],
-        scratch_dir="",
-        hmr_toggle=["on"],
-        hmr_qatoms_toggle=["on"],
+        scratch_dir=pf_scratch,
+        hmr_toggle=["on"] if pf_hmr_on else [],
+        hmr_qatoms_toggle=["on"] if pf_hmr_q else [],
         boresch_state={},
     )
     sums = initial_review["step_summaries"]
@@ -920,6 +1136,7 @@ def _build_qabfe_setup_children(
                         dcc,
                         "Ligand Structure (.sdf / .pdb)",
                         "md3-qabfe-ligand-path",
+                        value=pf_lig,
                         placeholder="Ligand (.sdf / .pdb)",
                     ),
                     _labeled_input(
@@ -927,14 +1144,16 @@ def _build_qabfe_setup_children(
                         dcc,
                         "Protein Complex PDB (abfe)",
                         "md3-qabfe-protein-pdb",
+                        value=pf_prot,
                         placeholder="Protein PDB",
                     ),
-                    _labeled_input(html, dcc, "Ligand Resname", "md3-qabfe-lig-resname", value="LIG"),
+                    _labeled_input(html, dcc, "Ligand Resname", "md3-qabfe-lig-resname", value=pf_resname),
                     _labeled_input(
                         html,
                         dcc,
                         "Sphere Center X Y Z",
                         "md3-qabfe-center",
+                        value=pf_ctr_str,
                         placeholder="auto (ligand COM)",
                     ),
                     _labeled_input(
@@ -942,7 +1161,7 @@ def _build_qabfe_setup_children(
                         dcc,
                         "Sphere Radius (\u00c5)",
                         "md3-qabfe-sphere-radius",
-                        value=25.0,
+                        value=pf_rad,
                         input_type="number",
                     ),
                 ],
@@ -1071,7 +1290,7 @@ def _build_qabfe_setup_children(
                                 {"label": "ABFE (complex + water)", "value": "abfe"},
                                 {"label": "Hydration (water)", "value": "hydration"},
                             ],
-                            value="abfe",
+                            value=pf_mode,
                             clearable=False,
                         ),
                         hint_key="qabfe.setup.calc_mode",
@@ -1085,7 +1304,7 @@ def _build_qabfe_setup_children(
                                 {"label": "EQ \u2014 MBAR/BAR", "value": "eq"},
                                 {"label": "NEQ \u2014 TI Crooks", "value": "neq"},
                             ],
-                            value="eq",
+                            value=pf_proto,
                             clearable=False,
                         ),
                         hint_key="qabfe.setup.protocol",
@@ -1099,7 +1318,7 @@ def _build_qabfe_setup_children(
                                 {"label": ff, "value": ff}
                                 for ff in ("AMBER14sb", "OPLS2015", "OPLS2005", "OPLSAAM", "CHARMM36")
                             ],
-                            value="AMBER14sb",
+                            value=pf_ff,
                             clearable=False,
                         ),
                         hint_key="qabfe.setup.forcefield",
@@ -1110,7 +1329,7 @@ def _build_qabfe_setup_children(
                         dcc.Input(
                             id="md3-qabfe-replicates",
                             type="number",
-                            value=5,
+                            value=pf_rep,
                             min=1,
                             className="md3-input",
                             style={"width": "90px"},
@@ -1123,7 +1342,7 @@ def _build_qabfe_setup_children(
                         dcc.Input(
                             id="md3-qabfe-temperature",
                             type="number",
-                            value=298.15,
+                            value=pf_temp,
                             className="md3-input",
                             style={"width": "90px"},
                         ),
@@ -1140,25 +1359,25 @@ def _build_qabfe_setup_children(
                             build_setting_row(
                                 "HMR (3.0 fs / 2.5 amu)",
                                 "Hydrogen mass repartitioning for 3 fs step.",
-                                build_toggle_switch("md3-qabfe-hmr-toggle", value=True),
+                                build_toggle_switch("md3-qabfe-hmr-toggle", value=pf_hmr_on),
                                 hint_key="qabfe.setup.hmr",
                             ),
                             build_setting_row(
                                 "HMR on Q-atoms",
                                 "Also repartition perturbed ligand hydrogens.",
-                                build_toggle_switch("md3-qabfe-hmr-qatoms-toggle", value=True),
+                                build_toggle_switch("md3-qabfe-hmr-qatoms-toggle", value=pf_hmr_q),
                                 hint_key="qabfe.setup.hmr_qatoms",
                             ),
                             build_setting_row(
                                 "Fast Nonbonded SIMD",
                                 "Q6 vectorised nonbonded kernel.",
-                                build_toggle_switch("md3-qabfe-fast-nonbond-toggle", value=True),
+                                build_toggle_switch("md3-qabfe-fast-nonbond-toggle", value=pf_fast),
                                 hint_key="qabfe.setup.fast_nonbond",
                             ),
                             build_setting_row(
                                 "Compact Outputs & Archive Logs",
                                 "Prune intermediate files and zip logs.",
-                                build_toggle_switch("md3-qabfe-compact-toggle", value=default_compact),
+                                build_toggle_switch("md3-qabfe-compact-toggle", value=pf_comp),
                                 hint_key="qabfe.setup.compact",
                             ),
                             build_setting_row(
@@ -1167,7 +1386,7 @@ def _build_qabfe_setup_children(
                                 dcc.Input(
                                     id="md3-qabfe-scratch-dir",
                                     type="text",
-                                    value="",
+                                    value=pf_scratch,
                                     placeholder="cluster default",
                                     className="md3-input",
                                     style={"width": "100%"},
@@ -1329,7 +1548,7 @@ def _build_qabfe_setup_children(
                         "Cluster Profile",
                         "Slurm preset (edit in Cluster Profiles).",
                         dcc.Dropdown(
-                            id="md3-qabfe-cluster", options=cluster_options, value=default_cluster, clearable=False
+                            id="md3-qabfe-cluster", options=cluster_options, value=pf_cl, clearable=False
                         ),
                         hint_key="qabfe.setup.cluster",
                     ),
@@ -1339,7 +1558,7 @@ def _build_qabfe_setup_children(
                         dcc.Input(
                             id="md3-qabfe-out-dir",
                             type="text",
-                            value="qabfe_run",
+                            value=pf_out,
                             className="md3-input",
                             style={"width": "100%"},
                         ),
@@ -1364,7 +1583,7 @@ def _build_qabfe_setup_children(
         primary_id="md3-qabfe-export-btn",
         primary_label="Write Bundle",
         submit_id="md3-qabfe-write-only-btn",
-        bundle_dir="qabfe_run",
+        bundle_dir=pf_out,
         status_id="md3-qabfe-setup-status",
         status_children=[],
     )
@@ -1873,6 +2092,7 @@ def build_qabfe_tab(
     mode: str = "analyze",
     user_path: Optional[Union[Path, str]] = None,
     hpc_backend: Any = None,
+    setup_intent: Optional[Mapping[str, Any]] = None,
     **_: Any,
 ) -> Any:
     """Build the Q-ABFE panel, rendering ONLY Setup (``mode="setup"``) or Results (``"analyze"``)."""
@@ -1884,6 +2104,8 @@ def build_qabfe_tab(
     wf = str((project_state or {}).get("workflow") or "")
     exp_path = (project_state or {}).get("experimental_path") or None
     active_mode = normalize_mode(mode)
+    intent_dict = dict(setup_intent or {})
+    intent = str(intent_dict.get("intent") or "").lower()
 
     initial_run = {}  # type: Dict[str, Any]
     initial_batch = {}  # type: Dict[str, Any]
@@ -1907,9 +2129,34 @@ def build_qabfe_tab(
                 initial_run = load_qabfe_run(proj_path)
 
     if active_mode == "setup":
-        setup_children = _build_qabfe_setup_children(
-            html, dcc, theme=theme, user_path=user_path, env=get_execution_environment(hpc_backend)
-        )
+        env_info = get_execution_environment(hpc_backend)
+        if intent == "duplicate":
+            src_dir = str(intent_dict.get("source_path") or proj_path or "")
+            prov_wf = wf if wf in ("qabfe", "qabfe_batch") else "qabfe"
+            prov = load_setup_provenance(src_dir, prov_wf)
+            copy_dir = "{0}_copy".format(src_dir.rstrip("/")) if src_dir else "qabfe_run_copy"
+            setup_children = _build_qabfe_setup_children(
+                html,
+                dcc,
+                theme=theme,
+                user_path=user_path,
+                env=env_info,
+                prefill=prov,
+                copy_dir=copy_dir,
+            )
+        elif (
+            proj_path
+            and Path(proj_path).is_dir()
+            and wf in ("", "qabfe", "qabfe_batch", "unknown")
+            and intent not in ("new", "duplicate")
+            and has_existing_run_or_manifest(proj_path, wf or "qabfe")
+        ):
+            prov = load_setup_provenance(proj_path, wf if wf in ("qabfe", "qabfe_batch") else "qabfe")
+            setup_children = _build_qabfe_asrun(html, dcc, project_dir=proj_path, provenance=prov)
+        else:
+            setup_children = _build_qabfe_setup_children(
+                html, dcc, theme=theme, user_path=user_path, env=env_info
+            )
         analyze_children = []  # type: List[Any]
     else:
         setup_children = []
@@ -3059,6 +3306,16 @@ def register_qabfe_callbacks(
             issue_nodes,
             info["cli_command"],
         )
+
+    @app.callback(
+        Output({"type": "md3-hook-setup-intent", "index": "qabfe"}, "data"),
+        [Input("qabfe-duplicate-new-btn", "n_clicks")],
+        [State("qabfe-project-dir-store", "data")],
+    )
+    def _trigger_qabfe_duplicate(n_dup: Optional[int], proj_dir: Optional[str]) -> Any:
+        if not n_dup:
+            return no_update
+        return {"intent": "duplicate", "source_path": proj_dir or "", "nonce": int(time.time() * 1000)}
 
 
 __all__ = ["build_qabfe_tab", "register_qabfe_callbacks"]

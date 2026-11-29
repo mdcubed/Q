@@ -665,7 +665,7 @@ class TestMD3ComplianceAndDashSmoke:
         ):
             assert deleted_id not in ids, f"Deleted v2 ID still present: {deleted_id}"
 
-        assert len(app.callback_map) == 12
+        assert len(app.callback_map) == 13
         resp = app.server.test_client().get("/")
         assert resp.status_code == 200
 

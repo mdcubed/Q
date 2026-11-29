@@ -2980,6 +2980,105 @@ body.md3-hints-off .ag-tooltip {
   gap: 8px;
 }
 
+/* v3.1 Phase 4: As-run read-only Setup bar, provenance badges & Run record */
+.md3-asrun-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  padding: 8px 14px;
+  margin-bottom: var(--sp-3);
+  background: var(--chrome);
+  border: 1px solid var(--divider);
+  border-radius: var(--r-card);
+}
+
+.md3-asrun-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--heading);
+}
+
+.md3-asrun-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.md3-prov-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 36px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--divider);
+}
+
+.md3-prov-val-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.md3-prov-val {
+  font-size: var(--fs-small);
+  color: var(--heading);
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.md3-prov-val.is-unknown {
+  color: var(--muted);
+  font-style: italic;
+  font-weight: 400;
+}
+
+.md3-prov-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--r-ctl);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  cursor: help;
+}
+
+.md3-prov-badge.is-recorded {
+  background: var(--good-bg);
+  color: var(--good-ink);
+}
+
+.md3-prov-badge.is-inferred {
+  background: var(--fair-bg);
+  color: var(--fair-ink);
+}
+
+.md3-files-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.md3-file-chip {
+  padding: 2px 8px;
+  border: 1px solid var(--divider);
+  border-radius: var(--r-ctl);
+  background: var(--chrome);
+  color: var(--body);
+  font-size: var(--fs-code);
+  font-family: var(--font-code);
+}
+
 @media (max-width: 820px) {
   .md3-sim-grid {
     grid-template-columns: 1fr;

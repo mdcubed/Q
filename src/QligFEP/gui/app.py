@@ -410,9 +410,15 @@ def _equivalent_load_cli(project_info: Dict[str, Any]) -> str:
     return f"qfep-gui --project {p}"
 
 
-def _render_signature(tab: str, mode: str, project_state: Optional[Dict[str, Any]]) -> str:
+def _render_signature(
+    tab: str,
+    mode: str,
+    project_state: Optional[Dict[str, Any]],
+    setup_intent: Optional[Dict[str, Any]] = None,
+) -> str:
     """Identity of the rendered workspace panel."""
     state = project_state or {}
+    si = setup_intent or {}
     return "|".join(
         [
             str(tab),
@@ -421,6 +427,10 @@ def _render_signature(tab: str, mode: str, project_state: Optional[Dict[str, Any
             str(state.get("workflow") or ""),
             str(state.get("reload_nonce") or ""),
             str(state.get("experimental_path") or ""),
+            str(si.get("intent") or ""),
+            str(si.get("source_path") or ""),
+            str(si.get("focus_edge") or ""),
+            str(si.get("nonce") or ""),
         ]
     )
 
@@ -550,6 +560,8 @@ def create_app(
             dcc.Store(id="md3-help-modal-store", data=None),
             dcc.Store(id="md3-exp-modal-store", data={"open": False}),
             dcc.Store(id="md3-hover-hints-store", storage_type="local", data=True),
+            dcc.Store(id="md3-setup-intent-store", data={}),
+            dcc.Store(id="md3-qlig-node-positions-store", data={}),
             *[
                 dcc.Store(id={"type": htype, "index": pref}, data=0)
                 for htype in (
@@ -557,6 +569,7 @@ def create_app(
                     "md3-hook-exp-csv",
                     "md3-hook-export-fig",
                     "md3-hook-drawer-fig",
+                    "md3-hook-setup-intent",
                 )
                 for pref in ("qlig", "qresfep", "qabfe")
             ],
@@ -674,20 +687,57 @@ def _register_shell_callbacks(
 
     @app.callback(
         Output(MODE_SWITCH_ID, "value"),
-        [Input(cid, "n_clicks") for cid in card_ids] + [Input("md3-project-store", "data")],
+        [Input(cid, "n_clicks") for cid in card_ids]
+        + [
+            Input("md3-project-store", "data"),
+            Input({"type": "md3-hook-setup-intent", "index": ALL}, "data"),
+        ],
         [State(MODE_SWITCH_ID, "value")],
     )
     def _set_mode_switch(*args: Any) -> Any:
-        project_state = args[-2] or {}
+        n_cards = len(card_ids)
+        project_state = (args[n_cards] if len(args) > n_cards else {}) or {}
+        hook_vals = args[n_cards + 1] if len(args) >= n_cards + 3 else None
         trig = _triggered_ids(callback_context)
         if not trig:
             return no_update
         if any(cid in trig for cid in card_ids):
             return "setup"
+        if "md3-hook-setup-intent" in repr(trig):
+            if isinstance(hook_vals, list) and any(
+                isinstance(v, dict) and v.get("intent") in ("duplicate", "extend", "as_run", "new")
+                for v in hook_vals
+            ):
+                return "setup"
         if "md3-project-store" in trig and (
             workflow_to_method(project_state.get("workflow")) or project_state.get("exists")
         ):
             return "analyze" if project_has_results(project_state) else "setup"
+        return no_update
+
+    @app.callback(
+        Output("md3-setup-intent-store", "data"),
+        [Input(cid, "n_clicks") for cid in card_ids]
+        + [
+            Input("md3-project-store", "data"),
+            Input({"type": "md3-hook-setup-intent", "index": ALL}, "data"),
+        ],
+    )
+    def _manage_setup_intent(*args: Any) -> Any:
+        hook_vals = args[-1]
+        trig = _triggered_ids(callback_context)
+        if not trig:
+            return no_update
+        if any(cid in trig for cid in card_ids):
+            return {"intent": "new"}
+        if "md3-hook-setup-intent" in repr(trig):
+            if isinstance(hook_vals, list):
+                candidates = [v for v in hook_vals if isinstance(v, dict) and v.get("intent")]
+                if candidates:
+                    candidates.sort(key=lambda d: int(d.get("nonce") or 0))
+                    return dict(candidates[-1])
+        if "md3-project-store" in trig:
+            return {}
         return no_update
 
     nav_inputs = (
@@ -766,22 +816,29 @@ def _register_shell_callbacks(
             Input("md3-mode-store", "data"),
             Input("md3-project-store", "data"),
             Input("md3-view-store", "data"),
+            Input("md3-setup-intent-store", "data"),
         ],
-        [State("md3-render-sig-store", "data")],
+        [
+            State("md3-render-sig-store", "data"),
+            State("md3-qlig-node-positions-store", "data"),
+        ],
     )
     def _render_workspace(
         active_tab: Optional[str],
         mode_val: Optional[str],
         project_state: Optional[Dict[str, Any]],
         view: Optional[str],
+        setup_intent: Optional[Dict[str, Any]],
         last_sig: Optional[str],
+        node_positions: Optional[Dict[str, Any]],
     ) -> Tuple[Any, Any]:
         if (view or VIEW_HOME) != VIEW_WORKSPACE:
             return no_update, no_update
         tab = active_tab if active_tab in registry else workspace_tabs[0]
         mode = normalize_mode(mode_val)
         state = project_state or {}
-        sig = _render_signature(tab, mode, state)
+        si = dict(setup_intent or {})
+        sig = _render_signature(tab, mode, state, si)
         if sig == last_sig:
             return no_update, no_update
         content = registry[tab].builder(
@@ -789,6 +846,8 @@ def _register_shell_callbacks(
             project_state=state,
             mode=mode,
             user_path=user_clusters_path,
+            setup_intent=si,
+            node_positions=dict(node_positions or {}),
         )
         return content, sig
 

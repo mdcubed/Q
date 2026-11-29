@@ -6,7 +6,7 @@ builders so Setup looks identical across methods while preserving exact CLI/bund
 outputs. Maintains full Python 3.6.15 / Dash 1.14.0 compatibility.
 """
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from .. import get_dash_modules
 from .hints import with_hint
@@ -282,6 +282,238 @@ def build_review_write_card(
     )
 
 
+def build_asrun_header(
+    prefix: str,
+    *,
+    setup_date: Optional[str] = None,
+    duplicate_btn_id: str,
+    extend_btn_id: Optional[str] = None,
+) -> Any:
+    """Render the slim As-run read-only header bar (§2.2)."""
+    html = get_dash_modules()["html"]
+    date_part = " \u00b7 set up {0}".format(setup_date) if setup_date else ""
+    label_txt = "As run{0} \u00b7 read-only".format(date_part)
+    actions = [
+        with_hint(
+            html.Button(
+                "Duplicate as New",
+                id=duplicate_btn_id,
+                n_clicks=0,
+                type="button",
+                className="md3-btn-secondary",
+            ),
+            "setup.duplicate_new",
+        )
+    ]
+    if extend_btn_id:
+        actions.append(
+            with_hint(
+                html.Button(
+                    "Extend Map",
+                    id=extend_btn_id,
+                    n_clicks=0,
+                    type="button",
+                    className="md3-btn-secondary",
+                ),
+                "setup.extend_map",
+            )
+        )
+    return html.Div(
+        id="{0}-asrun-bar".format(prefix),
+        className="md3-asrun-bar",
+        children=[
+            html.Span(
+                className="md3-asrun-label",
+                children=[
+                    render_icon("info", size=14, color=ICON_COLOR_HEADING),
+                    html.Span(label_txt),
+                ],
+            ),
+            html.Div(className="md3-asrun-actions", children=actions),
+        ],
+    )
+
+
+def build_provenance_row(
+    label: str,
+    prov_entry: Optional[Mapping[str, Any]],
+    *,
+    hint_key: Optional[str] = None,
+    unit: str = "",
+    row_id: Optional[str] = None,
+) -> Any:
+    """Render one read-only As-run parameter row with ✓ / ≈ / Unknown provenance marker."""
+    html = get_dash_modules()["html"]
+    entry = dict(prov_entry or {})
+    source = str(entry.get("source") or "unknown")
+    val = entry.get("value")
+    origin = str(entry.get("origin") or "")
+    mixed = bool(entry.get("mixed"))
+    values = list(entry.get("values") or [])
+
+    lbl_node = (
+        with_hint(html.Span(label, className="md3-setting-label"), hint_key)
+        if hint_key
+        else html.Span(label, className="md3-setting-label")
+    )
+
+    is_unknown = source == "unknown" or val is None or val == ""
+    if is_unknown:
+        val_txt = "Unknown"
+        val_node = with_hint(
+            html.Span(val_txt, className="md3-prov-val is-unknown"),
+            "prov.unknown",
+        )
+        right_nodes = [val_node]
+    else:
+        if isinstance(val, bool):
+            fmt_val = "On" if val else "Off"
+        elif isinstance(val, (list, tuple)):
+            fmt_val = ", ".join(str(x) for x in val)
+        else:
+            fmt_val = str(val)
+        if unit and not mixed and not fmt_val.endswith(unit):
+            fmt_val = "{0} {1}".format(fmt_val, unit)
+
+        val_node = html.Span(fmt_val, className="md3-prov-val")
+        badge_char = "\u2713" if source == "recorded" else "\u2248"
+        badge_cls = "md3-prov-badge is-recorded" if source == "recorded" else "md3-prov-badge is-inferred"
+        if mixed and values:
+            tip_body = "Mixed values ({0}): {1}".format(
+                ", ".join(str(v) for v in values),
+                origin or "multiple files",
+            )
+        elif source == "recorded":
+            tip_body = "Recorded in {0}".format(origin or "qfep_project.json")
+        else:
+            tip_body = "Inferred from {0}".format(origin or "run files")
+        badge_node = with_hint(
+            html.Span(badge_char, className=badge_cls),
+            "prov.recorded" if source == "recorded" else "prov.inferred",
+            text=tip_body,
+        )
+        right_nodes = [val_node, badge_node]
+
+    kwargs = {"id": row_id} if row_id else {}
+    return html.Div(
+        className="md3-prov-row",
+        children=[
+            lbl_node,
+            html.Div(className="md3-prov-val-wrap", children=right_nodes),
+        ],
+        **kwargs,
+    )
+
+
+def build_run_record_card(
+    prefix: str,
+    *,
+    subtitle: str,
+    summary_rows: Sequence[Tuple[str, str]],
+    cli_command: str = "",
+    cli_reconstructed: bool = False,
+    files_present: Sequence[str] = (),
+    qfep_version: Optional[str] = None,
+    setup_date: Optional[str] = None,
+) -> Any:
+    """Right-hand 'Run record' panel shown in As-run read-only Setup (§2.2)."""
+    html = get_dash_modules()["html"]
+    rows_el = [
+        html.Div(
+            className="md3-review-row",
+            children=[
+                html.Span(str(k), className="md3-review-k"),
+                html.Span(str(v), className="md3-review-v"),
+            ],
+        )
+        for k, v in summary_rows
+    ]
+    if setup_date:
+        rows_el.append(
+            html.Div(
+                className="md3-review-row",
+                children=[
+                    html.Span("Set up", className="md3-review-k"),
+                    html.Span(str(setup_date), className="md3-review-v"),
+                ],
+            )
+        )
+    if qfep_version:
+        rows_el.append(
+            html.Div(
+                className="md3-review-row",
+                children=[
+                    html.Span("Q-FEP", className="md3-review-k"),
+                    html.Span(str(qfep_version), className="md3-review-v"),
+                ],
+            )
+        )
+
+    cli_txt = str(cli_command or "").strip() or "# Exact setup CLI command not recorded"
+    cli_hint = (
+        "Reconstructed from inferred parameters on disk; verify unknown flags before duplicating."
+        if cli_reconstructed
+        else "Recorded CLI command(s) for this campaign."
+    )
+    cli_block = html.Div(
+        className="md3-review-cli-wrap",
+        children=[
+            html.Details(
+                id="{0}-runrecord-cli-fold".format(prefix),
+                className="md3-folded-group",
+                open=True,
+                children=[
+                    html.Summary(
+                        className="md3-folded-summary md3-cli-summary-row",
+                        children=[
+                            with_hint(
+                                html.Span("CLI (reconstructed)" if cli_reconstructed else "CLI"),
+                                "setup.run_record.cli",
+                                text=cli_hint,
+                            ),
+                            icon_button(
+                                "{0}-copy-runrecord-cli-btn".format(prefix),
+                                "copy",
+                                aria_label="Copy CLI command",
+                                hint_key="review.copy_cli",
+                                color=ICON_COLOR_HEADING,
+                                **{"data-md3-copy-target": "{0}-runrecord-cli".format(prefix)},
+                            ),
+                        ],
+                    ),
+                    html.Pre(cli_txt, id="{0}-runrecord-cli".format(prefix), className="md3-copy-block md3-cli-preview"),
+                ],
+            ),
+        ],
+    )
+
+    files_chips = [html.Span(str(f), className="md3-file-chip") for f in (files_present or ())[:24]]
+    files_block = html.Div(
+        style={"marginTop": "10px"},
+        children=[
+            with_hint(html.Div("Files present", className="md3-caption"), "setup.run_record.files"),
+            html.Div(className="md3-files-list", children=files_chips or [html.Span("None", className="md3-caption")]),
+        ],
+    )
+
+    return html.Section(
+        id="{0}-run-record-card".format(prefix),
+        className="md3-card md3-review-card",
+        children=[
+            html.Div(
+                style={"display": "flex", "justifyContent": "space-between", "alignItems": "baseline", "gap": "8px"},
+                children=[
+                    html.H3("Run record", style={"margin": "0"}),
+                    html.Span(str(subtitle), className="md3-caption"),
+                ],
+            ),
+            html.Div(className="md3-review-rows", children=rows_el),
+            cli_block,
+            files_block,
+        ],
+    )
+
+
 def build_setup_shell(
     steps: Sequence[Any],
     review_card: Any,
@@ -302,8 +534,11 @@ def build_setup_shell(
 
 
 __all__ = [
+    "build_asrun_header",
     "build_folded_group",
+    "build_provenance_row",
     "build_review_write_card",
+    "build_run_record_card",
     "build_setup_shell",
     "build_setup_step",
     "build_viewer_placeholder",

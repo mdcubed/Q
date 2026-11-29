@@ -11,7 +11,7 @@ import re
 import shlex
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from QligFEP.settings.settings import CLUSTER_DICT
 
@@ -56,14 +56,18 @@ from ..components.results_layout import (
     build_summary_strip,
 )
 from ..components.setup_layout import (
+    build_asrun_header,
     build_folded_group,
+    build_provenance_row,
     build_review_write_card,
+    build_run_record_card,
     build_setup_shell,
     build_setup_step,
     build_viewer_placeholder,
 )
-from ..components.home_views import manual_submit_commands
+from ..components.home_views import build_toggle_switch, manual_submit_commands, toggle_is_on
 from ..hpc import detect_execution_environment, dispatch_bundle_submission
+from ..services.provenance import has_existing_run_or_manifest, load_setup_provenance
 from ..services.qligfep_service import (
     build_perturbation_network,
     build_qligfep_setup_plan,
@@ -720,39 +724,95 @@ def apply_setup_map_action(
 
 
 def load_setup_network_from_project(project_path: Optional[str]) -> Dict[str, Any]:
-    """Pre-load an existing ``mapping.json`` (if any) as an annotated Mode A network."""
+    """Pre-load an existing mapping JSON (``mapping.json`` / ``lomap.json`` / ``qmap.json``) or run tree."""
     if not project_path:
         return dict(EMPTY_NETWORK)
     root = Path(str(project_path))
-    mapping = root / "mapping.json"
-    if not mapping.is_file():
+    if not root.is_dir():
         return dict(EMPTY_NETWORK)
+
+    payload = None
+    method_name = "mapping.json"
+    for cand in ("mapping.json", "lomap.json", "qmap.json"):
+        cp = root / cand
+        if cp.is_file():
+            try:
+                data = json.loads(cp.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    payload = data
+                    method_name = str(data.get("method") or cand)
+                    break
+            except (OSError, ValueError):
+                pass
+
+    sdf_smiles = {}  # type: Dict[str, str]
     try:
-        payload = json.loads(mapping.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        from rdkit import Chem
+
+        for sdf_path in sorted(root.glob("*.sdf")):
+            try:
+                suppl = Chem.SDMolSupplier(str(sdf_path), removeHs=False)
+                mol = next((m for m in suppl if m is not None), None)
+                if mol is not None:
+                    sdf_smiles[sdf_path.stem] = Chem.MolToSmiles(Chem.RemoveHs(mol))
+            except Exception:
+                pass
+    except ImportError:
+        pass
+
+    nodes = []  # type: List[Dict[str, Any]]
+    edges = []  # type: List[Dict[str, Any]]
+    if payload is not None:
+        raw_nodes = payload.get("nodes", [])
+        if isinstance(raw_nodes, dict):
+            raw_nodes = [dict(v or {}, id=k) for k, v in raw_nodes.items()]
+        for n in raw_nodes:
+            if isinstance(n, str):
+                nodes.append({"id": n, "smiles": sdf_smiles.get(n), "formal_charge": 0, "is_intermediate": False})
+                continue
+            if not isinstance(n, dict):
+                continue
+            nid = str(n.get("id") or n.get("name") or n.get("node_id"))
+            nodes.append(
+                {
+                    "id": nid,
+                    "smiles": n.get("smiles") or sdf_smiles.get(nid),
+                    "formal_charge": int(n.get("formal_charge") or 0),
+                    "is_intermediate": bool(n.get("is_intermediate")),
+                }
+            )
+        for e in payload.get("edges", []):
+            if isinstance(e, dict) and e.get("from") is not None and e.get("to") is not None:
+                edges.append(
+                    {
+                        "from": str(e.get("from")),
+                        "to": str(e.get("to")),
+                        "weight": e.get("weight"),
+                        "similarity": e.get("similarity") if e.get("similarity") is not None else e.get("weight"),
+                    }
+                )
+    else:
+        seen_n = sorted(p.stem for p in root.glob("*.sdf"))
+        edge_pairs = []  # type: List[Tuple[str, str]]
+        for leg in ("1.water", "2.protein"):
+            ldir = root / leg
+            if ldir.is_dir():
+                for ed in sorted(ldir.glob("FEP_*")):
+                    parts = ed.name[4:].split("_", 1)
+                    if len(parts) == 2 and (parts[0], parts[1]) not in edge_pairs:
+                        edge_pairs.append((parts[0], parts[1]))
+                        for tok in parts:
+                            if tok not in seen_n:
+                                seen_n.append(tok)
+        nodes = [
+            {"id": nid, "smiles": sdf_smiles.get(nid), "formal_charge": 0, "is_intermediate": False}
+            for nid in seen_n
+        ]
+        edges = [{"from": a, "to": b} for a, b in edge_pairs]
+
+    if not nodes and not edges:
         return dict(EMPTY_NETWORK)
-    raw_nodes = payload.get("nodes", [])
-    if isinstance(raw_nodes, dict):
-        raw_nodes = [dict(v or {}, id=k) for k, v in raw_nodes.items()]
-    nodes = []
-    for n in raw_nodes:
-        if not isinstance(n, dict):
-            continue
-        nid = str(n.get("id") or n.get("name") or n.get("node_id"))
-        nodes.append(
-            {
-                "id": nid,
-                "smiles": n.get("smiles"),
-                "formal_charge": int(n.get("formal_charge") or 0),
-                "is_intermediate": bool(n.get("is_intermediate")),
-            }
-        )
-    edges = [
-        {"from": str(e.get("from")), "to": str(e.get("to"))}
-        for e in payload.get("edges", [])
-        if isinstance(e, dict) and e.get("from") is not None and e.get("to") is not None
-    ]
-    net = {"method": str(payload.get("method") or "mapping.json"), "nodes": nodes, "edges": edges}
+    net = {"method": method_name, "nodes": nodes, "edges": edges}
     return refresh_network_annotations(net, depictions=True)
 
 
@@ -1223,6 +1283,249 @@ def _selection_pair(sel_state: Optional[Dict[str, Any]], edge_from: Optional[str
     return None, None
 
 
+def _prov_scalar(prov: Optional[Mapping[str, Any]], key: str, default: Any) -> Any:
+    entry = (prov or {}).get(key)
+    if not isinstance(entry, Mapping):
+        return default
+    if entry.get("mixed") or entry.get("source") == "unknown" or entry.get("value") in (None, ""):
+        return default
+    return entry.get("value")
+
+
+def _render_mode_a_asrun(
+    *,
+    theme: str,
+    html: Any,
+    dcc: Any,
+    project_dir: str,
+    provenance: Mapping[str, Any],
+    results_payload: Mapping[str, Any],
+    node_positions: Optional[Mapping[str, Any]] = None,
+) -> Any:
+    """Build QligFEP As-run read-only Setup from provenance & shared perturbation map (§2.1–2.3)."""
+    fields = provenance.get("fields") or {}
+    meta = provenance.get("_meta") or {}
+    net = load_setup_network_from_project(project_dir)
+    if not net.get("nodes") and results_payload.get("nodes"):
+        net = dict(results_payload)
+
+    n_lig = len(net.get("nodes") or [])
+    n_edg = len(net.get("edges") or [])
+    rec_val = (fields.get("receptor_pdb") or {}).get("value") or ""
+    step1_sum = "{0} ligands{1}".format(n_lig, " \u00b7 " + Path(str(rec_val)).name if rec_val else "") if n_lig else ""
+    step2_sum = "{0} ligands \u00b7 {1} edges".format(n_lig, n_edg) if n_edg else ""
+
+    proto_v = (fields.get("protocol") or {}).get("value")
+    rep_v = (fields.get("replicates") or {}).get("value")
+    win_v = (fields.get("windows") or {}).get("value")
+    temp_v = (fields.get("temperature") or {}).get("value")
+    sim_parts = [str(x) for x in (proto_v, "{0} reps".format(rep_v) if rep_v is not None else None, "{0} \u03bb".format(win_v) if win_v is not None else None, "{0} K".format(temp_v) if temp_v is not None else None) if x]
+    step3_sum = " \u00b7 ".join(sim_parts)
+
+    cl_v = (fields.get("cluster") or {}).get("value")
+    step4_sum = " \u00b7 ".join([str(x) for x in (cl_v, Path(project_dir).name if project_dir else None) if x])
+
+    header_bar = build_asrun_header(
+        "qlig",
+        setup_date=meta.get("setup_date"),
+        duplicate_btn_id="qlig-duplicate-new-btn",
+        extend_btn_id="qlig-asrun-extend-btn",
+    )
+
+    step_inputs = build_setup_step(
+        "qlig-step-inputs",
+        1,
+        "Ligands and protein",
+        step1_sum,
+        [
+            html.Div(
+                className="md3-sim-grid",
+                children=[
+                    build_provenance_row("Ligands", fields.get("n_ligands"), hint_key="qlig.setup.ligands"),
+                    build_provenance_row("Ligand files", fields.get("ligand_files"), hint_key="qlig.setup.ligands"),
+                    build_provenance_row("Mapping", fields.get("mapping_file"), hint_key="qlig.setup.mapping"),
+                    build_provenance_row("Receptor PDB", fields.get("receptor_pdb"), hint_key="qlig.setup.receptor"),
+                    build_provenance_row("Water PDB", fields.get("water_pdb"), hint_key="qlig.setup.receptor"),
+                    build_provenance_row("Sphere Radius", fields.get("sphere_radius"), unit="\u00c5", hint_key="qlig.setup.radius"),
+                    build_provenance_row("Cysbonds", fields.get("cysbonds"), hint_key="qlig.setup.cysbonds"),
+                    build_provenance_row("Water threshold", fields.get("wath"), hint_key="qlig.setup.wath"),
+                ],
+            ),
+            html.Div(
+                style={"marginTop": "8px"},
+                children=[build_ligand_overview_table(net, html=html)],
+            ),
+        ],
+        open_=True,
+        completed=n_lig > 0,
+        summary_id="qlig-step-inputs-summary",
+        hint_key="qlig.setup.step_inputs",
+    )
+
+    overlay_toggle = with_hint(
+        html.Div(
+            style={"display": "inline-flex", "alignItems": "center", "gap": "6px"},
+            children=[
+                build_toggle_switch("qlig-setup-results-overlay", value=False),
+                html.Span("Results overlay", className="md3-caption"),
+            ],
+        ),
+        "qlig.map.overlay",
+    )
+    asrun_toolbar = html.Div(
+        className="md3-graph-toolbar",
+        style={"display": "flex", "alignItems": "center", "gap": "8px", "flexWrap": "wrap", "marginBottom": "8px"},
+        children=[
+            overlay_toggle,
+            dcc.Dropdown(
+                id="qlig-asrun-layout-select",
+                options=[{"label": l, "value": v} for v, l in [("cose", "CoSE"), ("grid", "Grid"), ("circle", "Circle"), ("breadthfirst", "Hierarchy")]],
+                value="cose",
+                clearable=False,
+                searchable=False,
+                placeholder="Map layout",
+                className="md3-layout-select",
+                style={"width": "135px"},
+            ),
+            with_hint(
+                html.Button(
+                    "\u21ba Reset",
+                    id="qlig-asrun-reset-view-btn",
+                    n_clicks=0,
+                    type="button",
+                    className="md3-reset-btn",
+                    **{"aria-label": "Reset perturbation map view"},
+                ),
+                "qlig.map.reset",
+            ),
+            html.Div(
+                id="qlig-asrun-metrics-badge",
+                className="md3-network-metrics",
+                style={"display": "flex", "gap": "6px", "flexWrap": "wrap", "marginLeft": "auto"},
+                children=render_network_metric_chips(net.get("network_metrics"), html=html),
+            ),
+        ],
+    )
+    map_payload = dict(results_payload) if results_payload.get("edges") else net
+    asrun_graph = build_perturbation_graph_component(
+        map_payload,
+        theme=theme,
+        component_id="qlig-asrun-graph",
+        mode="setup",
+        layout_name="cose",
+        height="460px",
+        show_title=False,
+        node_positions=node_positions,
+    )
+    step_map = build_setup_step(
+        "qlig-step-map",
+        2,
+        "Perturbation map",
+        step2_sum,
+        [
+            asrun_toolbar,
+            html.Div(id="qlig-asrun-graph-container", children=[asrun_graph]),
+            build_folded_group(
+                "Edge list",
+                [html.Div(id="qlig-asrun-edge-table", children=[build_setup_edge_table(net, html=html)])],
+                open_=False,
+                group_id="qlig-asrun-edge-list-fold",
+            ),
+        ],
+        open_=True,
+        completed=n_edg > 0,
+        summary_id="qlig-step-map-summary",
+        hint_key="qlig.setup.step_map",
+    )
+
+    step_sim = build_setup_step(
+        "qlig-step-sim",
+        3,
+        "Simulation",
+        step3_sum,
+        [
+            html.Div(
+                className="md3-sim-grid",
+                children=[
+                    build_provenance_row("Force Field", fields.get("force_field"), hint_key="qlig.setup.forcefield"),
+                    build_provenance_row("Protocol", fields.get("protocol"), hint_key="qlig.setup.protocol"),
+                    build_provenance_row("Replicates", fields.get("replicates"), hint_key="qlig.setup.replicates"),
+                    build_provenance_row("\u03bb-windows", fields.get("windows"), hint_key="qlig.setup.windows"),
+                    build_provenance_row("Temperature", fields.get("temperature"), unit="K", hint_key="qlig.setup.temperature"),
+                    build_provenance_row("Timestep", fields.get("timestep"), hint_key="qlig.setup.timestep"),
+                    build_provenance_row("\u03bb sampling", fields.get("sampling"), hint_key="qlig.setup.sampling"),
+                    build_provenance_row("Start \u03bb", fields.get("start"), hint_key="qlig.setup.start"),
+                    build_provenance_row("HMR mass", fields.get("hmr_mass"), unit="amu", hint_key="qlig.setup.hmr"),
+                    build_provenance_row("Fast Nonbonded", fields.get("fast_nonbond"), hint_key="qlig.setup.fast_nonbond"),
+                    build_provenance_row("Compact Outputs", fields.get("compact_outputs"), hint_key="qlig.setup.compact"),
+                    build_provenance_row("Scratch dir", fields.get("scratch_dir"), hint_key="qlig.setup.scratch"),
+                ],
+            )
+        ],
+        open_=True,
+        summary_id="qlig-step-sim-summary",
+        hint_key="qlig.setup.step_sim",
+    )
+
+    slurm_info = meta.get("slurm") or {}
+    part_entry = {"value": slurm_info.get("partition"), "source": "inferred" if slurm_info.get("partition") else "unknown", "origin": "run script"}
+    out_entry = {"value": project_dir, "source": "recorded" if (fields.get("cluster") or {}).get("source") == "recorded" else "inferred", "origin": "workspace"}
+    step_cluster = build_setup_step(
+        "qlig-step-cluster",
+        4,
+        "Cluster & output",
+        step4_sum,
+        [
+            html.Div(
+                className="md3-sim-grid",
+                children=[
+                    build_provenance_row("Cluster profile", fields.get("cluster"), hint_key="qlig.setup.cluster"),
+                    build_provenance_row("Slurm partition", part_entry, hint_key="qlig.setup.cluster"),
+                    build_provenance_row("Output directory", out_entry, hint_key="qlig.setup.out_dir"),
+                ],
+            )
+        ],
+        open_=True,
+        summary_id="qlig-step-cluster-summary",
+        hint_key="qlig.setup.step_cluster",
+    )
+
+    ff_disp = (fields.get("force_field") or {}).get("value") or "Unknown"
+    proto_disp = str(proto_v or "Unknown").upper()
+    summary_rows = [
+        ("Ligands", str(n_lig)),
+        ("Edges", str(n_edg)),
+        ("Protocol", proto_disp),
+        ("Force field", str(ff_disp)),
+        ("Sampling", step3_sum or "Unknown"),
+        ("Cluster", str(cl_v or "Unknown")),
+    ]
+    cli_cmds = list(meta.get("cli_commands") or [])
+    run_card = build_run_record_card(
+        "qlig",
+        subtitle="QligFEP \u00b7 {0}".format("NEQ" if proto_v == "neq" else ("EQ" if proto_v == "eq" else "As run")),
+        summary_rows=summary_rows,
+        cli_command="\n".join(cli_cmds),
+        cli_reconstructed=bool(meta.get("cli_reconstructed")),
+        files_present=list(meta.get("files_present") or []),
+        qfep_version=meta.get("qfep_version"),
+        setup_date=meta.get("setup_date"),
+    )
+
+    return html.Div(
+        id="qlig-mode-a-panel",
+        className="md3-asrun-setup",
+        children=[
+            header_bar,
+            build_setup_shell(
+                [step_inputs, step_map, step_sim, step_cluster],
+                run_card,
+                shell_id="qlig-setup-shell",
+            ),
+        ],
+    )
+
+
 def _render_mode_a(
     *,
     theme: str,
@@ -1231,6 +1534,7 @@ def _render_mode_a(
     network: Optional[Dict[str, Any]] = None,
     env: Optional[Dict[str, Any]] = None,
     project_dir: str = "",
+    prefill: Optional[Mapping[str, Any]] = None,
 ) -> Any:
     """Build QligFEP Setup on the shared v3 stepper + sticky Review & Write template (§3.6)."""
     net = network or dict(EMPTY_NETWORK)
@@ -1238,19 +1542,55 @@ def _render_mode_a(
     node_opts = [{"label": n, "value": n} for n in _node_ids(net)]
     cluster_opts = [{"label": c, "value": c} for c in CLUSTER_DICT]
     default_cluster = "ILF_SERIAL" if "ILF_SERIAL" in CLUSTER_DICT else next(iter(CLUSTER_DICT))
+    pf = prefill or {}
+    pf_ff = str(_prov_scalar(pf, "force_field", "OPLS2015"))
+    if pf_ff not in ("OPLS2015", "OPLS2005", "AMBER14sb"):
+        pf_ff = "OPLS2015"
+    pf_proto = str(_prov_scalar(pf, "protocol", "eq")).lower()
+    if pf_proto not in ("eq", "neq"):
+        pf_proto = "eq"
+    pf_rep = int(_prov_scalar(pf, "replicates", 5))
+    pf_win = int(_prov_scalar(pf, "windows", 11))
+    try:
+        pf_temp = float(_prov_scalar(pf, "temperature", 300.0))
+    except (TypeError, ValueError):
+        pf_temp = 300.0
+    pf_samp = str(_prov_scalar(pf, "sampling", "sigmoidal"))
+    pf_ts = str(_prov_scalar(pf, "timestep", "auto"))
+    if pf_ts not in ("auto", "1fs", "2fs", "3fs", "4fs"):
+        pf_ts = "auto"
+    pf_cl = str(_prov_scalar(pf, "cluster", default_cluster))
+    if pf_cl not in CLUSTER_DICT:
+        pf_cl = default_cluster
+    pf_rad = float(_prov_scalar(pf, "sphere_radius", 25.0))
+    pf_rec = str(_prov_scalar(pf, "receptor_pdb", "") or "")
+    pf_hmr = bool(_prov_scalar(pf, "hmr_mass", 2.5 if pf_ts in ("auto", "3fs") else 0.0))
+    pf_fast = bool(_prov_scalar(pf, "fast_nonbond", True))
+    pf_comp = bool(_prov_scalar(pf, "compact_outputs", True))
+    pf_fire = bool(_prov_scalar(pf, "minimize", False))
+    pf_prod = bool(_prov_scalar(pf, "production", False))
+    pf_scratch = str(_prov_scalar(pf, "scratch_dir", "") or "")
     has_nodes = bool(net.get("nodes"))
     has_edges = bool(net.get("edges"))
 
     summary_info = compute_qlig_setup_summary(
         net,
-        ff="OPLS2015",
-        protocol="eq",
-        replicates=5,
-        windows=11,
-        temperature=300.0,
-        sampling="sigmoidal",
-        timestep="auto",
-        cluster=default_cluster,
+        ff=pf_ff,
+        protocol=pf_proto,
+        replicates=pf_rep,
+        windows=pf_win,
+        temperature=pf_temp,
+        sampling=pf_samp,
+        timestep=pf_ts,
+        hmr=["on"] if pf_hmr else [],
+        fast_nonbond=["on"] if pf_fast else [],
+        compact=["on"] if pf_comp else [],
+        fire=["on"] if pf_fire else [],
+        production=["on"] if pf_prod else [],
+        scratch_dir=pf_scratch,
+        receptor=pf_rec,
+        sphere_radius=pf_rad,
+        cluster=pf_cl,
         output_dir=project_dir,
         project_dir=project_dir,
     )
@@ -1297,6 +1637,7 @@ def _render_mode_a(
                 dcc.Input(
                     id="qlig-receptor-pdb",
                     type="text",
+                    value=pf_rec,
                     placeholder="Protein PDB",
                     debounce=True,
                     className="md3-input",
@@ -1314,7 +1655,7 @@ def _render_mode_a(
                     dcc.Input(
                         id="qlig-sphere-radius",
                         type="number",
-                        value=25.0,
+                        value=pf_rad,
                         min=10,
                         step=1,
                         className="md3-input",
@@ -1530,8 +1871,21 @@ def _render_mode_a(
     )
 
     # ---- Step 3: Simulation (compact 2-col grid + folded Performance & Advanced) ----
+    pf_toggle_defaults = {
+        "qlig-hmr": pf_hmr,
+        "qlig-fast-nonbond": pf_fast,
+        "qlig-compact-outputs": pf_comp,
+        "qlig-fire-min": pf_fire,
+        "qlig-production": pf_prod,
+    }
     toggles = [
-        _setting_row(html, label, help_text, _toggle(dcc, tid, default_on), hint_key=_SIM_TOGGLE_HINTS.get(tid))
+        _setting_row(
+            html,
+            label,
+            help_text,
+            _toggle(dcc, tid, pf_toggle_defaults.get(tid, default_on)),
+            hint_key=_SIM_TOGGLE_HINTS.get(tid),
+        )
         for tid, label, help_text, default_on in SIM_TOGGLES
     ]
     perf_group = build_folded_group(
@@ -1548,7 +1902,7 @@ def _render_mode_a(
                         dcc.Input(
                             id="qlig-scratch-dir",
                             type="text",
-                            value="",
+                            value=pf_scratch,
                             placeholder="/scratch or $TMPDIR",
                             className="md3-input",
                             style={"width": "150px"},
@@ -1578,7 +1932,7 @@ def _render_mode_a(
                                 {"label": x, "value": x}
                                 for x in ("sigmoidal", "linear", "exponential", "reverse_exponential")
                             ],
-                            value="sigmoidal",
+                            value=pf_samp,
                             clearable=False,
                             searchable=False,
                             style={"width": "155px"},
@@ -1593,7 +1947,7 @@ def _render_mode_a(
                             id="qlig-timestep",
                             options=[{"label": "Auto", "value": "auto"}]
                             + [{"label": x, "value": x} for x in ("1fs", "2fs", "3fs", "4fs")],
-                            value="auto",
+                            value=pf_ts,
                             clearable=False,
                             searchable=False,
                             style={"width": "110px"},
@@ -1617,7 +1971,7 @@ def _render_mode_a(
                     dcc.Dropdown(
                         id="qlig-ff",
                         options=[{"label": x, "value": x} for x in ("OPLS2015", "OPLS2005", "AMBER14sb")],
-                        value="OPLS2015",
+                        value=pf_ff,
                         clearable=False,
                         searchable=False,
                         style={"width": "150px"},
@@ -1631,7 +1985,7 @@ def _render_mode_a(
                     dcc.Dropdown(
                         id="qlig-protocol",
                         options=[{"label": "Equilibrium", "value": "eq"}, {"label": "NEQ Switching", "value": "neq"}],
-                        value="eq",
+                        value=pf_proto,
                         clearable=False,
                         searchable=False,
                         style={"width": "150px"},
@@ -1645,7 +1999,7 @@ def _render_mode_a(
                     dcc.Input(
                         id="qlig-replicates",
                         type="number",
-                        value=5,
+                        value=pf_rep,
                         min=1,
                         className="md3-input",
                         style={"width": "85px"},
@@ -1659,7 +2013,7 @@ def _render_mode_a(
                     dcc.Input(
                         id="qlig-windows",
                         type="number",
-                        value=11,
+                        value=pf_win,
                         min=3,
                         className="md3-input",
                         style={"width": "85px"},
@@ -1673,7 +2027,7 @@ def _render_mode_a(
                     dcc.Input(
                         id="qlig-temperature",
                         type="number",
-                        value=300.0,
+                        value=pf_temp,
                         min=50,
                         className="md3-input",
                         style={"width": "85px"},
@@ -1709,7 +2063,7 @@ def _render_mode_a(
                     dcc.Dropdown(
                         id="qlig-cluster",
                         options=cluster_opts,
-                        value=default_cluster,
+                        value=pf_cl,
                         clearable=False,
                         style={"width": "170px"},
                     ),
@@ -2031,6 +2385,7 @@ def _render_mode_b(
     theme: str,
     html: Any,
     dcc: Any,
+    node_positions: Optional[Mapping[str, Any]] = None,
 ) -> Any:
     """Build QligFEP Results using the shared v3 ``results_layout.py`` template."""
     edges = project_payload.get("edges", [])
@@ -2064,6 +2419,7 @@ def _render_mode_b(
         height="460px",
         selected_edge=None,
         show_title=False,
+        node_positions=node_positions,
     )
     table_rows = format_edge_triage_rows(edges, selected_edge=None, estimator=default_est)
     table_comp = _render_triage_table(table_rows, html=html, dcc=dcc, selected_edge=None)
@@ -2223,6 +2579,8 @@ def build_qligfep_tab(
     project_state: Optional[Dict[str, Any]] = None,
     mode: str = "analyze",
     hpc_backend: Any = None,
+    setup_intent: Optional[Mapping[str, Any]] = None,
+    node_positions: Optional[Mapping[str, Any]] = None,
     **_: Any,
 ) -> Any:
     """Build the QligFEP tab rendering ONLY Setup (``mode="setup"``) or ONLY Results (``"analyze"``)."""
@@ -2234,31 +2592,72 @@ def build_qligfep_tab(
     wf = str((project_state or {}).get("workflow") or "qligfep")
     proj_path = (project_state or {}).get("resolved_root") or (project_state or {}).get("path") or ""
     is_qlig_project = bool(proj_path) and Path(str(proj_path)).is_dir() and wf in ("", "qligfep", "unknown")
+    intent_dict = dict(setup_intent or {})
+    intent = str(intent_dict.get("intent") or "").lower()
 
     if resolved_mode == "setup":
-        network = load_setup_network_from_project(str(proj_path)) if is_qlig_project else dict(EMPTY_NETWORK)
         env = detect_execution_environment(hpc_backend)
+        if intent == "duplicate":
+            src_dir = str(intent_dict.get("source_path") or proj_path or "")
+            prov = load_setup_provenance(src_dir, "qligfep")
+            network = load_setup_network_from_project(src_dir) if src_dir else dict(EMPTY_NETWORK)
+            copy_dir = "{0}_copy".format(src_dir.rstrip("/")) if src_dir else ""
+            setup_panel = _render_mode_a(
+                theme=theme,
+                html=html,
+                dcc=dcc,
+                network=network,
+                env=env,
+                project_dir=copy_dir,
+                prefill=prov,
+            )
+            res_payload_data = {}
+        elif (
+            is_qlig_project
+            and intent not in ("new", "duplicate", "extend")
+            and has_existing_run_or_manifest(str(proj_path), "qligfep")
+        ):
+            prov = load_setup_provenance(str(proj_path), "qligfep")
+            results_payload = load_qligfep_project(str(proj_path), use_cache=False)
+            network = load_setup_network_from_project(str(proj_path))
+            setup_panel = _render_mode_a_asrun(
+                theme=theme,
+                html=html,
+                dcc=dcc,
+                project_dir=str(proj_path),
+                provenance=prov,
+                results_payload=results_payload,
+                node_positions=node_positions,
+            )
+            res_payload_data = results_payload
+        else:
+            network = load_setup_network_from_project(str(proj_path)) if (is_qlig_project and intent != "new") else dict(EMPTY_NETWORK)
+            setup_dir = str(proj_path) if (is_qlig_project and intent != "new") else ""
+            setup_panel = _render_mode_a(
+                theme=theme,
+                html=html,
+                dcc=dcc,
+                network=network,
+                env=env,
+                project_dir=setup_dir,
+            )
+            res_payload_data = {}
+
         return html.Div(
             id="qlig-tab-root",
             className="md3-qlig-setup",
             children=[
                 dcc.Store(id="qlig-setup-network-store", data=network),
+                dcc.Store(id="qlig-setup-results-payload-store", data=res_payload_data),
+                dcc.Store(id="qlig-setup-node-positions-store", data=dict(node_positions or {})),
+                dcc.Store(id="qlig-project-dir-store", data=str(proj_path or "")),
                 dcc.Store(id="qlig-active-mode-store", data="setup"),
                 dcc.Store(id="qlig-setup-selection-store", data={"nodes": [], "edge": None}),
                 dcc.Store(id="qlig-int-modal-open-store", data=False),
                 dcc.Store(id="qlig-submit-trigger-store", data=0),
                 html.Div(
                     id="qlig-mode-a-wrapper",
-                    children=[
-                        _render_mode_a(
-                            theme=theme,
-                            html=html,
-                            dcc=dcc,
-                            network=network,
-                            env=env,
-                            project_dir=str(proj_path) if is_qlig_project else "",
-                        )
-                    ],
+                    children=[setup_panel],
                 ),
             ],
         )
@@ -2286,7 +2685,7 @@ def build_qligfep_tab(
             dcc.Store(id="qlig-reset-nonce-store", data=0),
             html.Div(
                 id="qlig-mode-b-wrapper",
-                children=[_render_mode_b(project_payload, theme=theme, html=html, dcc=dcc)],
+                children=[_render_mode_b(project_payload, theme=theme, html=html, dcc=dcc, node_positions=node_positions)],
             ),
         ],
     )
@@ -3915,6 +4314,64 @@ def register_qligfep_callbacks(app: Any) -> None:
             bundle_dir=project_dir,
         )
         return status, postwrite
+
+    @app.callback(
+        Output("qlig-asrun-graph-container", "children"),
+        [
+            Input("qlig-setup-results-overlay", "value"),
+            Input("qlig-asrun-layout-select", "value"),
+            Input("qlig-asrun-reset-view-btn", "n_clicks"),
+        ],
+        [
+            State("qlig-setup-results-payload-store", "data"),
+            State("qlig-setup-network-store", "data"),
+            State("qlig-setup-node-positions-store", "data"),
+        ],
+    )
+    def _update_asrun_map_overlay(
+        overlay_val: Any,
+        layout_name: Optional[str],
+        n_reset: Optional[int],
+        results_payload: Optional[Dict[str, Any]],
+        net_payload: Optional[Dict[str, Any]],
+        node_positions: Optional[Dict[str, Any]],
+    ) -> Any:
+        overlay_on = toggle_is_on(overlay_val)
+        payload = (results_payload if isinstance(results_payload, dict) and results_payload.get("edges") else net_payload) or dict(EMPTY_NETWORK)
+        return [
+            build_perturbation_graph_component(
+                payload,
+                label_mode="calc" if overlay_on else "similarity",
+                theme="light",
+                component_id="qlig-asrun-graph",
+                mode="analyze" if overlay_on else "setup",
+                layout_name=layout_name or "cose",
+                height="460px",
+                show_title=False,
+                uirevision="qlig-asrun-reset-{0}".format(int(n_reset or 0)),
+                node_positions=node_positions,
+            )
+        ]
+
+    @app.callback(
+        Output({"type": "md3-hook-setup-intent", "index": "qlig"}, "data"),
+        [
+            Input("qlig-duplicate-new-btn", "n_clicks"),
+            Input("qlig-asrun-extend-btn", "n_clicks"),
+        ],
+        [State("qlig-project-dir-store", "data")],
+    )
+    def _trigger_qlig_asrun_intent(
+        n_dup: Optional[int],
+        n_ext: Optional[int],
+        proj_dir: Optional[str],
+    ) -> Any:
+        trig = _triggered_id(dash_mods["callback_context"])
+        if trig == "qlig-duplicate-new-btn" and n_dup:
+            return {"intent": "duplicate", "source_path": proj_dir or "", "nonce": int(time.time() * 1000)}
+        if trig == "qlig-asrun-extend-btn" and n_ext:
+            return {"intent": "extend", "source_path": proj_dir or "", "nonce": int(time.time() * 1000)}
+        return no_update
 
 
 __all__ = [

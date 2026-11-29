@@ -195,6 +195,11 @@ HINTS = {
     "review.submit_slurm": "Write bundle and submit directly to Slurm via sbatch.",
     "setup.duplicate_new": "Copy these as-run parameters into an editable Setup form under a new folder name.",
     "setup.extend_map": "Add new edges or ligands to this campaign and generate Slurm scripts only for missing legs.",
+    "prov.recorded": "Exact value recorded in qfep_project.json or run_manifest.json.",
+    "prov.inferred": "Inferred read-only from existing input or Slurm files on disk.",
+    "prov.unknown": "Not recoverable from files on disk; no default value was assumed.",
+    "setup.run_record.cli": "Exact recorded CLI command(s), or reconstructed from inferred parameters on disk.",
+    "setup.run_record.files": "Top-level input, manifest, and script files observed in this workspace.",
 
     # Modals & Resubmit
     "modal.close": "Close dialog (Esc).",

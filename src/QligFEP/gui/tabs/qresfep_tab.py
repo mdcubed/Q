@@ -11,6 +11,7 @@ All Dash imports occur dynamically via ``get_dash_modules`` (Python 3.6 / Dash 1
 
 import json
 import math
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
@@ -46,12 +47,16 @@ from ..components.results_layout import (
     build_summary_strip,
 )
 from ..components.setup_layout import (
+    build_asrun_header,
     build_folded_group,
+    build_provenance_row,
     build_review_write_card,
+    build_run_record_card,
     build_setup_shell,
     build_setup_step,
     build_viewer_placeholder,
 )
+from ..services.provenance import has_existing_run_or_manifest, load_setup_provenance
 from ..services.qresfep_service import (
     QRESFEP_FORCE_FIELD,
     QRESFEP_FORCE_FIELDS,
@@ -896,6 +901,196 @@ def _render_qresfep_postwrite(html: Any, files: Sequence[str], bundle_dir: str) 
     return nodes
 
 
+def _qresfep_prov_val(prov: Optional[Mapping[str, Any]], key: str, default: Any) -> Any:
+    entry = (prov or {}).get(key)
+    if not isinstance(entry, Mapping):
+        return default
+    if entry.get("mixed") or entry.get("source") == "unknown" or entry.get("value") in (None, ""):
+        return default
+    return entry.get("value")
+
+
+def _build_qresfep_asrun(
+    html: Any,
+    dcc: Any,
+    *,
+    project_dir: str,
+    provenance: Mapping[str, Any],
+) -> List[Any]:
+    """Build QresFEP As-run read-only Setup strictly from provenance (§2.1–2.3)."""
+    fields = provenance.get("fields") or {}
+    meta = provenance.get("_meta") or {}
+    muts = list(meta.get("mutations") or [])
+    struct_val = (fields.get("structure") or {}).get("value")
+    s1_sum = Path(str(struct_val)).name if struct_val else ""
+    s2_sum = "{0} mutation(s)".format(len(muts)) if muts else ""
+    rad_v = (fields.get("sphere_radius") or {}).get("value")
+    s3_sum = "{0} \u00c5".format(rad_v) if rad_v is not None else ""
+    win_v = (fields.get("windows") or {}).get("value")
+    rep_v = (fields.get("replicates") or {}).get("value")
+    temp_v = (fields.get("temperature") or {}).get("value")
+    s4_parts = [
+        str(x)
+        for x in (
+            "{0} reps".format(rep_v) if rep_v is not None else None,
+            "{0} \u03bb".format(win_v) if win_v is not None else None,
+            "{0} K".format(temp_v) if temp_v is not None else None,
+        )
+        if x
+    ]
+    s4_sum = " \u00b7 ".join(s4_parts)
+    cl_v = (fields.get("cluster") or {}).get("value")
+    s5_sum = " \u00b7 ".join([str(x) for x in (cl_v, Path(project_dir).name if project_dir else None) if x])
+
+    header_bar = build_asrun_header(
+        "qresfep",
+        setup_date=meta.get("setup_date"),
+        duplicate_btn_id="qresfep-duplicate-new-btn",
+    )
+
+    step_structure = build_setup_step(
+        "qresfep-step-structure",
+        1,
+        "Structure and chain",
+        s1_sum,
+        [
+            html.Div(
+                className="md3-sim-grid",
+                children=[
+                    build_provenance_row("Prepared Protein PDB", fields.get("structure"), hint_key="qres.setup.pdb"),
+                    build_provenance_row("Mutation Chain", fields.get("chain"), hint_key="qres.setup.chain"),
+                    build_provenance_row("Experimental CSV", fields.get("experimental_csv")),
+                ],
+            )
+        ],
+        open_=True,
+        completed=bool(struct_val),
+        summary_id="qresfep-step-structure-summary",
+        hint_key="qres.setup.step_struct",
+    )
+
+    mut_chips = [html.Span(m, className="md3-file-chip") for m in muts]
+    step_mutations = build_setup_step(
+        "qresfep-step-mutations",
+        2,
+        "Mutations",
+        s2_sum,
+        [
+            html.Div(
+                className="md3-sim-grid",
+                children=[
+                    build_provenance_row("Mutations count", fields.get("n_mutations"), hint_key="qres.setup.mutations"),
+                ],
+            ),
+            html.Div(className="md3-files-list", children=mut_chips or [html.Span("Unknown", className="md3-prov-val is-unknown")]),
+        ],
+        open_=True,
+        completed=bool(muts),
+        summary_id="qresfep-step-mutations-summary",
+        hint_key="qres.setup.step_mut",
+    )
+
+    step_sphere = build_setup_step(
+        "qresfep-step-sphere",
+        3,
+        "Sphere boundary",
+        s3_sum,
+        [
+            html.Div(
+                className="md3-sim-grid",
+                children=[
+                    build_provenance_row("Sphere Mode", fields.get("sphere_mode"), hint_key="qres.setup.sphere_mode"),
+                    build_provenance_row("Radius", fields.get("sphere_radius"), unit="\u00c5", hint_key="qres.setup.radius"),
+                    build_provenance_row("Neutralization Offset", fields.get("neutralization_offset"), unit="\u00c5", hint_key="qres.setup.nbo"),
+                    build_provenance_row("Shared Center", fields.get("sphere_center"), hint_key="qres.setup.sphere_mode"),
+                ],
+            )
+        ],
+        open_=True,
+        summary_id="qresfep-step-sphere-summary",
+        hint_key="qres.setup.step_sphere",
+    )
+
+    step_sim = build_setup_step(
+        "qresfep-step-sim",
+        4,
+        "Simulation",
+        s4_sum,
+        [
+            html.Div(
+                className="md3-sim-grid",
+                children=[
+                    build_provenance_row("Force Field", fields.get("force_field"), hint_key="qres.setup.forcefield"),
+                    build_provenance_row("Replicates", fields.get("replicates"), hint_key="qres.setup.replicates"),
+                    build_provenance_row("\u03bb-Windows / Stage", fields.get("windows"), hint_key="qres.setup.windows"),
+                    build_provenance_row("Temperature", fields.get("temperature"), unit="K", hint_key="qres.setup.temperature"),
+                    build_provenance_row("Timestep", fields.get("timestep"), hint_key="qres.setup.timestep"),
+                    build_provenance_row("Sampling", fields.get("sampling"), hint_key="qres.setup.sampling"),
+                    build_provenance_row("Start \u03bb", fields.get("start"), hint_key="qres.setup.start"),
+                    build_provenance_row("Production Steps", fields.get("production_steps"), hint_key="qres.setup.pre_steps"),
+                    build_provenance_row("Tripeptide Flanks", fields.get("tripeptide_flanks"), hint_key="qres.setup.flanks"),
+                    build_provenance_row("Softcore", fields.get("softcore_method"), hint_key="qres.setup.softcore"),
+                    build_provenance_row("HMR Mass", fields.get("hmr_mass"), unit="amu", hint_key="qres.setup.hmr"),
+                    build_provenance_row("Fast Nonbonded", fields.get("fast_nonbond"), hint_key="qres.setup.fast_nonbond"),
+                    build_provenance_row("Compact Outputs", fields.get("compact_outputs"), hint_key="qres.setup.compact"),
+                    build_provenance_row("Scratch Dir", fields.get("scratch_dir"), hint_key="qres.setup.scratch"),
+                ],
+            )
+        ],
+        open_=True,
+        summary_id="qresfep-step-sim-summary",
+        hint_key="qres.setup.step_sim",
+    )
+
+    out_entry = {"value": project_dir, "source": "inferred", "origin": "workspace"}
+    step_cluster = build_setup_step(
+        "qresfep-step-cluster",
+        5,
+        "Cluster & output",
+        s5_sum,
+        [
+            html.Div(
+                className="md3-sim-grid",
+                children=[
+                    build_provenance_row("Cluster Profile", fields.get("cluster"), hint_key="qres.setup.cluster"),
+                    build_provenance_row("Output Directory", out_entry, hint_key="qres.setup.workdir"),
+                ],
+            )
+        ],
+        open_=True,
+        summary_id="qresfep-step-cluster-summary",
+        hint_key="qres.setup.step_cluster",
+    )
+
+    ff_v = (fields.get("force_field") or {}).get("value") or "Unknown"
+    review_rows = [
+        ("Structure", str(struct_val or "Unknown")),
+        ("Mutations", str(len(muts)) if muts else "Unknown"),
+        ("Force Field", str(ff_v)),
+        ("Protocol", s4_sum or "Unknown"),
+        ("Cluster", str(cl_v or "Unknown")),
+    ]
+    cli_cmds = list(meta.get("cli_commands") or [])
+    run_card = build_run_record_card(
+        "qresfep",
+        subtitle="QresFEP \u00b7 As run",
+        summary_rows=review_rows,
+        cli_command="\n".join(cli_cmds),
+        cli_reconstructed=bool(meta.get("cli_reconstructed")),
+        files_present=list(meta.get("files_present") or []),
+        qfep_version=meta.get("qfep_version"),
+        setup_date=meta.get("setup_date"),
+    )
+    return [
+        header_bar,
+        build_setup_shell(
+            [step_structure, step_mutations, step_sphere, step_sim, step_cluster],
+            run_card,
+            shell_id="qresfep-setup-shell",
+        ),
+    ]
+
+
 def _build_qresfep_mode_a(
     html: Any,
     dcc: Any,
@@ -903,6 +1098,8 @@ def _build_qresfep_mode_a(
     theme: str,
     user_path: Optional[Union[Path, str]],
     env: Mapping[str, Any],
+    prefill: Optional[Mapping[str, Any]] = None,
+    copy_dir: Optional[str] = None,
 ) -> List[Any]:
     clusters = get_all_profiles(user_path=user_path)
     cluster_options = [
@@ -913,34 +1110,72 @@ def _build_qresfep_mode_a(
     default_compact = _default_compact_for_cluster(clusters, default_cluster)
     full = {"width": "100%"}
 
+    pf = prefill or {}
+    pf_pdb = str(_qresfep_prov_val(pf, "structure", "") or "")
+    if copy_dir and pf_pdb and not Path(pf_pdb).is_absolute():
+        src_parent = str(Path(copy_dir).parent)
+        # Resolve relative filename from original project when duplicating
+        cand_src = Path(str((pf.get("_meta") or {}).get("project_dir") or "")) / pf_pdb
+        if cand_src.exists():
+            pf_pdb = str(cand_src)
+    pf_chain = str(_qresfep_prov_val(pf, "chain", "A") or "A")
+    pf_muts_list = _qresfep_prov_val(pf, "mutations", None)
+    pf_muts = "\n".join(str(m) for m in pf_muts_list) if isinstance(pf_muts_list, (list, tuple)) and pf_muts_list else "LEU39ALA\nSER44ALA"
+    pf_sphere_mode = str(_qresfep_prov_val(pf, "sphere_mode", "per_mutation") or "per_mutation")
+    pf_rad = float(_qresfep_prov_val(pf, "sphere_radius", 25.0))
+    pf_nbo = float(_qresfep_prov_val(pf, "neutralization_offset", 3.0))
+    pf_ff = str(_qresfep_prov_val(pf, "force_field", QRESFEP_FORCE_FIELD))
+    if pf_ff not in QRESFEP_FORCE_FIELDS:
+        pf_ff = QRESFEP_FORCE_FIELD
+    pf_cl = str(_qresfep_prov_val(pf, "cluster", default_cluster))
+    if pf_cl not in clusters:
+        pf_cl = default_cluster
+    pf_flanks = str(_qresfep_prov_val(pf, "tripeptide_flanks", "A"))
+    pf_win = int(_qresfep_prov_val(pf, "windows", 25))
+    pf_samp = str(_qresfep_prov_val(pf, "sampling", "exponential"))
+    pf_start = str(_qresfep_prov_val(pf, "start", "1"))
+    pf_ts = str(_qresfep_prov_val(pf, "timestep", "auto"))
+    if pf_ts not in ("auto", "1fs", "2fs", "3fs", "4fs"):
+        pf_ts = "auto"
+    pf_temp = str(_qresfep_prov_val(pf, "temperature", "298"))
+    pf_rep = int(_qresfep_prov_val(pf, "replicates", 10))
+    pf_steps = int(_qresfep_prov_val(pf, "production_steps", DEFAULT_PRODUCTION_STEPS))
+    pf_sc = str(_qresfep_prov_val(pf, "softcore_method", "standard"))
+    pf_workdir = str(copy_dir or "./qresfep_run")
+    pf_hmr = _qresfep_prov_val(pf, "hmr_mass", None)
+    pf_hmr_on = bool(pf_hmr and float(pf_hmr) > 0)
+    pf_comp = _qresfep_prov_val(pf, "compact_outputs", default_compact)
+    pf_fast = str(_qresfep_prov_val(pf, "fast_nonbond", "") or "").lower() == "on"
+    pf_scratch = str(_qresfep_prov_val(pf, "scratch_dir", "") or "")
+
     initial_review = _compute_qresfep_review_and_steps(
-        pdb_path="",
-        chain="A",
-        mutations_text="LEU39ALA\nSER44ALA",
-        sphere_mode="per_mutation",
+        pdb_path=pf_pdb,
+        chain=pf_chain,
+        mutations_text=pf_muts,
+        sphere_mode=pf_sphere_mode,
         cog_x=None,
         cog_y=None,
         cog_z=None,
-        radius=25.0,
-        nbo=3.0,
-        ff=QRESFEP_FORCE_FIELD,
-        cluster=default_cluster,
-        flanks="A",
-        windows=25,
-        sampling="exponential",
-        start_lambda="1",
-        timestep="auto",
-        hmr_mass=None,
-        fast_nonbond_toggle=[],
+        radius=pf_rad,
+        nbo=pf_nbo,
+        ff=pf_ff,
+        cluster=pf_cl,
+        flanks=pf_flanks,
+        windows=pf_win,
+        sampling=pf_samp,
+        start_lambda=pf_start,
+        timestep=pf_ts,
+        hmr_mass=pf_hmr,
+        fast_nonbond_toggle=["on"] if pf_fast else [],
         nb_precision="default",
-        setup_temp="298",
-        replicates=10,
-        prod_steps=DEFAULT_PRODUCTION_STEPS,
-        softcore="standard",
-        workdir="./qresfep_run",
-        compact_toggle=["on"] if default_compact else [],
-        scratch_dir="",
-        hmr_toggle=[],
+        setup_temp=pf_temp,
+        replicates=pf_rep,
+        prod_steps=pf_steps,
+        softcore=pf_sc,
+        workdir=pf_workdir,
+        compact_toggle=["on"] if pf_comp else [],
+        scratch_dir=pf_scratch,
+        hmr_toggle=["on"] if pf_hmr_on else [],
         user_clusters_path=user_path,
     )
     sums = initial_review["step_summaries"]
@@ -963,7 +1198,7 @@ def _build_qresfep_mode_a(
                                 dcc.Input(
                                     id="qresfep-setup-pdb-input",
                                     type="text",
-                                    value="",
+                                    value=pf_pdb,
                                     placeholder="Protein PDB",
                                     className="md3-input",
                                     style=full,
@@ -981,7 +1216,7 @@ def _build_qresfep_mode_a(
                                 dcc.Dropdown(
                                     id="qresfep-chain-select",
                                     options=[{"label": "Chain A", "value": "A"}],
-                                    value="A",
+                                    value=pf_chain,
                                     clearable=False,
                                 ),
                                 hint_key="qres.setup.chain",
@@ -1128,7 +1363,7 @@ def _build_qresfep_mode_a(
                         "Mutations",
                         dcc.Textarea(
                             id="qresfep-mutations-text",
-                            value="LEU39ALA\nSER44ALA",
+                            value=pf_muts,
                             className="md3-input",
                             style={
                                 "width": "100%",
@@ -1158,7 +1393,7 @@ def _build_qresfep_mode_a(
                     {"label": " Per-mutation CB/HA3 sphere", "value": "per_mutation"},
                     {"label": " Shared -cog sphere (binding site)", "value": "shared_cog"},
                 ],
-                value="per_mutation",
+                value=pf_sphere_mode,
                 labelStyle={"display": "inline-block", "marginRight": "16px", "fontSize": "0.88rem"},
             ),
             html.Div(
@@ -1204,7 +1439,7 @@ def _build_qresfep_mode_a(
                         dcc.Input(
                             id="qresfep-radius",
                             type="number",
-                            value=25.0,
+                            value=pf_rad,
                             min=10.0,
                             max=60.0,
                             step=1.0,
@@ -1219,7 +1454,7 @@ def _build_qresfep_mode_a(
                         dcc.Input(
                             id="qresfep-nbo",
                             type="number",
-                            value=3.0,
+                            value=pf_nbo,
                             min=0.0,
                             max=10.0,
                             step=0.5,
@@ -1251,7 +1486,7 @@ def _build_qresfep_mode_a(
                         dcc.Dropdown(
                             id="qresfep-ff",
                             options=[{"label": f, "value": f} for f in QRESFEP_FORCE_FIELDS],
-                            value=QRESFEP_FORCE_FIELD,
+                            value=pf_ff,
                             clearable=False,
                         ),
                         hint_key="qres.setup.forcefield",
@@ -1262,7 +1497,7 @@ def _build_qresfep_mode_a(
                         dcc.Input(
                             id="qresfep-replicates",
                             type="number",
-                            value=10,
+                            value=pf_rep,
                             min=1,
                             className="md3-input",
                             style={"width": "90px"},
@@ -1275,7 +1510,7 @@ def _build_qresfep_mode_a(
                         dcc.Input(
                             id="qresfep-windows",
                             type="number",
-                            value=25,
+                            value=pf_win,
                             min=2,
                             className="md3-input",
                             style={"width": "90px"},
@@ -1288,7 +1523,7 @@ def _build_qresfep_mode_a(
                         dcc.Input(
                             id="qresfep-setup-temp",
                             type="text",
-                            value="298",
+                            value=pf_temp,
                             className="md3-input",
                             style={"width": "90px"},
                         ),
@@ -1305,19 +1540,19 @@ def _build_qresfep_mode_a(
                             build_setting_row(
                                 "HMR (3.0 fs / 2.5 amu)",
                                 "Hydrogen mass repartitioning for 3 fs step.",
-                                build_toggle_switch("qresfep-hmr-toggle", value=False),
+                                build_toggle_switch("qresfep-hmr-toggle", value=pf_hmr_on),
                                 hint_key="qres.setup.hmr",
                             ),
                             build_setting_row(
                                 "Fast Nonbonded SIMD",
                                 "Q6 vectorised nonbonded kernel.",
-                                build_toggle_switch("qresfep-fast-nonbond-toggle", value=False),
+                                build_toggle_switch("qresfep-fast-nonbond-toggle", value=pf_fast),
                                 hint_key="qres.setup.fast_nonbond",
                             ),
                             build_setting_row(
                                 "Compact Outputs & Archive Logs",
                                 "Prune intermediate files and zip logs.",
-                                build_toggle_switch("qresfep-compact-toggle", value=default_compact),
+                                build_toggle_switch("qresfep-compact-toggle", value=bool(pf_comp)),
                                 hint_key="qres.setup.compact",
                             ),
                             build_setting_row(
@@ -1326,7 +1561,7 @@ def _build_qresfep_mode_a(
                                 dcc.Input(
                                     id="qresfep-scratch-dir",
                                     type="text",
-                                    value="",
+                                    value=pf_scratch,
                                     placeholder="cluster default",
                                     className="md3-input",
                                     style=full,
@@ -1354,7 +1589,7 @@ def _build_qresfep_mode_a(
                                     id="qresfep-timestep",
                                     options=[{"label": "Auto (from HMR)", "value": "auto"}]
                                     + [{"label": t, "value": t} for t in ("1fs", "2fs", "3fs", "4fs")],
-                                    value="auto",
+                                    value=pf_ts,
                                     clearable=False,
                                 ),
                             ),
@@ -1364,7 +1599,7 @@ def _build_qresfep_mode_a(
                                 dcc.Input(
                                     id="qresfep-hmr-mass",
                                     type="number",
-                                    value=None,
+                                    value=pf_hmr,
                                     placeholder="2.5",
                                     min=0.0,
                                     step=0.1,
@@ -1392,7 +1627,7 @@ def _build_qresfep_mode_a(
                                 dcc.Dropdown(
                                     id="qresfep-flanks",
                                     options=[{"label": x, "value": x} for x in ("A", "G", "X", "Z")],
-                                    value="A",
+                                    value=pf_flanks,
                                     clearable=False,
                                 ),
                             ),
@@ -1405,7 +1640,7 @@ def _build_qresfep_mode_a(
                                         {"label": s, "value": s}
                                         for s in ("exponential", "linear", "sigmoidal", "reverse_exponential")
                                     ],
-                                    value="exponential",
+                                    value=pf_samp,
                                     clearable=False,
                                 ),
                             ),
@@ -1415,7 +1650,7 @@ def _build_qresfep_mode_a(
                                 dcc.Dropdown(
                                     id="qresfep-start-lambda",
                                     options=[{"label": x, "value": x} for x in ("1", "0.5", "0")],
-                                    value="1",
+                                    value=pf_start,
                                     clearable=False,
                                 ),
                             ),
@@ -1427,7 +1662,7 @@ def _build_qresfep_mode_a(
                                     options=[
                                         {"label": s, "value": s} for s in ("standard", "gapsys", "beutler")
                                     ],
-                                    value="standard",
+                                    value=pf_sc,
                                     clearable=False,
                                 ),
                             ),
@@ -1437,7 +1672,7 @@ def _build_qresfep_mode_a(
                                 dcc.Input(
                                     id="qresfep-prod-steps",
                                     type="number",
-                                    value=DEFAULT_PRODUCTION_STEPS,
+                                    value=pf_steps,
                                     min=100,
                                     className="md3-input",
                                     style=full,
@@ -1468,7 +1703,7 @@ def _build_qresfep_mode_a(
                         "Cluster Profile",
                         "Slurm preset (edit in Cluster Profiles).",
                         dcc.Dropdown(
-                            id="qresfep-cluster", options=cluster_options, value=default_cluster, clearable=False
+                            id="qresfep-cluster", options=cluster_options, value=pf_cl, clearable=False
                         ),
                         hint_key="qres.setup.cluster",
                     ),
@@ -1478,7 +1713,7 @@ def _build_qresfep_mode_a(
                         dcc.Input(
                             id="qresfep-setup-workdir",
                             type="text",
-                            value="./qresfep_run",
+                            value=pf_workdir,
                             className="md3-input",
                             style=full,
                         ),
@@ -1503,7 +1738,7 @@ def _build_qresfep_mode_a(
         primary_id="qresfep-export-btn",
         primary_label="Write Bundle",
         submit_id="qresfep-write-only-btn",
-        bundle_dir="./qresfep_run",
+        bundle_dir=pf_workdir,
         status_id="qresfep-submit-guide",
     )
 
@@ -1755,24 +1990,52 @@ def build_qresfep_tab(
     user_path: Optional[Union[Path, str]] = None,
     mode: Optional[str] = None,
     hpc_backend: Any = None,
+    setup_intent: Optional[Mapping[str, Any]] = None,
     **_: Any,
 ) -> Any:
-    """Build the QresFEP workbench panel, rendering ONLY the active mode.
-
-    ``mode`` (or legacy ``default_mode``) selects ``"setup"`` (Mode A: structure,
-    mutations, labeled settings with ON/OFF toggles, Smart HPC-vs-Local submit) or
-    ``"analyze"`` (Mode B: triage, 3D ΔΔG heatmap, convergence, resubmission). The
-    inactive panel container is kept empty (and hidden) so stable IDs remain.
-    """
+    """Build the QresFEP workbench panel, rendering ONLY the active mode."""
     dash_mods = get_dash_modules()
     dcc = dash_mods["dcc"]
     html = dash_mods["html"]
 
+    proj_path = str((project_state or {}).get("resolved_root") or (project_state or {}).get("path") or "")
+    wf = str((project_state or {}).get("workflow") or "qresfep")
+    is_qres_project = bool(proj_path) and Path(proj_path).is_dir() and wf in ("", "qresfep", "unknown")
+    intent_dict = dict(setup_intent or {})
+    intent = str(intent_dict.get("intent") or "").lower()
+
     active_mode = normalize_mode(mode if mode is not None else default_mode)
     if active_mode == "setup":
-        mode_a_children = _build_qresfep_mode_a(
-            html, dcc, theme=theme, user_path=user_path, env=get_execution_environment(hpc_backend)
-        )
+        env_info = get_execution_environment(hpc_backend)
+        if intent == "duplicate":
+            src_dir = str(intent_dict.get("source_path") or proj_path or "")
+            prov = load_setup_provenance(src_dir, "qresfep")
+            copy_dir = "{0}_copy".format(src_dir.rstrip("/")) if src_dir else "./qresfep_run_copy"
+            mode_a_children = _build_qresfep_mode_a(
+                html,
+                dcc,
+                theme=theme,
+                user_path=user_path,
+                env=env_info,
+                prefill=prov,
+                copy_dir=copy_dir,
+            )
+        elif (
+            is_qres_project
+            and intent not in ("new", "duplicate")
+            and has_existing_run_or_manifest(proj_path, "qresfep")
+        ):
+            prov = load_setup_provenance(proj_path, "qresfep")
+            mode_a_children = _build_qresfep_asrun(
+                html,
+                dcc,
+                project_dir=proj_path,
+                provenance=prov,
+            )
+        else:
+            mode_a_children = _build_qresfep_mode_a(
+                html, dcc, theme=theme, user_path=user_path, env=env_info
+            )
         mode_b_children = []  # type: List[Any]
     else:
         mode_a_children = []
@@ -1781,6 +2044,7 @@ def build_qresfep_tab(
     return html.Div(
         id="qresfep-tab-root",
         children=[
+            dcc.Store(id="qresfep-project-dir-store", data=proj_path),
             html.Div(
                 id="qresfep-mode-a-panel",
                 style={"display": "block"} if active_mode == "setup" else {"display": "none"},
@@ -2807,6 +3071,16 @@ def register_qresfep_callbacks(
             issue_nodes,
             cli_txt,
         )
+
+    @app.callback(
+        [Output({"type": "md3-hook-setup-intent", "index": "qresfep"}, "data")],
+        [Input("qresfep-duplicate-new-btn", "n_clicks")],
+        [State("qresfep-project-dir-store", "data")],
+    )
+    def _trigger_qresfep_duplicate(n_dup: Optional[int], proj_dir: Optional[str]) -> Tuple[Any]:
+        if not n_dup:
+            return (no_update,)
+        return ({"intent": "duplicate", "source_path": proj_dir or "", "nonce": int(time.time() * 1000)},)
 
 
 __all__ = ["build_qresfep_tab", "register_qresfep_callbacks"]
