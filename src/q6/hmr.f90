@@ -1,0 +1,130 @@
+!------------------------------------------------------------------------------!
+!  Hydrogen Mass Repartitioning (HMR) module for Q6                            !
+!------------------------------------------------------------------------------!
+module hmr
+  use sizes
+  use topo
+  use qatom
+  implicit none
+
+  private
+  public :: hmr_mass, hmr_active, hmr_atom_mass
+  public :: apply_hmr, hmr_cleanup
+
+  real(8)              :: hmr_mass = 0.0_8
+  logical              :: hmr_active = .false.
+  real(8), allocatable :: hmr_atom_mass(:)
+
+contains
+
+  subroutine apply_hmr(natom, iqatom, winv)
+    integer, intent(in)       :: natom
+    integer(tiny), intent(in) :: iqatom(:)
+    real, intent(inout)       :: winv(:)
+
+    logical, allocatable :: h_repartitioned(:)
+    integer              :: ib, ia, ja, ih, iheavy
+    integer              :: n_repart, n_skipped_q, n_skipped_minmass
+    integer              :: alloc_stat
+    real(8)              :: m_i0, m_j0, delta_m
+    real(8)              :: total_mass_before, total_mass_after
+
+    hmr_active = .false.
+    if (hmr_mass <= 0.0_8) return
+
+    if (allocated(hmr_atom_mass)) deallocate(hmr_atom_mass)
+    allocate(hmr_atom_mass(natom), stat=alloc_stat)
+    if (alloc_stat /= 0) then
+      write(*,'(a)') '>>> ERROR: apply_hmr: failed to allocate hmr_atom_mass'
+      stop 1
+    end if
+
+    hmr_atom_mass(1:natom) = iaclib(iac(1:natom))%mass
+    total_mass_before = sum(hmr_atom_mass(1:nat_solute))
+
+    allocate(h_repartitioned(max(1, nat_solute)), stat=alloc_stat)
+    if (alloc_stat /= 0) then
+      write(*,'(a)') '>>> ERROR: apply_hmr: failed to allocate h_repartitioned'
+      stop 1
+    end if
+    h_repartitioned(:) = .false.
+
+    n_repart = 0
+    n_skipped_q = 0
+    n_skipped_minmass = 0
+
+    do ib = 1, nbonds
+      if (bnd(ib)%cod <= 0) cycle
+      ia = bnd(ib)%i
+      ja = bnd(ib)%j
+
+      ! Skip solvent waters (atoms beyond nat_solute)
+      if (ia > nat_solute .or. ja > nat_solute) cycle
+
+      ! Skip bonds involving Q-atoms to preserve alchemical/FEP topology mass sums
+      if (nqat > 0) then
+        if (iqatom(ia) /= 0 .or. iqatom(ja) /= 0) then
+          n_skipped_q = n_skipped_q + 1
+          cycle
+        end if
+      end if
+
+      m_i0 = iaclib(iac(ia))%mass
+      m_j0 = iaclib(iac(ja))%mass
+
+      if (m_i0 > 0.0_8 .and. m_i0 < 2.0_8 .and. m_j0 > 2.0_8) then
+        ih = ia
+        iheavy = ja
+      else if (m_j0 > 0.0_8 .and. m_j0 < 2.0_8 .and. m_i0 > 2.0_8) then
+        ih = ja
+        iheavy = ia
+      else
+        cycle
+      end if
+
+      if (h_repartitioned(ih)) cycle
+
+      delta_m = hmr_mass - hmr_atom_mass(ih)
+      if (delta_m <= 0.0_8) cycle
+
+      ! Guard against heavy-atom mass dropping below 1.0 amu
+      if (hmr_atom_mass(iheavy) - delta_m < 1.0_8) then
+        n_skipped_minmass = n_skipped_minmass + 1
+        cycle
+      end if
+
+      hmr_atom_mass(ih) = hmr_mass
+      hmr_atom_mass(iheavy) = hmr_atom_mass(iheavy) - delta_m
+      h_repartitioned(ih) = .true.
+      n_repart = n_repart + 1
+    end do
+
+    deallocate(h_repartitioned)
+
+    if (n_repart > 0) then
+      winv(1:nat_solute) = real(1.0_8 / hmr_atom_mass(1:nat_solute))
+      hmr_active = .true.
+    end if
+
+    total_mass_after = sum(hmr_atom_mass(1:nat_solute))
+
+    write(*, '(a,i8,a,f8.4,a)') 'HMR applied to ', n_repart, &
+      ' solute H-bonds (target H mass = ', hmr_mass, ' amu)'
+    write(*, '(a,f14.4,a,f14.4,a)') 'HMR solute total mass: before = ', &
+      total_mass_before, ' amu, after = ', total_mass_after, ' amu'
+    if (n_skipped_q > 0) then
+      write(*, '(a,i8,a)') 'HMR skipped ', n_skipped_q, &
+        ' bonds involving Q-atoms'
+    end if
+    if (n_skipped_minmass > 0) then
+      write(*, '(a,i8,a)') 'HMR skipped ', n_skipped_minmass, &
+        ' bonds where heavy-atom mass would drop below 1.0 amu'
+    end if
+  end subroutine apply_hmr
+
+  subroutine hmr_cleanup()
+    if (allocated(hmr_atom_mass)) deallocate(hmr_atom_mass)
+    hmr_active = .false.
+  end subroutine hmr_cleanup
+
+end module hmr

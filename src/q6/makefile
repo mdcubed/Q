@@ -33,6 +33,34 @@ ifeq ($(COMP),ifort)
 
 
 ################################################################################
+# Intel oneAPI Fortran (ifx)
+################################################################################
+else ifeq ($(COMP),ifx)
+ifeq ($(origin FC),default)
+	FC=             ifx
+endif
+	EXTRA_FLIBS?=
+	FC_OPT=         -O3 -xHost -ipo
+	FFLAGS=         ${FC_OPT}
+	FLIBS+=         ${EXTRA_FLIBS}
+ifeq ($(OMP),1)
+	FFLAGS+=        -qopenmp
+endif
+
+	FPP_FLG=        -fpp
+
+	MPIFC=          mpiifx
+	MPIFLAGS=       -f90=${FC}
+	OMPI_FC=        ${FC}
+	MPI_FC=         ${FC}
+	MPI_FCFLAGS=    ${FFLAGS}
+	MPI=            ${MPI_FCFLAGS}
+
+	DEBUG=          -debug -traceback -g ${FC_OPT}
+	DEBUGMPI=       -debug -traceback -g ${FC_OPT}
+
+
+################################################################################
 # OSX Mojave using gfortran 8.1.0
 ################################################################################
 else ifeq ($(COMP),osx)
@@ -103,6 +131,60 @@ else ifeq ($(COMP),amd)
 	DEBUGMPI=       -fbacktrace -g ${FC_OPT}
 
 ################################################################################
+# ILFGrid Sapphire Rapids (GCC 13.2.0)
+################################################################################
+else ifeq ($(COMP),ilfgrid_spr)
+	FC=             /opt/software/gcc/13.2.0/bin/gfortran
+	FC_OPT=         -O3 -march=sapphirerapids -mtune=sapphirerapids -flto \
+	                -fno-math-errno -fno-trapping-math
+	FFLAGS=         -ffree-line-length-none -fcray-pointer \
+	                -fall-intrinsics -std=legacy \
+	                ${FC_OPT} -DG95=1 -w
+	FLIBS=          -Wl,-rpath,/opt/software/gcc/13.2.0/lib64
+ifeq ($(OMP),1)
+	FFLAGS+=        -fopenmp
+endif
+
+	FPP_FLG=        -cpp
+
+	MPIFC=          mpif90
+	OMPI_FC=        ${FC}
+	OMPI_FCFLAGS=   ${FFLAGS}
+	MPI=            ${OMPI_FCFLAGS}
+
+	DEBUG=          -fbacktrace -g ${FC_OPT}
+	DEBUGMPI=       -fbacktrace -g ${FC_OPT}
+
+################################################################################
+# GNU gcc-gfortran native optimized (portable HPC default)
+################################################################################
+else ifeq ($(COMP),gcc_native)
+ifeq ($(origin FC),default)
+	FC=             gfortran
+endif
+	MARCH?=         native
+	EXTRA_FLIBS?=
+	FC_OPT=         -O3 -march=$(MARCH) -mtune=$(MARCH) -flto \
+	                -fno-math-errno -fno-trapping-math
+	FFLAGS=         -ffree-line-length-none -fcray-pointer \
+	                -fall-intrinsics -std=legacy \
+	                ${FC_OPT} -DG95=1 -w
+	FLIBS+=         ${EXTRA_FLIBS}
+ifeq ($(OMP),1)
+	FFLAGS+=        -fopenmp
+endif
+
+	FPP_FLG=        -cpp
+
+	MPIFC=          mpif90
+	OMPI_FC=        ${FC}
+	OMPI_FCFLAGS=   ${FFLAGS}
+	MPI=            ${OMPI_FCFLAGS}
+
+	DEBUG=          -fbacktrace -g ${FC_OPT}
+	DEBUGMPI=       -fbacktrace -g ${FC_OPT}
+
+################################################################################
 # GNU gcc-gfortran
 ################################################################################
 else ifeq ($(COMP),gcc)
@@ -160,7 +242,7 @@ qprep-only: qprep move_qprep move1
 test:   qfep qprep qdyn_test qdum qcalc move1 move4
 
 test-settle: settle.o test_settle.o
-	${FC} ${FFLAGS} $+ -o test_settle
+	${FC} ${FFLAGS} ${FLIBS} $+ -o test_settle
 	./test_settle
 
 # Override MPIEXEC/MPIEXEC_FLAGS for the local MPI launcher when needed.
@@ -169,7 +251,7 @@ MPIEXEC_FLAGS ?=
 .PHONY: test-lincs test-lincs-mpi
 
 test_lincs: lincs.o test_lincs.o
-	${FC} ${FFLAGS} $+ -o $@
+	${FC} ${FFLAGS} ${FLIBS} $+ -o $@
 
 test-lincs: test_lincs
 	./test_lincs
@@ -222,7 +304,9 @@ qcalc qdyn qdyn_test qdum qdynp qfep: nrgy.o
 
 qcalc qdyn qdyn_test qdum qdynp: qsoftcore.o qatom.o
 
-qdyn qdum qdynp: lincs.o settle.o boresch.o neq_abfe.o
+qdyn qdum qdynp: lincs.o settle.o nb_fast.o cell_list.o boresch.o neq_abfe.o
+
+qdyn qdynp qdyn_test qdum: hmr.o
 
 qcalc qprep qfep: parse.o
 
@@ -327,8 +411,17 @@ test_lincs.o: test_lincs.f90 lincs.o
 settle.o: settle.f90
 	${FC} ${FFLAGS} -c $<
 
+cell_list.o: cell_list.f90 sizes.o
+	${FC} ${FFLAGS} -c $<
+
 test_settle.o: test_settle.f90 settle.o
 	${FC} ${FFLAGS} -c $<
+
+hmr.o: hmr.f90 topo.o qatom.o sizes.o
+	${FC} ${FFLAGS} -c $<
+
+nb_fast.o: nb_fast.f90 sizes.o topo.o
+	${FC} ${FFLAGS} ${FPP_FLG} -c $<
 
 test_softcore.o: test_softcore.f90 qsoftcore.o
 	${FC} ${FFLAGS} -c $<
@@ -345,16 +438,16 @@ neq_abfe.o: neq_abfe.f90
 test_neq_abfe.o: test_neq_abfe.f90 neq_abfe.o
 	${FC} ${FFLAGS} -c $<
 
-md.o: md.f90 boundary_corrections.o mpiglob.o qatom.o qsoftcore.o sizes.o trj.o topo.o lincs.o settle.o boresch.o neq_abfe.o
+md.o: md.f90 boundary_corrections.o mpiglob.o qatom.o qsoftcore.o sizes.o trj.o topo.o lincs.o settle.o hmr.o nb_fast.o cell_list.o boresch.o neq_abfe.o
 	${FC} ${FFLAGS} ${FPP_FLG} -c md.f90
 
 md_test.o: md_test.f90 mpiglob.o qatom.o sizes.o trj.o topo.o
 	${FC} ${FFLAGS} ${FPP_FLG} -c md_test.f90
 
-md_dum.o:md.f90 boundary_corrections.o mpiglob.o qatom.o qsoftcore.o sizes.o trj.o topo.o lincs.o settle.o boresch.o neq_abfe.o
+md_dum.o:md.f90 boundary_corrections.o mpiglob.o qatom.o qsoftcore.o sizes.o trj.o topo.o lincs.o settle.o hmr.o nb_fast.o cell_list.o boresch.o neq_abfe.o
 	${FC} ${FFLAGS} ${FPP_FLG} -DDUM -c md.f90 -o md_dum.o
 
-md_mpi.o: md.f90 boundary_corrections.o mpiglob.o qatom.o qsoftcore.o sizes.o topo.o trj.o lincs.o settle.o lincs_mpi.o boresch.o neq_abfe.o
+md_mpi.o: md.f90 boundary_corrections.o mpiglob.o qatom.o qsoftcore.o sizes.o topo.o trj.o lincs.o settle.o lincs_mpi.o hmr.o nb_fast.o cell_list.o boresch.o neq_abfe.o
 	${MPIFC} ${MPIFLAGS} ${FFLAGS} ${FPP_FLG} -DUSE_MPI \
 	-c md.f90 -o md_mpi.o
 
@@ -442,7 +535,7 @@ move_qprep:
 # Build instructions
 ################################################################################
 what:
-	@echo "Use: make [target] [COMP=compiler]"
+	@echo "Use: make [target] [COMP=compiler] [OMP=1]"
 	@echo
 	@echo "[target] is one of:"
 	@echo "all      Everything except the MPI parallel version of Q (qdynp)"
@@ -451,11 +544,18 @@ what:
 	@echo "mpidebug qdynp with debug information (stacktraces)."
 	@echo
 	@echo "For compiler/os pick one of:"
-	@echo "ifort    Intel Fortran compiler"
-	@echo "osx      Gnu Compiler Collection (GCC) in mac"
-	@echo "gcc      GCC in linux"
-	@echo "pgi      Portland Group compiler"
+	@echo "gcc_native  Portable GCC native-optimized (MARCH=native, FC=..., EXTRA_FLIBS=...)"
+	@echo "ifx         Intel oneAPI Fortran compiler"
+	@echo "ifort       Legacy Intel Fortran compiler"
+	@echo "amd         AMD EPYC Zen4 optimized (gfortran)"
+	@echo "ilfgrid_spr ILFGrid Sapphire Rapids (GCC 13.2.0)"
+	@echo "osx         GNU Compiler Collection (GCC) on macOS"
+	@echo "gcc         GCC on Linux (generic -O3)"
+	@echo "pgi         Portland Group compiler"
 	@echo
-	@echo "Example: make all COMP=ifort"
+	@echo "Optional flags:"
+	@echo "OMP=1       Enable OpenMP threading in fast nonbonded kernels"
+	@echo
+	@echo "Example: make qdyn COMP=gcc_native"
 	@echo
 ################################################################################

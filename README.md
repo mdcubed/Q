@@ -140,6 +140,9 @@ cd src/q6
 make all COMP=gcc
 ```
 
+> [!TIP]
+> For native SIMD optimization (`COMP=gcc_native`, `COMP=ifx`, `OMP=1`), Hydrogen Mass Repartitioning (`hmr_mass`), and HPC ensemble execution guidelines, see [`docs/q6_cpu_optimization.md`](docs/q6_cpu_optimization.md).
+
 ## Setting up HPC configurations
 
 Cluster profiles are defined in
