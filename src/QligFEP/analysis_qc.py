@@ -1,6 +1,11 @@
-"""Quality-control utilities for QligFEP analysis."""
+"""Quality-control utilities, convergence grading, and WLS/MLE cycle-closure solver."""
 
-from collections.abc import Sequence
+from __future__ import annotations
+
+from collections import deque
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -424,3 +429,548 @@ def find_cycle_basis(
         cycles.append(_canonicalize_cycle(cycle))
 
     return cycles
+
+
+# ---------------------------------------------------------------------------
+# Colorblind-safe MD³ convergence encoding (§4.4 of Q_FEP_GUI_PLAN.md)
+# ---------------------------------------------------------------------------
+
+CONVERGENCE_STYLES: dict[str, dict[str, Any]] = {
+    "GOOD": {
+        "color": "#028E99",
+        "line_style": "solid",
+        "line_width": 2.5,
+        "symbol": "✓",
+        "badge": "✓ Good",
+    },
+    "FAIR": {
+        "color": "#EA6302",
+        "line_style": "dashed",
+        "line_width": 2.5,
+        "symbol": "▲",
+        "badge": "▲ Fair",
+    },
+    "BAD": {
+        "color": "#C13536",
+        "line_style": "dotted",
+        "line_width": 3.5,
+        "symbol": "✕",
+        "badge": "✕ Bad",
+    },
+    "FAILED": {
+        "color": "#C13536",
+        "line_style": "dotted",
+        "line_width": 3.5,
+        "symbol": "✕",
+        "badge": "✕ Failed",
+    },
+    "MISSING": {
+        "color": "#8C97A9",
+        "line_style": "thin-dashed",
+        "line_width": 1.5,
+        "symbol": "○",
+        "badge": "○ Missing",
+    },
+}
+
+
+@dataclass(frozen=True)
+class QCThresholds:
+    """Configurable thresholds for colorblind-safe convergence grading."""
+
+    min_valid_replicates: int = 2
+    fair_hysteresis_kcal: float = 0.5
+    bad_hysteresis_kcal: float = 1.0
+    fair_sem_kcal: float = 0.5
+    bad_sem_kcal: float = 1.0
+    fair_cycle_error_kcal: float = 1.0
+    bad_cycle_error_kcal: float = 2.0
+    require_consistency: bool = True
+
+
+def _finite_array(values: Sequence[float] | float | None) -> np.ndarray:
+    if values is None:
+        return np.empty(0, dtype=float)
+    arr = np.atleast_1d(np.asarray(values, dtype=float)).ravel()
+    return arr[np.isfinite(arr)]
+
+
+def compute_leg_hysteresis(
+    dg_forward: Sequence[float] | float | None,
+    dg_reverse: Sequence[float] | float | None,
+) -> dict[str, float | int | None]:
+    """Compute signed and absolute forward–reverse Zwanzig hysteresis for one leg.
+
+    In Q's ``qfep`` output convention ``dGr`` has the opposite sign of ``dGf``, so the
+    signed hysteresis per replicate is ``dGf + dGr`` (= ``dGf - (-dGr)``).
+    """
+    if dg_forward is None or dg_reverse is None:
+        return {"n_pairs": 0, "signed_mean": None, "abs_mean": None, "max_abs": None}
+
+    fwd = np.atleast_1d(np.asarray(dg_forward, dtype=float)).ravel()
+    rev = np.atleast_1d(np.asarray(dg_reverse, dtype=float)).ravel()
+    n = min(fwd.size, rev.size)
+    if n == 0:
+        return {"n_pairs": 0, "signed_mean": None, "abs_mean": None, "max_abs": None}
+
+    signed = fwd[:n] + rev[:n]
+    finite = signed[np.isfinite(signed)]
+    if finite.size == 0:
+        return {"n_pairs": 0, "signed_mean": None, "abs_mean": None, "max_abs": None}
+
+    return {
+        "n_pairs": int(finite.size),
+        "signed_mean": float(np.mean(finite)),
+        "abs_mean": float(abs(np.mean(finite))),
+        "max_abs": float(np.max(np.abs(finite))),
+    }
+
+
+def _extract_leg_energies(data: Mapping[str, Any], system: str, fep: str, key: str) -> list[float] | None:
+    try:
+        return data[system][fep]["FEP_result"][key]["energies"]
+    except KeyError:
+        return None
+
+
+def compute_edge_hysteresis(
+    data: Mapping[str, Any],
+    fep: str,
+    water_sys: str = "1.water",
+    protein_sys: str = "2.protein",
+) -> dict[str, float | None]:
+    """Compute water, protein, and combined hysteresis metrics for one RBFE edge."""
+    water_h = compute_leg_hysteresis(
+        _extract_leg_energies(data, water_sys, fep, "dGf"),
+        _extract_leg_energies(data, water_sys, fep, "dGr"),
+    )
+    prot_h = compute_leg_hysteresis(
+        _extract_leg_energies(data, protein_sys, fep, "dGf"),
+        _extract_leg_energies(data, protein_sys, fep, "dGr"),
+    )
+
+    candidates = [v for v in (water_h["abs_mean"], prot_h["abs_mean"]) if v is not None]
+    max_hyst = float(max(candidates)) if candidates else None
+
+    ddg_hyst = None
+    if water_h["signed_mean"] is not None and prot_h["signed_mean"] is not None:
+        ddg_hyst = float(abs(prot_h["signed_mean"] - water_h["signed_mean"]))
+
+    return {
+        "water_hysteresis": water_h["abs_mean"],
+        "water_hysteresis_signed": water_h["signed_mean"],
+        "protein_hysteresis": prot_h["abs_mean"],
+        "protein_hysteresis_signed": prot_h["signed_mean"],
+        "max_hysteresis": max_hyst,
+        "ddg_hysteresis": ddg_hyst,
+    }
+
+
+def grade_convergence(
+    *,
+    has_outputs: bool = True,
+    n_valid_water: int | None = None,
+    n_expected_water: int | None = None,
+    n_valid_protein: int | None = None,
+    n_expected_protein: int | None = None,
+    water_hysteresis: float | None = None,
+    protein_hysteresis: float | None = None,
+    max_hysteresis: float | None = None,
+    sem: float | None = None,
+    abs_cycle_error: float | None = None,
+    consistent: bool | None = True,
+    thresholds: QCThresholds | None = None,
+) -> dict[str, Any]:
+    """Classify convergence into ``GOOD``, ``FAIR``, ``BAD``, ``FAILED``, or ``MISSING``.
+
+    Uses MD³ colorblind-safe working-palette tokens paired with symbols and line styles.
+    """
+    cfg = thresholds or QCThresholds()
+    reasons: list[str] = []
+
+    leg_counts = [
+        ("water", n_valid_water, n_expected_water),
+        ("protein", n_valid_protein, n_expected_protein),
+    ]
+    provided_legs = [(name, nv, ne) for name, nv, ne in leg_counts if nv is not None]
+
+    if not has_outputs:
+        reasons.append("missing_outputs")
+        grade = "MISSING"
+    elif any(nv < cfg.min_valid_replicates for _, nv, _ in provided_legs):
+        for name, nv, _ in provided_legs:
+            if nv < cfg.min_valid_replicates:
+                reasons.append(f"{name}_insufficient_replicates({nv}<{cfg.min_valid_replicates})")
+        grade = "FAILED"
+    else:
+        hyst_values = [
+            float(v)
+            for v in (max_hysteresis, water_hysteresis, protein_hysteresis)
+            if v is not None and np.isfinite(v)
+        ]
+        peak_hyst = max(hyst_values) if hyst_values else None
+        sem_val = float(sem) if sem is not None and np.isfinite(sem) else None
+        ccc_val = (
+            float(abs_cycle_error)
+            if abs_cycle_error is not None and np.isfinite(abs_cycle_error)
+            else None
+        )
+
+        is_bad = False
+        is_fair = False
+
+        if cfg.require_consistency and consistent is False:
+            reasons.append("input_mismatch")
+            is_bad = True
+
+        if peak_hyst is not None:
+            if peak_hyst > cfg.bad_hysteresis_kcal:
+                reasons.append(f"high_hysteresis({peak_hyst:.2f}>{cfg.bad_hysteresis_kcal:.2f})")
+                is_bad = True
+            elif peak_hyst > cfg.fair_hysteresis_kcal:
+                reasons.append(f"moderate_hysteresis({peak_hyst:.2f}>{cfg.fair_hysteresis_kcal:.2f})")
+                is_fair = True
+
+        if sem_val is not None:
+            if sem_val > cfg.bad_sem_kcal:
+                reasons.append(f"high_sem({sem_val:.2f}>{cfg.bad_sem_kcal:.2f})")
+                is_bad = True
+            elif sem_val > cfg.fair_sem_kcal:
+                reasons.append(f"elevated_sem({sem_val:.2f}>{cfg.fair_sem_kcal:.2f})")
+                is_fair = True
+
+        if ccc_val is not None:
+            if ccc_val > cfg.bad_cycle_error_kcal:
+                reasons.append(f"high_cycle_error({ccc_val:.2f}>{cfg.bad_cycle_error_kcal:.2f})")
+                is_bad = True
+            elif ccc_val > cfg.fair_cycle_error_kcal:
+                reasons.append(f"moderate_cycle_error({ccc_val:.2f}>{cfg.fair_cycle_error_kcal:.2f})")
+                is_fair = True
+
+        for name, nv, ne in provided_legs:
+            if ne is not None and nv < ne:
+                reasons.append(f"{name}_partial_failures({nv}/{ne})")
+                is_fair = True
+
+        if is_bad:
+            grade = "BAD"
+        elif is_fair:
+            grade = "FAIR"
+        else:
+            grade = "GOOD"
+
+    style = CONVERGENCE_STYLES[grade]
+    return {
+        "grade": grade,
+        "needs_resubmit": grade in {"MISSING", "FAILED", "BAD"} or bool(reasons),
+        "reasons": reasons,
+        **style,
+    }
+
+
+def grade_fep_edge(
+    data: Mapping[str, Any],
+    fep: str,
+    *,
+    method: str = "dGbar",
+    water_sys: str = "1.water",
+    protein_sys: str = "2.protein",
+    abs_cycle_error: float | None = None,
+    thresholds: QCThresholds | None = None,
+) -> dict[str, Any]:
+    """Compute hysteresis + QC summary + convergence grade for one ``FepReader`` edge."""
+    qc = summarize_fep_edge_qc(
+        data=dict(data),
+        fep=fep,
+        method=method,
+        water_sys=water_sys,
+        protein_sys=protein_sys,
+    )
+    hyst = compute_edge_hysteresis(data, fep, water_sys=water_sys, protein_sys=protein_sys)
+
+    n_exp_w = int(qc["water_n_valid"]) + int(qc["water_n_failed"])
+    n_exp_p = int(qc["protein_n_valid"]) + int(qc["protein_n_failed"])
+    has_outputs = (n_exp_w > 0 or n_exp_p > 0) and (
+        qc["water_n_valid"] > 0 or qc["protein_n_valid"] > 0 or qc["water_n_failed"] > 0 or qc["protein_n_failed"] > 0
+    )
+
+    grading = grade_convergence(
+        has_outputs=has_outputs,
+        n_valid_water=qc["water_n_valid"],
+        n_expected_water=n_exp_w if n_exp_w > 0 else None,
+        n_valid_protein=qc["protein_n_valid"],
+        n_expected_protein=n_exp_p if n_exp_p > 0 else None,
+        water_hysteresis=hyst["water_hysteresis"],
+        protein_hysteresis=hyst["protein_hysteresis"],
+        max_hysteresis=hyst["max_hysteresis"],
+        sem=qc["ddg_sem"],
+        abs_cycle_error=abs_cycle_error,
+        consistent=qc["consistent"],
+        thresholds=thresholds,
+    )
+
+    return {
+        **qc,
+        **hyst,
+        "abs_cycle_error": abs_cycle_error,
+        **grading,
+    }
+
+
+# ---------------------------------------------------------------------------
+# General WLS / MLE Cycle-Closure Correction (CCC) & Absolute ΔG Solver
+# ---------------------------------------------------------------------------
+
+
+def _normalize_ccc_edges(
+    edges_or_data: Sequence[Mapping[str, Any]] | Mapping[str, Any],
+    *,
+    method: str = "ddGbar",
+    active_edges: Iterable[str] | None = None,
+    active_nodes: Iterable[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Coerce either edge records or a ``FepReader.data`` dict into normalized edge dicts."""
+    active_edge_set = set(active_edges) if active_edges is not None else None
+    active_node_set = set(active_nodes) if active_nodes is not None else None
+
+    if isinstance(edges_or_data, Mapping) and "result" in edges_or_data:
+        raw_records = []
+        for fep_name, payload in edges_or_data["result"][method].items():
+            raw_records.append(
+                {
+                    "edge_id": fep_name,
+                    "from": payload["from"],
+                    "to": payload["to"],
+                    "ddg": payload.get(f"{method}_avg"),
+                    "sem": payload.get(f"{method}_sem"),
+                    "active": True,
+                }
+            )
+    else:
+        raw_records = [dict(rec) for rec in edges_or_data]  # type: ignore[arg-type]
+
+    normalized: list[dict[str, Any]] = []
+    for idx, rec in enumerate(raw_records):
+        src = str(rec["from"])
+        dst = str(rec["to"])
+        edge_id = str(rec.get("edge_id") or rec.get("fep") or f"FEP_{src}_{dst}_{idx}")
+        ddg = rec.get("ddg")
+        sem = rec.get("sem")
+        ddg_val = float(ddg) if ddg is not None and np.isfinite(ddg) else None
+        sem_val = float(sem) if sem is not None and np.isfinite(sem) and float(sem) > 0.0 else None
+
+        is_active = bool(rec.get("active", True))
+        if active_edge_set is not None and edge_id not in active_edge_set:
+            is_active = False
+        if active_node_set is not None and (src not in active_node_set or dst not in active_node_set):
+            is_active = False
+        if ddg_val is None or src == dst:
+            is_active = False
+
+        normalized.append(
+            {
+                "edge_id": edge_id,
+                "from": src,
+                "to": dst,
+                "ddg": ddg_val,
+                "sem": sem_val,
+                "active": is_active,
+            }
+        )
+    return normalized
+
+
+def solve_cycle_closure_mle(
+    edges_or_data: Sequence[Mapping[str, Any]] | Mapping[str, Any],
+    *,
+    anchors: Mapping[str, float] | None = None,
+    active_edges: Iterable[str] | None = None,
+    active_nodes: Iterable[str] | None = None,
+    method: str = "ddGbar",
+    default_sem: float = 0.5,
+    min_sem: float = 1e-3,
+) -> dict[str, Any]:
+    """Solve weighted least-squares / MLE Cycle-Closure Correction & node ``ΔG``.
+
+    Solves per connected component of the active graph:
+        ``min_g sum_e ((g[to_e] - g[from_e] - ddG_e) / sigma_e)^2``
+
+    Supports arbitrary active-edge/node subsets (for non-destructive triage exclusion),
+    disconnected components (each solved independently without singular matrix errors),
+    and optional experimental anchor reference(s) ``{node_id: dG_exp}``. When multiple
+    anchors exist in a component, relative free energies stay purely simulation-driven
+    while the component gauge offset aligns the mean anchor prediction to ``mean(dG_exp)``;
+    with a single anchor, ``dG[anchor] == dG_exp[anchor]`` and anchor SEM is ``0.0``.
+    """
+    edge_records = _normalize_ccc_edges(
+        edges_or_data,
+        method=method,
+        active_edges=active_edges,
+        active_nodes=active_nodes,
+    )
+    anchor_map: dict[str, float] = (
+        {str(k): float(v) for k, v in anchors.items() if v is not None and np.isfinite(v)}
+        if anchors
+        else {}
+    )
+
+    active_records = [e for e in edge_records if e["active"]]
+    adj: dict[str, list[dict[str, Any]]] = {}
+    for e in active_records:
+        adj.setdefault(e["from"], []).append(e)
+        adj.setdefault(e["to"], []).append(e)
+
+    # Include anchored or inactive-referenced nodes cleanly as isolated components if needed.
+    all_nodes: set[str] = set(anchor_map)
+    for e in edge_records:
+        if active_nodes is None or e["from"] in active_nodes:
+            all_nodes.add(e["from"])
+        if active_nodes is None or e["to"] in active_nodes:
+            all_nodes.add(e["to"])
+
+    visited: set[str] = set()
+    components: list[dict[str, Any]] = []
+    node_results: dict[str, dict[str, Any]] = {}
+    corrected_edge_map: dict[int, tuple[float | None, float | None, float | None]] = {}
+
+    # Map edge object index back cleanly for both active and inactive rows
+    active_index_by_id = {id(e): i for i, e in enumerate(edge_records)}
+
+    for seed in sorted(all_nodes):
+        if seed in visited:
+            continue
+        comp_nodes: list[str] = []
+        queue = deque([seed])
+        visited.add(seed)
+        while queue:
+            u = queue.popleft()
+            comp_nodes.append(u)
+            for e in adj.get(u, []):
+                nbr = e["to"] if e["from"] == u else e["from"]
+                if nbr not in visited:
+                    visited.add(nbr)
+                    queue.append(nbr)
+        comp_nodes.sort()
+        node_idx = {n: i for i, n in enumerate(comp_nodes)}
+        comp_edges = [e for e in active_records if e["from"] in node_idx and e["to"] in node_idx]
+        comp_anchors = [n for n in comp_nodes if n in anchor_map]
+        comp_id = len(components)
+
+        if not comp_edges:
+            n0 = comp_nodes[0]
+            dg0 = anchor_map[n0] if n0 in anchor_map else 0.0
+            node_results[n0] = {
+                "dg": float(dg0),
+                "sem": 0.0 if n0 in anchor_map else None,
+                "component": comp_id,
+                "anchored": n0 in anchor_map,
+                "n_edges": 0,
+            }
+            components.append(
+                {
+                    "component": comp_id,
+                    "nodes": comp_nodes,
+                    "n_edges": 0,
+                    "anchors": comp_anchors,
+                    "anchored": bool(comp_anchors),
+                    "chi2": 0.0,
+                    "dof": 0,
+                }
+            )
+            continue
+
+        m = len(comp_edges)
+        n_v = len(comp_nodes)
+        A = np.zeros((m, n_v), dtype=float)
+        y = np.zeros(m, dtype=float)
+        sigmas = np.zeros(m, dtype=float)
+
+        for row, e in enumerate(comp_edges):
+            A[row, node_idx[e["from"]]] = -1.0
+            A[row, node_idx[e["to"]]] = +1.0
+            y[row] = float(e["ddg"])
+            sigma = e["sem"] if e["sem"] is not None else default_sem
+            sigmas[row] = max(float(sigma), float(min_sem))
+
+        weights = 1.0 / (sigmas**2)
+        W = weights[:, None]
+        laplacian = A.T @ (W * A)
+        rhs = A.T @ (weights * y)
+
+        # Pseudoinverse solves the weighted Laplacian system cleanly in zero-mean gauge,
+        # and gives exact gauge-invariant variance (v^T L^+ v) for contrasts & anchored nodes.
+        lap_pinv = np.linalg.pinv(laplacian, rcond=1e-12)
+        g_raw = lap_pinv @ rhs
+
+        if comp_anchors:
+            shift = float(np.mean([anchor_map[a] - g_raw[node_idx[a]] for a in comp_anchors]))
+            gauge_vec = np.zeros(n_v, dtype=float)
+            for a in comp_anchors:
+                gauge_vec[node_idx[a]] = 1.0 / float(len(comp_anchors))
+            anchored = True
+        else:
+            shift = -float(np.mean(g_raw))
+            gauge_vec = np.full(n_v, 1.0 / float(n_v), dtype=float)
+            anchored = False
+
+        g_hat = g_raw + shift
+        residuals = (A @ g_hat) - y
+        chi2 = float(np.sum(weights * (residuals**2)))
+        dof = max(0, m - (n_v - 1))
+
+        for n in comp_nodes:
+            i = node_idx[n]
+            contrast = -gauge_vec.copy()
+            contrast[i] += 1.0
+            var_i = max(0.0, float(contrast @ lap_pinv @ contrast))
+            node_results[n] = {
+                "dg": float(g_hat[i]),
+                "sem": float(np.sqrt(var_i)),
+                "component": comp_id,
+                "anchored": anchored,
+                "n_edges": len(adj.get(n, [])),
+            }
+
+        for row, e in enumerate(comp_edges):
+            i_u = node_idx[e["from"]]
+            i_v = node_idx[e["to"]]
+            ddg_ccc = float(g_hat[i_v] - g_hat[i_u])
+            diff = np.zeros(n_v, dtype=float)
+            diff[i_v] = 1.0
+            diff[i_u] = -1.0
+            var_e = max(0.0, float(diff @ lap_pinv @ diff))
+            sem_ccc = float(np.sqrt(var_e))
+            residual = ddg_ccc - float(e["ddg"])
+            corrected_edge_map[active_index_by_id[id(e)]] = (ddg_ccc, sem_ccc, residual)
+
+        components.append(
+            {
+                "component": comp_id,
+                "nodes": comp_nodes,
+                "n_edges": m,
+                "anchors": comp_anchors,
+                "anchored": anchored,
+                "chi2": chi2,
+                "dof": dof,
+            }
+        )
+
+    out_edges: list[dict[str, Any]] = []
+    for idx, e in enumerate(edge_records):
+        ddg_ccc, sem_ccc, residual = corrected_edge_map.get(idx, (None, None, None))
+        out_edges.append(
+            {
+                **e,
+                "ddg_ccc": ddg_ccc,
+                "sem_ccc": sem_ccc,
+                "residual": residual,
+            }
+        )
+
+    return {
+        "nodes": node_results,
+        "edges": out_edges,
+        "components": components,
+        "total_chi2": float(sum(c["chi2"] for c in components)),
+        "total_dof": int(sum(c["dof"] for c in components)),
+    }
