@@ -22,7 +22,9 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+import plotly.io as pio
 from plotly.subplots import make_subplots
+from scipy.stats import kendalltau, pearsonr, spearmanr
 
 from QligFEP.gui.cache import ProjectCache
 from QligFEP.gui.components.mol_viewer import build_mol_viewer_spec
@@ -107,10 +109,10 @@ DIVERGING_SCALE = (
 _PLOT_THEMES = {
     "light": {
         "paper_bg": "#FFFFFF",
-        "plot_bg": "#FBF9F3",
+        "plot_bg": "#FFFFFF",
         "ink": "#0B1A33",
-        "sub_ink": "#33415C",
-        "grid": "rgba(11, 26, 51, 0.12)",
+        "sub_ink": "#4D5B78",
+        "grid": "#E5E9F0",
         "zero_line": "rgba(11, 26, 51, 0.45)",
         "accent": "#2A5A99",
         "fwd_color": "#0167A8",
@@ -134,6 +136,133 @@ _PLOT_THEMES = {
         "band_fill": "rgba(212, 175, 90, 0.14)",
     },
 }
+
+
+def _qfep_template_arg() -> Optional[str]:
+    return "qfep" if "qfep" in pio.templates else None
+
+
+def format_qresfep_status_reason(row: Mapping[str, Any], *, short: bool = False) -> str:
+    """Format existing QresFEP QC ``reasons`` into a concise human-readable reason (read-only)."""
+    raw_reasons = [str(r) for r in (row.get("reasons") or []) if str(r).strip()]
+    if not raw_reasons:
+        st = str(row.get("status") or "MISSING").upper()
+        return "" if short else ("All QC checks passed" if st == "GOOD" else "No outputs")
+
+    formatted = []  # type: List[str]
+    for tok in raw_reasons:
+        if tok == "missing_outputs":
+            formatted.append("missing outputs")
+        elif tok == "input_mismatch":
+            formatted.append("input mismatch")
+        elif tok.startswith(("high_hysteresis(", "moderate_hysteresis(")):
+            inner = tok.split("(", 1)[1].rstrip(")")
+            formatted.append(f"hysteresis {inner.replace('>', ' > ')} kcal/mol")
+        elif tok.startswith(("high_sem(", "elevated_sem(")):
+            inner = tok.split("(", 1)[1].rstrip(")")
+            formatted.append(f"SEM {inner.replace('>', ' > ')} kcal/mol")
+        elif tok.startswith("protein_partial_failures("):
+            inner = tok.split("(", 1)[1].rstrip(")")
+            formatted.append(f"protein reps {inner}")
+        elif tok.startswith("tripeptide_partial_failures("):
+            inner = tok.split("(", 1)[1].rstrip(")")
+            formatted.append(f"tripeptide reps {inner}")
+        elif tok.startswith("protein_insufficient_replicates("):
+            inner = tok.split("(", 1)[1].rstrip(")")
+            formatted.append(f"protein reps {inner.replace('<', ' < ')}")
+        elif tok.startswith("tripeptide_insufficient_replicates("):
+            inner = tok.split("(", 1)[1].rstrip(")")
+            formatted.append(f"tripeptide reps {inner.replace('<', ' < ')}")
+        else:
+            formatted.append(tok.replace("_", " "))
+    return formatted[0] if short else " \u00b7 ".join(formatted)
+
+
+def qresfep_row_flags(row: Mapping[str, Any], *, is_excluded: bool = False) -> List[str]:
+    """Return applicable triage flag keys for a QresFEP mutation row (read-only)."""
+    flags = []  # type: List[str]
+    raw_reasons = " ".join(str(r) for r in (row.get("reasons") or []))
+    rep_pairs = (
+        ("protein_fep1_ok", "protein_fep1_total"),
+        ("protein_fep2_ok", "protein_fep2_total"),
+        ("tripeptide_fep1_ok", "tripeptide_fep1_total"),
+        ("tripeptide_fep2_ok", "tripeptide_fep2_total"),
+    )
+    has_rep_gap = any(
+        int(row.get(ok_k) or 0) < int(row.get(tot_k) or 0)
+        for ok_k, tot_k in rep_pairs
+        if int(row.get(tot_k) or 0) > 0
+    )
+    if (
+        has_rep_gap
+        or str(row.get("status") or "").upper() in ("FAILED", "MISSING")
+        or "partial_failures" in raw_reasons
+        or "insufficient_replicates" in raw_reasons
+        or "missing_outputs" in raw_reasons
+    ):
+        flags.append("failed_reps")
+    hyst = row.get("max_hysteresis")
+    if (hyst is not None and float(hyst) > 0.5) or "hysteresis" in raw_reasons:
+        flags.append("high_hyst")
+    sem = row.get("ddg_sem")
+    if (sem is not None and float(sem) > 0.5) or "sem(" in raw_reasons:
+        flags.append("high_sem")
+    if row.get("needs_resubmit"):
+        flags.append("needs_resubmit")
+    if is_excluded:
+        flags.append("excluded")
+    return flags
+
+
+def compute_qresfep_summary_stats(
+    triage_rows: Sequence[Mapping[str, Any]],
+    excluded_mutations: Sequence[str] = (),
+) -> Dict[str, Any]:
+    """Compute counts and experimental correlation stats over non-excluded QresFEP rows (read-only)."""
+    excl_set = set(str(m) for m in (excluded_mutations or ()))
+    active_rows = [r for r in triage_rows if str(r.get("mutation")) not in excl_set]
+    n_good = sum(1 for r in active_rows if r.get("status") == "GOOD")
+    n_fair = sum(1 for r in active_rows if r.get("status") == "FAIR")
+    n_bad = sum(1 for r in active_rows if r.get("status") in {"BAD", "FAILED"})
+    n_missing = sum(1 for r in active_rows if r.get("status") == "MISSING")
+
+    scored = [
+        r for r in active_rows if r.get("ddg") is not None and r.get("exp_ddg") is not None
+    ]
+    metrics = {
+        "n_exp": len(scored),
+        "rmse": None,
+        "mue": None,
+        "pearson_r": None,
+        "r2": None,
+        "spearman_rho": None,
+        "kendall_tau": None,
+    }  # type: Dict[str, Any]
+    if scored:
+        calc_arr = np.asarray([float(r["ddg"]) for r in scored], dtype=float)
+        exp_arr = np.asarray([float(r["exp_ddg"]) for r in scored], dtype=float)
+        diff = calc_arr - exp_arr
+        metrics["rmse"] = float(np.sqrt(np.mean(diff**2)))
+        metrics["mue"] = float(np.mean(np.abs(diff)))
+        if len(scored) >= 2 and np.std(calc_arr) > 1e-12 and np.std(exp_arr) > 1e-12:
+            pr, _ = pearsonr(exp_arr, calc_arr)
+            sr, _ = spearmanr(exp_arr, calc_arr)
+            kt, _ = kendalltau(exp_arr, calc_arr)
+            metrics["pearson_r"] = float(pr)
+            metrics["r2"] = float(pr * pr)
+            metrics["spearman_rho"] = float(sr)
+            metrics["kendall_tau"] = float(kt)
+
+    return {
+        "total": len(triage_rows),
+        "active": len(active_rows),
+        "excluded_count": len([r for r in triage_rows if str(r.get("mutation")) in excl_set]),
+        "good": n_good,
+        "fair": n_fair,
+        "bad": n_bad,
+        "missing": n_missing,
+        "metrics": metrics,
+    }
 
 
 def get_plot_theme(theme: str = "light") -> Dict[str, str]:
@@ -1058,6 +1187,9 @@ def _compute_qresfep_project_uncached(
             "badge": grading.get("badge", grading["grade"]),
             "needs_resubmit": bool(grading["needs_resubmit"]),
             "reasons": reasons,
+            "status_reason": format_qresfep_status_reason(
+                {"reasons": reasons, "status": grading["grade"]}
+            ),
             "protein_dir": str(p_fep) if p_exists else None,
             "tripeptide_dir": str(t_fep) if t_exists else None,
         }
@@ -1271,9 +1403,11 @@ def build_stage_convergence_figure(
     *,
     theme: str = "light",
     show_replicates: bool = True,
+    show_title: bool = True,
 ) -> go.Figure:
     """Build 4-panel (`Protein FEP1/FEP2`, `Tripeptide FEP1/FEP2`) stage-split ΔG(λ) Plotly figure."""
     pal = get_plot_theme(theme)
+    tpl = _qfep_template_arg()
     panel_specs = [
         ("protein", "FEP1", 1, 1, "Protein FEP1"),
         ("protein", "FEP2", 1, 2, "Protein FEP2"),
@@ -1284,8 +1418,8 @@ def build_stage_convergence_figure(
         rows=2,
         cols=2,
         subplot_titles=[spec[4] for spec in panel_specs],
-        horizontal_spacing=0.10,
-        vertical_spacing=0.16,
+        horizontal_spacing=0.11,
+        vertical_spacing=0.19,
     )
 
     if not mutation_record:
@@ -1299,11 +1433,12 @@ def build_stage_convergence_figure(
             font=dict(family="Arial, sans-serif", size=14, color=pal["sub_ink"]),
         )
         fig.update_layout(
+            template=tpl if theme == "light" else None,
             paper_bgcolor=pal["paper_bg"],
             plot_bgcolor=pal["plot_bg"],
             font=dict(family="Arial, sans-serif", color=pal["ink"]),
-            height=540,
-            margin=dict(l=55, r=25, t=60, b=50),
+            height=480,
+            margin=dict(l=55, r=20, t=42, b=48),
         )
         return fig
 
@@ -1427,25 +1562,28 @@ def build_stage_convergence_figure(
             font=dict(family="Arial, sans-serif", size=11, color=pal["sub_ink"]),
         )
 
-    fig.update_xaxes(title_text="Progress \u03bb (0 \u2192 1)", range=[-0.02, 1.02], gridcolor=pal["grid"], row=2, col=1)
-    fig.update_xaxes(title_text="Progress \u03bb (0 \u2192 1)", range=[-0.02, 1.02], gridcolor=pal["grid"], row=2, col=2)
+    fig.update_xaxes(title_text="\u03bb (progress)", range=[-0.02, 1.02], gridcolor=pal["grid"], row=2, col=1)
+    fig.update_xaxes(title_text="\u03bb (progress)", range=[-0.02, 1.02], gridcolor=pal["grid"], row=2, col=2)
     fig.update_xaxes(range=[-0.02, 1.02], gridcolor=pal["grid"], row=1, col=1)
     fig.update_xaxes(range=[-0.02, 1.02], gridcolor=pal["grid"], row=1, col=2)
     fig.update_yaxes(title_text="\u0394G (kcal/mol)", gridcolor=pal["grid"], col=1)
     fig.update_yaxes(gridcolor=pal["grid"], col=2)
 
-    fig.update_layout(
-        title=dict(
+    layout_kw = {
+        "template": tpl if theme == "light" else None,
+        "paper_bgcolor": pal["paper_bg"],
+        "plot_bgcolor": pal["plot_bg"],
+        "font": dict(family="Arial, Helvetica, sans-serif", size=12, color=pal["ink"]),
+        "height": 500,
+        "margin": dict(l=56, r=20, t=68 if show_title else 48, b=48),
+        "legend": dict(orientation="h", yanchor="bottom", y=1.06, xanchor="left", x=0.0),
+    }
+    if show_title:
+        layout_kw["title"] = dict(
             text=f"{mut_name} \u2014 Stage-Split Forward/Reverse \u0394G(\u03bb)",
-            font=dict(family="Arial, Helvetica, sans-serif", size=16, color=pal["ink"]),
-        ),
-        paper_bgcolor=pal["paper_bg"],
-        plot_bgcolor=pal["plot_bg"],
-        font=dict(family="Arial, Helvetica, sans-serif", color=pal["ink"]),
-        height=560,
-        margin=dict(l=60, r=25, t=75, b=55),
-        legend=dict(orientation="h", yanchor="bottom", y=1.03, xanchor="right", x=1.0),
-    )
+            font=dict(family="Arial, Helvetica, sans-serif", size=15, color=pal["ink"]),
+        )
+    fig.update_layout(**layout_kw)
     return fig
 
 
@@ -1454,9 +1592,13 @@ def build_ddg_bar_figure(
     *,
     theme: str = "light",
     selected_mutation: Optional[str] = None,
+    excluded_mutations: Optional[Sequence[str]] = None,
+    show_title: bool = True,
 ) -> go.Figure:
     """Build residue-ordered ΔΔG ± SEM bar chart colored by MD³ convergence grade."""
     pal = get_plot_theme(theme)
+    tpl = _qfep_template_arg()
+    excl_set = set(str(m) for m in (excluded_mutations or ()))
     rows = sorted(triage_rows, key=lambda r: (int(r.get("position", 0)), str(r.get("mutation", ""))))
     fig = go.Figure()
 
@@ -1470,48 +1612,83 @@ def build_ddg_bar_figure(
             showarrow=False,
             font=dict(family="Arial, sans-serif", size=13, color=pal["sub_ink"]),
         )
-        fig.update_layout(paper_bgcolor=pal["paper_bg"], plot_bgcolor=pal["plot_bg"], height=360)
+        fig.update_layout(
+            template=tpl if theme == "light" else None,
+            paper_bgcolor=pal["paper_bg"],
+            plot_bgcolor=pal["plot_bg"],
+            height=440,
+        )
         return fig
 
     muts = [str(r["mutation"]) for r in rows]
     y_vals = [float(r["ddg"]) if r.get("ddg") is not None else 0.0 for r in rows]
     sem_vals = [float(r["ddg_sem"]) if r.get("ddg_sem") is not None else 0.0 for r in rows]
-    colors = [
-        QRESFEP_GRADE_COLORS["MISSING"]
-        if r.get("ddg") is None
-        else QRESFEP_GRADE_COLORS.get(str(r.get("status", "GOOD")), "#028E99")
-        for r in rows
-    ]
-    line_widths = [2.5 if m == selected_mutation else 0.8 for m in muts]
-    line_colors = [pal["ink"] if m == selected_mutation else pal["paper_bg"] for m in muts]
-    hover = [
-        f"{r['mutation']}: {_fmt_minus(r['ddg'])} \u00b1 {r['ddg_sem']:.2f} kcal/mol [{r['status']}]"
-        if r.get("ddg") is not None and r.get("ddg_sem") is not None
-        else f"{r['mutation']}: pending [{r['status']}]"
-        for r in rows
-    ]
+    colors = []  # type: List[str]
+    opacities = []  # type: List[float]
+    line_widths = []  # type: List[float]
+    line_colors = []  # type: List[str]
+    hover = []  # type: List[str]
+    for r in rows:
+        m = str(r["mutation"])
+        is_excl = m in excl_set
+        is_sel = selected_mutation is not None and m == selected_mutation
+        if is_excl:
+            colors.append(QRESFEP_GRADE_COLORS["MISSING"])
+            opacities.append(0.38)
+        elif r.get("ddg") is None:
+            colors.append(QRESFEP_GRADE_COLORS["MISSING"])
+            opacities.append(0.95)
+        else:
+            colors.append(QRESFEP_GRADE_COLORS.get(str(r.get("status", "GOOD")), "#028E99"))
+            opacities.append(0.95)
+        line_widths.append(2.8 if is_sel else 0.8)
+        line_colors.append(pal["ink"] if is_sel else pal["paper_bg"])
+
+        exp_part = f" \u00b7 Exp {_fmt_minus(r['exp_ddg'])}" if r.get("exp_ddg") is not None else ""
+        reps_part = (
+            f" \u00b7 P {r.get('protein_fep1_str', '0/0')} | T {r.get('tripeptide_fep1_str', '0/0')}"
+        )
+        excl_tag = " [EXCLUDED]" if is_excl else ""
+        if r.get("ddg") is not None and r.get("ddg_sem") is not None:
+            hover.append(
+                f"{m} \u00b7 \u0394\u0394G {_fmt_minus(r['ddg'])} \u00b1 {r['ddg_sem']:.2f}"
+                f"{exp_part}{reps_part} [{r['status']}{excl_tag}]"
+            )
+        else:
+            hover.append(f"{m} \u00b7 pending{reps_part} [{r['status']}{excl_tag}]")
 
     fig.add_trace(
         go.Bar(
             x=muts,
             y=y_vals,
             error_y=dict(type="data", array=sem_vals, visible=True, color=pal["ink"]),
-            marker=dict(color=colors, line=dict(color=line_colors, width=line_widths)),
+            marker=dict(
+                color=colors,
+                opacity=opacities,
+                line=dict(color=line_colors, width=line_widths),
+            ),
+            customdata=muts,
             name="Calculated \u0394\u0394G",
             hovertext=hover,
             hoverinfo="text",
         )
     )
 
-    exp_pts = [(r["mutation"], float(r["exp_ddg"])) for r in rows if r.get("exp_ddg") is not None]
+    exp_pts = [
+        (str(r["mutation"]), float(r["exp_ddg"]))
+        for r in rows
+        if r.get("exp_ddg") is not None
+    ]
     if exp_pts:
         fig.add_trace(
             go.Scatter(
                 x=[p[0] for p in exp_pts],
                 y=[p[1] for p in exp_pts],
+                customdata=[p[0] for p in exp_pts],
                 mode="markers",
                 name="Experimental \u0394\u0394G",
                 marker=dict(symbol="diamond-open", size=10, color=pal["exp_marker"], line=dict(width=2)),
+                hovertemplate="%{x} \u00b7 Exp \u0394\u0394G %{y:+.2f} kcal/mol<extra></extra>",
             )
         )
 
@@ -1525,20 +1702,24 @@ def build_ddg_bar_figure(
         y1=0.0,
         line=dict(color=pal["zero_line"], width=1.2, dash="dash"),
     )
-    fig.update_layout(
-        title=dict(
+    layout_kw = {
+        "template": tpl if theme == "light" else None,
+        "xaxis": dict(title="Mutation (ordered by residue position)", gridcolor=pal["grid"]),
+        "yaxis": dict(title="\u0394\u0394G_fold (kcal/mol)", gridcolor=pal["grid"]),
+        "paper_bgcolor": pal["paper_bg"],
+        "plot_bgcolor": pal["plot_bg"],
+        "font": dict(family="Arial, Helvetica, sans-serif", size=12, color=pal["ink"]),
+        "height": 470,
+        "margin": dict(l=58, r=18, t=48 if show_title else 36, b=64),
+        "legend": dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
+        "clickmode": "event+select",
+    }
+    if show_title:
+        layout_kw["title"] = dict(
             text="Residue-Ordered \u0394\u0394G \u00b1 SEM (kcal/mol)",
             font=dict(family="Arial, Helvetica, sans-serif", size=15, color=pal["ink"]),
-        ),
-        xaxis=dict(title="Mutation (ordered by sequence position)", gridcolor=pal["grid"]),
-        yaxis=dict(title="\u0394\u0394G_fold (kcal/mol)", gridcolor=pal["grid"]),
-        paper_bgcolor=pal["paper_bg"],
-        plot_bgcolor=pal["plot_bg"],
-        font=dict(family="Arial, Helvetica, sans-serif", color=pal["ink"]),
-        height=370,
-        margin=dict(l=60, r=20, t=55, b=75),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
-    )
+        )
+    fig.update_layout(**layout_kw)
     return fig
 
 
@@ -1546,12 +1727,22 @@ def build_exp_scatter_figure(
     triage_rows: Sequence[Mapping[str, Any]],
     *,
     theme: str = "light",
+    selected_mutation: Optional[str] = None,
+    excluded_mutations: Optional[Sequence[str]] = None,
+    show_ols: bool = False,
+    show_quadrants: bool = False,
+    hover_only_labels: bool = False,
+    show_title: bool = True,
+    show_stats_annotation: bool = True,
 ) -> go.Figure:
     """Build Experimental vs Calculated ΔΔG correlation plot with ±1.0 kcal/mol band."""
     pal = get_plot_theme(theme)
-    scored = [
+    tpl = _qfep_template_arg()
+    excl_set = set(str(m) for m in (excluded_mutations or ()))
+    all_scored = [
         r for r in triage_rows if r.get("ddg") is not None and r.get("exp_ddg") is not None
     ]
+    scored = [r for r in all_scored if str(r["mutation"]) not in excl_set]
     fig = go.Figure()
 
     if not scored:
@@ -1564,19 +1755,22 @@ def build_exp_scatter_figure(
             showarrow=False,
             font=dict(family="Arial, sans-serif", size=13, color=pal["sub_ink"]),
         )
-        fig.update_layout(
-            title=dict(
+        layout_empty = {
+            "template": tpl if theme == "light" else None,
+            "xaxis": dict(title="\u0394\u0394G exp (kcal/mol)", gridcolor=pal["grid"]),
+            "yaxis": dict(title="\u0394\u0394G calc (kcal/mol)", gridcolor=pal["grid"]),
+            "paper_bgcolor": pal["paper_bg"],
+            "plot_bgcolor": pal["plot_bg"],
+            "font": dict(family="Arial, Helvetica, sans-serif", size=12, color=pal["ink"]),
+            "height": 370,
+            "margin": dict(l=58, r=20, t=48 if show_title else 24, b=52),
+        }
+        if show_title:
+            layout_empty["title"] = dict(
                 text="Experimental vs Calculated \u0394\u0394G (kcal/mol)",
                 font=dict(family="Arial, Helvetica, sans-serif", size=15, color=pal["ink"]),
-            ),
-            xaxis=dict(title="Exp \u0394\u0394G (kcal/mol)", gridcolor=pal["grid"]),
-            yaxis=dict(title="Calc \u0394\u0394G (kcal/mol)", gridcolor=pal["grid"]),
-            paper_bgcolor=pal["paper_bg"],
-            plot_bgcolor=pal["plot_bg"],
-            font=dict(family="Arial, Helvetica, sans-serif", color=pal["ink"]),
-            height=370,
-            margin=dict(l=60, r=20, t=55, b=55),
-        )
+            )
+        fig.update_layout(**layout_empty)
         return fig
 
     exp_vals = np.asarray([float(r["exp_ddg"]) for r in scored], dtype=float)
@@ -1614,11 +1808,55 @@ def build_exp_scatter_figure(
         line=dict(color=pal["zero_line"], width=1.5, dash="dash"),
     )
 
+    if show_quadrants:
+        fig.add_shape(
+            type="line",
+            x0=0.0,
+            y0=lo,
+            x1=0.0,
+            y1=hi,
+            line=dict(color=QRESFEP_GRADE_COLORS["MISSING"], width=1.1, dash="dot"),
+        )
+        fig.add_shape(
+            type="line",
+            x0=lo,
+            y0=0.0,
+            x1=hi,
+            y1=0.0,
+            line=dict(color=QRESFEP_GRADE_COLORS["MISSING"], width=1.1, dash="dot"),
+        )
+
+    if show_ols and len(scored) >= 2 and np.std(exp_vals) > 1e-12:
+        slope, intercept = np.polyfit(exp_vals, calc_vals, 1)
+        fig.add_trace(
+            go.Scatter(
+                x=[lo, hi],
+                y=[float(slope * lo + intercept), float(slope * hi + intercept)],
+                mode="lines",
+                name=f"OLS fit (slope {slope:.2f})",
+                line=dict(color=pal["accent"], width=2.0),
+            )
+        )
+
     symbol_map = {"GOOD": "circle", "FAIR": "diamond", "BAD": "x", "FAILED": "x", "MISSING": "square"}
+    muts = [str(r["mutation"]) for r in scored]
+    point_labels = (
+        [m if m == selected_mutation else "" for m in muts]
+        if hover_only_labels
+        else muts
+    )
+    hover_texts = [
+        f"{r['mutation']} \u00b7 Calc {_fmt_minus(r['ddg'])} \u00b1 {r['ddg_sem']:.2f} "
+        f"\u00b7 Exp {_fmt_minus(r['exp_ddg'])} [{r['status']}]"
+        if r.get("ddg_sem") is not None
+        else f"{r['mutation']} \u00b7 Calc {_fmt_minus(r['ddg'])} \u00b7 Exp {_fmt_minus(r['exp_ddg'])} [{r['status']}]"
+        for r in scored
+    ]
     fig.add_trace(
         go.Scatter(
             x=exp_vals.tolist(),
             y=calc_vals.tolist(),
+            customdata=muts,
             error_y=dict(
                 type="data",
                 array=[float(r["ddg_sem"]) if r.get("ddg_sem") is not None else 0.0 for r in scored],
@@ -1626,8 +1864,10 @@ def build_exp_scatter_figure(
                 color=pal["ink"],
             ),
             mode="markers+text",
-            text=[str(r["mutation"]) for r in scored],
+            text=point_labels,
             textposition="top center",
+            hovertext=hover_texts,
+            hoverinfo="text",
             name="Mutations",
             marker=dict(
                 size=10,
@@ -1638,35 +1878,63 @@ def build_exp_scatter_figure(
         )
     )
 
-    r_str = f"{r_val:.2f}" if math.isfinite(r_val) else "n/a"
-    stats_text = f"n={len(scored)} | RMSE={rmse:.2f} | MUE={mue:.2f} | R={r_str}"
-    fig.add_annotation(
-        text=stats_text,
-        xref="paper",
-        yref="paper",
-        x=0.03,
-        y=0.97,
-        xanchor="left",
-        yanchor="top",
-        showarrow=False,
-        bgcolor=pal["paper_bg"],
-        borderpad=4,
-        font=dict(family="Arial, sans-serif", size=11, color=pal["ink"]),
-    )
+    if selected_mutation:
+        sel_rows = [r for r in scored if str(r["mutation"]) == selected_mutation]
+        if sel_rows:
+            sr = sel_rows[0]
+            fig.add_trace(
+                go.Scatter(
+                    x=[float(sr["exp_ddg"])],
+                    y=[float(sr["ddg"])],
+                    customdata=[selected_mutation],
+                    mode="markers",
+                    name="Selected",
+                    showlegend=False,
+                    hoverinfo="skip",
+                    marker=dict(
+                        size=18,
+                        color="rgba(0,0,0,0)",
+                        symbol="circle-open",
+                        line=dict(width=2.5, color=pal["accent"]),
+                    ),
+                )
+            )
 
-    fig.update_layout(
-        title=dict(
+    if show_stats_annotation:
+        r_str = f"{r_val:.2f}" if math.isfinite(r_val) else "n/a"
+        stats_text = f"n={len(scored)} | RMSE={rmse:.2f} | MUE={mue:.2f} | R={r_str}"
+        fig.add_annotation(
+            text=stats_text,
+            xref="paper",
+            yref="paper",
+            x=0.03,
+            y=0.97,
+            xanchor="left",
+            yanchor="top",
+            showarrow=False,
+            bgcolor=pal["paper_bg"],
+            borderpad=4,
+            font=dict(family="Arial, sans-serif", size=11, color=pal["ink"]),
+        )
+
+    layout_kw = {
+        "template": tpl if theme == "light" else None,
+        "xaxis": dict(title="\u0394\u0394G exp (kcal/mol)", range=[lo, hi], gridcolor=pal["grid"]),
+        "yaxis": dict(title="\u0394\u0394G calc (kcal/mol)", range=[lo, hi], gridcolor=pal["grid"]),
+        "paper_bgcolor": pal["paper_bg"],
+        "plot_bgcolor": pal["plot_bg"],
+        "font": dict(family="Arial, Helvetica, sans-serif", size=12, color=pal["ink"]),
+        "height": 380,
+        "margin": dict(l=58, r=20, t=48 if show_title else 36, b=52),
+        "legend": dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
+        "clickmode": "event+select",
+    }
+    if show_title:
+        layout_kw["title"] = dict(
             text="Experimental vs Calculated \u0394\u0394G (kcal/mol)",
             font=dict(family="Arial, Helvetica, sans-serif", size=15, color=pal["ink"]),
-        ),
-        xaxis=dict(title="Exp \u0394\u0394G (kcal/mol)", range=[lo, hi], gridcolor=pal["grid"]),
-        yaxis=dict(title="Calc \u0394\u0394G (kcal/mol)", range=[lo, hi], gridcolor=pal["grid"]),
-        paper_bgcolor=pal["paper_bg"],
-        plot_bgcolor=pal["plot_bg"],
-        font=dict(family="Arial, Helvetica, sans-serif", color=pal["ink"]),
-        height=370,
-        margin=dict(l=60, r=20, t=55, b=55),
-    )
+        )
+    fig.update_layout(**layout_kw)
     return fig
 
 
@@ -1807,11 +2075,14 @@ __all__ = [
     "build_qresfep_resubmit_plan",
     "build_stage_convergence_figure",
     "compute_3d_heatmap_colors",
+    "compute_qresfep_summary_stats",
     "ddg_to_diverging_color",
     "export_or_run_qresfep_setup",
+    "format_qresfep_status_reason",
     "generate_alanine_scan",
     "get_plot_theme",
     "load_qresfep_project",
     "parse_pdb_residues",
+    "qresfep_row_flags",
     "validate_qresfep_setup_plan",
 ]

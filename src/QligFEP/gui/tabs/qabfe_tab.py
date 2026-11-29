@@ -1,22 +1,23 @@
-"""QABFE Dash tab — Mode A (setup & 3D Boresch preview) and Mode B (cycle diagnostics & batch).
+"""Q-ABFE Dash tab — Setup (Mode A) and Results on shared v3 template (Batch & Single Run).
 
-Q-FEP GUI v2.0: only the active mode is rendered (driven by the global ``md3-mode-switch``).
-Mode A uses labeled setting rows with ON/OFF pill toggles (HMR 3.0 fs / 2.5 amu,
-hmr_qatoms, Fast Nonbonded SIMD, Compact Outputs), an "Advanced Overrides" block,
-``↺ Reset 3D View`` on the Boresch preview, and the Smart HPC-vs-Local submit panel.
+Results view uses the shared method-agnostic ``results_layout.py`` builders:
+- Batch (``targets > 1``): summary strip + 55%/45% split ΔG_bind bar chart & AG Grid table +
+  experimental correlation card + slide-over Detail Drawer (lazy Cycle, Overlap, Convergence,
+  Boresch tabs) + Resubmission dialog. Auto-selects first valid target on load so zero empty axes render.
+- Single Run (``targets <= 1``): summary strip + main-area ``Cycle | Overlap | Convergence | Boresch``
+  tabs directly under the strip with zero empty axes.
 """
 
 import json
+import math
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from .. import get_dash_modules
 from ..components.graph_view import QFEP_GRAPH_CONFIG
 from ..components.home_views import (
+    EXPORT_FIG_OPEN_TYPE,
     build_advanced_details,
-    build_analysis_shell,
-    build_export_fig_button,
-    build_inspector_rows,
     build_setting_row,
     build_submit_panel,
     build_toggle_switch,
@@ -24,25 +25,74 @@ from ..components.home_views import (
     get_execution_environment,
     normalize_mode,
     render_dispatch_result,
+    status_pill,
     toggle_is_on,
 )
+from ..components.icons import icon_button
 from ..components.mol_viewer import build_mol_viewer_component, build_mol_viewer_spec
+from ..components.results_layout import (
+    build_correlation_card,
+    build_detail_drawer,
+    build_empty_state,
+    build_resubmission_dialog,
+    build_split_primary_table,
+    build_status_filter_options,
+    build_summary_strip,
+)
 from ..services.qabfe_service import (
     GRADE_COLORS,
     GRADE_SYMBOLS,
     build_batch_correlation_figure,
+    build_batch_dg_bar_figure,
     build_boresch_diagnostics_figure,
     build_cycle_component_table,
     build_cycle_waterfall_figure,
     build_mbar_overlap_figure,
     build_qabfe_resubmit_plan,
     build_stage_convergence_figure,
+    compute_qabfe_batch_summary_stats,
+    compute_run_min_overlap,
     export_qabfe_cluster_bundle,
+    format_qabfe_status_reason,
     load_qabfe_batch,
     load_qabfe_run,
     preview_boresch_anchors,
+    qabfe_target_flags,
 )
 from ..tabs.cluster_tab import get_all_profiles
+
+try:
+    import dash_ag_grid as dag
+except ImportError:
+    dag = None
+
+SELECTED_TARGET_STORE = "md3-selected-target-store"
+
+QABFE_FLAG_DEFS = (
+    ("missing_stages", "Missing stages"),
+    ("low_overlap", "Low overlap"),
+    ("collinear_risk", "Collinear risk"),
+    ("high_hyst", "High hysteresis"),
+    ("extend_switch", "Extend switching"),
+    ("incomplete_reps", "Incomplete reps"),
+    ("excluded", "Excluded"),
+)
+
+
+def _fmt_num(val: Optional[float], *, signed: bool = False, decimals: int = 2) -> str:
+    if val is None:
+        return "\u2014"
+    v = float(val)
+    if not math.isfinite(v):
+        return "\u2014"
+    fmt = "{0:." + str(decimals) + "f}"
+    if signed:
+        if v < 0:
+            return "\u2212" + fmt.format(abs(v))
+        if v > 0:
+            return "+" + fmt.format(v)
+        return fmt.format(0.0)
+    return fmt.format(v)
 
 
 def _badge_class(grade: str) -> str:
@@ -60,91 +110,376 @@ def _render_qc_badge(html: Any, text: str, grade: str) -> Any:
 
 def _render_cycle_table(html: Any, rows: Sequence[Mapping[str, Any]]) -> Any:
     if not rows:
-        return html.P("Load a Q-ABFE run to inspect cycle components.", className="md3-caption")
+        return build_empty_state(
+            "Load a Q-ABFE run to inspect thermodynamic cycle components.",
+            comp_id="qabfe-cycle-empty",
+        )
     header = html.Tr(
         [
             html.Th("Component"),
             html.Th("Cycle Term"),
-            html.Th("Raw \u0394G (kcal/mol)"),
-            html.Th("Signed (kcal/mol)"),
-            html.Th("SEM"),
-            html.Th("Min O_adj"),
+            html.Th("Raw \u0394G (kcal/mol)", className="md3-num md3-greek"),
+            html.Th("Signed (kcal/mol)", className="md3-num md3-greek"),
+            html.Th("SEM", className="md3-num"),
+            html.Th("Min O_adj", className="md3-num"),
             html.Th("QC Status"),
         ]
     )
     body_rows = []
     for row in rows:
         raw_val = row.get("raw_dg_kcal")
-        raw_str = "\u2014" if raw_val is None else f"{float(raw_val):+.3f}"
-        signed_str = f"{float(row.get('signed_dg_kcal', 0.0)):+.3f}"
-        sem_str = f"{float(row.get('sem_kcal', 0.0)):.3f}"
+        raw_str = _fmt_num(raw_val, signed=True, decimals=2)
+        signed_str = _fmt_num(row.get("signed_dg_kcal", 0.0), signed=True, decimals=2)
+        sem_str = _fmt_num(row.get("sem_kcal", 0.0), signed=False, decimals=2)
         ov_val = row.get("min_adjacent_overlap")
-        ov_str = "\u2014" if ov_val is None else f"{float(ov_val):.4f}"
+        ov_str = "\u2014" if ov_val is None else f"{float(ov_val):.3f}"
         grade = str(row.get("grade", "missing"))
         body_rows.append(
             html.Tr(
                 [
                     html.Td(html.Code(str(row.get("component", "")))),
                     html.Td(str(row.get("cycle_label", "")), className="md3-greek"),
-                    html.Td(raw_str),
-                    html.Td(signed_str),
-                    html.Td(sem_str),
-                    html.Td(ov_str),
-                    html.Td(_render_qc_badge(html, str(row.get("qc_badge", "PASS")), grade)),
+                    html.Td(raw_str, className="md3-num md3-greek"),
+                    html.Td(signed_str, className="md3-num md3-greek"),
+                    html.Td(sem_str, className="md3-num"),
+                    html.Td(ov_str, className="md3-num"),
+                    html.Td(status_pill(grade)),
                 ]
             )
         )
-    return html.Table(
-        className="md3-table",
-        style={"width": "100%", "borderCollapse": "collapse", "fontSize": "0.86rem"},
-        children=[html.Thead(header), html.Tbody(body_rows)],
+    return html.Div(
+        className="md3-table-scroll",
+        children=[
+            html.Table(
+                className="md3-table",
+                children=[html.Thead(header), html.Tbody(body_rows)],
+            )
+        ],
     )
 
 
-def _render_batch_table(html: Any, batch_data: Mapping[str, Any]) -> Any:
-    targets = batch_data.get("targets", []) or []
-    if not targets:
-        return html.P("No multi-ligand batch targets loaded.", className="md3-caption")
-    header = html.Tr(
-        [
-            html.Th("Ligand / Dir"),
-            html.Th("Protocol"),
-            html.Th("Status"),
-            html.Th("\u0394G_calc (kcal/mol)"),
-            html.Th("SEM"),
-            html.Th("\u0394G_exp"),
-            html.Th("Residual"),
-            html.Th("Stages"),
-            html.Th("QC"),
-        ]
+def _qabfe_batch_strip_stats(stats_payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    metrics = stats_payload.get("metrics") or {}
+    n_exp = int(metrics.get("n_with_exp") or 0)
+    pr = metrics.get("pearson_r")
+    r_note = f" \u00b7 Pearson r = {pr:.2f}" if pr is not None and math.isfinite(float(pr)) else ""
+    tip = (
+        f"N = {n_exp} complete targets with experimental \u0394G{r_note}"
+        if n_exp > 0
+        else "Attach experimental CSV/JSON via Project menu to compute validation stats"
     )
-    body = []
+    return [
+        {"label": "RMSE", "value": _fmt_num(metrics.get("rmse_kcal")), "tooltip": tip},
+        {"label": "MUE", "value": _fmt_num(metrics.get("mue_kcal")), "tooltip": tip},
+        {"label": "\u03c1", "value": _fmt_num(metrics.get("spearman_rho")), "tooltip": tip},
+        {"label": "R\u00b2", "value": _fmt_num(metrics.get("r2")), "tooltip": tip},
+        {"label": "\u03c4", "value": _fmt_num(metrics.get("kendall_tau")), "tooltip": tip},
+    ]
+
+
+def qabfe_status_and_flag_counts(
+    targets: Sequence[Mapping[str, Any]],
+    excluded_targets: Sequence[str] = (),
+) -> Tuple[Dict[str, int], List[Dict[str, Any]]]:
+    """Compute status chip counts and non-zero flag counts for Q-ABFE batch targets."""
+    excl_set = set(str(t) for t in (excluded_targets or ()))
+    bad_n = sum(1 for r in targets if str(r.get("grade") or "").lower() == "bad")
+    fair_n = sum(1 for r in targets if str(r.get("grade") or "").lower() == "fair")
+    good_n = sum(1 for r in targets if str(r.get("grade") or "").lower() == "good")
+    status_counts = {"all": len(targets), "bad": bad_n, "fair": fair_n, "good": good_n}
+
+    flag_counts = {k: 0 for k, _ in QABFE_FLAG_DEFS}
+    for r in targets:
+        nm = str(r.get("name") or "")
+        for fk in qabfe_target_flags(r, is_excluded=(nm in excl_set)):
+            if fk in flag_counts:
+                flag_counts[fk] += 1
+    flag_opts = [
+        {"label": lbl, "value": key, "count": flag_counts[key]}
+        for key, lbl in QABFE_FLAG_DEFS
+    ]
+    return status_counts, flag_opts
+
+
+def filter_qabfe_targets(
+    targets: Sequence[Mapping[str, Any]],
+    *,
+    status_filter: str = "all",
+    selected_flags: Sequence[str] = (),
+    search_query: str = "",
+    excluded_targets: Sequence[str] = (),
+    show_excluded_only: bool = False,
+) -> List[Dict[str, Any]]:
+    """Filter Q-ABFE batch targets by status chip, Flags multi-select, search text, and exclusions."""
+    excl_set = set(str(t) for t in (excluded_targets or ()))
+    st_key = str(status_filter or "all").lower()
+    flag_set = set(str(f) for f in (selected_flags or ()) if str(f))
+    q = str(search_query or "").strip().lower()
+
+    out = []  # type: List[Dict[str, Any]]
+    for r in targets:
+        nm = str(r.get("name") or "")
+        is_excl = nm in excl_set
+        if show_excluded_only and not is_excl:
+            continue
+        gr = str(r.get("grade") or "missing").lower()
+        if st_key in ("good", "fair", "bad") and gr != st_key:
+            continue
+        if flag_set:
+            rflags = set(qabfe_target_flags(r, is_excluded=is_excl))
+            if not flag_set.issubset(rflags):
+                continue
+        if q and q not in nm.lower():
+            continue
+        out.append(dict(r))
+    return out
+
+
+def _qabfe_status_display_parts(row: Mapping[str, Any]) -> Tuple[str, str, str]:
+    gr = str(row.get("grade") or "missing").lower()
+    short_reason = format_qabfe_status_reason(row, short=True)
+    if gr == "good":
+        return "\u25cf Good", "is-good", "good"
+    if gr == "fair":
+        txt = f"\u25b2 Fair \u00b7 {short_reason}" if short_reason else "\u25b2 Fair"
+        return txt, "is-fair", "fair"
+    if gr == "bad":
+        txt = f"\u2715 Bad \u00b7 {short_reason}" if short_reason else "\u2715 Bad"
+        return txt, "is-bad", "bad"
+    return "\u25cb Missing", "is-missing", "missing"
+
+
+def format_qabfe_batch_table_rows(
+    batch_data: Mapping[str, Any],
+    *,
+    targets_subset: Optional[Sequence[Mapping[str, Any]]] = None,
+    selected_target: Optional[str] = None,
+    excluded_targets: Sequence[str] = (),
+) -> List[Dict[str, Any]]:
+    """Format Q-ABFE batch targets for AG Grid and HTML fallback table (units in headers only)."""
+    targets = list(targets_subset if targets_subset is not None else (batch_data.get("targets") or []))
+    runs = batch_data.get("runs") or {}
+    excl_set = set(str(t) for t in (excluded_targets or ()))
+    out = []  # type: List[Dict[str, Any]]
     for row in targets:
+        nm = str(row.get("name") or "")
+        run_rec = runs.get(nm) if isinstance(runs, Mapping) else None
         dg_c = row.get("dg_calc_kcal")
         sem = row.get("sem_kcal")
-        dg_e = row.get("dg_exp_kcal")
-        res = row.get("residual_kcal")
-        grade = str(row.get("grade", "missing"))
-        qc_txt = ", ".join(row.get("qc_flags", [])) or "PASS"
-        body.append(
-            html.Tr(
-                [
-                    html.Td(html.Strong(str(row.get("name", "")))),
-                    html.Td(f"{row.get('protocol', 'eq')} / {row.get('mode', 'abfe')}"),
-                    html.Td(str(row.get("status", ""))),
-                    html.Td("\u2014" if dg_c is None else f"{float(dg_c):+.3f}"),
-                    html.Td("\u2014" if sem is None else f"{float(sem):.3f}"),
-                    html.Td("\u2014" if dg_e is None else f"{float(dg_e):+.3f}"),
-                    html.Td("\u2014" if res is None else f"{float(res):+.3f}"),
-                    html.Td(f"{row.get('n_stages_present', 0)} / {row.get('n_stages_expected', 0)}"),
-                    html.Td(_render_qc_badge(html, qc_txt, grade)),
+        dg_txt = (
+            f"{_fmt_num(dg_c, signed=True)} \u00b1 {_fmt_num(sem)}"
+            if dg_c is not None
+            else "\u2014"
+        )
+        min_ov = compute_run_min_overlap(run_rec)
+        status_disp, status_cls, _ = _qabfe_status_display_parts(row)
+        out.append(
+            {
+                "name": nm,
+                "dg_calc_sem": dg_txt,
+                "dg_exp": _fmt_num(row.get("dg_exp_kcal"), signed=True),
+                "error": _fmt_num(row.get("residual_kcal"), signed=True),
+                "stages": f"{row.get('n_stages_present', 0)}/{row.get('n_stages_expected', 0)}",
+                "min_overlap": _fmt_num(min_ov),
+                "status_display": status_disp,
+                "status_reason_full": format_qabfe_status_reason(row, short=False),
+                "status_class": status_cls,
+                "excluded": nm in excl_set,
+                "selected": selected_target is not None and nm == selected_target,
+            }
+        )
+    return out
+
+
+def build_qabfe_ag_grid_columns() -> List[Dict[str, Any]]:
+    """Return AG Grid column definitions fitting 45% pane at 1440 px with zero horizontal scroll."""
+    cell_pad = {"paddingLeft": "6px", "paddingRight": "6px", "fontSize": "12px"}
+    num = {
+        "sortable": True,
+        "type": "rightAligned",
+        "cellClass": "md3-num",
+        "cellStyle": cell_pad,
+    }
+    return [
+        {
+            "field": "name",
+            "headerName": "Target",
+            "checkboxSelection": True,
+            "headerCheckboxSelection": True,
+            "sortable": True,
+            "minWidth": 90,
+            "flex": 1.35,
+            "cellStyle": {"paddingLeft": "4px", "paddingRight": "6px", "fontSize": "12px"},
+        },
+        dict(
+            num,
+            field="dg_calc_sem",
+            headerName="\u0394G_bind \u00b1 SEM (kcal/mol)",
+            minWidth=82,
+            flex=1.15,
+            wrapHeaderText=True,
+        ),
+        dict(
+            num,
+            field="dg_exp",
+            headerName="\u0394G exp (kcal/mol)",
+            minWidth=56,
+            flex=0.78,
+            wrapHeaderText=True,
+        ),
+        dict(num, field="error", headerName="Error", minWidth=48, flex=0.62),
+        dict(
+            num,
+            field="stages",
+            headerName="Stages complete",
+            minWidth=56,
+            flex=0.80,
+            wrapHeaderText=True,
+        ),
+        dict(
+            num,
+            field="min_overlap",
+            headerName="Min overlap",
+            minWidth=56,
+            flex=0.75,
+            wrapHeaderText=True,
+        ),
+        {
+            "field": "status_display",
+            "headerName": "Status",
+            "tooltipField": "status_reason_full",
+            "sortable": True,
+            "minWidth": 82,
+            "flex": 1.2,
+            "cellStyle": cell_pad,
+        },
+    ]
+
+
+def _render_batch_table(
+    html: Any,
+    batch_data: Mapping[str, Any],
+    *,
+    targets_subset: Optional[Sequence[Mapping[str, Any]]] = None,
+    selected_target: Optional[str] = None,
+    excluded_targets: Sequence[str] = (),
+) -> Any:
+    targets = list(targets_subset if targets_subset is not None else (batch_data.get("targets") or []))
+    if not targets:
+        empty = build_empty_state(
+            "No Q-ABFE batch targets match the current filters.",
+            comp_id="qabfe-table-empty",
+        )
+        if dag is not None:
+            return html.Div(
+                children=[
+                    empty,
+                    html.Div(
+                        style={"display": "none"},
+                        children=[
+                            dag.AgGrid(
+                                id="qabfe-triage-grid",
+                                rowData=[],
+                                columnDefs=build_qabfe_ag_grid_columns(),
+                            )
+                        ],
+                    ),
                 ]
             )
+        return empty
+    formatted = format_qabfe_batch_table_rows(
+        batch_data,
+        targets_subset=targets,
+        selected_target=selected_target,
+        excluded_targets=excluded_targets,
+    )
+    if dag is not None:
+        grid_kwargs = dict(
+            id="qabfe-triage-grid",
+            rowData=formatted,
+            columnDefs=build_qabfe_ag_grid_columns(),
+            columnSize="sizeToFit",
+            defaultColDef={"resizable": True, "sortable": True, "suppressMenuHide": True},
+            getRowId="params.data.name",
+            rowClassRules={
+                "is-excluded": "params.data.excluded",
+                "is-selected": "params.data.selected",
+            },
+            dashGridOptions={
+                "rowSelection": "multiple",
+                "suppressRowClickSelection": True,
+                "rowHeight": 32,
+                "headerHeight": 68,
+                "wrapHeaderText": True,
+                "autoHeaderHeight": True,
+            },
+            style={"height": "440px", "width": "100%"},
+        )  # type: Dict[str, Any]
+        try:
+            return dag.AgGrid(**grid_kwargs)
+        except TypeError:
+            for key in ("columnSize", "getRowId", "rowClassRules"):
+                grid_kwargs.pop(key, None)
+            return dag.AgGrid(**grid_kwargs)
+
+    headers = [
+        ("Target", ""),
+        ("\u0394G_bind \u00b1 SEM (kcal/mol)", "md3-num md3-greek"),
+        ("\u0394G exp (kcal/mol)", "md3-num md3-greek"),
+        ("Error", "md3-num"),
+        ("Stages complete", "md3-num"),
+        ("Min overlap", "md3-num"),
+        ("Status", ""),
+    ]
+    body_rows = []
+    for row in formatted:
+        cls = []
+        if row.get("excluded"):
+            cls.append("is-excluded")
+        if row.get("selected"):
+            cls.append("is-selected")
+        body_rows.append(
+            html.Tr(
+                className=" ".join(cls),
+                children=[
+                    html.Td(
+                        html.Button(
+                            row["name"],
+                            id={"type": "qabfe-row-btn", "index": row["name"]},
+                            n_clicks=0,
+                            type="button",
+                            className="md3-btn-ghost",
+                            title="Inspect target diagnostics",
+                            **{"aria-label": f"Inspect target {row['name']}"},
+                        )
+                    ),
+                    html.Td(row["dg_calc_sem"], className="md3-num md3-greek"),
+                    html.Td(row["dg_exp"], className="md3-num md3-greek"),
+                    html.Td(row["error"], className="md3-num"),
+                    html.Td(row["stages"], className="md3-num"),
+                    html.Td(row["min_overlap"], className="md3-num"),
+                    html.Td(
+                        html.Span(
+                            row["status_display"],
+                            className=f"md3-status-pill {row['status_class']}",
+                            title=row["status_reason_full"],
+                        )
+                    ),
+                ],
+            )
         )
-    return html.Table(
-        className="md3-table",
-        style={"width": "100%", "borderCollapse": "collapse", "fontSize": "0.85rem"},
-        children=[html.Thead(header), html.Tbody(body)],
+    return html.Div(
+        id="qabfe-triage-grid",
+        className="md3-table-scroll",
+        children=[
+            html.Table(
+                className="md3-table",
+                children=[
+                    html.Thead(html.Tr([html.Th(h, className=c) for h, c in headers])),
+                    html.Tbody(body_rows),
+                ],
+            )
+        ],
     )
 
 
@@ -715,6 +1050,242 @@ def _build_qabfe_setup_children(
     ]
 
 
+def _render_overlap_graph_or_empty(
+    dcc: Any,
+    run_data: Mapping[str, Any],
+    *,
+    stage_key: Optional[str],
+    rep_idx: int,
+    theme: str = "light",
+) -> Any:
+    if str(run_data.get("protocol", "eq")) == "neq" or not (run_data.get("stages") or {}):
+        return build_empty_state(
+            "MBAR overlap matrix applies to equilibrium (EQ) runs; see Convergence for NEQ work overlap.",
+            comp_id="qabfe-overlap-empty",
+        )
+    fig = build_mbar_overlap_figure(
+        run_data, stage_key=stage_key, replicate_idx=rep_idx, theme=theme, show_title=False
+    )
+    has_heatmap = any(getattr(tr, "type", "") == "heatmap" for tr in fig.data)
+    if not has_heatmap:
+        return build_empty_state(
+            f"No MBAR overlap matrix available for {stage_key or 'selected stage'}.",
+            comp_id="qabfe-overlap-empty",
+        )
+    return dcc.Graph(
+        id="md3-qabfe-overlap-graph",
+        figure=fig,
+        config=QFEP_GRAPH_CONFIG,
+        style={"height": "410px"},
+    )
+
+
+def _render_conv_graph_or_empty(
+    dcc: Any,
+    run_data: Mapping[str, Any],
+    *,
+    stage_key: Optional[str],
+    theme: str = "light",
+) -> Any:
+    fig = build_stage_convergence_figure(
+        run_data,
+        stage_key=stage_key,
+        leg=stage_key or "water",
+        theme=theme,
+        show_title=False,
+    )
+    if not fig.data:
+        return build_empty_state(
+            f"No convergence profile available for {stage_key or 'selected stage'}.",
+            comp_id="qabfe-conv-empty",
+        )
+    return dcc.Graph(
+        id="md3-qabfe-convergence-graph",
+        figure=fig,
+        config=QFEP_GRAPH_CONFIG,
+        style={"height": "430px"},
+    )
+
+
+def _render_qabfe_diagnostic_tab(
+    html: Any,
+    dcc: Any,
+    tab_key: str,
+    run_data: Optional[Mapping[str, Any]],
+    *,
+    stage_key: Optional[str] = None,
+    rep_idx: int = 0,
+    theme: str = "light",
+    in_drawer: bool = False,
+) -> Any:
+    data = dict(run_data or {})
+    if not data or data.get("status") in (None, "empty", "missing") and not data.get("stages") and not data.get("legs"):
+        return build_empty_state(
+            "Load a Q-ABFE run to inspect cycle, overlap, convergence and Boresch diagnostics.",
+            comp_id="qabfe-tab-empty",
+        )
+
+    tab = str(tab_key or "cycle")
+    if tab == "cycle":
+        wf_fig = build_cycle_waterfall_figure(data, theme=theme, show_title=False)
+        cycle_rows = build_cycle_component_table(data)
+        grid_style = (
+            {"display": "flex", "flexDirection": "column", "gap": "14px"}
+            if in_drawer
+            else {"display": "grid", "gridTemplateColumns": "minmax(0, 54fr) minmax(0, 46fr)", "gap": "16px", "alignItems": "start"}
+        )
+        return html.Div(
+            style=grid_style,
+            children=[
+                dcc.Graph(
+                    id="md3-qabfe-waterfall-graph",
+                    figure=wf_fig,
+                    config=QFEP_GRAPH_CONFIG,
+                    style={"height": "390px"},
+                ),
+                html.Div(
+                    id="md3-qabfe-cycle-table",
+                    children=_render_cycle_table(html, cycle_rows),
+                ),
+            ],
+        )
+
+    stage_opts, first_stage = _stage_options_for_run(data)
+    chosen_stage = stage_key if any(o["value"] == stage_key for o in stage_opts) else first_stage
+
+    if tab == "overlap":
+        if str(data.get("protocol", "eq")) == "neq" or not (data.get("stages") or {}):
+            return build_empty_state(
+                "MBAR overlap matrix applies to equilibrium (EQ) runs; see Convergence for NEQ work overlap.",
+                comp_id="qabfe-overlap-empty",
+            )
+        n_reps = len(((data.get("stages") or {}).get(chosen_stage or "") or {}).get("replicates") or [])
+        ctrl_row = html.Div(
+            style={"display": "flex", "gap": "12px", "alignItems": "flex-end", "flexWrap": "wrap", "marginBottom": "10px"},
+            children=[
+                html.Div(
+                    style={"minWidth": "190px", "flex": "1 1 190px"},
+                    children=_labeled_dropdown(
+                        html,
+                        dcc,
+                        "Stage",
+                        "md3-qabfe-stage-select",
+                        stage_opts,
+                        value=chosen_stage,
+                        clearable=False,
+                    ),
+                ),
+                html.Div(
+                    style={"minWidth": "120px"},
+                    children=_labeled_input(
+                        html,
+                        dcc,
+                        f"Replicate (0\u2013{max(0, n_reps - 1)})",
+                        "md3-qabfe-rep-select",
+                        value=rep_idx,
+                        input_type="number",
+                    ),
+                ),
+            ],
+        )
+        return html.Div(
+            children=[
+                ctrl_row,
+                html.Div(
+                    id="md3-qabfe-overlap-slot",
+                    children=_render_overlap_graph_or_empty(
+                        dcc, data, stage_key=chosen_stage, rep_idx=rep_idx, theme=theme
+                    ),
+                ),
+            ]
+        )
+
+    if tab == "convergence":
+        if not (data.get("stages") or {}) and not (data.get("neq_work_traces") or {}):
+            return build_empty_state(
+                "No convergence profiles available for this run.",
+                comp_id="qabfe-conv-empty",
+            )
+        ctrl_row = html.Div(
+            style={"display": "flex", "gap": "12px", "alignItems": "flex-end", "flexWrap": "wrap", "marginBottom": "10px"},
+            children=[
+                html.Div(
+                    style={"minWidth": "200px", "maxWidth": "280px", "flex": "1 1 200px"},
+                    children=_labeled_dropdown(
+                        html,
+                        dcc,
+                        "Stage / Leg",
+                        "md3-qabfe-conv-stage-select",
+                        stage_opts,
+                        value=chosen_stage,
+                        clearable=False,
+                    ),
+                )
+            ],
+        )
+        return html.Div(
+            children=[
+                ctrl_row,
+                html.Div(
+                    id="md3-qabfe-conv-slot",
+                    children=_render_conv_graph_or_empty(dcc, data, stage_key=chosen_stage, theme=theme),
+                ),
+            ]
+        )
+
+    # tab == "boresch"
+    boresch_logs = data.get("boresch_logs") or {}
+    if str(data.get("mode", "abfe")) == "hydration" or int(boresch_logs.get("n_loaded") or 0) == 0:
+        return build_empty_state(
+            "No .boresch restraint logs (hydration run or missing complex/1.restr logs).",
+            comp_id="qabfe-boresch-empty",
+        )
+    boresch_fig = build_boresch_diagnostics_figure(
+        boresch_logs,
+        boresch_params=data.get("boresch_params"),
+        theme=theme,
+        show_title=False,
+    )
+    return dcc.Graph(
+        id="md3-qabfe-boresch-graph",
+        figure=boresch_fig,
+        config=QFEP_GRAPH_CONFIG,
+        style={"height": "520px"},
+    )
+
+
+def _drawer_summary_for_run(
+    target_row: Optional[Mapping[str, Any]],
+    run_data: Optional[Mapping[str, Any]],
+) -> List[Tuple[str, str]]:
+    if not run_data and not target_row:
+        return []
+    r = target_row or {}
+    d = run_data or {}
+    dg_val = r.get("dg_calc_kcal") if r else d.get("dg_total_kcal")
+    sem_val = r.get("sem_kcal") if r else d.get("sem_kcal")
+    dg_txt = f"{_fmt_num(dg_val, signed=True)} \u00b1 {_fmt_num(sem_val)} kcal/mol" if dg_val is not None else "\u2014"
+    stages_txt = f"{d.get('n_stages_present', r.get('n_stages_present', 0))}/{d.get('n_stages_expected', r.get('n_stages_expected', 0))}"
+    min_ov = compute_run_min_overlap(d)
+    return [
+        ("\u0394G calc", dg_txt),
+        ("Exp", _fmt_num(r.get("dg_exp_kcal"), signed=True)),
+        ("Error", _fmt_num(r.get("residual_kcal"), signed=True)),
+        ("Stages", stages_txt),
+        ("Min overlap", _fmt_num(min_ov)),
+    ]
+
+
+def _pick_first_valid_target(batch_data: Mapping[str, Any]) -> Optional[str]:
+    targets = list(batch_data.get("targets") or [])
+    if not targets:
+        return None
+    for row in targets:
+        if row.get("status") != "empty":
+            return str(row["name"])
+    return str(targets[0]["name"])
+
+
 def _build_qabfe_analyze_children(
     html: Any,
     dcc: Any,
@@ -723,395 +1294,249 @@ def _build_qabfe_analyze_children(
     proj_path: str,
     initial_run: Mapping[str, Any],
     initial_batch: Mapping[str, Any],
+    selected_target: Optional[str] = None,
 ) -> List[Any]:
-    stage_opts, first_stage = _stage_options_for_run(initial_run)
-    batch_opts = [
-        {"label": f"{r['name']} ({r['status']})", "value": r["name"]}
-        for r in (initial_batch.get("targets") or [])
-    ]
+    targets = list(initial_batch.get("targets") or [])
+    is_batch = len(targets) > 1
     resubmit_opts = _resubmit_stage_choices(initial_run)
-    waterfall_fig = (
-        build_cycle_waterfall_figure(initial_run, theme=theme)
-        if initial_run
-        else build_cycle_waterfall_figure({"mode": "abfe", "protocol": "eq", "status": "empty"}, theme=theme)
+
+    if is_batch:
+        sel_target = selected_target or _pick_first_valid_target(initial_batch)
+        stats_payload = compute_qabfe_batch_summary_stats(initial_batch)
+        status_counts, flag_opts = qabfe_status_and_flag_counts(targets)
+        has_exp = int((stats_payload.get("metrics") or {}).get("n_with_exp") or 0) > 0
+        has_abfe = any(str(r.get("mode", "abfe")) != "hydration" for r in targets)
+        bar_title = "\u0394G_bind by Target" if has_abfe else "\u0394G_hyd by Target"
+
+        summary_strip = build_summary_strip(
+            "qabfe",
+            estimators=None,
+            item_label="targets",
+            counts=stats_payload,
+            stats=_qabfe_batch_strip_stats(stats_payload),
+            excluded_count=0,
+            extra_actions=[{"id": "qabfe-recompute-btn", "label": "Recompute estimators"}],
+        )
+
+        bar_fig = build_batch_dg_bar_figure(
+            initial_batch,
+            theme=theme,
+            selected_target=sel_target,
+            show_title=False,
+        )
+        bar_export_btn = icon_button(
+            {"type": EXPORT_FIG_OPEN_TYPE, "index": "md3-qabfe-batch-bar-graph"},
+            "export",
+            aria_label="Export bar figure",
+            title="Export \u0394G bar chart",
+        )
+
+        split_view = build_split_primary_table(
+            "qabfe",
+            primary_title=bar_title,
+            primary_content=dcc.Graph(
+                id="md3-qabfe-batch-bar-graph",
+                figure=bar_fig,
+                config=QFEP_GRAPH_CONFIG,
+                style={"height": "470px"},
+            ),
+            primary_toolbar_extra=[bar_export_btn],
+            show_reset_btn=False,
+            show_fullscreen_btn=False,
+            table_title="Targets",
+            table_content=_render_batch_table(
+                html,
+                initial_batch,
+                selected_target=sel_target,
+            ),
+            status_counts=status_counts,
+            active_status="all",
+            flag_options=flag_opts,
+            selected_flags=[],
+            search_placeholder="Filter targets",
+            selected_count=0,
+        )
+
+        corr_plots = []  # type: List[Any]
+        if has_exp:
+            corr_plots.append(
+                html.Div(
+                    style={"gridColumn": "1 / -1"},
+                    children=[
+                        dcc.Graph(
+                            id="md3-qabfe-batch-corr-graph",
+                            figure=build_batch_correlation_figure(
+                                initial_batch,
+                                theme=theme,
+                                selected_target=sel_target,
+                                show_ols=True,
+                                show_quadrants=False,
+                                hover_only_labels=True,
+                                show_title=False,
+                                show_stats_annotation=False,
+                            ),
+                            config=QFEP_GRAPH_CONFIG,
+                            style={"height": "380px"},
+                        )
+                    ],
+                )
+            )
+        corr_card = build_correlation_card(
+            "qabfe",
+            title="Experimental Correlation",
+            has_experimental=has_exp,
+            show_mode_toggle=False,
+            show_ols=True,
+            show_quadrants=False,
+            export_graph_id="md3-qabfe-batch-corr-graph",
+            plots=corr_plots,
+            empty_message="No experimental data",
+            empty_action_label="Add CSV",
+            empty_action_id="qabfe-add-exp-csv-btn",
+        )
+
+        detail_drawer = build_detail_drawer(
+            "qabfe",
+            title=sel_target or "Target Details",
+            is_open=False,
+            tabs=[
+                {"id": "cycle", "label": "Cycle"},
+                {"id": "overlap", "label": "Overlap"},
+                {"id": "convergence", "label": "Convergence"},
+                {"id": "boresch", "label": "Boresch"},
+            ],
+            active_tab="cycle",
+            tab_body=[],
+        )
+
+        resub_dialog = build_resubmission_dialog(
+            "qabfe",
+            is_open=False,
+            legs_options=resubmit_opts,
+            selected_legs=[o["value"] for o in resubmit_opts],
+            output_path=str(Path(proj_path) / "resubmit_selected.sh") if proj_path else "resubmit_selected.sh",
+        )
+
+        hidden_export_children = [
+            html.Button(
+                "Export Waterfall Trigger",
+                id={"type": EXPORT_FIG_OPEN_TYPE, "index": "md3-qabfe-waterfall-graph"},
+                n_clicks=0,
+                type="button",
+            ),
+        ]
+        if not has_exp:
+            # Keep correlation graph ID mounted with zero empty axes so clickData Input never drops callbacks.
+            hidden_export_children.append(html.Div(id="md3-qabfe-batch-corr-graph"))
+
+        hidden_export_triggers = html.Div(
+            style={"display": "none"},
+            children=hidden_export_children,
+        )
+
+        return [
+            summary_strip,
+            split_view,
+            corr_card,
+            detail_drawer,
+            resub_dialog,
+            hidden_export_triggers,
+        ]
+
+    # Single Run mode (targets <= 1): summary strip + Cycle | Overlap | Convergence | Boresch tabs
+    data = dict(initial_run or {})
+    grade = str(data.get("grade") or "missing").lower()
+    has_run = bool(data and data.get("status") not in (None, "empty", "missing"))
+    single_counts = {
+        "total": 1 if has_run else 0,
+        "bad": 1 if has_run and grade == "bad" else 0,
+        "fair": 1 if has_run and grade == "fair" else 0,
+        "good": 1 if has_run and grade == "good" else 0,
+    }
+    dg_val = data.get("dg_total_kcal")
+    sem_val = data.get("sem_kcal")
+    dg_lbl = "\u0394G_hyd" if data.get("mode") == "hydration" else "\u0394G_bind"
+    dg_str = f"{_fmt_num(dg_val, signed=True)} \u00b1 {_fmt_num(sem_val)}" if dg_val is not None else "\u2014"
+    stages_str = (
+        f"{data.get('n_stages_present', 0)}/{data.get('n_stages_expected', 0)}" if has_run else "\u2014"
     )
-    overlap_fig = build_mbar_overlap_figure(initial_run, stage_key=first_stage, theme=theme)
-    conv_fig = build_stage_convergence_figure(
-        initial_run, stage_key=first_stage, leg=first_stage or "water", theme=theme
-    )
-    boresch_fig = build_boresch_diagnostics_figure(
-        initial_run.get("boresch_logs", {}),
-        boresch_params=initial_run.get("boresch_params"),
-        theme=theme,
-    )
-    batch_fig = build_batch_correlation_figure(initial_batch, theme=theme)
-    cycle_rows = build_cycle_component_table(initial_run) if initial_run else []
-    two_up = {"display": "grid", "gridTemplateColumns": "repeat(auto-fit, minmax(300px, 1fr))", "gap": "16px"}
-    dg_val = initial_run.get("dg_bind_kcal") if initial_run else None
-    dg_sem = initial_run.get("sem_kcal") if initial_run else None
-    inspector_rows = [
-        ("Run / Batch", Path(proj_path).name if proj_path else "Unloaded"),
-        ("Targets", str(len(batch_opts))),
-        ("Stages", str(len(stage_opts))),
-        (
-            "\u0394G_bind (kcal/mol)",
-            f"{float(dg_val):+.2f} \u00b1 {float(dg_sem or 0.0):.2f}" if dg_val is not None else "\u2014",
+    min_ov_str = _fmt_num(compute_run_min_overlap(data))
+    reason_str = format_qabfe_status_reason(data, short=False)
+    single_stats = [
+        {"label": dg_lbl, "value": dg_str, "tooltip": reason_str or "Calculated free energy"},
+        {"label": "Stages", "value": stages_str, "tooltip": "Completed stages or legs"},
+        {"label": "Min overlap", "value": min_ov_str, "tooltip": "Minimum adjacent overlap"},
+    ]
+    proto_lbl = str(data.get("protocol") or "eq").upper()
+    mode_lbl = "Hydration" if data.get("mode") == "hydration" else "ABFE"
+    extra_ctrls = [
+        html.Span(f"{proto_lbl} \u00b7 {mode_lbl}", className="md3-workflow-pill"),
+        html.Span(
+            id="qabfe-single-status-reason",
+            className="md3-caption",
+            children=reason_str if has_run else "",
         ),
     ]
 
-    main_sections = [
-        html.Section(
-            id="md3-qabfe-sec-controls",
-            className="md3-card",
-            children=[
-                html.Div(
-                    style={"display": "flex", "gap": "10px", "flexWrap": "wrap", "alignItems": "flex-end"},
-                    children=[
-                        html.Div(
-                            style={"flex": "2 1 300px"},
-                            children=[
-                                _labeled_input(
-                                    html,
-                                    dcc,
-                                    "Q-ABFE Run or Batch Parent Directory",
-                                    "md3-qabfe-project-dir",
-                                    value=proj_path,
-                                    placeholder="/path/to/qabfe_run_or_batch",
-                                )
-                            ],
-                        ),
-                        html.Div(
-                            style={"flex": "1 1 220px"},
-                            children=[
-                                _labeled_input(
-                                    html,
-                                    dcc,
-                                    "Experimental \u0394G CSV/JSON (optional)",
-                                    "md3-qabfe-exp-path",
-                                    value="",
-                                    placeholder="/path/to/exp_dg.csv",
-                                )
-                            ],
-                        ),
-                        html.Button(
-                            "Load Run / Batch", id="md3-qabfe-load-btn", n_clicks=0, className="md3-btn"
-                        ),
-                        html.Button(
-                            "Recompute MBAR/BAR",
-                            id="md3-qabfe-recompute-btn",
-                            n_clicks=0,
-                            className="md3-btn-secondary",
-                        ),
-                    ],
+    summary_strip = build_summary_strip(
+        "qabfe",
+        estimators=None,
+        item_label="run",
+        counts=single_counts,
+        stats=single_stats,
+        excluded_count=0,
+        extra_controls=extra_ctrls,
+        extra_actions=[
+            {"id": "qabfe-recompute-btn", "label": "Recompute estimators"},
+            {"id": "qabfe-single-resubmit-btn", "label": "Resubmit stages"},
+        ],
+    )
+
+    tabs_card = html.Section(
+        id="qabfe-single-diagnostics-card",
+        className="md3-card",
+        children=[
+            dcc.Tabs(
+                id="qabfe-single-tabs",
+                value="cycle",
+                children=[
+                    dcc.Tab(label="Cycle", value="cycle"),
+                    dcc.Tab(label="Overlap", value="overlap"),
+                    dcc.Tab(label="Convergence", value="convergence"),
+                    dcc.Tab(label="Boresch", value="boresch"),
+                ],
+            ),
+            html.Div(
+                id="qabfe-single-tab-body",
+                style={"marginTop": "14px"},
+                children=_render_qabfe_diagnostic_tab(
+                    html, dcc, "cycle", data, theme=theme, in_drawer=False
                 ),
-                html.Div(
-                    style={
-                        "display": "flex",
-                        "gap": "12px",
-                        "flexWrap": "wrap",
-                        "marginTop": "10px",
-                        "alignItems": "center",
-                    },
-                    children=[
-                        html.Div(
-                            style={"minWidth": "230px"},
-                            children=[
-                                _labeled_dropdown(
-                                    html,
-                                    dcc,
-                                    "Batch Target",
-                                    "md3-qabfe-batch-target-select",
-                                    batch_opts,
-                                    value=batch_opts[0]["value"] if batch_opts else None,
-                                    clearable=True,
-                                )
-                            ],
-                        ),
-                        html.Div(
-                            style={"minWidth": "210px"},
-                            children=[
-                                _labeled_dropdown(
-                                    html,
-                                    dcc,
-                                    "Stage / Leg",
-                                    "md3-qabfe-stage-select",
-                                    stage_opts,
-                                    value=first_stage,
-                                    clearable=True,
-                                )
-                            ],
-                        ),
-                        html.Div(
-                            style={"minWidth": "130px"},
-                            children=[
-                                _labeled_input(
-                                    html,
-                                    dcc,
-                                    "Replicate (0-based)",
-                                    "md3-qabfe-rep-select",
-                                    value=0,
-                                    input_type="number",
-                                )
-                            ],
-                        ),
-                        html.Div(
-                            id="md3-qabfe-run-summary-badges",
-                            className="md3-note-rule",
-                            style={"flex": "1 1 240px"},
-                            children=[html.Span("Ready to inspect Q-ABFE results.")],
-                        ),
-                    ],
-                ),
-            ],
-        ),
-        html.Section(
-            id="md3-qabfe-sec-cycle",
-            className="md3-card",
-            children=[
-                html.Div(
-                    className="md3-card-title-row",
-                    children=[
-                        html.H3("Thermodynamic Cycle Waterfall & Components"),
-                        build_export_fig_button("md3-qabfe-waterfall-graph"),
-                    ],
-                ),
-                html.Div(
-                    style=two_up,
-                    children=[
-                        html.Div(
-                            className="md3-card-section",
-                            children=[
-                                dcc.Graph(
-                                    id="md3-qabfe-waterfall-graph",
-                                    figure=waterfall_fig,
-                                    config=QFEP_GRAPH_CONFIG,
-                                )
-                            ],
-                        ),
-                        html.Div(
-                            className="md3-card-section",
-                            children=[
-                                html.H4("Cycle Components"),
-                                html.Div(
-                                    id="md3-qabfe-cycle-table",
-                                    children=_render_cycle_table(html, cycle_rows),
-                                ),
-                            ],
-                        ),
-                    ],
-                ),
-            ],
-        ),
-        html.Section(
-            id="md3-qabfe-sec-diagnostics",
-            className="md3-card",
-            children=[
-                html.Div(
-                    className="md3-card-title-row",
-                    children=[
-                        html.H3("MBAR Overlap & Replicate Convergence"),
-                        html.Div(
-                            style={"display": "flex", "gap": "8px"},
-                            children=[
-                                build_export_fig_button("md3-qabfe-overlap-graph", label="Export Overlap"),
-                                build_export_fig_button(
-                                    "md3-qabfe-convergence-graph", label="Export Convergence"
-                                ),
-                            ],
-                        ),
-                    ],
-                ),
-                html.Div(
-                    style=two_up,
-                    children=[
-                        html.Div(
-                            className="md3-card-section",
-                            children=[
-                                dcc.Graph(
-                                    id="md3-qabfe-overlap-graph",
-                                    figure=overlap_fig,
-                                    config=QFEP_GRAPH_CONFIG,
-                                )
-                            ],
-                        ),
-                        html.Div(
-                            className="md3-card-section",
-                            children=[
-                                dcc.Graph(
-                                    id="md3-qabfe-convergence-graph",
-                                    figure=conv_fig,
-                                    config=QFEP_GRAPH_CONFIG,
-                                )
-                            ],
-                        ),
-                    ],
-                ),
-            ],
-        ),
-        html.Section(
-            id="md3-qabfe-sec-boresch",
-            className="md3-card",
-            children=[
-                html.Div(
-                    className="md3-card-title-row",
-                    children=[
-                        html.H3("Boresch Restraint Diagnostics"),
-                        build_export_fig_button("md3-qabfe-boresch-graph"),
-                    ],
-                ),
-                dcc.Graph(
-                    id="md3-qabfe-boresch-graph",
-                    figure=boresch_fig,
-                    config=QFEP_GRAPH_CONFIG,
-                ),
-            ],
-        ),
-        html.Section(
-            id="md3-qabfe-sec-batch",
-            className="md3-card",
-            children=[
-                html.Div(
-                    className="md3-card-title-row",
-                    children=[
-                        html.H3("Multi-Ligand Batch Summary & Correlation"),
-                        build_export_fig_button("md3-qabfe-batch-corr-graph"),
-                    ],
-                ),
-                html.Div(
-                    style=two_up,
-                    children=[
-                        html.Div(
-                            className="md3-card-section",
-                            children=[
-                                dcc.Graph(
-                                    id="md3-qabfe-batch-corr-graph",
-                                    figure=batch_fig,
-                                    config=QFEP_GRAPH_CONFIG,
-                                )
-                            ],
-                        ),
-                        html.Div(
-                            className="md3-card-section",
-                            children=[
-                                html.Div(
-                                    id="md3-qabfe-batch-table",
-                                    children=_render_batch_table(html, initial_batch),
-                                ),
-                            ],
-                        ),
-                    ],
-                ),
-            ],
-        ),
-        html.Section(
-            id="md3-qabfe-sec-resubmit",
-            className="md3-card",
-            children=[
-                html.H3("Targeted Stage / Replicate Resubmission (resubmit_selected.sh)"),
-                html.Div(
-                    className="md3-form-grid",
-                    style={
-                        "alignItems": "end",
-                        "gridTemplateColumns": "repeat(auto-fit, minmax(170px, 1fr))",
-                    },
-                    children=[
-                        html.Div(
-                            style={"gridColumn": "1 / -1"},
-                            children=[
-                                html.Div("Target Stages / Legs", className="md3-field-label"),
-                                dcc.Checklist(
-                                    id="md3-qabfe-resubmit-stages",
-                                    options=resubmit_opts,
-                                    value=[resubmit_opts[0]["value"]] if resubmit_opts else [],
-                                    labelStyle={
-                                        "display": "inline-block",
-                                        "marginRight": "12px",
-                                        "fontSize": "var(--fs-small)",
-                                    },
-                                ),
-                            ],
-                        ),
-                        _labeled_dropdown(
-                            html,
-                            dcc,
-                            "Strategy",
-                            "md3-qabfe-resubmit-strategy",
-                            [
-                                {"label": "failed (missing/crashed reps)", "value": "failed"},
-                                {"label": "extend_reps (append seeds)", "value": "extend_reps"},
-                                {"label": "extend_md (extend steps)", "value": "extend_md"},
-                            ],
-                            value="failed",
-                        ),
-                        _labeled_dropdown(
-                            html,
-                            dcc,
-                            "Runner Mode",
-                            "md3-qabfe-resubmit-mode",
-                            [
-                                {"label": "slurm (sbatch)", "value": "slurm"},
-                                {"label": "local (bash)", "value": "local"},
-                            ],
-                            value="slurm",
-                        ),
-                        _labeled_input(
-                            html,
-                            dcc,
-                            "Extra Replicates",
-                            "md3-qabfe-resubmit-extra-reps",
-                            value=2,
-                            input_type="number",
-                        ),
-                        _labeled_input(
-                            html,
-                            dcc,
-                            "Step Multiplier",
-                            "md3-qabfe-resubmit-mult",
-                            value=2.0,
-                            input_type="number",
-                        ),
-                        html.Button(
-                            "Generate resubmit_selected.sh",
-                            id="md3-qabfe-resubmit-btn",
-                            n_clicks=0,
-                            className="md3-btn",
-                        ),
-                    ],
-                ),
-                html.Pre(
-                    id="md3-qabfe-resubmit-output",
-                    className="md3-log-pre",
-                    children="Select stages and generate targeted resubmission plan.",
-                ),
-            ],
-        ),
-    ]
-    sections = [
-        {"id": "md3-qabfe-sec-controls", "label": "Run & Batch"},
-        {"id": "md3-qabfe-sec-cycle", "label": "Cycle Waterfall", "count": len(cycle_rows)},
-        {"id": "md3-qabfe-sec-diagnostics", "label": "Overlap & Convergence"},
-        {"id": "md3-qabfe-sec-boresch", "label": "Boresch Anchors"},
-        {"id": "md3-qabfe-sec-batch", "label": "Batch Summary", "count": len(batch_opts)},
-        {"id": "md3-qabfe-sec-resubmit", "label": "Resubmission"},
-    ]
-    return [
-        html.Div(
-            className="md3-panel-header",
-            children=[
-                html.H2("Q-ABFE \u00b7 Cycle Diagnostics & Batch Analysis"),
-                html.Span(
-                    "Mode B \u2014 waterfall, MBAR overlap, Boresch & resubmission", className="md3-caption"
-                ),
-            ],
-        ),
-        build_analysis_shell(
-            sections,
-            main_sections,
-            [build_inspector_rows(inspector_rows)],
-            inspector_title="Cycle Inspector",
-            shell_id="md3-qabfe-analysis-shell",
-        ),
-    ]
+            ),
+        ],
+    )
+
+    resub_dialog = build_resubmission_dialog(
+        "qabfe",
+        is_open=False,
+        legs_options=resubmit_opts,
+        selected_legs=[o["value"] for o in resubmit_opts],
+        output_path=str(Path(proj_path) / "resubmit_selected.sh") if proj_path else "resubmit_selected.sh",
+    )
+
+    hidden_export_triggers = html.Div(
+        style={"display": "none"},
+        children=[
+            html.Button(
+                "Export Waterfall Trigger",
+                id={"type": EXPORT_FIG_OPEN_TYPE, "index": "md3-qabfe-waterfall-graph"},
+                n_clicks=0,
+                type="button",
+            ),
+        ],
+    )
+
+    return [summary_strip, tabs_card, resub_dialog, hidden_export_triggers]
 
 
 def build_qabfe_tab(
@@ -1123,25 +1548,36 @@ def build_qabfe_tab(
     hpc_backend: Any = None,
     **_: Any,
 ) -> Any:
-    """Build the QABFE panel, rendering ONLY Mode A (``mode="setup"``) or Mode B (``"analyze"``)."""
+    """Build the Q-ABFE panel, rendering ONLY Setup (``mode="setup"``) or Results (``"analyze"``)."""
     dash_mods = get_dash_modules()
     dcc = dash_mods["dcc"]
     html = dash_mods["html"]
 
     proj_path = str((project_state or {}).get("resolved_root") or (project_state or {}).get("path") or "")
     wf = str((project_state or {}).get("workflow") or "")
+    exp_path = (project_state or {}).get("experimental_path") or None
     active_mode = normalize_mode(mode)
 
     initial_run = {}  # type: Dict[str, Any]
     initial_batch = {}  # type: Dict[str, Any]
+    selected_target = None  # type: Optional[str]
     if active_mode == "analyze" and proj_path and Path(proj_path).exists():
         if wf == "qabfe_batch":
-            initial_batch = load_qabfe_batch(proj_path)
-            first_name = next(iter(initial_batch.get("runs", {})), None)
-            if first_name:
-                initial_run = initial_batch["runs"][first_name]
+            initial_batch = load_qabfe_batch(proj_path, exp_data=exp_path)
+            selected_target = _pick_first_valid_target(initial_batch)
+            if selected_target:
+                initial_run = (initial_batch.get("runs") or {}).get(selected_target, {})
         elif wf == "qabfe":
             initial_run = load_qabfe_run(proj_path)
+        else:
+            probe = load_qabfe_batch(proj_path, exp_data=exp_path)
+            if len(probe.get("targets") or []) > 1:
+                initial_batch = probe
+                selected_target = _pick_first_valid_target(initial_batch)
+                if selected_target:
+                    initial_run = (initial_batch.get("runs") or {}).get(selected_target, {})
+            else:
+                initial_run = load_qabfe_run(proj_path)
 
     if active_mode == "setup":
         setup_children = _build_qabfe_setup_children(
@@ -1157,6 +1593,7 @@ def build_qabfe_tab(
             proj_path=proj_path,
             initial_run=initial_run,
             initial_batch=initial_batch,
+            selected_target=selected_target,
         )
 
     return html.Div(
@@ -1165,6 +1602,13 @@ def build_qabfe_tab(
             dcc.Store(id="md3-qabfe-run-store", data=initial_run),
             dcc.Store(id="md3-qabfe-batch-store", data=initial_batch),
             dcc.Store(id="md3-qabfe-boresch-store", data={}),
+            dcc.Store(id=SELECTED_TARGET_STORE, data=selected_target),
+            dcc.Store(id="qabfe-drawer-open-store", data=False),
+            dcc.Store(id="qabfe-excluded-store", data=[]),
+            dcc.Store(id="qabfe-show-excluded-store", data=False),
+            dcc.Store(id="qabfe-resub-open-store", data=False),
+            dcc.Store(id="qabfe-resub-targets-store", data=[]),
+            dcc.Store(id="qabfe-project-dir-store", data=proj_path),
             html.Div(
                 id="md3-qabfe-setup-panel",
                 style={"display": "block"} if active_mode == "setup" else {"display": "none"},
@@ -1186,9 +1630,11 @@ def register_qabfe_callbacks(
     job_runner: Any = None,
     user_path: Optional[Union[Path, str]] = None,
 ) -> None:
-    """Register interactive Mode A and Mode B Dash callbacks for the QABFE tab (6 callbacks)."""
+    """Register interactive Setup and Results Dash callbacks for the Q-ABFE tab."""
     dash_mods = get_dash_modules()
     html = dash_mods["html"]
+    dcc = dash_mods["dcc"]
+    ALL = dash_mods["ALL"]
     Input = dash_mods["Input"]
     Output = dash_mods["Output"]
     State = dash_mods["State"]
@@ -1453,223 +1899,721 @@ def register_qabfe_callbacks(
 
     @app.callback(
         [
-            Output("md3-qabfe-run-store", "data"),
             Output("md3-qabfe-batch-store", "data"),
-            Output("md3-qabfe-batch-target-select", "options"),
-            Output("md3-qabfe-batch-target-select", "value"),
-            Output("md3-qabfe-stage-select", "options"),
-            Output("md3-qabfe-stage-select", "value"),
-            Output("md3-qabfe-resubmit-stages", "options"),
-            Output("md3-qabfe-batch-table", "children"),
-            Output("md3-qabfe-batch-corr-graph", "figure"),
-            Output("md3-qabfe-project-dir", "value"),
+            Output("md3-qabfe-run-store", "data"),
+            Output("qabfe-project-dir-store", "data"),
         ],
         [
-            Input("md3-qabfe-load-btn", "n_clicks"),
-            Input("md3-qabfe-recompute-btn", "n_clicks"),
-            Input("md3-qabfe-batch-target-select", "value"),
+            Input("qabfe-recompute-btn", "n_clicks"),
             Input("md3-project-store", "data"),
         ],
         [
-            State("md3-qabfe-project-dir", "value"),
-            State("md3-qabfe-exp-path", "value"),
+            State("qabfe-project-dir-store", "data"),
             State("md3-qabfe-batch-store", "data"),
+            State("md3-qabfe-run-store", "data"),
+            State(SELECTED_TARGET_STORE, "data"),
         ],
     )
-    def _load_or_select_qabfe(
-        load_clicks: Optional[int],
+    def _recompute_or_sync_qabfe(
         recompute_clicks: Optional[int],
-        selected_target: Optional[str],
         project_state: Optional[Mapping[str, Any]],
-        project_dir: Optional[str],
-        exp_path: Optional[str],
+        stored_dir: Optional[str],
         current_batch: Optional[Dict[str, Any]],
-    ):
+        current_run: Optional[Dict[str, Any]],
+        selected_target: Optional[str],
+    ) -> Tuple[Any, Any, Any]:
         triggered = getattr(callback_context, "triggered", None) or []
         trig_id = triggered[0].get("prop_id", "").split(".", 1)[0] if triggered else ""
+        wf = str((project_state or {}).get("workflow") or "")
+        state_dir = str(
+            (project_state or {}).get("resolved_root") or (project_state or {}).get("path") or ""
+        )
+        exp_path = (project_state or {}).get("experimental_path") or None
+
+        if trig_id == "qabfe-recompute-btn" and recompute_clicks:
+            root_str = str(state_dir or stored_dir or (current_batch or {}).get("batch_dir") or (current_run or {}).get("project_dir") or "")
+            if not root_str or not Path(root_str).exists():
+                return no_update, no_update, no_update
+            targets = list((current_batch or {}).get("targets") or [])
+            if len(targets) > 1:
+                recomputed_runs = {}  # type: Dict[str, Dict[str, Any]]
+                for t in targets:
+                    t_dir = t.get("project_dir")
+                    if t_dir and Path(str(t_dir)).exists():
+                        recomputed_runs[str(t["name"])] = load_qabfe_run(t_dir, recompute=True, cache=False)
+                batch_data = load_qabfe_batch(root_str, exp_data=exp_path, cache=False)
+                if recomputed_runs:
+                    batch_data["runs"] = recomputed_runs
+                sel = selected_target if selected_target in (batch_data.get("runs") or {}) else _pick_first_valid_target(batch_data)
+                run_data = (batch_data.get("runs") or {}).get(sel, {}) if sel else {}
+                return batch_data, run_data, root_str
+            run_data = load_qabfe_run(root_str, recompute=True, cache=False)
+            return {}, run_data, root_str
+
         if trig_id == "md3-project-store":
-            wf = str((project_state or {}).get("workflow") or "")
-            state_dir = str(
-                (project_state or {}).get("resolved_root") or (project_state or {}).get("path") or ""
-            )
             if wf not in ("qabfe", "qabfe_batch") or not state_dir or not Path(state_dir).exists():
-                return (no_update,) * 10
-            target_dir = state_dir
-            sync_dir_val: Any = state_dir
-        elif trig_id == "md3-qabfe-batch-target-select" and current_batch and selected_target:
-            target_dir = str(project_dir or "")
-            sync_dir_val = no_update
-        elif load_clicks or recompute_clicks:
-            target_dir = str(
-                project_dir
-                or (project_state or {}).get("resolved_root")
-                or (project_state or {}).get("path")
-                or ""
-            )
-            sync_dir_val = no_update
-        else:
-            return (
-                {},
-                {},
-                [],
-                None,
-                [],
-                None,
-                [],
-                _render_batch_table(html, {}),
-                build_batch_correlation_figure({}),
-                no_update,
-            )
+                return no_update, no_update, no_update
+            if state_dir == str(stored_dir or "") and (current_batch or current_run):
+                return no_update, no_update, no_update
+            if wf == "qabfe_batch":
+                batch_data = load_qabfe_batch(state_dir, exp_data=exp_path)
+                sel = _pick_first_valid_target(batch_data)
+                run_data = (batch_data.get("runs") or {}).get(sel, {}) if sel else {}
+                return batch_data, run_data, state_dir
+            return {}, load_qabfe_run(state_dir), state_dir
 
-        if trig_id == "md3-qabfe-batch-target-select" and current_batch and selected_target:
-            runs = current_batch.get("runs") or {}
-            run_data = runs.get(selected_target, {})
-            batch_data = current_batch
-        else:
-            if not target_dir:
-                return (
-                    {},
-                    {},
-                    [],
-                    None,
-                    [],
-                    None,
-                    [],
-                    _render_batch_table(html, {}),
-                    build_batch_correlation_figure({}),
-                    no_update,
-                )
-            recompute = trig_id == "md3-qabfe-recompute-btn"
-            p = Path(target_dir)
-            if not recompute:
-                resolved_exp = exp_path or (project_state or {}).get("experimental_path") or None
-                batch_probe = load_qabfe_batch(p, exp_data=resolved_exp)
-                if len(batch_probe.get("targets", [])) > 1 or (
-                    len(batch_probe.get("targets", [])) == 1
-                    and Path(batch_probe["targets"][0]["project_dir"]) != p
-                ):
-                    batch_data = batch_probe
-                    first_name = batch_data["targets"][0]["name"]
-                    run_data = batch_data["runs"][first_name]
-                    selected_target = first_name
-                else:
-                    batch_data = {}
-                    run_data = load_qabfe_run(p, recompute=False)
-                    selected_target = None
+        return no_update, no_update, no_update
+
+    @app.callback(
+        [
+            Output(SELECTED_TARGET_STORE, "data"),
+            Output("qabfe-drawer-open-store", "data"),
+            Output("qabfe-excluded-store", "data"),
+            Output("qabfe-show-excluded-store", "data"),
+            Output("qabfe-triage-grid", "selectedRows"),
+        ],
+        [
+            Input("md3-qabfe-batch-bar-graph", "clickData"),
+            Input("md3-qabfe-batch-corr-graph", "clickData"),
+            Input("qabfe-triage-grid", "cellClicked"),
+            Input({"type": "qabfe-row-btn", "index": ALL}, "n_clicks"),
+            Input("qabfe-drawer-close-btn", "n_clicks"),
+            Input("qabfe-drawer-prev-btn", "n_clicks"),
+            Input("qabfe-drawer-next-btn", "n_clicks"),
+            Input("qabfe-drawer-exclude-btn", "n_clicks"),
+            Input("qabfe-bulk-exclude-btn", "n_clicks"),
+            Input("qabfe-bulk-restore-btn", "n_clicks"),
+            Input("qabfe-bulk-clear-btn", "n_clicks"),
+            Input("qabfe-restore-all-btn", "n_clicks"),
+            Input("qabfe-show-excluded-btn", "n_clicks"),
+        ],
+        [
+            State(SELECTED_TARGET_STORE, "data"),
+            State("qabfe-drawer-open-store", "data"),
+            State("qabfe-excluded-store", "data"),
+            State("qabfe-show-excluded-store", "data"),
+            State("md3-qabfe-batch-store", "data"),
+            State("qabfe-status-filter", "value"),
+            State("qabfe-flags-filter", "value"),
+            State("qabfe-search-input", "value"),
+            State("qabfe-triage-grid", "selectedRows"),
+        ],
+    )
+    def _handle_qabfe_selection_and_exclusions(
+        bar_click: Optional[Dict[str, Any]],
+        corr_click: Optional[Dict[str, Any]],
+        grid_cell: Optional[Dict[str, Any]],
+        _row_btn_clicks: Any,
+        drawer_close_clicks: Optional[int],
+        drawer_prev_clicks: Optional[int],
+        drawer_next_clicks: Optional[int],
+        drawer_excl_clicks: Optional[int],
+        bulk_excl_clicks: Optional[int],
+        bulk_rest_clicks: Optional[int],
+        bulk_clear_clicks: Optional[int],
+        restore_all_clicks: Optional[int],
+        show_excl_clicks: Optional[int],
+        cur_target: Optional[str],
+        cur_open: Optional[bool],
+        cur_excluded: Optional[List[str]],
+        cur_show_excl: Optional[bool],
+        batch_data: Optional[Mapping[str, Any]],
+        status_filter: Optional[str],
+        flags_filter: Optional[List[str]],
+        search_query: Optional[str],
+        selected_rows: Optional[List[Dict[str, Any]]],
+    ) -> Tuple[Any, ...]:
+        triggered = getattr(callback_context, "triggered", None) or []
+        if not triggered:
+            return (no_update,) * 5
+        prop_id = str(triggered[0].get("prop_id") or "")
+        trig_val = triggered[0].get("value")
+        trig_id = prop_id.rsplit(".", 1)[0]
+
+        targets = list((batch_data or {}).get("targets") or [])
+        valid_names = {str(r.get("name")) for r in targets}
+        excl_list = [str(t) for t in (cur_excluded or []) if str(t) in valid_names]
+        show_excl = bool(cur_show_excl)
+
+        def _extract_click_target(cd: Optional[Dict[str, Any]]) -> Optional[str]:
+            if not cd or not isinstance(cd, dict):
+                return None
+            pts = cd.get("points") or []
+            if not pts:
+                return None
+            val = pts[0].get("customdata") or pts[0].get("x")
+            if isinstance(val, (list, tuple)):
+                val = val[0] if val else None
+            return str(val) if val in valid_names else None
+
+        if trig_id in ("md3-qabfe-batch-bar-graph", "md3-qabfe-batch-corr-graph"):
+            picked = _extract_click_target(
+                bar_click if trig_id == "md3-qabfe-batch-bar-graph" else corr_click
+            )
+            if not picked:
+                return (no_update,) * 5
+            return picked, True, no_update, no_update, no_update
+
+        if trig_id == "qabfe-triage-grid" and grid_cell:
+            if str(grid_cell.get("colId") or "") == "0":
+                return (no_update,) * 5
+            picked = grid_cell.get("rowId") or (grid_cell.get("data") or {}).get("name")
+            if not picked or str(picked) not in valid_names:
+                return (no_update,) * 5
+            return str(picked), True, no_update, no_update, no_update
+
+        if trig_id.startswith("{") and trig_val:
+            try:
+                picked = str(json.loads(trig_id).get("index") or "")
+            except (TypeError, ValueError):
+                picked = ""
+            if picked in valid_names:
+                return picked, True, no_update, no_update, no_update
+            return (no_update,) * 5
+
+        if trig_id == "qabfe-drawer-close-btn" and drawer_close_clicks:
+            return cur_target, False, no_update, no_update, no_update
+
+        if trig_id in ("qabfe-drawer-prev-btn", "qabfe-drawer-next-btn"):
+            if not (drawer_prev_clicks or drawer_next_clicks):
+                return (no_update,) * 5
+            filtered = filter_qabfe_targets(
+                targets,
+                status_filter=status_filter or "all",
+                selected_flags=flags_filter or [],
+                search_query=search_query or "",
+                excluded_targets=excl_list,
+                show_excluded_only=show_excl,
+            )
+            order = [str(r["name"]) for r in filtered] or [str(r["name"]) for r in targets]
+            if not order:
+                return (no_update,) * 5
+            step = -1 if trig_id == "qabfe-drawer-prev-btn" else 1
+            if cur_target in order:
+                nxt = order[(order.index(cur_target) + step) % len(order)]
             else:
-                batch_data = {}
-                run_data = load_qabfe_run(p, recompute=True)
-                selected_target = None
+                nxt = order[0]
+            return nxt, True, no_update, no_update, no_update
 
-        batch_opts = [
-            {"label": f"{r['name']} ({r['status']})", "value": r["name"]}
-            for r in (batch_data.get("targets") or [])
+        if trig_id == "qabfe-drawer-exclude-btn" and drawer_excl_clicks and cur_target in valid_names:
+            if cur_target in excl_list:
+                excl_list = [t for t in excl_list if t != cur_target]
+            else:
+                excl_list.append(cur_target)
+            return no_update, no_update, excl_list, no_update, no_update
+
+        checked_names = [
+            str(r.get("name"))
+            for r in (selected_rows or [])
+            if isinstance(r, dict) and r.get("name") in valid_names
         ]
-        stage_opts, first_stage = _stage_options_for_run(run_data)
-        resubmit_opts = _resubmit_stage_choices(run_data)
+        if trig_id == "qabfe-bulk-exclude-btn" and bulk_excl_clicks:
+            for t in checked_names:
+                if t not in excl_list:
+                    excl_list.append(t)
+            return no_update, no_update, excl_list, no_update, []
+
+        if trig_id == "qabfe-bulk-restore-btn" and bulk_rest_clicks:
+            rm = set(checked_names)
+            excl_list = [t for t in excl_list if t not in rm]
+            if not excl_list:
+                show_excl = False
+            return no_update, no_update, excl_list, show_excl, []
+
+        if trig_id == "qabfe-bulk-clear-btn" and bulk_clear_clicks:
+            return no_update, no_update, no_update, no_update, []
+
+        if trig_id == "qabfe-restore-all-btn" and restore_all_clicks:
+            return no_update, no_update, [], False, no_update
+
+        if trig_id == "qabfe-show-excluded-btn" and show_excl_clicks:
+            return no_update, no_update, no_update, (not show_excl), no_update
+
+        return (no_update,) * 5
+
+    @app.callback(
+        [
+            Output("qabfe-strip-counts", "children"),
+            Output("qabfe-strip-stats", "children"),
+            Output("qabfe-exclusions-segment", "style"),
+            Output("qabfe-exclusions-label", "children"),
+            Output("qabfe-show-excluded-btn", "children"),
+            Output("md3-qabfe-batch-bar-graph", "figure"),
+            Output("qabfe-status-filter", "options"),
+            Output("qabfe-flags-filter", "options"),
+            Output("qabfe-table-container", "children"),
+            Output("qabfe-bulk-bar", "style"),
+            Output("qabfe-bulk-count", "children"),
+            Output("md3-qabfe-batch-corr-graph", "figure"),
+        ],
+        [
+            Input("md3-qabfe-batch-store", "data"),
+            Input(SELECTED_TARGET_STORE, "data"),
+            Input("qabfe-excluded-store", "data"),
+            Input("qabfe-show-excluded-store", "data"),
+            Input("qabfe-status-filter", "value"),
+            Input("qabfe-flags-filter", "value"),
+            Input("qabfe-search-input", "value"),
+            Input("qabfe-triage-grid", "selectedRows"),
+            Input("qabfe-corr-options", "value"),
+        ],
+    )
+    def _update_qabfe_batch_overview(
+        batch_data: Optional[Mapping[str, Any]],
+        selected_target: Optional[str],
+        excluded_targets: Optional[List[str]],
+        show_excl_only: Optional[bool],
+        status_filter: Optional[str],
+        flags_filter: Optional[List[str]],
+        search_query: Optional[str],
+        selected_rows: Optional[List[Dict[str, Any]]],
+        corr_options: Optional[List[str]],
+    ) -> Tuple[Any, ...]:
+        targets = list((batch_data or {}).get("targets") or [])
+        if len(targets) <= 1:
+            return (no_update,) * 12
+
+        excl = [str(t) for t in (excluded_targets or [])]
+        stats_payload = compute_qabfe_batch_summary_stats(batch_data or {}, excluded_targets=excl)
+        status_counts, flag_opts = qabfe_status_and_flag_counts(targets, excluded_targets=excl)
+        filtered = filter_qabfe_targets(
+            targets,
+            status_filter=status_filter or "all",
+            selected_flags=flags_filter or [],
+            search_query=search_query or "",
+            excluded_targets=excl,
+            show_excluded_only=bool(show_excl_only),
+        )
+
+        counts_children = [
+            html.Strong(f"{stats_payload['total']} targets"),
+            html.Span(f"\u2715 {stats_payload['bad']}", className="md3-status-pill is-bad"),
+            html.Span(f"\u25b2 {stats_payload['fair']}", className="md3-status-pill is-fair"),
+            html.Span(f"\u25cf {stats_payload['good']}", className="md3-status-pill is-good"),
+        ]
+        stat_nodes = [
+            html.Span(
+                className="md3-stat-readout",
+                title=st["tooltip"],
+                children=[html.Span(st["label"], className="md3-caption"), html.Strong(st["value"])],
+            )
+            for st in _qabfe_batch_strip_stats(stats_payload)
+        ]
+
+        excl_n = int(stats_payload["excluded_count"])
+        excl_style = {"display": "inline-flex" if excl_n > 0 else "none"}
+        excl_label = f"\u25b2 {excl_n} excluded from statistics"
+        show_btn_txt = "Show all" if show_excl_only else "Show"
+
+        bar_fig = build_batch_dg_bar_figure(
+            batch_data or {},
+            theme="light",
+            selected_target=selected_target,
+            excluded_targets=excl,
+            show_title=False,
+        )
+
+        chip_opts = build_status_filter_options(status_counts)
+        nz_flag_opts = [
+            {"label": f"{o['label']} ({o['count']})", "value": o["value"]}
+            for o in flag_opts
+            if int(o.get("count") or 0) > 0
+        ]
+        table_node = _render_batch_table(
+            html,
+            batch_data or {},
+            targets_subset=filtered,
+            selected_target=selected_target,
+            excluded_targets=excl,
+        )
+
+        sel_n = len(selected_rows or [])
+        bulk_style = {"display": "flex" if sel_n > 0 else "none"}
+        bulk_txt = f"{sel_n} selected"
+
+        has_exp = int((stats_payload.get("metrics") or {}).get("n_with_exp") or 0) > 0
+        opts_set = set(corr_options or [])
+        corr_fig = (
+            build_batch_correlation_figure(
+                batch_data or {},
+                theme="light",
+                selected_target=selected_target,
+                excluded_targets=excl,
+                show_ols=("ols" in opts_set),
+                show_quadrants=("quad" in opts_set),
+                hover_only_labels=True,
+                show_title=False,
+                show_stats_annotation=False,
+            )
+            if has_exp
+            else no_update
+        )
+
         return (
-            run_data,
-            batch_data,
-            batch_opts,
-            selected_target,
-            stage_opts,
-            first_stage,
-            resubmit_opts,
-            _render_batch_table(html, batch_data),
-            build_batch_correlation_figure(batch_data),
-            sync_dir_val,
+            counts_children,
+            stat_nodes,
+            excl_style,
+            excl_label,
+            show_btn_txt,
+            bar_fig,
+            chip_opts,
+            nz_flag_opts,
+            table_node,
+            bulk_style,
+            bulk_txt,
+            corr_fig,
         )
 
     @app.callback(
         [
-            Output("md3-qabfe-run-summary-badges", "children"),
-            Output("md3-qabfe-waterfall-graph", "figure"),
-            Output("md3-qabfe-cycle-table", "children"),
-            Output("md3-qabfe-overlap-graph", "figure"),
-            Output("md3-qabfe-convergence-graph", "figure"),
-            Output("md3-qabfe-boresch-graph", "figure"),
+            Output("qabfe-detail-drawer", "className"),
+            Output("qabfe-drawer-title", "children"),
+            Output("qabfe-drawer-status-pill", "children"),
+            Output("qabfe-drawer-reason", "children"),
+            Output("qabfe-drawer-summary", "children"),
+            Output("qabfe-drawer-exclude-btn", "children"),
+            Output("qabfe-drawer-tab-body", "children"),
         ],
         [
+            Input(SELECTED_TARGET_STORE, "data"),
+            Input("qabfe-drawer-open-store", "data"),
+            Input("qabfe-drawer-tabs", "value"),
+            Input("md3-qabfe-batch-store", "data"),
+            Input("qabfe-excluded-store", "data"),
+        ],
+    )
+    def _update_qabfe_drawer(
+        selected_target: Optional[str],
+        is_open: Optional[bool],
+        active_tab: Optional[str],
+        batch_data: Optional[Mapping[str, Any]],
+        excluded_targets: Optional[List[str]],
+    ) -> Tuple[Any, ...]:
+        targets = list((batch_data or {}).get("targets") or [])
+        runs = (batch_data or {}).get("runs") or {}
+        target_row = next((r for r in targets if r.get("name") == selected_target), None)
+        run_data = runs.get(selected_target) if selected_target else None
+        drawer_open = bool(is_open and selected_target and (target_row is not None or run_data is not None))
+        drawer_cls = "md3-drawer md3-detail-drawer" + (" is-open" if drawer_open else "")
+        if not drawer_open:
+            return drawer_cls, (selected_target or "Target Details"), [], "", [], "Exclude", []
+
+        info = target_row or run_data or {}
+        grade = str(info.get("grade") or "missing").lower()
+        reason_txt = format_qabfe_status_reason(info, short=False)
+        metrics_nodes = [
+            html.Div(
+                className="md3-stat-readout",
+                children=[html.Span(lbl, className="md3-caption"), html.Strong(val)],
+            )
+            for lbl, val in _drawer_summary_for_run(target_row, run_data)
+        ]
+        is_excl = selected_target in set(excluded_targets or [])
+        excl_label = "Restore" if is_excl else "Exclude"
+        body = _render_qabfe_diagnostic_tab(
+            html,
+            dcc,
+            str(active_tab or "cycle"),
+            run_data,
+            theme="light",
+            in_drawer=True,
+        )
+        return (
+            drawer_cls,
+            str(selected_target),
+            [status_pill(grade)],
+            reason_txt,
+            metrics_nodes,
+            excl_label,
+            body,
+        )
+
+    @app.callback(
+        Output("qabfe-single-tab-body", "children"),
+        [
+            Input("qabfe-single-tabs", "value"),
             Input("md3-qabfe-run-store", "data"),
+        ],
+    )
+    def _update_qabfe_single_tab_body(
+        active_tab: Optional[str],
+        run_data: Optional[Mapping[str, Any]],
+    ) -> Any:
+        return _render_qabfe_diagnostic_tab(
+            html,
+            dcc,
+            str(active_tab or "cycle"),
+            run_data,
+            theme="light",
+            in_drawer=False,
+        )
+
+    @app.callback(
+        Output("md3-qabfe-overlap-slot", "children"),
+        [
             Input("md3-qabfe-stage-select", "value"),
             Input("md3-qabfe-rep-select", "value"),
         ],
+        [
+            State("md3-qabfe-batch-store", "data"),
+            State("md3-qabfe-run-store", "data"),
+            State(SELECTED_TARGET_STORE, "data"),
+        ],
     )
-    def _refresh_run_visuals(
-        run_data: Optional[Dict[str, Any]],
+    def _update_qabfe_overlap_slot(
         stage_key: Optional[str],
         rep_idx: Optional[int],
-    ):
-        data = run_data or {"mode": "abfe", "protocol": "eq", "status": "empty"}
-        grade = str(data.get("grade", "missing"))
-        flags_txt = ", ".join(data.get("qc_flags") or []) or "PASS"
-        dg_val = data.get("dg_total_kcal")
-        sem_val = data.get("sem_kcal")
-        summary = [
-            _render_qc_badge(html, flags_txt, grade),
-            html.Span(
-                f" | {data.get('name', 'Run')} ({data.get('protocol', 'eq')}/{data.get('mode', 'abfe')}, {data.get('status', 'empty')}) "
-                + (
-                    f"| {data.get('result_label', 'dG')} = {float(dg_val):+.3f} \u00b1 {float(sem_val or 0.0):.3f} kcal/mol"
-                    if dg_val is not None
-                    else ""
-                ),
-                className="md3-caption",
-            ),
-        ]
-        rep_i = int(rep_idx or 0)
-        return (
-            summary,
-            build_cycle_waterfall_figure(data),
-            _render_cycle_table(html, build_cycle_component_table(data)),
-            build_mbar_overlap_figure(data, stage_key=stage_key, replicate_idx=rep_i),
-            build_stage_convergence_figure(data, stage_key=stage_key, leg=stage_key or "water"),
-            build_boresch_diagnostics_figure(
-                data.get("boresch_logs", {}), boresch_params=data.get("boresch_params")
-            ),
+        batch_data: Optional[Mapping[str, Any]],
+        run_store: Optional[Mapping[str, Any]],
+        selected_target: Optional[str],
+    ) -> Any:
+        runs = (batch_data or {}).get("runs") or {}
+        run_data = runs.get(selected_target) if (runs and selected_target in runs) else (run_store or {})
+        return _render_overlap_graph_or_empty(
+            dcc,
+            run_data,
+            stage_key=stage_key,
+            rep_idx=int(rep_idx or 0),
+            theme="light",
         )
 
     @app.callback(
-        Output("md3-qabfe-resubmit-output", "children"),
-        [Input("md3-qabfe-resubmit-btn", "n_clicks")],
+        Output("md3-qabfe-conv-slot", "children"),
+        [Input("md3-qabfe-conv-stage-select", "value")],
         [
+            State("md3-qabfe-batch-store", "data"),
             State("md3-qabfe-run-store", "data"),
-            State("md3-qabfe-project-dir", "value"),
-            State("md3-qabfe-resubmit-stages", "value"),
-            State("md3-qabfe-resubmit-strategy", "value"),
-            State("md3-qabfe-resubmit-mode", "value"),
-            State("md3-qabfe-resubmit-extra-reps", "value"),
-            State("md3-qabfe-resubmit-mult", "value"),
+            State(SELECTED_TARGET_STORE, "data"),
         ],
     )
-    def _generate_resubmit_script(
-        n_clicks: Optional[int],
-        run_data: Optional[Dict[str, Any]],
-        project_dir: Optional[str],
-        stages: Optional[List[str]],
+    def _update_qabfe_conv_slot(
+        stage_key: Optional[str],
+        batch_data: Optional[Mapping[str, Any]],
+        run_store: Optional[Mapping[str, Any]],
+        selected_target: Optional[str],
+    ) -> Any:
+        runs = (batch_data or {}).get("runs") or {}
+        run_data = runs.get(selected_target) if (runs and selected_target in runs) else (run_store or {})
+        return _render_conv_graph_or_empty(
+            dcc,
+            run_data,
+            stage_key=stage_key,
+            theme="light",
+        )
+
+    @app.callback(
+        [
+            Output("qabfe-resub-open-store", "data"),
+            Output("qabfe-resub-targets-store", "data"),
+            Output("qabfe-resub-modal", "style"),
+            Output("qabfe-resub-legs", "options"),
+            Output("qabfe-resub-legs", "value"),
+            Output("qabfe-resub-cli-preview", "children"),
+            Output("qabfe-resub-files-preview", "children"),
+        ],
+        [
+            Input("qabfe-bulk-resubmit-btn", "n_clicks"),
+            Input("qabfe-drawer-resubmit-btn", "n_clicks"),
+            Input("qabfe-single-resubmit-btn", "n_clicks"),
+            Input("qabfe-resub-close-btn", "n_clicks"),
+            Input("qabfe-resub-cancel-btn", "n_clicks"),
+            Input("qabfe-resub-write-btn", "n_clicks"),
+            Input("qabfe-resub-strategy", "value"),
+            Input("qabfe-resub-execution", "value"),
+            Input("qabfe-resub-legs", "value"),
+            Input("qabfe-resub-extra-reps", "value"),
+            Input("qabfe-resub-steps", "value"),
+            Input("qabfe-resub-walltime", "value"),
+            Input("qabfe-resub-outpath", "value"),
+        ],
+        [
+            State("qabfe-resub-open-store", "data"),
+            State("qabfe-resub-targets-store", "data"),
+            State("md3-qabfe-batch-store", "data"),
+            State("md3-qabfe-run-store", "data"),
+            State("qabfe-triage-grid", "selectedRows"),
+            State(SELECTED_TARGET_STORE, "data"),
+        ],
+    )
+    def _handle_qabfe_resubmission_dialog(
+        bulk_clicks: Optional[int],
+        drawer_clicks: Optional[int],
+        single_clicks: Optional[int],
+        close_clicks: Optional[int],
+        cancel_clicks: Optional[int],
+        write_clicks: Optional[int],
         strategy: Optional[str],
-        run_mode: Optional[str],
+        execution: Optional[str],
+        legs: Optional[List[str]],
         extra_reps: Optional[int],
-        step_mult: Optional[float],
-    ):
-        if not n_clicks:
-            return "Select stages and generate targeted resubmission plan."
-        target_root = (run_data or {}).get("project_dir") or project_dir
-        if not target_root:
-            return "Enter or load a Q-ABFE project directory first."
-        try:
-            plan = build_qabfe_resubmit_plan(
-                target_root,
-                stages or [],
-                strategy=strategy or "failed",
-                mode=run_mode or "slurm",
-                extra_replicates=int(extra_reps or 2),
-                step_multiplier=float(step_mult) if step_mult else None,
-                apply_changes=True,
-            )
-            return f"# Written to {plan['output_path']}\n\n{plan['script_text']}"
-        except Exception as exc:
-            return f"Resubmission generation error: {exc}"
+        steps_str: Optional[str],
+        walltime: Optional[str],
+        out_path: Optional[str],
+        cur_open: Optional[bool],
+        cur_targets: Optional[List[str]],
+        batch_data: Optional[Mapping[str, Any]],
+        run_store: Optional[Mapping[str, Any]],
+        selected_rows: Optional[List[Dict[str, Any]]],
+        selected_target: Optional[str],
+    ) -> Tuple[Any, ...]:
+        triggered = getattr(callback_context, "triggered", None) or []
+        trig_id = triggered[0].get("prop_id", "").split(".", 1)[0] if triggered else ""
+
+        is_open = bool(cur_open)
+        target_names = list(cur_targets or [])
+        if trig_id == "qabfe-bulk-resubmit-btn" and bulk_clicks:
+            target_names = [
+                str(r["name"])
+                for r in (selected_rows or [])
+                if isinstance(r, dict) and r.get("name")
+            ]
+            is_open = True
+        elif trig_id == "qabfe-drawer-resubmit-btn" and drawer_clicks and selected_target:
+            target_names = [str(selected_target)]
+            is_open = True
+        elif trig_id == "qabfe-single-resubmit-btn" and single_clicks:
+            r_name = str((run_store or {}).get("name") or "run")
+            target_names = [r_name]
+            is_open = True
+        elif trig_id in ("qabfe-resub-close-btn", "qabfe-resub-cancel-btn") and (
+            close_clicks or cancel_clicks
+        ):
+            is_open = False
+
+        runs = (batch_data or {}).get("runs") or {}
+        sample_run = runs.get(target_names[0]) if (target_names and target_names[0] in runs) else (run_store or {})
+        leg_opts = _resubmit_stage_choices(sample_run)
+        valid_leg_vals = {o["value"] for o in leg_opts}
+        chosen_legs = [lg for lg in (legs or []) if lg in valid_leg_vals]
+        if not chosen_legs and leg_opts:
+            chosen_legs = [o["value"] for o in leg_opts]
+
+        strat = str(strategy or "failed")
+        exec_mode = str(execution or "slurm")
+        reps_val = int(extra_reps or 2) if extra_reps is not None else 2
+        step_mult = None
+        if steps_str and str(steps_str).strip():
+            try:
+                step_mult = float(str(steps_str).strip())
+            except ValueError:
+                step_mult = None
+
+        batch_targets = list((batch_data or {}).get("targets") or [])
+        proj_root = str((batch_data or {}).get("batch_dir") or (run_store or {}).get("project_dir") or "")
+        out_clean = str(out_path or "").strip() or (
+            str(Path(proj_root) / "resubmit_selected.sh") if proj_root else "resubmit_selected.sh"
+        )
+        do_write = trig_id == "qabfe-resub-write-btn" and bool(write_clicks)
+
+        script_chunks = []  # type: List[str]
+        if len(batch_targets) > 1:
+            sel_dirs = [
+                Path(str(t["project_dir"]))
+                for t in batch_targets
+                if (not target_names or str(t["name"]) in set(target_names)) and t.get("project_dir")
+            ]
+        elif (run_store or {}).get("project_dir"):
+            sel_dirs = [Path(str(run_store["project_dir"]))]
+        else:
+            sel_dirs = []
+
+        if sel_dirs and chosen_legs:
+            for tdir in sel_dirs:
+                try:
+                    plan = build_qabfe_resubmit_plan(
+                        tdir,
+                        chosen_legs,
+                        strategy=strat,
+                        mode=exec_mode,
+                        extra_replicates=reps_val,
+                        step_multiplier=step_mult,
+                        walltime=(str(walltime).strip() if walltime and str(walltime).strip() else None),
+                        apply_changes=(do_write and len(sel_dirs) == 1),
+                    )
+                    script_chunks.append(f"# Target: {tdir.name}\n{plan.get('script_text', '')}")
+                except Exception as exc:
+                    script_chunks.append(f"# Target: {tdir.name} skipped ({exc})")
+            combined_script = "\n\n".join(script_chunks)
+            if do_write and len(sel_dirs) > 1:
+                Path(out_clean).write_text(combined_script + "\n", encoding="utf-8")
+        else:
+            combined_script = "#!/bin/bash\n# Select a Q-ABFE target and stages to preview resubmission.\n"
+
+        cli_txt = (
+            f"qfep_resubmit --workflow qabfe --strategy {strat} --mode {exec_mode} "
+            f"--stages {','.join(chosen_legs) if chosen_legs else 'none'} --out {out_clean}"
+        )
+        files_txt = f"# Written to {out_clean}\n\n{combined_script}" if do_write else combined_script
+        if do_write and job_runner is not None:
+            try:
+                job_runner.append_log(f"[CLI] {cli_txt}")
+            except Exception:
+                pass
+
+        return (
+            is_open,
+            target_names,
+            {"display": "flex" if is_open else "none"},
+            leg_opts,
+            chosen_legs,
+            cli_txt,
+            files_txt,
+        )
+
+    if hasattr(app, "clientside_callback"):
+        app.clientside_callback(
+            """
+            function(n_clicks) {
+                if (!n_clicks) { return window.dash_clientside.no_update; }
+                var btn = document.getElementById("md3-switcher-exp-data-btn");
+                if (btn) { btn.click(); }
+                return window.dash_clientside.no_update;
+            }
+            """,
+            Output("qabfe-add-exp-csv-btn", "title"),
+            [Input("qabfe-add-exp-csv-btn", "n_clicks")],
+        )
+        app.clientside_callback(
+            """
+            function(n_clicks) {
+                if (!n_clicks) { return window.dash_clientside.no_update; }
+                var btn = document.getElementById("md3-switcher-export-report-btn");
+                if (btn) { btn.click(); }
+                return window.dash_clientside.no_update;
+            }
+            """,
+            Output("qabfe-strip-export-report-btn", "title"),
+            [Input("qabfe-strip-export-report-btn", "n_clicks")],
+        )
+        app.clientside_callback(
+            """
+            function(strip_clicks, drawer_clicks) {
+                if (!strip_clicks && !drawer_clicks) { return window.dash_clientside.no_update; }
+                var trig = (window.dash_clientside.callback_context && window.dash_clientside.callback_context.triggered) || [];
+                var tid = trig.length ? String(trig[0].prop_id || "") : "";
+                var idx = tid.indexOf("qabfe-drawer-export-btn") !== -1 ? "md3-qabfe-waterfall-graph" : "md3-qabfe-batch-bar-graph";
+                var btns = document.querySelectorAll("button");
+                for (var i = 0; i < btns.length; i++) {
+                    if (btns[i].id && btns[i].id.indexOf(idx) !== -1 && btns[i].id.indexOf("md3-export-fig-open") !== -1) {
+                        btns[i].click();
+                        return window.dash_clientside.no_update;
+                    }
+                }
+                for (var j = 0; j < btns.length; j++) {
+                    if (btns[j].id && btns[j].id.indexOf("md3-qabfe-waterfall-graph") !== -1 && btns[j].id.indexOf("md3-export-fig-open") !== -1) {
+                        btns[j].click();
+                        break;
+                    }
+                }
+                return window.dash_clientside.no_update;
+            }
+            """,
+            Output("qabfe-strip-export-fig-btn", "title"),
+            [
+                Input("qabfe-strip-export-fig-btn", "n_clicks"),
+                Input("qabfe-drawer-export-btn", "n_clicks"),
+            ],
+        )
 
 
 __all__ = ["build_qabfe_tab", "register_qabfe_callbacks"]

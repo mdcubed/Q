@@ -381,6 +381,135 @@ def test_mode_b_gly_reverse_start05_triage_and_plots(tmp_path):
     assert out_sh.is_file()
 
 
+def _collect_component_ids(comp) -> set:
+    ids = set()
+    stack = [comp]
+    while stack:
+        cur = stack.pop()
+        if cur is None:
+            continue
+        cid = getattr(cur, "id", None)
+        if isinstance(cid, str):
+            ids.add(cid)
+        children = getattr(cur, "children", None)
+        if isinstance(children, (list, tuple)):
+            stack.extend(children)
+        elif children is not None:
+            stack.append(children)
+    return ids
+
+
+def test_qresfep_phase4_service_and_table_helpers():
+    from QligFEP.gui.services.qresfep_service import (
+        compute_qresfep_summary_stats,
+        format_qresfep_status_reason,
+        qresfep_row_flags,
+    )
+    from QligFEP.gui.tabs.qresfep_tab import (
+        build_qresfep_ag_grid_columns,
+        filter_qresfep_rows,
+        format_qresfep_table_rows,
+        qresfep_status_and_flag_counts,
+    )
+
+    assert format_qresfep_status_reason({"status": "GOOD", "reasons": []}) == "All QC checks passed"
+    assert format_qresfep_status_reason({"status": "GOOD", "reasons": []}, short=True) == ""
+    assert (
+        format_qresfep_status_reason(
+            {"status": "BAD", "reasons": ["protein_partial_failures(4/5)", "high_hysteresis(1.80>1.00)"]},
+            short=True,
+        )
+        == "protein reps 4/5"
+    )
+    assert "hysteresis 1.80 > 1.00 kcal/mol" in format_qresfep_status_reason(
+        {"status": "BAD", "reasons": ["protein_partial_failures(4/5)", "high_hysteresis(1.80>1.00)"]}
+    )
+
+    rows = [
+        {
+            "mutation": "LEU39ALA",
+            "ddg": -2.10,
+            "ddg_sem": 0.25,
+            "exp_ddg": -1.80,
+            "error": -0.30,
+            "max_hysteresis": 0.35,
+            "protein_fep1_ok": 5,
+            "protein_fep1_total": 5,
+            "protein_fep2_ok": 5,
+            "protein_fep2_total": 5,
+            "tripeptide_fep1_ok": 5,
+            "tripeptide_fep1_total": 5,
+            "tripeptide_fep2_ok": 5,
+            "tripeptide_fep2_total": 5,
+            "status": "GOOD",
+            "reasons": [],
+            "needs_resubmit": False,
+        },
+        {
+            "mutation": "GLY15ALA",
+            "ddg": 1.40,
+            "ddg_sem": 0.80,
+            "exp_ddg": -0.20,
+            "error": 1.60,
+            "max_hysteresis": 1.80,
+            "protein_fep1_ok": 4,
+            "protein_fep1_total": 5,
+            "protein_fep2_ok": 4,
+            "protein_fep2_total": 5,
+            "tripeptide_fep1_ok": 5,
+            "tripeptide_fep1_total": 5,
+            "tripeptide_fep2_ok": 5,
+            "tripeptide_fep2_total": 5,
+            "status": "BAD",
+            "reasons": ["protein_partial_failures(4/5)", "high_hysteresis(1.80>1.00)", "high_sem(0.80>0.50)"],
+            "needs_resubmit": True,
+        },
+    ]
+    assert qresfep_row_flags(rows[1]) == ["failed_reps", "high_hyst", "high_sem", "needs_resubmit"]
+    stats = compute_qresfep_summary_stats(rows)
+    assert stats["total"] == 2
+    assert stats["active"] == 2
+    assert stats["good"] == 1
+    assert stats["bad"] == 1
+    assert stats["fair"] == 0
+    assert stats["metrics"]["n_exp"] == 2
+    assert stats["metrics"]["mue"] is not None
+
+    status_counts, flag_opts = qresfep_status_and_flag_counts(rows)
+    assert status_counts == {"all": 2, "bad": 1, "fair": 0, "good": 1}
+    flag_map = {opt["value"]: opt["count"] for opt in flag_opts}
+    assert flag_map["failed_reps"] == 1
+    assert flag_map["high_hyst"] == 1
+    assert flag_map["excluded"] == 0
+
+    assert [r["mutation"] for r in filter_qresfep_rows(rows, status_filter="bad")] == ["GLY15ALA"]
+    assert [r["mutation"] for r in filter_qresfep_rows(rows, search_query="leu")] == ["LEU39ALA"]
+    assert [
+        r["mutation"] for r in filter_qresfep_rows(rows, excluded_mutations=["GLY15ALA"], show_excluded_only=True)
+    ] == ["GLY15ALA"]
+
+    formatted = format_qresfep_table_rows(rows, excluded_mutations=["GLY15ALA"], selected_mutation="LEU39ALA")
+    assert formatted[0]["ddg_calc_sem"] == "\u22122.10 \u00b1 0.25"
+    assert formatted[0]["ddg_exp"] == "\u22121.80"
+    assert formatted[0]["error"] == "\u22120.30"
+    assert formatted[0]["replicates"] == "5/5 · 5/5"
+    assert formatted[0]["status_display"] == "● Good"
+    assert formatted[0]["selected"] is True
+    assert formatted[1]["status_display"] == "✕ Bad · protein reps 4/5"
+    assert formatted[1]["excluded"] is True
+
+    cols = build_qresfep_ag_grid_columns()
+    assert [c["field"] for c in cols] == [
+        "mutation",
+        "ddg_calc_sem",
+        "ddg_exp",
+        "error",
+        "max_hyst",
+        "replicates",
+        "status_display",
+    ]
+
+
 def test_qresfep_tab_layout_and_callbacks_with_mocked_dash(monkeypatch, tmp_path):
     proj_dir = _build_resfep_project_fixture(tmp_path / "tab_proj")
 
@@ -397,6 +526,7 @@ def test_qresfep_tab_layout_and_callbacks_with_mocked_dash(monkeypatch, tmp_path
     class _DummyDash:
         def __init__(self):
             self.callbacks = []
+            self.clientside_callbacks = []
 
         def callback(self, *args, **kwargs):
             def _dec(fn):
@@ -405,44 +535,144 @@ def test_qresfep_tab_layout_and_callbacks_with_mocked_dash(monkeypatch, tmp_path
 
             return _dec
 
+        def clientside_callback(self, *args, **kwargs):
+            self.clientside_callbacks.append((args, kwargs))
+
     fake_dash = MagicMock()
     fake_dash.Dash = _DummyDash
+    fake_dash.ALL = "ALL"
+    fake_dash.no_update = "__NO_UPDATE__"
     fake_dash.html = _DummyModule()
     fake_dash.dcc = _DummyModule()
     fake_dash.Input = lambda cid, prop: ("Input", cid, prop)
     fake_dash.Output = lambda cid, prop: ("Output", cid, prop)
     fake_dash.State = lambda cid, prop: ("State", cid, prop)
-    fake_dash.callback_context = MagicMock(triggered=[{"prop_id": "qresfep-refresh-btn.n_clicks"}])
+    fake_dash.callback_context = MagicMock(triggered=[{"prop_id": "md3-project-store.data"}])
 
     monkeypatch.setitem(sys.modules, "dash", fake_dash)
     monkeypatch.setitem(sys.modules, "dash_bootstrap_components", None)
     monkeypatch.setitem(sys.modules, "dash_molstar", None)
 
-    tab = build_qresfep_tab(theme="light", project_state={"path": str(proj_dir)})
+    tab = build_qresfep_tab(
+        theme="light",
+        project_state={"path": str(proj_dir), "workflow": "qresfep"},
+        mode="analyze",
+    )
     assert tab.id == "qresfep-tab-root"
+    ids = _collect_component_ids(tab)
+
+    # Phase 4 v3 template IDs must exist; deleted v2 clutter IDs must NOT exist.
+    for expected_id in (
+        "qresfep-summary-strip",
+        "qresfep-results-split",
+        "qresfep-correlation-card",
+        "qresfep-detail-drawer",
+        "qresfep-resub-modal",
+        "qresfep-temperature-input",
+        "qresfep-estimator-select",
+        "md3-selected-mutation-store",
+    ):
+        assert expected_id in ids, f"Missing expected v3 ID: {expected_id}"
+
+    for removed_id in (
+        "qresfep-refresh-btn",
+        "qresfep-exp-csv-input",
+        "qresfep-kpis-container",
+        "qresfep-heatmap-strip-graph",
+        "qresfep-mutation-dropdown",
+        "qresfep-analysis-shell",
+        "qresfep-sec-resubmit",
+    ):
+        assert removed_id not in ids, f"Deleted v2 ID still present: {removed_id}"
 
     app = _DummyDash()
     register_qresfep_callbacks(app)
-    assert len(app.callbacks) == 4
+    assert len(app.callbacks) == 7
+    assert len(app.clientside_callbacks) == 3
 
     # Verify zero duplicate Output targets across all QresFEP callbacks (Dash 1.14.0 rule)
     seen_outputs = set()
     for args, _, _ in app.callbacks:
         outputs = args[0] if isinstance(args[0], (list, tuple)) else [args[0]]
         for out in outputs:
-            assert out not in seen_outputs, f"Duplicate Dash Output: {out}"
-            seen_outputs.add(out)
+            out_key = repr(out)
+            assert out_key not in seen_outputs, f"Duplicate Dash Output: {out}"
+            seen_outputs.add(out_key)
 
     # Exercise Mode toggle callback
     mode_cb = app.callbacks[0][2]
     assert mode_cb("setup") == ({"display": "block"}, {"display": "none"})
     assert mode_cb("analyze") == ({"display": "none"}, {"display": "block"})
 
-    # Exercise Mode B refresh callback
-    mode_b_cb = app.callbacks[2][2]
-    res = mode_b_cb({"path": str(proj_dir)}, 1, "GLY15ALA", "dG_bar", ["reps"], "light", "298", "", 3.0, None)
-    assert res[0]["n_mutations"] == 3
-    assert res[4] == "GLY15ALA"
+    # Exercise reload callback (index 2)
+    reload_cb = app.callbacks[2][2]
+    summary = reload_cb({"path": str(proj_dir), "workflow": "qresfep"}, "298", "dG_bar", None)
+    assert summary["n_mutations"] == 3
+    assert all("status_reason" in r for r in summary["triage_rows"])
+
+    # Exercise selection callback (bar click opens drawer)
+    fake_dash.callback_context.triggered = [{"prop_id": "qresfep-ddg-bar-graph.clickData"}]
+    sel_cb = app.callbacks[3][2]
+    sel_out = sel_cb(
+        {"points": [{"customdata": "GLY15ALA", "x": "GLY15ALA"}]},
+        None,
+        None,
+        [],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        False,
+        [],
+        False,
+        summary,
+        "ALL",
+        [],
+        "",
+        [],
+    )
+    assert sel_out[0] == "GLY15ALA"
+    assert sel_out[1] is True
+
+    # Exercise drawer callback (index 5): Convergence & Structure lazy tabs
+    drawer_cb = app.callbacks[5][2]
+    open_cls, title_txt, _metrics, _reason, body, excl_lbl, _footer, vmax_val, show_reps_val = drawer_cb(
+        "GLY15ALA",
+        True,
+        "convergence",
+        summary,
+        [],
+        [["reps"]],
+        [1.5],
+        3.0,
+        True,
+    )
+    assert "is-open" in open_cls
+    assert title_txt == "GLY15ALA"
+    assert excl_lbl == "Exclude"
+    assert vmax_val == 1.5
+    assert show_reps_val is True
+    assert body is not None
+
+    open_cls2, _, _, _, struct_body, _, _, _, _ = drawer_cb(
+        "GLY15ALA",
+        True,
+        "structure",
+        summary,
+        ["GLY15ALA"],
+        [],
+        [],
+        3.0,
+        True,
+    )
+    assert "is-open" in open_cls2
+    assert struct_body is not None
 
 
 def test_real_simba_dash_smoke_if_available():
@@ -460,9 +690,9 @@ def test_real_simba_dash_smoke_if_available():
         "build_ddg_bar_figure, build_stage_convergence_figure, build_exp_scatter_figure, compute_3d_heatmap_colors, build_heatmap_strip_figure"
         "); "
         "app = dash.Dash(__name__, suppress_callback_exceptions=True); "
-        "app.layout = build_qresfep_tab(theme='light'); "
+        "app.layout = build_qresfep_tab(theme='light', mode='analyze'); "
         "register_qresfep_callbacks(app); "
-        "assert len(app.callback_map) >= 4; "
+        "assert len(app.callback_map) >= 7; "
         "fig1 = build_stage_convergence_figure(None, theme='light'); "
         "fig2 = build_ddg_bar_figure([{'mutation': 'LEU39ALA', 'position': 39, 'ddg': -2.1, 'ddg_sem': 0.2, 'status': 'GOOD'}], theme='light'); "
         "fig3 = build_exp_scatter_figure([{'mutation': 'LEU39ALA', 'position': 39, 'ddg': -2.1, 'ddg_sem': 0.2, 'exp_ddg': -1.9, 'status': 'GOOD'}], theme='dark'); "

@@ -186,18 +186,19 @@ def test_light_only_v3_shell_and_export_figure_dialog(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "builder",
+    "builder,strip_id",
     [
-        lambda: build_qligfep_tab(theme="light", mode="analyze"),
-        lambda: build_qresfep_tab(theme="light", mode="analyze"),
-        lambda: build_qabfe_tab(theme="light", mode="analyze"),
+        (lambda: build_qligfep_tab(theme="light", mode="analyze"), "qlig-summary-strip"),
+        (lambda: build_qresfep_tab(theme="light", mode="analyze"), "qresfep-summary-strip"),
+        (lambda: build_qabfe_tab(theme="light", mode="analyze"), "qabfe-summary-strip"),
     ],
 )
-def test_mode_b_tabs_use_sticky_shell_and_no_nested_cards(builder):
+def test_results_tabs_use_shared_template_and_no_nested_cards(builder, strip_id):
     children = builder()
     root_wrapper = type("_Wrap", (), {"children": children, "className": "", "id": "root"})()
-    assert _find_by_id(root_wrapper, SECTION_INDEX_ID) is not None
-    assert _find_by_id(root_wrapper, STICKY_INSPECTOR_ID) is not None
+    assert _find_by_id(root_wrapper, strip_id) is not None
+    assert _find_by_id(root_wrapper, SECTION_INDEX_ID) is None
+    assert _find_by_id(root_wrapper, STICKY_INSPECTOR_ID) is None
     _assert_no_nested_cards(root_wrapper)
 
 

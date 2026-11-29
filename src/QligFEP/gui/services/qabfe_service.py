@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 import plotly.graph_objects as go
+import plotly.io as pio
 from plotly.subplots import make_subplots
 from scipy.stats import gaussian_kde, kendalltau, pearsonr, spearmanr
 
@@ -73,10 +74,10 @@ GRADE_SYMBOLS: Dict[str, str] = {
 _PLOTLY_THEME: Dict[str, Dict[str, Any]] = {
     "light": {
         "paper_bgcolor": "#FFFFFF",
-        "plot_bgcolor": "#FBF9F3",
-        "font_color": "#33415C",
+        "plot_bgcolor": "#FFFFFF",
+        "font_color": "#4D5B78",
         "heading_color": "#0B1A33",
-        "grid_color": "rgba(11, 26, 51, 0.10)",
+        "grid_color": "#E5E9F0",
         "line_color": "#2A5A99",
         "accent_color": "#1F4478",
         "accent_alt": "#028E99",
@@ -141,7 +142,7 @@ def _theme_tokens(theme: str) -> Dict[str, Any]:
 def _apply_md3_layout(
     fig: go.Figure,
     *,
-    title: str,
+    title: Optional[str] = "",
     theme: str = "light",
     xaxis_title: str = "",
     yaxis_title: str = "",
@@ -149,9 +150,33 @@ def _apply_md3_layout(
 ) -> go.Figure:
     """Apply consistent offline MD³ typography and color tokens to a Plotly figure."""
     tok = _theme_tokens(theme)
-    fig.update_layout(
-        title={
-            "text": title,
+    tpl = "qfep" if (theme != "dark" and "qfep" in pio.templates) else None
+    has_title = bool(title)
+    layout_kw: Dict[str, Any] = {
+        "template": tpl,
+        "font": {
+            "family": "Arial, Helvetica, sans-serif",
+            "size": 12,
+            "color": tok["font_color"],
+        },
+        "paper_bgcolor": tok["paper_bgcolor"],
+        "plot_bgcolor": tok["plot_bgcolor"],
+        "height": height,
+        "margin": {"l": 60, "r": 24, "t": 54 if has_title else 36, "b": 52},
+        "legend": {
+            "orientation": "h",
+            "yanchor": "bottom",
+            "y": 1.02,
+            "xanchor": "left",
+            "x": 0.0,
+            "bgcolor": "rgba(0,0,0,0)",
+            "borderwidth": 0,
+            "font": {"size": 11, "color": tok["font_color"]},
+        },
+    }
+    if has_title:
+        layout_kw["title"] = {
+            "text": str(title),
             "font": {
                 "family": "Arial, Helvetica, sans-serif",
                 "size": 15,
@@ -159,22 +184,8 @@ def _apply_md3_layout(
             },
             "x": 0.02,
             "xanchor": "left",
-        },
-        font={
-            "family": "Arial, Helvetica, sans-serif",
-            "size": 12,
-            "color": tok["font_color"],
-        },
-        paper_bgcolor=tok["paper_bgcolor"],
-        plot_bgcolor=tok["plot_bgcolor"],
-        height=height,
-        margin={"l": 64, "r": 28, "t": 54, "b": 56},
-        legend={
-            "bgcolor": "rgba(0,0,0,0)",
-            "borderwidth": 0,
-            "font": {"size": 11, "color": tok["font_color"]},
-        },
-    )
+        }
+    fig.update_layout(**layout_kw)
     if xaxis_title:
         fig.update_xaxes(title_text=xaxis_title)
     if yaxis_title:
@@ -190,6 +201,142 @@ def _apply_md3_layout(
         linecolor=tok["grid_color"],
     )
     return fig
+
+
+def _fmt_minus_kcal(val: Optional[float], decimals: int = 2) -> str:
+    if val is None or not math.isfinite(float(val)):
+        return "\u2014"
+    v = float(val)
+    fmt = "{0:." + str(decimals) + "f}"
+    if v < 0:
+        return "\u2212" + fmt.format(abs(v))
+    if v > 0:
+        return "+" + fmt.format(v)
+    return fmt.format(0.0)
+
+
+def format_qabfe_status_reason(target_or_run: Mapping[str, Any], *, short: bool = False) -> str:
+    """Format existing Q-ABFE ``qc_flags`` into a concise human-readable status reason (read-only)."""
+    flags = [str(f) for f in (target_or_run.get("qc_flags") or []) if str(f).strip()]
+    present = target_or_run.get("n_stages_present")
+    expected = target_or_run.get("n_stages_expected")
+    flag_labels = {
+        "COLLINEAR_RISK": "Boresch collinearity risk (< 20\u00b0)",
+        "LOW_OVERLAP": "low MBAR overlap (< 0.03)",
+        "HIGH_HYSTERESIS": "high hysteresis",
+        "EXTEND_SWITCHING_TIME": "extend NEQ switching time",
+        "CROOKS_SLOPE_DEVIATION": "Crooks slope deviation",
+        "MISSING_STAGES": (
+            f"missing stages ({present}/{expected})"
+            if present is not None and expected is not None
+            else "missing stages"
+        ),
+        "MISSING_REPLICATES": "missing replicates",
+        "INCOMPLETE_REPLICATES": "incomplete replicates",
+        "INCOMPLETE_WINDOWS": "incomplete windows",
+        "FAILED_SWITCHES": "failed NEQ switches",
+        "MISSING_PROJECT": "missing directory",
+    }
+    if not flags:
+        grade = str(target_or_run.get("grade") or "missing").lower()
+        return "" if short else ("All QC checks passed" if grade == "good" else "No outputs")
+    parts = [flag_labels.get(f, f.lower().replace("_", " ")) for f in flags]
+    return parts[0] if short else " \u00b7 ".join(parts)
+
+
+def compute_run_min_overlap(run_data: Optional[Mapping[str, Any]]) -> Optional[float]:
+    """Return the minimum adjacent MBAR overlap (EQ) or NEQ overlap O across stages/legs (read-only)."""
+    if not run_data:
+        return None
+    vals: List[float] = []
+    for st in (run_data.get("stages") or {}).values():
+        if isinstance(st, Mapping):
+            ov = st.get("min_adjacent_overlap")
+            if ov is not None and math.isfinite(float(ov)):
+                vals.append(float(ov))
+    for leg in (run_data.get("legs") or {}).values():
+        if isinstance(leg, Mapping):
+            ov = (leg.get("pooled") or {}).get("overlap", {}).get("overlap_O")
+            if ov is not None and math.isfinite(float(ov)):
+                vals.append(float(ov))
+    return min(vals) if vals else None
+
+
+def qabfe_target_flags(row: Mapping[str, Any], *, is_excluded: bool = False) -> List[str]:
+    """Return applicable triage flag keys for a Q-ABFE batch target row (read-only)."""
+    raw = set(str(f) for f in (row.get("qc_flags") or []))
+    out: List[str] = []
+    if "MISSING_STAGES" in raw or int(row.get("n_stages_present") or 0) < int(row.get("n_stages_expected") or 0):
+        out.append("missing_stages")
+    if "LOW_OVERLAP" in raw:
+        out.append("low_overlap")
+    if "COLLINEAR_RISK" in raw:
+        out.append("collinear_risk")
+    if "HIGH_HYSTERESIS" in raw:
+        out.append("high_hyst")
+    if "EXTEND_SWITCHING_TIME" in raw or "CROOKS_SLOPE_DEVIATION" in raw:
+        out.append("extend_switch")
+    if raw & {"MISSING_REPLICATES", "INCOMPLETE_REPLICATES", "INCOMPLETE_WINDOWS", "FAILED_SWITCHES"}:
+        out.append("incomplete_reps")
+    if is_excluded:
+        out.append("excluded")
+    return out
+
+
+def compute_qabfe_batch_summary_stats(
+    batch_data: Mapping[str, Any],
+    excluded_targets: Sequence[str] = (),
+) -> Dict[str, Any]:
+    """Compute counts and experimental correlation metrics over non-excluded Q-ABFE targets (read-only)."""
+    excl_set = set(str(t) for t in (excluded_targets or ()))
+    targets = list(batch_data.get("targets") or [])
+    active = [r for r in targets if str(r.get("name")) not in excl_set]
+    n_good = sum(1 for r in active if str(r.get("grade") or "").lower() == "good")
+    n_fair = sum(1 for r in active if str(r.get("grade") or "").lower() == "fair")
+    n_bad = sum(1 for r in active if str(r.get("grade") or "").lower() == "bad")
+    n_missing = sum(1 for r in active if str(r.get("grade") or "").lower() == "missing")
+
+    paired = [
+        r
+        for r in active
+        if r.get("status", "complete") == "complete"
+        and r.get("dg_calc_kcal") is not None
+        and r.get("dg_exp_kcal") is not None
+    ]
+    metrics: Dict[str, Any] = {
+        "n_with_exp": len(paired),
+        "rmse_kcal": None,
+        "mue_kcal": None,
+        "r2": None,
+        "pearson_r": None,
+        "kendall_tau": None,
+        "spearman_rho": None,
+    }
+    if paired:
+        calc_arr = np.asarray([float(r["dg_calc_kcal"]) for r in paired], dtype=float)
+        exp_arr = np.asarray([float(r["dg_exp_kcal"]) for r in paired], dtype=float)
+        diff = calc_arr - exp_arr
+        metrics["rmse_kcal"] = float(np.sqrt(np.mean(diff**2)))
+        metrics["mue_kcal"] = float(np.mean(np.abs(diff)))
+        if len(paired) >= 2 and np.std(calc_arr) > 1e-12 and np.std(exp_arr) > 1e-12:
+            pr, _ = pearsonr(exp_arr, calc_arr)
+            kt, _ = kendalltau(exp_arr, calc_arr)
+            sr, _ = spearmanr(exp_arr, calc_arr)
+            metrics["pearson_r"] = float(pr)
+            metrics["r2"] = float(pr * pr)
+            metrics["kendall_tau"] = float(kt)
+            metrics["spearman_rho"] = float(sr)
+
+    return {
+        "total": len(targets),
+        "active": len(active),
+        "excluded_count": len([r for r in targets if str(r.get("name")) in excl_set]),
+        "good": n_good,
+        "fair": n_fair,
+        "bad": n_bad,
+        "missing": n_missing,
+        "metrics": metrics,
+    }
 
 
 def _grade_from_flags(qc_flags: Sequence[str], *, present: bool = True) -> str:
@@ -1399,6 +1546,7 @@ def build_cycle_waterfall_figure(
     run_data: Mapping[str, Any],
     *,
     theme: str = "light",
+    show_title: bool = True,
 ) -> go.Figure:
     """Build Figure 1: Thermodynamic Cycle Waterfall for ABFE or Hydration free energy."""
     tok = _theme_tokens(theme)
@@ -1450,7 +1598,7 @@ def build_cycle_waterfall_figure(
     status_tag = str(run_data.get("status", "complete")).upper()
     return _apply_md3_layout(
         fig,
-        title=f"Thermodynamic Cycle Waterfall ({total_label} = {float(computed_total):+.2f} kcal/mol, {status_tag})",
+        title=f"Thermodynamic Cycle Waterfall ({total_label} = {float(computed_total):+.2f} kcal/mol, {status_tag})" if show_title else "",
         theme=theme,
         xaxis_title="Cycle Component",
         yaxis_title="\u0394G (kcal/mol)",
@@ -1511,6 +1659,7 @@ def build_mbar_overlap_figure(
     replicate_idx: int = 0,
     threshold: float = LOW_OVERLAP_THRESHOLD,
     theme: str = "light",
+    show_title: bool = True,
 ) -> go.Figure:
     """Build Figure 2: MBAR overlap matrix heatmap highlighting adjacent pairs ``< 0.03``."""
     tok = _theme_tokens(theme)
@@ -1530,7 +1679,7 @@ def build_mbar_overlap_figure(
         )
         return _apply_md3_layout(
             fig,
-            title=f"MBAR Overlap Matrix \u2014 {resolved_key}",
+            title=f"MBAR Overlap Matrix \u2014 {resolved_key}" if show_title else "",
             theme=theme,
             height=400,
         )
@@ -1606,7 +1755,7 @@ def build_mbar_overlap_figure(
     )
     return _apply_md3_layout(
         fig,
-        title=f"MBAR Overlap Matrix \u2014 {resolved_key} [{badge}]",
+        title=f"MBAR Overlap Matrix \u2014 {resolved_key} [{badge}]" if show_title else "",
         theme=theme,
         xaxis_title="Target Window (\u03bb)",
         yaxis_title="Sampled Window (\u03bb)",
@@ -1620,6 +1769,7 @@ def build_stage_convergence_figure(
     stage_key: Optional[str] = None,
     leg: str = "water",
     theme: str = "light",
+    show_title: bool = True,
 ) -> go.Figure:
     """Build Figure 3: Eq cumulative ``ΔG(λ)`` convergence OR NEQ switching work distributions."""
     tok = _theme_tokens(theme)
@@ -1646,7 +1796,7 @@ def build_stage_convergence_figure(
             )
             return _apply_md3_layout(
                 fig,
-                title=f"NEQ Switching Work Distributions \u2014 {chosen_leg}",
+                title=f"NEQ Switching Work Distributions \u2014 {chosen_leg}" if show_title else "",
                 theme=theme,
                 height=410,
             )
@@ -1724,7 +1874,7 @@ def build_stage_convergence_figure(
         fig.update_layout(barmode="overlay")
         return _apply_md3_layout(
             fig,
-            title=f"NEQ Switching Work Curves \u2014 {chosen_leg} ({ov_txt})",
+            title=f"NEQ Switching Work Curves \u2014 {chosen_leg} ({ov_txt})" if show_title else "",
             theme=theme,
             xaxis_title="Work W / \u2212W (kcal/mol)",
             yaxis_title="Probability Density",
@@ -1816,7 +1966,7 @@ def build_stage_convergence_figure(
     fig.update_xaxes(title_text="\u03bb", row=2, col=1)
     return _apply_md3_layout(
         fig,
-        title=f"Stage Convergence \u0394G(\u03bb) \u2014 {chosen_key}",
+        title=f"Stage Convergence \u0394G(\u03bb) \u2014 {chosen_key}" if show_title else "",
         theme=theme,
         height=470,
     )
@@ -1828,6 +1978,7 @@ def build_boresch_diagnostics_figure(
     boresch_params: Optional[Mapping[str, Any]] = None,
     danger_angle_deg: float = COLLINEAR_MIN_ANGLE_DEG,
     theme: str = "light",
+    show_title: bool = True,
 ) -> go.Figure:
     """Build Figure 4: Boresch restraint coordinate time-series + histograms with ``<20°``/``>160°`` zones."""
     tok = _theme_tokens(theme)
@@ -1851,7 +2002,7 @@ def build_boresch_diagnostics_figure(
         )
         return _apply_md3_layout(
             fig,
-            title="Boresch Restraint Coordinate & Collinearity Diagnostics",
+            title="Boresch Restraint Coordinate & Collinearity Diagnostics" if show_title else "",
             theme=theme,
             height=420,
         )
@@ -1985,9 +2136,128 @@ def build_boresch_diagnostics_figure(
     status_str = "COLLINEAR_RISK" if collinear_flag else "PASS"
     return _apply_md3_layout(
         fig,
-        title=f"Boresch Restraint Coordinate & Collinearity Diagnostics [{status_str}]",
+        title=f"Boresch Restraint Coordinate & Collinearity Diagnostics [{status_str}]" if show_title else "",
         theme=theme,
         height=640,
+    )
+
+
+def build_batch_dg_bar_figure(
+    batch_data: Mapping[str, Any],
+    *,
+    theme: str = "light",
+    selected_target: Optional[str] = None,
+    excluded_targets: Optional[Sequence[str]] = None,
+    show_title: bool = True,
+) -> go.Figure:
+    """Build target-ordered ``ΔG_bind ± SEM`` bar chart for Q-ABFE batch overview."""
+    tok = _theme_tokens(theme)
+    excl_set = set(str(t) for t in (excluded_targets or ()))
+    rows = list(batch_data.get("targets") or [])
+    if not rows:
+        fig = go.Figure()
+        fig.add_annotation(
+            text="No Q-ABFE targets loaded",
+            xref="paper",
+            yref="paper",
+            x=0.5,
+            y=0.5,
+            showarrow=False,
+            font={"size": 13, "color": tok["muted_color"]},
+        )
+        return _apply_md3_layout(
+            fig,
+            title="Batch \u0394G_bind by Target" if show_title else "",
+            theme=theme,
+            height=460,
+        )
+
+    names = [str(r["name"]) for r in rows]
+    y_vals = [float(r["dg_calc_kcal"]) if r.get("dg_calc_kcal") is not None else 0.0 for r in rows]
+    sem_vals = [float(r["sem_kcal"] or 0.0) for r in rows]
+    colors: List[str] = []
+    opacities: List[float] = []
+    line_widths: List[float] = []
+    line_colors: List[str] = []
+    hover_texts: List[str] = []
+    for r in rows:
+        nm = str(r["name"])
+        grade = str(r.get("grade") or "missing").lower()
+        is_excl = nm in excl_set
+        is_sel = selected_target is not None and nm == selected_target
+        if is_excl:
+            colors.append(GRADE_COLORS["missing"])
+            opacities.append(0.38)
+        elif r.get("dg_calc_kcal") is None:
+            colors.append(GRADE_COLORS["missing"])
+            opacities.append(0.95)
+        else:
+            colors.append(GRADE_COLORS.get(grade, GRADE_COLORS["missing"]))
+            opacities.append(0.95)
+        line_widths.append(2.8 if is_sel else 0.8)
+        line_colors.append(tok["heading_color"] if is_sel else tok["paper_bgcolor"])
+        dg_txt = (
+            f"{_fmt_minus_kcal(r['dg_calc_kcal'])} \u00b1 {float(r.get('sem_kcal') or 0.0):.2f} kcal/mol"
+            if r.get("dg_calc_kcal") is not None
+            else "pending"
+        )
+        exp_txt = (
+            f" \u00b7 Exp {_fmt_minus_kcal(r['dg_exp_kcal'])}"
+            if r.get("dg_exp_kcal") is not None
+            else ""
+        )
+        stages_txt = f"{r.get('n_stages_present', 0)}/{r.get('n_stages_expected', 0)} stages"
+        excl_tag = " [EXCLUDED]" if is_excl else ""
+        hover_texts.append(f"{nm} \u00b7 \u0394G {dg_txt}{exp_txt} \u00b7 {stages_txt}{excl_tag}")
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Bar(
+            x=names,
+            y=y_vals,
+            customdata=names,
+            error_y={"type": "data", "array": sem_vals, "visible": True, "color": tok["heading_color"]},
+            marker={"color": colors, "opacity": opacities, "line": {"color": line_colors, "width": line_widths}},
+            name="Calculated \u0394G",
+            hovertext=hover_texts,
+            hoverinfo="text",
+        )
+    )
+
+    exp_pts = [(str(r["name"]), float(r["dg_exp_kcal"])) for r in rows if r.get("dg_exp_kcal") is not None]
+    if exp_pts:
+        fig.add_trace(
+            go.Scatter(
+                x=[p[0] for p in exp_pts],
+                y=[p[1] for p in exp_pts],
+                customdata=[p[0] for p in exp_pts],
+                mode="markers",
+                name="Experimental \u0394G",
+                marker={"symbol": "diamond-open", "size": 10, "color": tok["heading_color"], "line": {"width": 2}},
+                hovertemplate="%{x} \u00b7 Exp \u0394G %{y:+.2f} kcal/mol<extra></extra>",
+            )
+        )
+
+    fig.add_shape(
+        type="line",
+        xref="paper",
+        yref="y",
+        x0=0.0,
+        x1=1.0,
+        y0=0.0,
+        y1=0.0,
+        line={"color": tok["muted_color"], "width": 1.1, "dash": "dash"},
+    )
+    has_abfe = any(str(r.get("mode", "abfe")) != "hydration" for r in rows)
+    yaxis_lbl = "\u0394G_bind (kcal/mol)" if has_abfe else "\u0394G_hyd (kcal/mol)"
+    fig.update_layout(clickmode="event+select")
+    return _apply_md3_layout(
+        fig,
+        title="Batch \u0394G_bind by Target" if show_title else "",
+        theme=theme,
+        xaxis_title="Target",
+        yaxis_title=yaxis_lbl,
+        height=470,
     )
 
 
@@ -1995,9 +2265,17 @@ def build_batch_correlation_figure(
     batch_data: Mapping[str, Any],
     *,
     theme: str = "light",
+    selected_target: Optional[str] = None,
+    excluded_targets: Optional[Sequence[str]] = None,
+    show_ols: bool = True,
+    show_quadrants: bool = False,
+    hover_only_labels: bool = False,
+    show_title: bool = True,
+    show_stats_annotation: bool = True,
 ) -> go.Figure:
     """Build Figure 5: Multi-ligand batch ``ΔG_calc`` vs ``ΔG_exp`` correlation scatter plot."""
     tok = _theme_tokens(theme)
+    excl_set = set(str(t) for t in (excluded_targets or ()))
     rows = batch_data.get("targets", []) or []
     paired = [
         r
@@ -2005,6 +2283,7 @@ def build_batch_correlation_figure(
         if r.get("status", "complete") == "complete"
         and r.get("dg_calc_kcal") is not None
         and r.get("dg_exp_kcal") is not None
+        and str(r.get("name")) not in excl_set
     ]
 
     if not paired:
@@ -2025,7 +2304,7 @@ def build_batch_correlation_figure(
         )
         return _apply_md3_layout(
             fig,
-            title="Batch ABFE Correlation (\u0394G_calc vs \u0394G_exp)",
+            title="Batch ABFE Correlation (\u0394G_calc vs \u0394G_exp)" if show_title else "",
             theme=theme,
             height=420,
         )
@@ -2071,7 +2350,25 @@ def build_batch_correlation_figure(
         )
     )
 
-    if len(paired) >= 2 and np.std(exp_vals) > 1e-12:
+    if show_quadrants:
+        fig.add_shape(
+            type="line",
+            x0=0.0,
+            y0=lo,
+            x1=0.0,
+            y1=hi,
+            line={"color": tok["muted_color"], "width": 1.1, "dash": "dot"},
+        )
+        fig.add_shape(
+            type="line",
+            x0=lo,
+            y0=0.0,
+            x1=hi,
+            y1=0.0,
+            line={"color": tok["muted_color"], "width": 1.1, "dash": "dot"},
+        )
+
+    if show_ols and len(paired) >= 2 and np.std(exp_vals) > 1e-12:
         slope, intercept = np.polyfit(exp_vals, calc_vals, 1)
         fig.add_trace(
             go.Scatter(
@@ -2102,55 +2399,88 @@ def build_batch_correlation_figure(
         if not idxs:
             continue
         color, symbol = bucket_style[b_label]
+        names_b = [str(paired[i]["name"]) for i in idxs]
+        labels_b = [nm if nm == selected_target else "" for nm in names_b] if hover_only_labels else names_b
+        hovers_b = [
+            f"{paired[i]['name']} \u00b7 Calc {_fmt_minus_kcal(calc_vals[i])} \u00b1 {sems[i]:.2f} \u00b7 Exp {_fmt_minus_kcal(exp_vals[i])}"
+            for i in idxs
+        ]
         fig.add_trace(
             go.Scatter(
                 x=[exp_vals[i] for i in idxs],
                 y=[calc_vals[i] for i in idxs],
+                customdata=names_b,
                 error_y={"type": "data", "array": [sems[i] for i in idxs], "visible": True},
                 mode="markers+text",
                 name=f"|residual| {b_label}",
-                text=[paired[i]["name"] for i in idxs],
+                text=labels_b,
                 textposition="top center",
+                hovertext=hovers_b,
+                hoverinfo="text",
                 marker={"size": 10, "color": color, "symbol": symbol},
             )
         )
 
-    metrics = batch_data.get("metrics", {})
-    rmse = metrics.get("rmse_kcal")
-    mue = metrics.get("mue_kcal")
-    tau = metrics.get("kendall_tau")
-    r_val = metrics.get("pearson_r")
-    stat_parts = [f"n={len(paired)}"]
-    if rmse is not None and math.isfinite(float(rmse)):
-        stat_parts.append(f"RMSE={float(rmse):.2f}")
-    if mue is not None and math.isfinite(float(mue)):
-        stat_parts.append(f"MUE={float(mue):.2f}")
-    if tau is not None and math.isfinite(float(tau)):
-        stat_parts.append(f"\u03c4={float(tau):.2f}")
-    if r_val is not None and math.isfinite(float(r_val)):
-        stat_parts.append(f"r={float(r_val):.2f}")
+    if selected_target:
+        sel_idx = [i for i, r in enumerate(paired) if str(r["name"]) == selected_target]
+        if sel_idx:
+            si = sel_idx[0]
+            fig.add_trace(
+                go.Scatter(
+                    x=[exp_vals[si]],
+                    y=[calc_vals[si]],
+                    customdata=[selected_target],
+                    mode="markers",
+                    name="Selected",
+                    showlegend=False,
+                    hoverinfo="skip",
+                    marker={
+                        "size": 18,
+                        "color": "rgba(0,0,0,0)",
+                        "symbol": "circle-open",
+                        "line": {"width": 2.5, "color": tok["line_color"]},
+                    },
+                )
+            )
 
-    fig.add_annotation(
-        text=" | ".join(stat_parts),
-        xref="paper",
-        yref="paper",
-        x=0.02,
-        y=0.98,
-        xanchor="left",
-        yanchor="top",
-        showarrow=False,
-        bgcolor=tok["paper_bgcolor"],
-        bordercolor=tok["grid_color"],
-        borderwidth=1,
-        font={"size": 11, "color": tok["heading_color"]},
-    )
+    if show_stats_annotation:
+        metrics = batch_data.get("metrics", {})
+        rmse = metrics.get("rmse_kcal")
+        mue = metrics.get("mue_kcal")
+        tau = metrics.get("kendall_tau")
+        r_val = metrics.get("pearson_r")
+        stat_parts = [f"n={len(paired)}"]
+        if rmse is not None and math.isfinite(float(rmse)):
+            stat_parts.append(f"RMSE={float(rmse):.2f}")
+        if mue is not None and math.isfinite(float(mue)):
+            stat_parts.append(f"MUE={float(mue):.2f}")
+        if tau is not None and math.isfinite(float(tau)):
+            stat_parts.append(f"\u03c4={float(tau):.2f}")
+        if r_val is not None and math.isfinite(float(r_val)):
+            stat_parts.append(f"r={float(r_val):.2f}")
+
+        fig.add_annotation(
+            text=" | ".join(stat_parts),
+            xref="paper",
+            yref="paper",
+            x=0.02,
+            y=0.98,
+            xanchor="left",
+            yanchor="top",
+            showarrow=False,
+            bgcolor=tok["paper_bgcolor"],
+            bordercolor=tok["grid_color"],
+            borderwidth=1,
+            font={"size": 11, "color": tok["heading_color"]},
+        )
+    fig.update_layout(clickmode="event+select")
     return _apply_md3_layout(
         fig,
-        title="Batch ABFE \u0394G_calc vs \u0394G_exp Correlation",
+        title="Batch ABFE \u0394G_calc vs \u0394G_exp Correlation" if show_title else "",
         theme=theme,
         xaxis_title="\u0394G_exp (kcal/mol)",
         yaxis_title="\u0394G_calc (kcal/mol)",
-        height=440,
+        height=380,
     )
 
 
@@ -2210,6 +2540,7 @@ __all__ = [
     "GRADE_COLORS",
     "GRADE_SYMBOLS",
     "build_batch_correlation_figure",
+    "build_batch_dg_bar_figure",
     "build_boresch_diagnostics_figure",
     "build_cycle_component_table",
     "build_cycle_waterfall_figure",
@@ -2217,10 +2548,14 @@ __all__ = [
     "build_qabfe_config",
     "build_qabfe_resubmit_plan",
     "build_stage_convergence_figure",
+    "compute_qabfe_batch_summary_stats",
+    "compute_run_min_overlap",
     "export_qabfe_cluster_bundle",
     "find_low_adjacent_overlaps",
+    "format_qabfe_status_reason",
     "load_qabfe_batch",
     "load_qabfe_project",
     "load_qabfe_run",
     "preview_boresch_anchors",
+    "qabfe_target_flags",
 ]
