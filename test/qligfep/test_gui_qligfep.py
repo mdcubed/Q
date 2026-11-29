@@ -196,11 +196,11 @@ def test_qligfep_eq_loader_cache_exclusions_and_resubmit(tmp_path, monkeypatch):
     assert [c["headerName"] for c in col_defs] == [
         "Edge",
         "ΔΔG calc (kcal/mol)",
-        "Exp (kcal/mol)",
-        "Error (kcal/mol)",
-        "Hysteresis (kcal/mol)",
-        "Cycle error (kcal/mol)",
-        "Replicates (W · P)",
+        "Exp",
+        "Error",
+        "Hyst. (kcal/mol)",
+        "Cycle err. (kcal/mol)",
+        "Reps (W · P)",
         "Status",
     ]
 

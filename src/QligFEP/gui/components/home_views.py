@@ -1415,15 +1415,17 @@ EXPORT_FIG_MODAL_ID = "md3-export-fig-modal"
 EXPORT_FIG_WIDTHS_MM = (85, 114, 174)
 
 
-def build_export_fig_button(graph_id: str, *, label: str = "Export Figure") -> Any:
-    """Ghost header button opening the shared Export Figure dialog for ``graph_id``."""
+def build_export_fig_button(graph_id: str, *, label: Optional[str] = None) -> Any:
+    """Icon header button opening the shared Export Figure dialog for ``graph_id``."""
     html = get_dash_modules()["html"]
     return html.Button(
-        [render_icon("export", size=14, color=ICON_COLOR_PRIMARY), html.Span(label)] if label else [render_icon("export", size=14, color=ICON_COLOR_PRIMARY)],
+        [render_icon("export", size=14, color=ICON_COLOR_PRIMARY), html.Span(label)]
+        if label
+        else [render_icon("export", size=14, color=ICON_COLOR_PRIMARY)],
         id={"type": EXPORT_FIG_OPEN_TYPE, "index": graph_id},
         n_clicks=0,
         type="button",
-        className="md3-btn-ghost",
+        className="md3-icon-btn",
         title="Export this figure as SVG, PDF or PNG",
         **{"aria-label": f"Export figure {graph_id}"},
     )
@@ -1608,14 +1610,19 @@ def export_figure_file(
     height_px = max(80.0, width_px * float(aspect))
     pt = 96.0 / 72.0
     bg = "rgba(0,0,0,0)" if str(background).lower() == "transparent" else "white"
+    has_cbar = any(
+        bool(getattr(getattr(tr, "marker", None), "showscale", False)) or getattr(tr, "type", "") == "heatmap"
+        for tr in fig.data
+    )
+    tpl_name = "qfep" if "qfep" in pio.templates else "plotly_white"
     fig.update_layout(
-        template="plotly_white",
+        template=tpl_name,
         width=int(round(width_px)),
         height=int(round(height_px)),
         font={"family": "Arial", "size": 7 * pt, "color": "black"},
         paper_bgcolor=bg,
         plot_bgcolor=bg,
-        margin={"l": 40, "r": 12, "t": 28, "b": 36},
+        margin={"l": 44, "r": 72 if has_cbar else 16, "t": 44, "b": 38},
     )
     fig.update_xaxes(tickfont={"size": 6 * pt}, title_font={"size": 7 * pt})
     fig.update_yaxes(tickfont={"size": 6 * pt}, title_font={"size": 7 * pt})

@@ -49,6 +49,8 @@ from ..components.results_layout import (
     build_resubmission_dialog,
     build_split_primary_table,
     build_status_filter_options,
+    build_summary_count_children,
+    build_summary_stat_nodes,
     build_summary_strip,
 )
 from ..components.setup_layout import (
@@ -399,7 +401,8 @@ def format_edge_triage_rows(
 
 def build_ag_grid_column_defs() -> List[Dict[str, Any]]:
     """Return ``dash-ag-grid`` column definitions for the QligFEP collection table (no horizontal scroll at 1440 px)."""
-    num = {"sortable": True, "type": "rightAligned", "cellClass": "md3-num"}
+    cell_pad = {"paddingLeft": "6px", "paddingRight": "6px", "fontSize": "12px"}
+    num = {"sortable": True, "type": "rightAligned", "cellClass": "md3-num", "cellStyle": cell_pad}
     return [
         {
             "field": "edge_label",
@@ -407,41 +410,46 @@ def build_ag_grid_column_defs() -> List[Dict[str, Any]]:
             "checkboxSelection": True,
             "headerCheckboxSelection": True,
             "sortable": True,
-            "minWidth": 154,
-            "flex": 1.4,
+            "minWidth": 138,
+            "flex": 1.35,
+            "cellStyle": {"paddingLeft": "4px", "paddingRight": "6px", "fontSize": "12px"},
         },
         dict(
             num,
             field="ddg_calc",
             headerName="\u0394\u0394G calc (kcal/mol)",
             headerTooltip="\u0394\u0394G calc \u00b1 SEM (kcal/mol)",
-            width=106,
+            minWidth=104,
+            flex=1.05,
         ),
         dict(
             num,
             field="ddg_exp",
-            headerName="Exp (kcal/mol)",
+            headerName="Exp",
             headerTooltip="\u0394\u0394G exp (kcal/mol)",
-            width=72,
+            minWidth=56,
+            flex=0.62,
         ),
         dict(
             num,
             field="error",
-            headerName="Error (kcal/mol)",
+            headerName="Error",
             headerTooltip="Error (\u0394\u0394G calc \u2212 \u0394\u0394G exp, kcal/mol)",
-            width=72,
+            minWidth=56,
+            flex=0.62,
         ),
-        dict(num, field="hysteresis", headerName="Hysteresis (kcal/mol)", width=96, hide=True),
-        dict(num, field="cycle_error", headerName="Cycle error (kcal/mol)", width=96, hide=True),
-        {"field": "replicates", "headerName": "Replicates (W \u00b7 P)", "sortable": True, "width": 96, "hide": True},
+        dict(num, field="hysteresis", headerName="Hyst. (kcal/mol)", minWidth=76, hide=True),
+        dict(num, field="cycle_error", headerName="Cycle err. (kcal/mol)", minWidth=76, hide=True),
+        {"field": "replicates", "headerName": "Reps (W \u00b7 P)", "sortable": True, "minWidth": 84, "hide": True},
         {
             "field": "status_table",
             "headerName": "Status",
             "sortable": True,
             "cellClass": "md3-status-cell",
             "tooltipField": "status_display",
-            "minWidth": 156,
-            "flex": 1.35,
+            "minWidth": 146,
+            "flex": 1.3,
+            "cellStyle": cell_pad,
         },
     ]
 
@@ -460,6 +468,7 @@ def _render_triage_table(
             id="qlig-triage-grid",
             rowData=list(rows),
             columnDefs=build_ag_grid_column_defs(),
+            columnSize="sizeToFit",
             defaultColDef={"resizable": True, "sortable": True, "wrapHeaderText": True, "autoHeaderHeight": True},
             getRowId="params.data.edge_id",
             rowClassRules={"is-excluded": "params.data.excluded", "is-selected": "params.data.selected"},
@@ -468,6 +477,8 @@ def _render_triage_table(
                 "suppressRowClickSelection": True,
                 "rowHeight": 32,
                 "headerHeight": 42,
+                "wrapHeaderText": True,
+                "autoHeaderHeight": True,
                 "tooltipShowDelay": 200,
             },
             style={"height": "420px", "width": "100%"},
@@ -476,8 +487,8 @@ def _render_triage_table(
             grid_kwargs["scrollTo"] = {"rowId": selected_edge}
         try:
             return dag.AgGrid(**grid_kwargs)
-        except TypeError:  # older dash-ag-grid without scrollTo / getRowId
-            for key in ("scrollTo", "getRowId", "rowClassRules"):
+        except TypeError:  # older dash-ag-grid without scrollTo / getRowId / columnSize
+            for key in ("columnSize", "scrollTo", "getRowId", "rowClassRules"):
                 grid_kwargs.pop(key, None)
             return dag.AgGrid(**grid_kwargs)
 
@@ -1939,6 +1950,7 @@ def _render_mode_b(
         item_label="edges",
         counts=_status_counts(edges),
         stats=_summary_stats_from_kpis(kpis_strip),
+        has_experimental=has_experimental and int((kpis_strip or {}).get("n") or 0) >= 2,
         excluded_count=sum(1 for e in edges if e.get("active") is False),
     )
 
@@ -2002,18 +2014,30 @@ def _render_mode_b(
         default_corr_mode = "both" if (has_ddg_exp and has_dg_exp) else ("ddg" if has_ddg_exp else "dg")
         ddg_wrap = html.Div(
             id="qlig-corr-ddg-wrap",
-            style={"display": "block" if has_ddg_exp else "none"},
+            style={"display": "block" if has_ddg_exp else "none", "minWidth": 0, "width": "100%"},
             children=[
                 html.Div("\u0394\u0394G calc vs exp", className="md3-caption md3-greek", style={"marginBottom": "4px"}),
-                dcc.Graph(id="qlig-corr-ddg-plot", figure=fig_ddg, config=dict(QFEP_GRAPH_CONFIG)),
+                dcc.Graph(
+                    id="qlig-corr-ddg-plot",
+                    figure=fig_ddg,
+                    config=dict(QFEP_GRAPH_CONFIG),
+                    responsive=True,
+                    style={"height": "340px", "width": "100%"},
+                ),
             ],
         )
         dg_wrap = html.Div(
             id="qlig-corr-dg-wrap",
-            style={"display": "block" if has_dg_exp else "none"},
+            style={"display": "block" if has_dg_exp else "none", "minWidth": 0, "width": "100%"},
             children=[
                 html.Div("\u0394G calc vs exp", className="md3-caption md3-greek", style={"marginBottom": "4px"}),
-                dcc.Graph(id="qlig-corr-dg-plot", figure=fig_dg, config=dict(QFEP_GRAPH_CONFIG)),
+                dcc.Graph(
+                    id="qlig-corr-dg-plot",
+                    figure=fig_dg,
+                    config=dict(QFEP_GRAPH_CONFIG),
+                    responsive=True,
+                    style={"height": "340px", "width": "100%"},
+                ),
             ],
         )
         corr_section = build_correlation_card(
@@ -2162,7 +2186,6 @@ def build_qligfep_tab(
             dcc.Store(id="qlig-resub-open-store", data={"open": False, "edges": []}),
             dcc.Store(id="qlig-fullscreen-store", data=False),
             dcc.Store(id="qlig-reset-nonce-store", data=0),
-            dcc.Store(id="qlig-client-bridge-store", data=None),
             html.Div(
                 id="qlig-mode-b-wrapper",
                 children=[_render_mode_b(project_payload, theme=theme, html=html, dcc=dcc)],
@@ -2539,26 +2562,16 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
         recomputed = _recompute(project_payload, excl_state)
         edges = recomputed.get("edges", [])
         cnt = _status_counts(edges)
-        counts_children = [
-            html.Strong("{0} edges".format(cnt["total"])),
-            html.Span("\u2715 {0}".format(cnt["bad"]), className="md3-status-pill is-bad"),
-            html.Span("\u25b2 {0}".format(cnt["fair"]), className="md3-status-pill is-fair"),
-            html.Span("\u25cf {0}".format(cnt["good"]), className="md3-status-pill is-good"),
-        ]
-        kpis, _, _ = _active_corr_kpis(
+        counts_children = build_summary_count_children(cnt, item_label="edges")
+        kpis, has_ddg, has_dg = _active_corr_kpis(
             recomputed,
             estimator=estimator or "CCC-BAR",
             corr_mode=corr_mode or "both",
         )
-        stat_nodes = []
-        for st in _summary_stats_from_kpis(kpis):
-            stat_nodes.append(
-                html.Span(
-                    className="md3-stat-readout",
-                    title=st["tooltip"],
-                    children=[html.Span(st["label"], className="md3-caption"), html.Strong(st["value"])],
-                )
-            )
+        stat_nodes = build_summary_stat_nodes(
+            _summary_stats_from_kpis(kpis),
+            has_experimental=(has_ddg or has_dg) and int((kpis or {}).get("n") or 0) >= 2,
+        )
         excl_n = sum(1 for e in edges if e.get("active") is False)
         excl_style = {"display": "inline-flex" if excl_n > 0 else "none"}
         excl_label = "\u25b2 {0} excluded from statistics".format(excl_n)
@@ -3149,38 +3162,6 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
                 res = _do_write()
             return cli_cmd, res.get("script_text", files_txt)
         return cli_cmd, files_txt
-
-    # --- Clientside bridges to shell Export Figure / Export Report / Experimental Data modals
-    if hasattr(app, "clientside_callback"):
-        app.clientside_callback(
-            """
-            function(n_strip, n_drawer, n_rep, n_csv) {
-                var ctx = window.dash_clientside && window.dash_clientside.callback_context;
-                if (!ctx || !ctx.triggered || !ctx.triggered.length) { return window.dash_clientside.no_update; }
-                var trig = ctx.triggered[0];
-                if (!trig || !trig.value) { return window.dash_clientside.no_update; }
-                var tid = (trig.prop_id || "").split(".")[0];
-                if (tid === "qlig-strip-export-report-btn") {
-                    var rep = document.getElementById("md3-switcher-export-report-btn");
-                    if (rep) { rep.click(); }
-                } else if (tid === "qlig-add-exp-csv-btn") {
-                    var exp = document.getElementById("md3-switcher-exp-data-btn");
-                    if (exp) { exp.click(); }
-                } else {
-                    var btn = document.querySelector('[id*="md3-export-fig-open"]');
-                    if (btn) { btn.click(); }
-                }
-                return Date.now();
-            }
-            """,
-            Output("qlig-client-bridge-store", "data"),
-            [
-                Input("qlig-strip-export-fig-btn", "n_clicks"),
-                Input("qlig-drawer-export-btn", "n_clicks"),
-                Input("qlig-strip-export-report-btn", "n_clicks"),
-                Input("qlig-add-exp-csv-btn", "n_clicks"),
-            ],
-        )
 
 
 def register_qligfep_callbacks(app: Any) -> None:

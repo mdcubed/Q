@@ -37,6 +37,62 @@ def build_empty_state(
     return html.Div(className="md3-empty-state", children=children, **kwargs)
 
 
+def build_summary_count_children(
+    counts: Optional[Dict[str, int]] = None,
+    *,
+    item_label: str = "items",
+) -> List[Any]:
+    """Build summary count readout omitting zero-count status pills (§1.7)."""
+    html = get_dash_modules()["html"]
+    cnt = dict(counts or {})
+    total_n = int(cnt.get("total", 0))
+    children = [html.Strong(f"{total_n} {item_label}")]  # type: List[Any]
+    for key, glyph, cls in (
+        ("bad", "\u2715", "is-bad"),
+        ("fair", "\u25b2", "is-fair"),
+        ("good", "\u25cf", "is-good"),
+    ):
+        n = int(cnt.get(key, 0))
+        if n > 0:
+            children.append(html.Span(f"{glyph} {n}", className=f"md3-status-pill {cls}"))
+    return children
+
+
+def build_summary_stat_nodes(
+    stats: Optional[Sequence[Dict[str, Any]]] = None,
+    *,
+    has_experimental: Optional[bool] = None,
+    empty_stats_text: Optional[str] = "No experimental data",
+) -> List[Any]:
+    """Build compact stat readouts, hiding ``—`` placeholders when experimental data is absent (§1.7)."""
+    html = get_dash_modules()["html"]
+    raw_stats = list(stats or ())
+    if has_experimental is False:
+        return [html.Span(str(empty_stats_text), className="md3-caption")] if empty_stats_text else []
+
+    stat_nodes = []  # type: List[Any]
+    for st in raw_stats:
+        lbl = str(st.get("label") or "")
+        raw_val = st.get("value")
+        val = str(raw_val).strip() if raw_val is not None else ""
+        if not val or val in ("\u2014", "-", "—"):
+            continue
+        tip = str(st.get("tooltip") or f"{lbl}: {val}")
+        stat_nodes.append(
+            html.Span(
+                className="md3-stat-readout",
+                title=tip,
+                children=[
+                    html.Span(lbl, className="md3-caption"),
+                    html.Strong(val),
+                ],
+            )
+        )
+    if not stat_nodes and raw_stats and empty_stats_text:
+        return [html.Span(str(empty_stats_text), className="md3-caption")]
+    return stat_nodes
+
+
 def build_summary_strip(
     prefix: str,
     *,
@@ -45,6 +101,8 @@ def build_summary_strip(
     item_label: str = "items",
     counts: Optional[Dict[str, int]] = None,
     stats: Optional[Sequence[Dict[str, Any]]] = None,
+    has_experimental: Optional[bool] = None,
+    empty_stats_text: Optional[str] = "No experimental data",
     excluded_count: int = 0,
     extra_controls: Optional[Sequence[Any]] = None,
     extra_actions: Optional[Sequence[Dict[str, str]]] = None,
@@ -74,41 +132,21 @@ def build_summary_strip(
             )
         )
 
-    cnt = dict(counts or {})
-    total_n = int(cnt.get("total", 0))
-    bad_n = int(cnt.get("bad", 0))
-    fair_n = int(cnt.get("fair", 0))
-    good_n = int(cnt.get("good", 0))
     counts_node = html.Div(
         id=f"{prefix}-strip-counts",
         className="md3-summary-counts",
-        children=[
-            html.Strong(f"{total_n} {item_label}"),
-            html.Span(f"\u2715 {bad_n}", className="md3-status-pill is-bad"),
-            html.Span(f"\u25b2 {fair_n}", className="md3-status-pill is-fair"),
-            html.Span(f"\u25cf {good_n}", className="md3-status-pill is-good"),
-        ],
+        children=build_summary_count_children(counts, item_label=item_label),
     )
     left_group.append(counts_node)
 
     if extra_controls:
         left_group.extend(list(extra_controls))
 
-    stat_nodes = []  # type: List[Any]
-    for st in stats or ():
-        lbl = str(st.get("label") or "")
-        val = str(st.get("value") if st.get("value") is not None else "\u2014")
-        tip = str(st.get("tooltip") or f"{lbl}: {val}")
-        stat_nodes.append(
-            html.Span(
-                className="md3-stat-readout",
-                title=tip,
-                children=[
-                    html.Span(lbl, className="md3-caption"),
-                    html.Strong(val),
-                ],
-            )
-        )
+    stat_nodes = build_summary_stat_nodes(
+        stats,
+        has_experimental=has_experimental,
+        empty_stats_text=empty_stats_text,
+    )
 
     excl_n = int(excluded_count or 0)
     exclusions_node = html.Div(
@@ -950,5 +988,7 @@ __all__ = [
     "build_resubmission_dialog",
     "build_split_primary_table",
     "build_status_filter_options",
+    "build_summary_count_children",
+    "build_summary_stat_nodes",
     "build_summary_strip",
 ]

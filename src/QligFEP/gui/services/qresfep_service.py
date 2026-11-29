@@ -139,6 +139,10 @@ _PLOT_THEMES = {
 
 
 def _qfep_template_arg() -> Optional[str]:
+    if "qfep" not in pio.templates:
+        from QligFEP.gui.components.graph_view import register_qfep_template
+
+        register_qfep_template(set_default=True)
     return "qfep" if "qfep" in pio.templates else None
 
 
@@ -1418,8 +1422,8 @@ def build_stage_convergence_figure(
         rows=2,
         cols=2,
         subplot_titles=[spec[4] for spec in panel_specs],
-        horizontal_spacing=0.11,
-        vertical_spacing=0.19,
+        horizontal_spacing=0.14,
+        vertical_spacing=0.22,
     )
 
     if not mutation_record:
@@ -1574,9 +1578,9 @@ def build_stage_convergence_figure(
         "paper_bgcolor": pal["paper_bg"],
         "plot_bgcolor": pal["plot_bg"],
         "font": dict(family="Arial, Helvetica, sans-serif", size=12, color=pal["ink"]),
-        "height": 500,
-        "margin": dict(l=56, r=20, t=68 if show_title else 48, b=48),
-        "legend": dict(orientation="h", yanchor="bottom", y=1.06, xanchor="left", x=0.0),
+        "height": 520,
+        "margin": dict(l=56, r=20, t=88 if show_title else 76, b=48),
+        "legend": dict(orientation="h", yanchor="bottom", y=1.09, xanchor="left", x=0.0),
     }
     if show_title:
         layout_kw["title"] = dict(
@@ -1688,7 +1692,8 @@ def build_ddg_bar_figure(
                 mode="markers",
                 name="Experimental \u0394\u0394G",
                 marker=dict(symbol="diamond-open", size=10, color=pal["exp_marker"], line=dict(width=2)),
-                hovertemplate="%{x} \u00b7 Exp \u0394\u0394G %{y:+.2f} kcal/mol<extra></extra>",
+                hovertext=[f"{p[0]} \u00b7 Exp \u0394\u0394G {_fmt_minus(p[1])} kcal/mol" for p in exp_pts],
+                hoverinfo="text",
             )
         )
 
@@ -1710,7 +1715,7 @@ def build_ddg_bar_figure(
         "plot_bgcolor": pal["plot_bg"],
         "font": dict(family="Arial, Helvetica, sans-serif", size=12, color=pal["ink"]),
         "height": 470,
-        "margin": dict(l=58, r=18, t=48 if show_title else 36, b=64),
+        "margin": dict(l=58, r=18, t=56 if show_title else 48, b=64),
         "legend": dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
         "clickmode": "event+select",
     }
@@ -1925,7 +1930,7 @@ def build_exp_scatter_figure(
         "plot_bgcolor": pal["plot_bg"],
         "font": dict(family="Arial, Helvetica, sans-serif", size=12, color=pal["ink"]),
         "height": 380,
-        "margin": dict(l=58, r=20, t=48 if show_title else 36, b=52),
+        "margin": dict(l=58, r=20, t=56 if show_title else 48, b=52),
         "legend": dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
         "clickmode": "event+select",
     }
@@ -1981,14 +1986,16 @@ def build_heatmap_strip_figure(
             colorbar=dict(title="\u0394\u0394G (kcal/mol)"),
         )
     )
+    tpl = _qfep_template_arg()
     fig.update_layout(
+        template=tpl if theme == "light" else None,
         title=dict(
             text="3D Protein Residue \u0394\u0394G Heatmap Scale (Teal: Stabilizing \u2212 | Crimson: Destabilizing +)",
             font=dict(family="Arial, Helvetica, sans-serif", size=14, color=pal["ink"]),
         ),
         paper_bgcolor=pal["paper_bg"],
         plot_bgcolor=pal["plot_bg"],
-        font=dict(family="Arial, Helvetica, sans-serif", color=pal["ink"]),
+        font=dict(family="Arial, Helvetica, sans-serif", size=12, color=pal["ink"]),
         height=200,
         margin=dict(l=90, r=30, t=48, b=55),
     )

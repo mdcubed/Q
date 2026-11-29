@@ -614,7 +614,7 @@ def test_qresfep_tab_layout_and_callbacks_with_mocked_dash(monkeypatch, tmp_path
     app = _DummyDash()
     register_qresfep_callbacks(app)
     assert len(app.callbacks) == 8
-    assert len(app.clientside_callbacks) == 3
+    assert len(app.clientside_callbacks) == 0
 
     # Verify zero duplicate Output targets across all QresFEP callbacks (Dash 1.14.0 rule)
     seen_outputs = set()

@@ -147,11 +147,24 @@ def _apply_md3_layout(
     xaxis_title: str = "",
     yaxis_title: str = "",
     height: int = 400,
+    margin_r: int = 24,
 ) -> go.Figure:
     """Apply consistent offline MD³ typography and color tokens to a Plotly figure."""
     tok = _theme_tokens(theme)
+    if theme != "dark" and "qfep" not in pio.templates:
+        from ..components.graph_view import register_qfep_template
+
+        register_qfep_template(set_default=True)
     tpl = "qfep" if (theme != "dark" and "qfep" in pio.templates) else None
     has_title = bool(title)
+    has_subplot_titles = any(
+        getattr(ann, "yref", "") == "paper"
+        and isinstance(getattr(ann, "y", None), (int, float))
+        and float(ann.y) >= 0.98
+        for ann in (getattr(fig.layout, "annotations", None) or ())
+    )
+    top_margin = (88 if has_title else 82) if has_subplot_titles else (58 if has_title else 48)
+    legend_y = 1.13 if has_subplot_titles else 1.02
     layout_kw: Dict[str, Any] = {
         "template": tpl,
         "font": {
@@ -162,11 +175,11 @@ def _apply_md3_layout(
         "paper_bgcolor": tok["paper_bgcolor"],
         "plot_bgcolor": tok["plot_bgcolor"],
         "height": height,
-        "margin": {"l": 60, "r": 24, "t": 54 if has_title else 36, "b": 52},
+        "margin": {"l": 60, "r": int(margin_r), "t": top_margin, "b": 52},
         "legend": {
             "orientation": "h",
             "yanchor": "bottom",
-            "y": 1.02,
+            "y": legend_y,
             "xanchor": "left",
             "x": 0.0,
             "bgcolor": "rgba(0,0,0,0)",
@@ -1564,18 +1577,18 @@ def build_cycle_waterfall_figure(
     total_sem = float(run_data.get("sem_kcal") or 0.0)
 
     texts = [
-        ("missing" if s["raw_kcal"] is None else f"{s['signed_kcal']:+.2f}")
+        ("missing" if s["raw_kcal"] is None else _fmt_minus_kcal(s["signed_kcal"]))
         for s in steps
-    ] + [f"{float(computed_total):+.2f} \u00b1 {total_sem:.2f}"]
+    ] + [f"{_fmt_minus_kcal(float(computed_total))} \u00b1 {total_sem:.2f}"]
 
     hover_texts = [
         (
-            f"{s['key']}<br>Signed contribution: {s['signed_kcal']:+.3f} \u00b1 {s['sem_kcal']:.3f} kcal/mol"
+            f"{s['key']}<br>Signed contribution: {_fmt_minus_kcal(s['signed_kcal'], 3)} \u00b1 {s['sem_kcal']:.3f} kcal/mol"
             f"<br>Flags: {', '.join(s['qc_flags']) or 'PASS'}"
         )
         for s in steps
     ] + [
-        f"{total_label}: {float(computed_total):+.3f} \u00b1 {total_sem:.3f} kcal/mol"
+        f"{total_label}: {_fmt_minus_kcal(float(computed_total), 3)} \u00b1 {total_sem:.3f} kcal/mol"
     ]
 
     fig = go.Figure(
@@ -1698,7 +1711,7 @@ def build_mbar_overlap_figure(
             zmax=max(1.0, float(np.max(mat))),
             colorscale=tok["heatmap_scale"],
             text=text_grid,
-            colorbar={"title": "O_ij"},
+            colorbar={"title": "O_ij", "len": 0.85, "y": 0.5, "yanchor": "middle", "x": 1.02},
             hovertemplate="State %{y} vs %{x}<br>Overlap O_ij = %{z:.4f}<extra></extra>",
         )
     )
@@ -1760,6 +1773,7 @@ def build_mbar_overlap_figure(
         xaxis_title="Target Window (\u03bb)",
         yaxis_title="Sampled Window (\u03bb)",
         height=430,
+        margin_r=76,
     )
 
 
@@ -1863,7 +1877,7 @@ def build_stage_convergence_figure(
                 y=0.98,
                 xref="x",
                 yref="paper",
-                text=f"\u0394G_BAR = {dg_x:+.2f}",
+                text=f"\u0394G_BAR = {_fmt_minus_kcal(dg_x)}",
                 showarrow=False,
                 xanchor="left",
                 yanchor="top",
@@ -1891,7 +1905,7 @@ def build_stage_convergence_figure(
         rows=2,
         cols=1,
         shared_xaxes=True,
-        vertical_spacing=0.10,
+        vertical_spacing=0.16,
         row_heights=[0.62, 0.38],
         subplot_titles=(f"Cumulative \u0394G(\u03bb) \u2014 {chosen_key}", "Adjacent Window \u03b4\u0394G(\u03bb_i \u2192 \u03bb_{i+1})"),
     )
@@ -1917,7 +1931,9 @@ def build_stage_convergence_figure(
                 x=windows,
                 y=rep_fk,
                 mode="lines+markers",
-                name=f"Rep {idx}",
+                name="Replicates" if idx == 1 else f"Rep {idx}",
+                legendgroup="replicates",
+                showlegend=(idx == 1),
                 opacity=0.45,
                 line={"width": 1.2},
                 marker={"size": 4},
@@ -1968,7 +1984,7 @@ def build_stage_convergence_figure(
         fig,
         title=f"Stage Convergence \u0394G(\u03bb) \u2014 {chosen_key}" if show_title else "",
         theme=theme,
-        height=470,
+        height=490,
     )
 
 
@@ -2020,15 +2036,15 @@ def build_boresch_diagnostics_figure(
         rows=3,
         cols=2,
         column_widths=[0.66, 0.34],
-        horizontal_spacing=0.10,
-        vertical_spacing=0.10,
+        horizontal_spacing=0.14,
+        vertical_spacing=0.14,
         subplot_titles=(
-            "Distance r (\u00c5) & Equilibrium",
-            "r Distribution",
-            "Polar Angles \u03b8_A, \u03b8_B (\u00b0) \u2014 Danger <20\u00b0 / >160\u00b0",
-            "\u03b8_A & \u03b8_B Histograms",
+            "Distance r (\u00c5)",
+            "r Hist",
+            "Polar Angles \u03b8_A, \u03b8_B (\u00b0)",
+            "\u03b8_A, \u03b8_B Hist",
             "Dihedrals \u03c6_A, \u03c6_B, \u03c6_C (\u00b0)",
-            "\u03c6 Distributions",
+            "\u03c6 Hist",
         ),
     )
 
@@ -2138,7 +2154,7 @@ def build_boresch_diagnostics_figure(
         fig,
         title=f"Boresch Restraint Coordinate & Collinearity Diagnostics [{status_str}]" if show_title else "",
         theme=theme,
-        height=640,
+        height=680,
     )
 
 
@@ -2234,7 +2250,8 @@ def build_batch_dg_bar_figure(
                 mode="markers",
                 name="Experimental \u0394G",
                 marker={"symbol": "diamond-open", "size": 10, "color": tok["heading_color"], "line": {"width": 2}},
-                hovertemplate="%{x} \u00b7 Exp \u0394G %{y:+.2f} kcal/mol<extra></extra>",
+                hovertext=[f"{p[0]} \u00b7 Exp \u0394G {_fmt_minus_kcal(p[1])} kcal/mol" for p in exp_pts],
+                hoverinfo="text",
             )
         )
 

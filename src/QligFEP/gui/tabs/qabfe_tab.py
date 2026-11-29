@@ -37,6 +37,8 @@ from ..components.results_layout import (
     build_resubmission_dialog,
     build_split_primary_table,
     build_status_filter_options,
+    build_summary_count_children,
+    build_summary_stat_nodes,
     build_summary_strip,
 )
 from ..components.setup_layout import (
@@ -314,41 +316,45 @@ def build_qabfe_ag_grid_columns() -> List[Dict[str, Any]]:
             "checkboxSelection": True,
             "headerCheckboxSelection": True,
             "sortable": True,
-            "minWidth": 90,
-            "flex": 1.35,
+            "minWidth": 86,
+            "flex": 1.25,
             "cellStyle": {"paddingLeft": "4px", "paddingRight": "6px", "fontSize": "12px"},
         },
         dict(
             num,
             field="dg_calc_sem",
-            headerName="\u0394G_bind \u00b1 SEM (kcal/mol)",
-            minWidth=82,
+            headerName="\u0394G_bind (kcal/mol)",
+            headerTooltip="\u0394G_bind \u00b1 SEM (kcal/mol)",
+            minWidth=96,
             flex=1.15,
             wrapHeaderText=True,
         ),
         dict(
             num,
             field="dg_exp",
-            headerName="\u0394G exp (kcal/mol)",
+            headerName="Exp",
+            headerTooltip="\u0394G exp (kcal/mol)",
             minWidth=56,
-            flex=0.78,
+            flex=0.70,
             wrapHeaderText=True,
         ),
-        dict(num, field="error", headerName="Error", minWidth=48, flex=0.62),
+        dict(num, field="error", headerName="Error", minWidth=56, flex=0.65),
         dict(
             num,
             field="stages",
-            headerName="Stages complete",
-            minWidth=56,
-            flex=0.80,
+            headerName="Stages",
+            headerTooltip="Stages complete",
+            minWidth=62,
+            flex=0.75,
             wrapHeaderText=True,
         ),
         dict(
             num,
             field="min_overlap",
-            headerName="Min overlap",
-            minWidth=56,
-            flex=0.75,
+            headerName="Min ovlp.",
+            headerTooltip="Minimum adjacent MBAR overlap",
+            minWidth=74,
+            flex=0.85,
             wrapHeaderText=True,
         ),
         {
@@ -356,8 +362,8 @@ def build_qabfe_ag_grid_columns() -> List[Dict[str, Any]]:
             "headerName": "Status",
             "tooltipField": "status_reason_full",
             "sortable": True,
-            "minWidth": 82,
-            "flex": 1.2,
+            "minWidth": 88,
+            "flex": 1.15,
             "cellStyle": cell_pad,
         },
     ]
@@ -416,7 +422,7 @@ def _render_batch_table(
                 "rowSelection": "multiple",
                 "suppressRowClickSelection": True,
                 "rowHeight": 32,
-                "headerHeight": 68,
+                "headerHeight": 42,
                 "wrapHeaderText": True,
                 "autoHeaderHeight": True,
             },
@@ -1392,7 +1398,7 @@ def _render_conv_graph_or_empty(
         id="md3-qabfe-convergence-graph",
         figure=fig,
         config=QFEP_GRAPH_CONFIG,
-        style={"height": "430px"},
+        style={"height": "490px"},
     )
 
 
@@ -1603,6 +1609,7 @@ def _build_qabfe_analyze_children(
             item_label="targets",
             counts=stats_payload,
             stats=_qabfe_batch_strip_stats(stats_payload),
+            has_experimental=has_exp,
             excluded_count=0,
             extra_actions=[{"id": "qabfe-recompute-btn", "label": "Recompute estimators"}],
         )
@@ -1627,7 +1634,8 @@ def _build_qabfe_analyze_children(
                 id="md3-qabfe-batch-bar-graph",
                 figure=bar_fig,
                 config=QFEP_GRAPH_CONFIG,
-                style={"height": "470px"},
+                responsive=True,
+                style={"height": "470px", "width": "100%"},
             ),
             primary_toolbar_extra=[bar_export_btn],
             show_reset_btn=False,
@@ -1650,7 +1658,7 @@ def _build_qabfe_analyze_children(
         if has_exp:
             corr_plots.append(
                 html.Div(
-                    style={"gridColumn": "1 / -1"},
+                    style={"gridColumn": "1 / -1", "minWidth": 0, "width": "100%"},
                     children=[
                         dcc.Graph(
                             id="md3-qabfe-batch-corr-graph",
@@ -1665,7 +1673,8 @@ def _build_qabfe_analyze_children(
                                 show_stats_annotation=False,
                             ),
                             config=QFEP_GRAPH_CONFIG,
-                            style={"height": "380px"},
+                            responsive=True,
+                            style={"height": "380px", "width": "100%"},
                         )
                     ],
                 )
@@ -1706,14 +1715,7 @@ def _build_qabfe_analyze_children(
             output_path=str(Path(proj_path) / "resubmit_selected.sh") if proj_path else "resubmit_selected.sh",
         )
 
-        hidden_export_children = [
-            html.Button(
-                "Export Waterfall Trigger",
-                id={"type": EXPORT_FIG_OPEN_TYPE, "index": "md3-qabfe-waterfall-graph"},
-                n_clicks=0,
-                type="button",
-            ),
-        ]
+        hidden_export_children = []  # type: List[Any]
         if not has_exp:
             # Keep correlation graph ID mounted with zero empty axes so clickData Input never drops callbacks.
             hidden_export_children.append(html.Div(id="md3-qabfe-batch-corr-graph"))
@@ -1773,6 +1775,7 @@ def _build_qabfe_analyze_children(
         item_label="run",
         counts=single_counts,
         stats=single_stats,
+        empty_stats_text=None,
         excluded_count=0,
         extra_controls=extra_ctrls,
         extra_actions=[
@@ -1785,6 +1788,18 @@ def _build_qabfe_analyze_children(
         id="qabfe-single-diagnostics-card",
         className="md3-card",
         children=[
+            html.Div(
+                className="md3-card-title-row",
+                children=[
+                    html.H3("Diagnostics"),
+                    icon_button(
+                        {"type": EXPORT_FIG_OPEN_TYPE, "index": "md3-qabfe-waterfall-graph"},
+                        "export",
+                        aria_label="Export figure",
+                        title="Export figure",
+                    ),
+                ],
+            ),
             dcc.Tabs(
                 id="qabfe-single-tabs",
                 value="cycle",
@@ -1813,19 +1828,7 @@ def _build_qabfe_analyze_children(
         output_path=str(Path(proj_path) / "resubmit_selected.sh") if proj_path else "resubmit_selected.sh",
     )
 
-    hidden_export_triggers = html.Div(
-        style={"display": "none"},
-        children=[
-            html.Button(
-                "Export Waterfall Trigger",
-                id={"type": EXPORT_FIG_OPEN_TYPE, "index": "md3-qabfe-waterfall-graph"},
-                n_clicks=0,
-                type="button",
-            ),
-        ],
-    )
-
-    return [summary_strip, tabs_card, resub_dialog, hidden_export_triggers]
+    return [summary_strip, tabs_card, resub_dialog]
 
 
 def build_qabfe_tab(
@@ -2522,20 +2525,12 @@ def register_qabfe_callbacks(
             show_excluded_only=bool(show_excl_only),
         )
 
-        counts_children = [
-            html.Strong(f"{stats_payload['total']} targets"),
-            html.Span(f"\u2715 {stats_payload['bad']}", className="md3-status-pill is-bad"),
-            html.Span(f"\u25b2 {stats_payload['fair']}", className="md3-status-pill is-fair"),
-            html.Span(f"\u25cf {stats_payload['good']}", className="md3-status-pill is-good"),
-        ]
-        stat_nodes = [
-            html.Span(
-                className="md3-stat-readout",
-                title=st["tooltip"],
-                children=[html.Span(st["label"], className="md3-caption"), html.Strong(st["value"])],
-            )
-            for st in _qabfe_batch_strip_stats(stats_payload)
-        ]
+        has_exp_active = int((stats_payload.get("metrics") or {}).get("n_with_exp") or 0) > 0
+        counts_children = build_summary_count_children(stats_payload, item_label="targets")
+        stat_nodes = build_summary_stat_nodes(
+            _qabfe_batch_strip_stats(stats_payload),
+            has_experimental=has_exp_active,
+        )
 
         excl_n = int(stats_payload["excluded_count"])
         excl_style = {"display": "inline-flex" if excl_n > 0 else "none"}
@@ -3027,61 +3022,6 @@ def register_qabfe_callbacks(
             rows_el,
             issue_nodes,
             info["cli_command"],
-        )
-
-    if hasattr(app, "clientside_callback"):
-        app.clientside_callback(
-            """
-            function(n_clicks) {
-                if (!n_clicks) { return window.dash_clientside.no_update; }
-                var btn = document.getElementById("md3-switcher-exp-data-btn");
-                if (btn) { btn.click(); }
-                return window.dash_clientside.no_update;
-            }
-            """,
-            Output("qabfe-add-exp-csv-btn", "title"),
-            [Input("qabfe-add-exp-csv-btn", "n_clicks")],
-        )
-        app.clientside_callback(
-            """
-            function(n_clicks) {
-                if (!n_clicks) { return window.dash_clientside.no_update; }
-                var btn = document.getElementById("md3-switcher-export-report-btn");
-                if (btn) { btn.click(); }
-                return window.dash_clientside.no_update;
-            }
-            """,
-            Output("qabfe-strip-export-report-btn", "title"),
-            [Input("qabfe-strip-export-report-btn", "n_clicks")],
-        )
-        app.clientside_callback(
-            """
-            function(strip_clicks, drawer_clicks) {
-                if (!strip_clicks && !drawer_clicks) { return window.dash_clientside.no_update; }
-                var trig = (window.dash_clientside.callback_context && window.dash_clientside.callback_context.triggered) || [];
-                var tid = trig.length ? String(trig[0].prop_id || "") : "";
-                var idx = tid.indexOf("qabfe-drawer-export-btn") !== -1 ? "md3-qabfe-waterfall-graph" : "md3-qabfe-batch-bar-graph";
-                var btns = document.querySelectorAll("button");
-                for (var i = 0; i < btns.length; i++) {
-                    if (btns[i].id && btns[i].id.indexOf(idx) !== -1 && btns[i].id.indexOf("md3-export-fig-open") !== -1) {
-                        btns[i].click();
-                        return window.dash_clientside.no_update;
-                    }
-                }
-                for (var j = 0; j < btns.length; j++) {
-                    if (btns[j].id && btns[j].id.indexOf("md3-qabfe-waterfall-graph") !== -1 && btns[j].id.indexOf("md3-export-fig-open") !== -1) {
-                        btns[j].click();
-                        break;
-                    }
-                }
-                return window.dash_clientside.no_update;
-            }
-            """,
-            Output("qabfe-strip-export-fig-btn", "title"),
-            [
-                Input("qabfe-strip-export-fig-btn", "n_clicks"),
-                Input("qabfe-drawer-export-btn", "n_clicks"),
-            ],
         )
 
 

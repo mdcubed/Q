@@ -220,6 +220,10 @@ _SHELL_CLIENT_SCRIPT = """
   window.__qfepGrabFigure = function (graphId) {
     var host = graphId ? document.getElementById(graphId) : null;
     var plot = host ? (host.classList.contains("js-plotly-plot") ? host : host.querySelector(".js-plotly-plot")) : null;
+    if (!plot && graphId && (graphId.indexOf("drawer") !== -1 || graphId.indexOf("qresfep-stage-") !== -1 || graphId.indexOf("md3-qabfe-") !== -1)) {
+      var drawerPlot = document.querySelector(".md3-detail-drawer.is-open .js-plotly-plot");
+      if (drawerPlot && drawerPlot.data) { plot = drawerPlot; }
+    }
     if (!plot) {
       var all = document.querySelectorAll(".js-plotly-plot");
       for (var i = 0; i < all.length; i++) {
@@ -543,6 +547,16 @@ def create_app(
             dcc.Store(id="md3-settings-open-store", data={"open": False, "section": "clusters"}),
             dcc.Store(id="md3-help-modal-store", data=None),
             dcc.Store(id="md3-exp-modal-store", data={"open": False}),
+            *[
+                dcc.Store(id={"type": htype, "index": pref}, data=0)
+                for htype in (
+                    "md3-hook-report",
+                    "md3-hook-exp-csv",
+                    "md3-hook-export-fig",
+                    "md3-hook-drawer-fig",
+                )
+                for pref in ("qlig", "qresfep", "qabfe")
+            ],
             dcc.Store(id="md3-project-store", data=project_info),
             dcc.Store(
                 id="md3-dir-state-store",
@@ -1132,6 +1146,22 @@ def _register_shell_callbacks(
             no_update,
         )
 
+    for _pref in ("qlig", "qresfep", "qabfe"):
+        for _htype, _btn_id in (
+            ("md3-hook-report", f"{_pref}-strip-export-report-btn"),
+            ("md3-hook-exp-csv", f"{_pref}-add-exp-csv-btn"),
+            ("md3-hook-export-fig", f"{_pref}-strip-export-fig-btn"),
+            ("md3-hook-drawer-fig", f"{_pref}-drawer-export-btn"),
+        ):
+            @app.callback(
+                Output({"type": _htype, "index": _pref}, "data"),
+                [Input(_btn_id, "n_clicks")],
+            )
+            def _relay_hook_click(n_clicks: Optional[int]) -> Any:
+                if not n_clicks:
+                    return no_update
+                return int(n_clicks)
+
     @app.callback(
         [
             Output("md3-jobs-open-store", "data"),
@@ -1146,6 +1176,7 @@ def _register_shell_callbacks(
             Input(JOBS_CLOSE_BTN_ID, "n_clicks"),
             Input("md3-project-store", "data"),
             Input(SWITCHER_EXPORT_REPORT_BTN_ID, "n_clicks"),
+            Input({"type": "md3-hook-report", "index": ALL}, "data"),
             Input("md3-progress-interval", "n_intervals"),
         ],
         [
@@ -1158,19 +1189,32 @@ def _register_shell_callbacks(
         close_clicks: Optional[int],
         _project_trigger: Optional[Dict[str, Any]],
         export_report_clicks: Optional[int],
+        _hook_report_clicks: Optional[List[Any]],
         _n_intervals: Optional[int],
         is_open: Optional[bool],
         project_state: Optional[Dict[str, Any]],
     ) -> Tuple[Any, ...]:
+        triggered_list = getattr(callback_context, "triggered", None) or []
         trig = _triggered_ids(callback_context)
         open_state = bool(is_open)
         feedback = no_update
+        report_clicked = False
+        for item in triggered_list:
+            prop_id = str(item.get("prop_id") or "").rsplit(".", 1)[0]
+            if not item.get("value"):
+                continue
+            if prop_id == SWITCHER_EXPORT_REPORT_BTN_ID and export_report_clicks:
+                report_clicked = True
+                break
+            if prop_id.startswith("{") and "md3-hook-report" in prop_id:
+                report_clicked = True
+                break
 
         if JOBS_BTN_ID in trig and jobs_btn_clicks:
             open_state = not open_state
         elif JOBS_CLOSE_BTN_ID in trig and close_clicks:
             open_state = False
-        elif SWITCHER_EXPORT_REPORT_BTN_ID in trig and export_report_clicks:
+        elif report_clicked:
             state = dict(project_state or {})
             wf = str(state.get("workflow") or "").lower()
             root_str = str(state.get("resolved_root") or state.get("path") or "")
@@ -1438,6 +1482,7 @@ def _register_shell_callbacks(
         ],
         [
             Input(SWITCHER_EXP_DATA_BTN_ID, "n_clicks"),
+            Input({"type": "md3-hook-exp-csv", "index": ALL}, "data"),
             Input(EXP_DATA_CLOSE_BTN_ID, "n_clicks"),
             Input(EXP_DATA_CLOSE_BTN_ID + "-cancel", "n_clicks"),
             Input(EXP_DATA_APPLY_BTN_ID, "n_clicks"),
@@ -1447,6 +1492,7 @@ def _register_shell_callbacks(
     )
     def _manage_exp_data_modal(
         open_clicks: Optional[int],
+        _hook_csv_clicks: Optional[List[Any]],
         _close1: Optional[int],
         _close2: Optional[int],
         _apply_clicks: Optional[int],
@@ -1454,42 +1500,57 @@ def _register_shell_callbacks(
         modal_state: Optional[Dict[str, Any]],
         path_val: Optional[str],
     ) -> Tuple[Any, ...]:
+        triggered_list = getattr(callback_context, "triggered", None) or []
         trig = _triggered_ids(callback_context)
         if not trig:
             return {"open": False}, settings_modal_style(False), ""
         tid = trig[0]
+        trig_val = triggered_list[0].get("value") if triggered_list else None
         if tid == SWITCHER_EXP_DATA_BTN_ID and open_clicks:
+            return {"open": True}, settings_modal_style(True), ""
+        if tid.startswith("{") and "md3-hook-exp-csv" in tid and trig_val:
             return {"open": True}, settings_modal_style(True), ""
         if tid == EXP_DATA_UPLOAD_ID and uploaded_name:
             return {"open": True}, settings_modal_style(True), f"Ready to attach {uploaded_name}."
-        if tid == EXP_DATA_APPLY_BTN_ID:
+        if tid == EXP_DATA_APPLY_BTN_ID and trig_val:
             return {"open": False}, settings_modal_style(False), ""
-        if tid in (EXP_DATA_CLOSE_BTN_ID, EXP_DATA_CLOSE_BTN_ID + "-cancel"):
+        if tid in (EXP_DATA_CLOSE_BTN_ID, EXP_DATA_CLOSE_BTN_ID + "-cancel") and trig_val:
             return {"open": False}, settings_modal_style(False), ""
         return no_update, no_update, no_update
 
     _EXPORT_TARGETS = {
         "qligfep": [
-            {"label": "Perturbation Correlation (ddG)", "value": "qlig-corr-ddg-plot"},
-            {"label": "Estimated Absolute dG", "value": "qlig-corr-dg-plot"},
-            {"label": "Window Free-Energy Profiles", "value": "qlig-drawer-profile-graph"},
-            {"label": "Replicate Convergence Strip", "value": "qlig-drawer-rep-graph"},
-            {"label": "NEQ Work Distributions", "value": "qlig-drawer-work-graph"},
-            {"label": "Window Overlap Matrix", "value": "qlig-drawer-overlap-graph"},
+            {"label": "Perturbation Correlation (\u0394\u0394G)", "value": "qlig-corr-ddg-plot"},
+            {"label": "Estimated Absolute \u0394G", "value": "qlig-corr-dg-plot"},
+            {"label": "Convergence: \u0394G(\u03bb) Profiles", "value": "qlig-drawer-profile-graph"},
+            {"label": "Convergence: NEQ Work Distributions", "value": "qlig-drawer-work-graph"},
+            {"label": "Windows: \u03b4\u0394G & Energy Breakdown", "value": "qlig-drawer-energy-graph"},
+            {"label": "Replicates: Estimator & SLURM Strip", "value": "qlig-drawer-rep-graph"},
         ],
         "qresfep": [
-            {"label": "Mutation Heatmap Strip", "value": "qresfep-heatmap-strip-graph"},
-            {"label": "Stage Convergence (dG vs lambda)", "value": "qresfep-stage-conv-graph"},
-            {"label": "Mutation ddG Bar Chart", "value": "qresfep-ddg-bar-graph"},
+            {"label": "Mutation \u0394\u0394G Bar Chart", "value": "qresfep-ddg-bar-graph"},
             {"label": "Experimental Correlation", "value": "qresfep-exp-scatter-graph"},
+            {"label": "Stage Convergence (\u0394G vs \u03bb)", "value": "qresfep-stage-conv-graph"},
         ],
         "qabfe": [
+            {"label": "Batch \u0394G_bind by Target", "value": "md3-qabfe-batch-bar-graph"},
+            {"label": "Batch Experimental Correlation", "value": "md3-qabfe-batch-corr-graph"},
             {"label": "Cycle Waterfall", "value": "md3-qabfe-waterfall-graph"},
             {"label": "MBAR Overlap Matrix", "value": "md3-qabfe-overlap-graph"},
-            {"label": "Replicate Convergence", "value": "md3-qabfe-convergence-graph"},
-            {"label": "Boresch Restraint Trace", "value": "md3-qabfe-boresch-graph"},
-            {"label": "Batch Correlation", "value": "md3-qabfe-batch-corr-graph"},
+            {"label": "Stage Convergence", "value": "md3-qabfe-convergence-graph"},
+            {"label": "Boresch Restraint Diagnostics", "value": "md3-qabfe-boresch-graph"},
         ],
+    }
+
+    _STRIP_EXPORT_DEFAULTS = {
+        "qlig": ("qligfep", "qlig-corr-ddg-plot"),
+        "qresfep": ("qresfep", "qresfep-ddg-bar-graph"),
+        "qabfe": ("qabfe", "md3-qabfe-batch-bar-graph"),
+    }
+    _DRAWER_EXPORT_DEFAULTS = {
+        "qlig": ("qligfep", "qlig-drawer-profile-graph"),
+        "qresfep": ("qresfep", "qresfep-stage-conv-graph"),
+        "qabfe": ("qabfe", "md3-qabfe-waterfall-graph"),
     }
 
     @app.callback(
@@ -1501,43 +1562,79 @@ def _register_shell_callbacks(
         ],
         [
             Input({"type": EXPORT_FIG_OPEN_TYPE, "index": ALL}, "n_clicks"),
+            Input({"type": "md3-hook-export-fig", "index": ALL}, "data"),
+            Input({"type": "md3-hook-drawer-fig", "index": ALL}, "data"),
             Input("md3-export-fig-cancel", "n_clicks"),
         ],
         [
             State("md3-export-fig-store", "data"),
             State("md3-active-tab-store", "data"),
+            State("md3-project-store", "data"),
         ],
     )
     def _toggle_export_modal(
         open_btn_clicks: Optional[List[Any]],
+        _hook_strip_clicks: Optional[List[Any]],
+        _hook_drawer_clicks: Optional[List[Any]],
         cancel_clicks: Optional[int],
         export_state: Optional[Dict[str, Any]],
         active_tab: Optional[str],
+        project_state: Optional[Dict[str, Any]],
     ) -> Tuple[Any, ...]:
+        triggered_list = getattr(callback_context, "triggered", None) or []
         trig = _triggered_ids(callback_context)
         state = dict(export_state or {"open": False, "target": None})
-        tab = active_tab if active_tab in _EXPORT_TARGETS else "qligfep"
+        tab = "qabfe" if active_tab == "qabfe_batch" else (active_tab if active_tab in _EXPORT_TARGETS else "qligfep")
         opts = list(_EXPORT_TARGETS[tab])
-        if "md3-export-fig-cancel" in trig:
+
+        if "md3-export-fig-cancel" in trig and cancel_clicks:
             state["open"] = False
             return state, settings_modal_style(False), opts, state.get("target") or (opts[0]["value"] if opts else None)
+
         opened_target = None
-        for tid in trig:
-            if tid.startswith("{"):
-                try:
-                    parsed = json.loads(tid)
-                    if parsed.get("type") == EXPORT_FIG_OPEN_TYPE and any(bool(c) for c in (open_btn_clicks or [])):
-                        opened_target = parsed.get("index")
-                        if opened_target and all(o["value"] != opened_target for o in opts):
-                            opts.insert(0, {"label": str(opened_target), "value": str(opened_target)})
-                        break
-                except Exception:
-                    pass
+        for item in triggered_list:
+            prop_id = str(item.get("prop_id") or "")
+            tid = prop_id.rsplit(".", 1)[0]
+            tval = item.get("value")
+            if not tval or not tid.startswith("{"):
+                continue
+            try:
+                parsed = json.loads(tid)
+            except Exception:
+                continue
+            ptype = parsed.get("type")
+            pidx = parsed.get("index")
+            if ptype == "md3-hook-export-fig" and pidx in _STRIP_EXPORT_DEFAULTS:
+                tab, opened_target = _STRIP_EXPORT_DEFAULTS[pidx]
+                if pidx == "qabfe" and str((project_state or {}).get("workflow") or "").lower() == "qabfe":
+                    opened_target = "md3-qabfe-waterfall-graph"
+                opts = list(_EXPORT_TARGETS[tab])
+                break
+            if ptype == "md3-hook-drawer-fig" and pidx in _DRAWER_EXPORT_DEFAULTS:
+                tab, opened_target = _DRAWER_EXPORT_DEFAULTS[pidx]
+                opts = list(_EXPORT_TARGETS[tab])
+                break
+            if ptype == EXPORT_FIG_OPEN_TYPE and any(bool(c) for c in (open_btn_clicks or [])):
+                opened_target = pidx
+                if opened_target:
+                    if str(opened_target).startswith("qlig-"):
+                        tab = "qligfep"
+                    elif str(opened_target).startswith("qresfep-"):
+                        tab = "qresfep"
+                    elif str(opened_target).startswith("md3-qabfe-"):
+                        tab = "qabfe"
+                    opts = list(_EXPORT_TARGETS[tab])
+                    if all(o["value"] != opened_target for o in opts):
+                        opts.insert(0, {"label": str(opened_target), "value": str(opened_target)})
+                break
+
         if opened_target is not None:
             state = {"open": True, "target": opened_target}
             return state, settings_modal_style(True), opts, opened_target
-        state["open"] = False
-        return state, settings_modal_style(False), opts, state.get("target") or (opts[0]["value"] if opts else None)
+        if not triggered_list:
+            state["open"] = False
+            return state, settings_modal_style(False), opts, state.get("target") or (opts[0]["value"] if opts else None)
+        return no_update, no_update, opts, no_update
 
     @app.callback(
         Output("md3-export-fig-dpi", "options"),
@@ -1596,7 +1693,9 @@ def _register_shell_callbacks(
                 ),
             )
         if "md3-export-fig-snapshot" in trig:
-            if not snapshot or not isinstance(snapshot, dict) or not snapshot.get("data"):
+            if snapshot is None:
+                return no_update, ""
+            if not isinstance(snapshot, dict) or not snapshot.get("data"):
                 return (
                     prefs,
                     "No rendered plot data captured yet for that figure (open Results view first).",

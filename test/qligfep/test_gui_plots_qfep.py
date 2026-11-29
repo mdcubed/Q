@@ -366,3 +366,164 @@ def test_drawer_empty_state_single_card():
     drawer = build_edge_drawer_component(None)
     assert drawer.id == "qlig-edge-drawer"
     assert [n for n in _walk(drawer) if "md3-card" in _classes(n)] == [drawer]
+
+
+def test_phase6_all_workflow_figures_use_qfep_white_bg_and_clean_subplots():
+    from QligFEP.gui.components.edge_drawer import (
+        build_neq_work_pair_figure,
+        build_qlig_windows_tab,
+    )
+    from QligFEP.gui.services import qabfe_service as qabfe_svc
+    from QligFEP.gui.services import qresfep_service as qres_svc
+
+    bundle = _edge_bundle("neq")
+    win_fig = build_window_energy_breakdown_figure(bundle, show_title=False)
+    # Row 1 x-axis must have no title so it cannot collide with Row 2 subplot title
+    assert not (win_fig.layout.xaxis.title.text or "")
+    assert win_fig.layout.xaxis2.title.text == "λ (state 1)"
+    assert win_fig.layout.plot_bgcolor == "#FFFFFF"
+    assert win_fig.layout.paper_bgcolor == "#FFFFFF"
+    neq_pair = build_neq_work_pair_figure(bundle)
+    assert neq_pair.layout.legend.orientation == "h"
+    assert neq_pair.layout.legend.y >= 1.10
+
+    tab_children = build_qlig_windows_tab(_edge_bundle("eq"))
+    win_graph = next(n for n in _walk(tab_children[1]) if type(n).__name__ == "Graph")
+    assert win_graph.id == "qlig-drawer-energy-graph"
+    assert win_graph.config == QFEP_GRAPH_CONFIG
+
+    # QresFEP 4-panel & bar & scatter
+    mut_rec = {
+        "mutation": "LEU39ALA",
+        "panels": {
+            "protein": {"FEP1": {"summary": {"progress": [0.0, 0.5, 1.0], "fwd_dG_mean": [0.0, 1.0, 2.0], "rev_dG_mean": [0.0, 1.1, 2.1], "bar_dG_mean": [0.0, 1.05, 2.05]}, "replicates": {}}},
+            "tripeptide": {"FEP1": {"summary": {"progress": [0.0, 0.5, 1.0], "fwd_dG_mean": [0.0, 0.5, 1.0], "rev_dG_mean": [0.0, 0.5, 1.0], "bar_dG_mean": [0.0, 0.5, 1.0]}, "replicates": {}}},
+        },
+    }
+    qres_conv = qres_svc.build_stage_convergence_figure(mut_rec, show_title=False)
+    assert qres_conv.layout.template.layout.plot_bgcolor == "#FFFFFF"
+    assert qres_conv.layout.plot_bgcolor == "#FFFFFF"
+    assert qres_conv.layout.legend.orientation == "h"
+    assert qres_conv.layout.legend.y >= 1.08
+
+    # Q-ABFE convergence & Boresch & waterfall
+    run_stub = {
+        "mode": "abfe",
+        "protocol": "eq",
+        "dg_total_kcal": -7.32,
+        "sem_kcal": 0.38,
+        "status": "complete",
+        "stages": {
+            "water/1.elec": {
+                "replicates": [
+                    {"windows": [0.0, 0.5, 1.0], "f_k_kcal": [0.0, 1.0, 2.0]},
+                    {"windows": [0.0, 0.5, 1.0], "f_k_kcal": [0.0, 1.2, 2.1]},
+                ]
+            }
+        },
+        "legs": {},
+    }
+    wf_fig = qabfe_svc.build_cycle_waterfall_figure(run_stub, show_title=False)
+    assert wf_fig.layout.plot_bgcolor == "#FFFFFF"
+    assert "\u22127.32" in wf_fig.data[0].text[-1]
+    qabfe_conv = qabfe_svc.build_stage_convergence_figure(run_stub, stage_key="water/1.elec", show_title=False)
+    assert qabfe_conv.layout.legend.orientation == "h"
+    assert qabfe_conv.layout.legend.y >= 1.12
+    boresch_fig = qabfe_svc.build_boresch_diagnostics_figure(
+        {
+            "logs": [
+                {
+                    "step": [0, 1, 2],
+                    "r": [5.0, 5.1, 5.0],
+                    "thA_deg": [90.0, 92.0, 88.0],
+                    "thB_deg": [85.0, 87.0, 86.0],
+                    "phA_deg": [10.0, 12.0, 11.0],
+                    "phB_deg": [-20.0, -18.0, -19.0],
+                    "phC_deg": [45.0, 44.0, 46.0],
+                    "summary": {"collinear_risk": False},
+                }
+            ]
+        },
+        show_title=False,
+    )
+    assert boresch_fig.layout.plot_bgcolor == "#FFFFFF"
+    assert boresch_fig.layout.legend.orientation == "h"
+
+
+def test_phase6_export_figure_svg_pdf_png_width_dpi_and_app_hooks(tmp_path, monkeypatch):
+    import struct
+    import dash
+    from QligFEP.gui.app import create_app
+    from QligFEP.gui.components.home_views import export_figure_file
+
+    fig, _ = build_correlation_figure(
+        {
+            "edges": [_edge("FEP_a_b", "a", "b", 0.5, 0.1, -0.2), _edge("FEP_b_c", "b", "c", -0.8, 0.2, -0.6)],
+            "nodes": [],
+        },
+        kind="ddg",
+        show_title=False,
+    )
+    spec = fig.to_plotly_json()
+    svg_p = export_figure_file(spec, fmt="svg", width_mm=85, out_path=tmp_path / "fig.svg")
+    pdf_p = export_figure_file(spec, fmt="pdf", width_mm=114, out_path=tmp_path / "fig.pdf")
+    png_300 = export_figure_file(spec, fmt="png", width_mm=85, dpi=300, out_path=tmp_path / "fig300.png")
+    png_600 = export_figure_file(spec, fmt="png", width_mm=85, dpi=600, out_path=tmp_path / "fig600.png")
+
+    assert svg_p.read_bytes().startswith(b"<svg") and len(svg_p.read_bytes()) > 500
+    assert pdf_p.read_bytes().startswith(b"%PDF-") and len(pdf_p.read_bytes()) > 500
+    b300 = png_300.read_bytes()
+    b600 = png_600.read_bytes()
+    assert b300.startswith(b"\x89PNG") and b600.startswith(b"\x89PNG")
+    w300, _ = struct.unpack(">II", b300[16:24])
+    w600, _ = struct.unpack(">II", b600[16:24])
+    assert abs(w300 - round(85.0 / 25.4 * 300)) <= 4
+    assert abs(w600 - round(85.0 / 25.4 * 600)) <= 6
+
+    fake_ctx = type("Ctx", (), {"triggered": []})()
+    monkeypatch.setattr(dash, "callback_context", fake_ctx)
+    app = create_app(project_dir=tmp_path)
+    cb_inputs = set()
+    for meta in app.callback_map.values():
+        for inp in meta.get("inputs", []):
+            cb_inputs.add(str(inp.get("id")))
+    for prefix in ("qlig", "qresfep", "qabfe"):
+        assert f"{prefix}-strip-export-report-btn" in cb_inputs
+        assert f"{prefix}-add-exp-csv-btn" in cb_inputs
+        assert f"{prefix}-strip-export-fig-btn" in cb_inputs
+        assert f"{prefix}-drawer-export-btn" in cb_inputs
+
+    # Verify _EXPORT_TARGETS includes drawer & primary graph IDs and hook triggers open modal
+    exp_key = next(k for k in app.callback_map if "md3-export-fig-target.options" in k)
+    exp_cb = app.callback_map[exp_key]["callback"].__wrapped__
+    fake_ctx.triggered = [{"prop_id": '{"index":"qlig","type":"md3-hook-export-fig"}.data', "value": 1}]
+    state_qlig, style_qlig, opts_qlig, val_qlig = exp_cb(
+        [], [1, 0, 0], [0, 0, 0], 0, {"open": False}, "qligfep", {"workflow": "qligfep"}
+    )
+    assert state_qlig["open"] is True and style_qlig["display"] == "flex"
+    assert val_qlig == "qlig-corr-ddg-plot"
+    assert any(o["value"] == "qlig-drawer-energy-graph" for o in opts_qlig)
+
+    fake_ctx.triggered = [{"prop_id": '{"index":"qlig-drawer-energy-graph","type":"md3-export-fig-open"}.n_clicks', "value": 1}]
+    state_win, style_win, _, val_win = exp_cb(
+        [1], [0, 0, 0], [0, 0, 0], 0, {"open": False}, "qligfep", {"workflow": "qligfep"}
+    )
+    assert state_win["open"] is True and style_win["display"] == "flex"
+    assert val_win == "qlig-drawer-energy-graph"
+
+    fake_ctx.triggered = [{"prop_id": '{"index":"qresfep","type":"md3-hook-export-fig"}.data', "value": 1}]
+    _, _, opts_qres, val_qres = exp_cb([], [0, 1, 0], [0, 0, 0], 0, None, "qresfep", {"workflow": "qresfep"})
+    assert val_qres == "qresfep-ddg-bar-graph"
+    assert {o["value"] for o in opts_qres} >= {"qresfep-ddg-bar-graph", "qresfep-exp-scatter-graph", "qresfep-stage-conv-graph"}
+
+    fake_ctx.triggered = [{"prop_id": '{"index":"qabfe","type":"md3-hook-drawer-fig"}.data', "value": 1}]
+    _, _, opts_qabfe, val_qabfe = exp_cb([], [0, 0, 0], [0, 0, 1], 0, None, "qabfe", {"workflow": "qabfe_batch"})
+    assert val_qabfe == "md3-qabfe-waterfall-graph"
+    assert {o["value"] for o in opts_qabfe} >= {
+        "md3-qabfe-batch-bar-graph",
+        "md3-qabfe-batch-corr-graph",
+        "md3-qabfe-waterfall-graph",
+        "md3-qabfe-overlap-graph",
+        "md3-qabfe-convergence-graph",
+        "md3-qabfe-boresch-graph",
+    }

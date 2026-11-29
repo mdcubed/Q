@@ -62,8 +62,24 @@ def test_build_summary_strip_stats_counts_and_conditional_exclusions():
     assert _find_id(strip_none, "demo-estimator-select") is not None
     assert _find_id(strip_none, "demo-extra") is not None
     assert _find_id(strip_none, "demo-recompute-btn") is not None
+    counts_node = _find_id(strip_none, "demo-strip-counts")
+    assert "\u2715 2" in repr(counts_node) and "\u25b2 5" in repr(counts_node)
+    assert "\u25cf 0" not in repr(counts_node)
     excl_hidden = _find_id(strip_none, "demo-exclusions-segment")
     assert excl_hidden is not None and excl_hidden.style["display"] == "none"
+
+    strip_no_exp = rl.build_summary_strip(
+        "demo",
+        item_label="targets",
+        counts={"total": 3, "bad": 0, "fair": 3, "good": 0},
+        stats=[{"label": "RMSE", "value": "\u2014"}, {"label": "MUE", "value": "\u2014"}],
+        has_experimental=False,
+    )
+    assert "\u2715 0" not in repr(_find_id(strip_no_exp, "demo-strip-counts"))
+    assert "\u25cf 0" not in repr(_find_id(strip_no_exp, "demo-strip-counts"))
+    stats_box = _find_id(strip_no_exp, "demo-strip-stats")
+    assert "No experimental data" in repr(stats_box)
+    assert "\u2014" not in repr(stats_box)
 
     strip_excl = rl.build_summary_strip(
         "demo",

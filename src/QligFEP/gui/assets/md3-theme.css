@@ -657,6 +657,7 @@ body {
 .md3-input,
 .md3-app-shell input[type="text"],
 .md3-app-shell input[type="number"],
+.md3-app-shell input[type="search"],
 .md3-app-shell textarea {
   min-height: var(--h-control);
   background-color: var(--content);
@@ -667,6 +668,49 @@ body {
   font-family: var(--font-body);
   font-size: var(--fs-body);
   box-sizing: border-box;
+}
+
+/* Dash 4 dcc.Input wraps <input class="dash-input-element"> inside
+   <div class="dash-input-container dash-input md3-input">; keep the single
+   1 px border on the container and strip border/padding/outline from the
+   inner input so Dash 1.14 and Dash 4 render an identical single border. */
+.md3-app-shell .dash-input-container {
+  min-height: var(--h-control);
+  height: auto;
+  padding: 0;
+  background-color: var(--content);
+  border: var(--stroke-1) solid var(--input-border);
+  border-radius: var(--radius-control);
+  box-sizing: border-box;
+}
+
+.md3-app-shell .dash-input-container .dash-input-element {
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  min-height: calc(var(--h-control) - 2px);
+  height: 100%;
+  width: 100%;
+  padding: 0 var(--sp-2);
+  box-shadow: none !important;
+  outline: none !important;
+}
+
+.md3-app-shell .dash-input-container:focus-within {
+  border-color: var(--accent);
+  outline: var(--stroke-2) solid var(--focus);
+  outline-offset: 0;
+}
+
+.md3-app-shell .dash-input-container:has(:focus-visible) {
+  outline: var(--stroke-2) solid var(--focus);
+  outline-offset: 0;
+}
+
+.md3-app-shell .dash-input-container .dash-input-element:focus,
+.md3-app-shell .dash-input-container .dash-input-element:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
 }
 
 .md3-app-shell textarea {
@@ -788,6 +832,7 @@ body {
 .md3-input:focus,
 .md3-app-shell input[type="text"]:focus,
 .md3-app-shell input[type="number"]:focus,
+.md3-app-shell input[type="search"]:focus,
 .md3-app-shell textarea:focus {
   outline: var(--stroke-2) solid var(--focus);
   outline-offset: 0;
@@ -1783,11 +1828,13 @@ body {
   flex-direction: column;
   margin-bottom: 0;
   min-height: 520px;
+  min-width: 0;
 }
 
 .md3-results-table-wrap {
   flex: 1 1 auto;
   min-height: 440px;
+  min-width: 0;
 }
 
 .md3-table-controls {
@@ -1825,6 +1872,14 @@ body {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--sp-4);
+}
+
+.md3-corr-grid > *,
+.md3-card .dash-graph,
+.md3-drawer .dash-graph {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .md3-empty-state {
@@ -2445,6 +2500,16 @@ body {
   background-color: var(--chrome) !important;
   color: var(--text-heading) !important;
   border-color: var(--divider) !important;
+}
+
+#md3-root.md3-app-shell .ag-header-cell-label {
+  line-height: 1.25;
+  white-space: normal;
+}
+
+#md3-root.md3-app-shell .ag-header-cell-text {
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 #md3-root.md3-app-shell .ag-row {

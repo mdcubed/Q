@@ -235,13 +235,13 @@ def _add_leg_profile_traces(
         )
 
 
-def _legend_above(tok: Dict[str, str]) -> Dict[str, Any]:
+def _legend_above(tok: Dict[str, str], y: float = 1.12) -> Dict[str, Any]:
     """Horizontal legend above the plot area for narrow 520 px drawer containers."""
     return {
         "orientation": "h",
         "x": 0.0,
         "xanchor": "left",
-        "y": 1.12,
+        "y": float(y),
         "yanchor": "bottom",
         "bgcolor": "rgba(0,0,0,0)",
         "font": {"family": QFEP_FONT_FAMILY, "size": 12, "color": tok["body"]},
@@ -289,9 +289,9 @@ def build_side_by_side_profiles_figure(
     tok = get_md3_plot_tokens(theme)
     apply_md3_figure_theme(fig, theme=theme)
     layout_kwargs = {
-        "height": 340 if compact else 390,
-        "legend": _legend_above(tok) if compact else _legend_outside_right(tok),
-        "margin": {"l": 56, "r": 16, "t": 84, "b": 48} if compact else {"l": 64, "r": 24, "t": 72, "b": 56},
+        "height": 370 if compact else 390,
+        "legend": _legend_above(tok, y=1.14) if compact else _legend_outside_right(tok),
+        "margin": {"l": 56, "r": 16, "t": 96, "b": 48} if compact else {"l": 64, "r": 24, "t": 72, "b": 56},
     }
     if show_title:
         layout_kwargs["title"] = "{0} — Cumulative Forward / Reverse ΔG(λ)".format(edge_id)
@@ -308,6 +308,7 @@ def build_window_energy_breakdown_figure(
     *,
     leg: str = "2.protein",
     theme: str = "light",
+    show_title: bool = True,
 ) -> go.Figure:
     """Plot per-window ``δΔG(λ_i)`` and ``qfep.out`` Part 0 energy terms."""
     leg_data = edge_bundle.get(leg, {})
@@ -319,10 +320,10 @@ def build_window_energy_breakdown_figure(
         rows=2,
         cols=1,
         subplot_titles=(
-            "{0}: Per-Window δΔG(λ_i)".format(leg),
-            "{0}: Part 0 Energy Components (E_el, E_vdW, E_bond, E_restr)".format(leg),
+            "{0}: Per-Window \u03b4\u0394G(\u03bb_i)".format(leg),
+            "{0}: Part 0 Energy Components".format(leg),
         ),
-        vertical_spacing=0.16,
+        vertical_spacing=0.22,
     )
 
     if profiles and profiles.get("window_dG"):
@@ -370,14 +371,16 @@ def build_window_energy_breakdown_figure(
         )
 
     apply_md3_figure_theme(fig, theme=theme)
-    fig.update_layout(
-        height=470,
-        title="{0} — Window & Energy Term Diagnostics".format(edge_bundle.get("edge_id", "Edge")),
-        legend=_legend_outside_right(tok),
-        margin={"l": 64, "r": 24, "t": 72, "b": 56},
-    )
+    win_layout = {
+        "height": 470,
+        "legend": _legend_outside_right(tok),
+        "margin": {"l": 64, "r": 24, "t": 72, "b": 56},
+    }
+    if show_title:
+        win_layout["title"] = "{0} — Window & Energy Term Diagnostics".format(edge_bundle.get("edge_id", "Edge"))
+    fig.update_layout(**win_layout)
     fig.update_xaxes(title_text=LAMBDA_AXIS_TITLE, row=2, col=1, autorange="reversed")
-    fig.update_xaxes(title_text=LAMBDA_AXIS_TITLE, autorange="reversed", row=1, col=1)
+    fig.update_xaxes(autorange="reversed", row=1, col=1)
     fig.update_yaxes(title_text="δΔG (kcal/mol)", row=1, col=1)
     fig.update_yaxes(title_text="⟨E⟩ (kcal/mol)", row=2, col=1)
     return fig
@@ -880,16 +883,16 @@ def build_neq_work_pair_figure(
         rows=2,
         cols=1,
         subplot_titles=("1.water switching work", "2.protein switching work"),
-        vertical_spacing=0.18,
+        vertical_spacing=0.22,
     )
     _add_neq_traces(fig, edge_bundle.get("1.water") or {}, leg="1.water", row=1, col=1, tok=tok, show_legend=True)
     _add_neq_traces(fig, edge_bundle.get("2.protein") or {}, leg="2.protein", row=2, col=1, tok=tok, show_legend=False)
     apply_md3_figure_theme(fig, theme=theme)
     fig.update_layout(
         barmode="overlay",
-        height=470,
-        legend=_legend_above(tok),
-        margin={"l": 56, "r": 16, "t": 84, "b": 48},
+        height=490,
+        legend=_legend_above(tok, y=1.14),
+        margin={"l": 56, "r": 16, "t": 96, "b": 48},
     )
     fig.update_xaxes(title_text="Work W / −W (kcal/mol)", row=2, col=1)
     fig.update_yaxes(title_text="Density", row=1, col=1)
@@ -957,13 +960,12 @@ def build_qlig_windows_tab(
             )
         ]
     chosen_leg = leg if leg in ("1.water", "2.protein") else "2.protein"
-    fig = build_window_energy_breakdown_figure(edge_bundle, leg=chosen_leg, theme=theme)
+    fig = build_window_energy_breakdown_figure(edge_bundle, leg=chosen_leg, theme=theme, show_title=False)
     tok = get_md3_plot_tokens(theme)
     fig.update_layout(
-        title={"text": ""},
-        height=430,
-        legend=_legend_above(tok),
-        margin={"l": 56, "r": 16, "t": 72, "b": 48},
+        height=470,
+        legend=_legend_above(tok, y=1.12),
+        margin={"l": 56, "r": 16, "t": 92, "b": 48},
     )
     leg_picker = html.Div(
         style={"display": "flex", "alignItems": "center", "justifyContent": "space-between", "marginBottom": "8px"},
@@ -997,8 +999,8 @@ def build_qlig_replicates_tab(edge_bundle: Dict[str, Any], *, theme: str = "ligh
     tok = get_md3_plot_tokens(theme)
     fig.update_layout(
         title={"text": ""},
-        height=300,
-        legend=_legend_above(tok),
+        height=320,
+        legend=_legend_above(tok, y=1.04),
         margin={"l": 56, "r": 16, "t": 64, "b": 48},
     )
     rep_rows = []  # type: List[Any]

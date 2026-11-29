@@ -39,6 +39,8 @@ from ..components.results_layout import (
     build_resubmission_dialog,
     build_split_primary_table,
     build_status_filter_options,
+    build_summary_count_children,
+    build_summary_stat_nodes,
     build_summary_strip,
 )
 from ..components.setup_layout import (
@@ -276,41 +278,45 @@ def build_qresfep_ag_grid_columns() -> List[Dict[str, Any]]:
             "checkboxSelection": True,
             "headerCheckboxSelection": True,
             "sortable": True,
-            "minWidth": 90,
-            "flex": 1.3,
+            "minWidth": 88,
+            "flex": 1.2,
             "cellStyle": {"paddingLeft": "4px", "paddingRight": "6px", "fontSize": "12px"},
         },
         dict(
             num,
             field="ddg_calc_sem",
-            headerName="\u0394\u0394G calc \u00b1 SEM (kcal/mol)",
-            minWidth=82,
+            headerName="\u0394\u0394G calc (kcal/mol)",
+            headerTooltip="\u0394\u0394G calc \u00b1 SEM (kcal/mol)",
+            minWidth=96,
             flex=1.15,
             wrapHeaderText=True,
         ),
         dict(
             num,
             field="ddg_exp",
-            headerName="\u0394\u0394G exp (kcal/mol)",
+            headerName="Exp",
+            headerTooltip="\u0394\u0394G exp (kcal/mol)",
             minWidth=56,
-            flex=0.78,
+            flex=0.70,
             wrapHeaderText=True,
         ),
-        dict(num, field="error", headerName="Error", minWidth=48, flex=0.62),
+        dict(num, field="error", headerName="Error", minWidth=56, flex=0.65),
         dict(
             num,
             field="max_hyst",
-            headerName="Max hysteresis",
-            minWidth=56,
-            flex=0.75,
+            headerName="Max hyst.",
+            headerTooltip="Max hysteresis (kcal/mol)",
+            minWidth=68,
+            flex=0.80,
             wrapHeaderText=True,
         ),
         dict(
             num,
             field="replicates",
-            headerName="Replicates (protein \u00b7 tripeptide)",
-            minWidth=72,
-            flex=1.05,
+            headerName="Reps (P \u00b7 T)",
+            headerTooltip="Replicates (protein \u00b7 tripeptide)",
+            minWidth=78,
+            flex=0.95,
             wrapHeaderText=True,
         ),
         {
@@ -318,7 +324,7 @@ def build_qresfep_ag_grid_columns() -> List[Dict[str, Any]]:
             "headerName": "Status",
             "tooltipField": "status_reason_full",
             "sortable": True,
-            "minWidth": 82,
+            "minWidth": 88,
             "flex": 1.15,
             "cellStyle": cell_pad,
         },
@@ -376,7 +382,7 @@ def _render_triage_table(
                 "rowSelection": "multiple",
                 "suppressRowClickSelection": True,
                 "rowHeight": 32,
-                "headerHeight": 68,
+                "headerHeight": 42,
                 "wrapHeaderText": True,
                 "autoHeaderHeight": True,
             },
@@ -1552,6 +1558,7 @@ def _build_qresfep_mode_b(
         item_label="mutations",
         counts=stats_payload,
         stats=_qresfep_strip_stats(stats_payload),
+        has_experimental=has_exp,
         excluded_count=0,
         extra_controls=[temp_ctrl],
     )
@@ -1561,7 +1568,8 @@ def _build_qresfep_mode_b(
         id="qresfep-ddg-bar-graph",
         figure=bar_fig,
         config=QFEP_GRAPH_CONFIG,
-        style={"height": "470px"},
+        responsive=True,
+        style={"height": "470px", "width": "100%"},
     )
     bar_export_btn = icon_button(
         {"type": EXPORT_FIG_OPEN_TYPE, "index": "qresfep-ddg-bar-graph"},
@@ -1591,7 +1599,7 @@ def _build_qresfep_mode_b(
     if has_exp:
         corr_plots.append(
             html.Div(
-                style={"gridColumn": "1 / -1"},
+                style={"gridColumn": "1 / -1", "minWidth": 0, "width": "100%"},
                 children=[
                     dcc.Graph(
                         id="qresfep-exp-scatter-graph",
@@ -1605,7 +1613,8 @@ def _build_qresfep_mode_b(
                             show_stats_annotation=False,
                         ),
                         config=QFEP_GRAPH_CONFIG,
-                        style={"height": "380px"},
+                        responsive=True,
+                        style={"height": "380px", "width": "100%"},
                     )
                 ],
             )
@@ -1648,14 +1657,7 @@ def _build_qresfep_mode_b(
         output_path=str(Path(proj_dir) / "resubmit_selected.sh") if proj_dir else "resubmit_selected.sh",
     )
 
-    hidden_export_children = [
-        html.Button(
-            "Export Convergence Trigger",
-            id={"type": EXPORT_FIG_OPEN_TYPE, "index": "qresfep-stage-conv-graph"},
-            n_clicks=0,
-            type="button",
-        ),
-    ]
+    hidden_export_children = []  # type: List[Any]
     if not has_exp:
         # Keep scatter graph ID mounted with zero empty axes so clickData Input never drops callbacks.
         hidden_export_children.append(html.Div(id="qresfep-exp-scatter-graph"))
@@ -2339,20 +2341,12 @@ def register_qresfep_callbacks(
             show_excluded_only=bool(show_excl_only),
         )
 
-        counts_children = [
-            html.Strong(f"{stats_payload['total']} mutations"),
-            html.Span(f"\u2715 {stats_payload['bad']}", className="md3-status-pill is-bad"),
-            html.Span(f"\u25b2 {stats_payload['fair']}", className="md3-status-pill is-fair"),
-            html.Span(f"\u25cf {stats_payload['good']}", className="md3-status-pill is-good"),
-        ]
-        stat_nodes = [
-            html.Span(
-                className="md3-stat-readout",
-                title=st["tooltip"],
-                children=[html.Span(st["label"], className="md3-caption"), html.Strong(st["value"])],
-            )
-            for st in _qresfep_strip_stats(stats_payload)
-        ]
+        has_exp_active = int((stats_payload.get("metrics") or {}).get("n_exp") or 0) > 0
+        counts_children = build_summary_count_children(stats_payload, item_label="mutations")
+        stat_nodes = build_summary_stat_nodes(
+            _qresfep_strip_stats(stats_payload),
+            has_experimental=has_exp_active,
+        )
 
         excl_n = int(stats_payload["excluded_count"])
         excl_style = {"display": "inline-flex" if excl_n > 0 else "none"}
@@ -2751,55 +2745,6 @@ def register_qresfep_callbacks(
             rows_el,
             issue_nodes,
             cli_txt,
-        )
-
-    if hasattr(app, "clientside_callback"):
-        app.clientside_callback(
-            """
-            function(n_clicks) {
-                if (!n_clicks) { return window.dash_clientside.no_update; }
-                var btn = document.getElementById("md3-switcher-exp-data-btn");
-                if (btn) { btn.click(); }
-                return window.dash_clientside.no_update;
-            }
-            """,
-            Output("qresfep-add-exp-csv-btn", "title"),
-            [Input("qresfep-add-exp-csv-btn", "n_clicks")],
-        )
-        app.clientside_callback(
-            """
-            function(n_clicks) {
-                if (!n_clicks) { return window.dash_clientside.no_update; }
-                var btn = document.getElementById("md3-switcher-export-report-btn");
-                if (btn) { btn.click(); }
-                return window.dash_clientside.no_update;
-            }
-            """,
-            Output("qresfep-strip-export-report-btn", "title"),
-            [Input("qresfep-strip-export-report-btn", "n_clicks")],
-        )
-        app.clientside_callback(
-            """
-            function(strip_clicks, drawer_clicks) {
-                if (!strip_clicks && !drawer_clicks) { return window.dash_clientside.no_update; }
-                var trig = (window.dash_clientside.callback_context && window.dash_clientside.callback_context.triggered) || [];
-                var tid = trig.length ? String(trig[0].prop_id || "") : "";
-                var idx = tid.indexOf("qresfep-drawer-export-btn") !== -1 ? "qresfep-stage-conv-graph" : "qresfep-ddg-bar-graph";
-                var btns = document.querySelectorAll("button");
-                for (var i = 0; i < btns.length; i++) {
-                    if (btns[i].id && btns[i].id.indexOf(idx) !== -1 && btns[i].id.indexOf("md3-export-fig-open") !== -1) {
-                        btns[i].click();
-                        break;
-                    }
-                }
-                return window.dash_clientside.no_update;
-            }
-            """,
-            Output("qresfep-strip-export-fig-btn", "title"),
-            [
-                Input("qresfep-strip-export-fig-btn", "n_clicks"),
-                Input("qresfep-drawer-export-btn", "n_clicks"),
-            ],
         )
 
 
