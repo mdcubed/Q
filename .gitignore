@@ -188,6 +188,9 @@ src/q6/bin/
 src/q6/test_softcore
 src/q6/test_lincs
 src/q6/test_settle
+src/q6/test_boresch
+src/q6/test_neq_abfe
+src/q6/test_lincs_mpi
 src/q6/qprep
 src/q6/qfep
 src/q6/qcalc

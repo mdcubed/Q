@@ -44,7 +44,25 @@ def build_setup_parser() -> argparse.ArgumentParser:
     parser.add_argument("--apbs-bin", type=Path, default=Path("/projects/ilfgrid/apps/pymol/bin/apbs"))
     parser.add_argument("-r", "--replicates", type=int, default=5)
     parser.add_argument("-T", "--temperature", type=float, default=298.15)
-    parser.add_argument("--timestep", choices=["1fs", "2fs"], default="2fs")
+    parser.add_argument("--timestep", choices=["1fs", "2fs", "4fs"], default="2fs")
+    parser.add_argument(
+        "--hmr-mass",
+        type=float,
+        default=0.0,
+        help="Target hydrogen mass (amu) for HMR (0.0 disables; e.g. 3.024 for 4fs)",
+    )
+    parser.add_argument(
+        "--fast-nonbond",
+        choices=["on", "off"],
+        default=None,
+        help="Q6 [MD] fast_nonbond setting (on/off; omitted to use engine default)",
+    )
+    parser.add_argument(
+        "--nb-precision",
+        choices=["double", "mixed"],
+        default=None,
+        help="Q6 [MD] nb_precision setting (double/mixed; omitted to use engine default)",
+    )
     parser.add_argument("--lig-resname", default="LIG")
     parser.add_argument("--cysbond", default="auto", help="Disulfide bonds: 'auto', 'none', or '81_160,246_250'")
     parser.add_argument("--eq-steps", type=int, default=None, help="Steps per eq1..eq4 stage")
@@ -94,6 +112,9 @@ def main_setup(argv: list[str] | None = None) -> None:
             replicates=args.replicates,
             temperature=args.temperature,
             timestep=args.timestep,
+            hmr_mass=args.hmr_mass,
+            fast_nonbond=args.fast_nonbond,
+            nb_precision=args.nb_precision,
             n_switches=args.n_switches,
             switch_steps=args.switch_steps,
             work_interval=args.work_interval,
@@ -137,6 +158,9 @@ def main_setup(argv: list[str] | None = None) -> None:
         replicates=args.replicates,
         temperature=args.temperature,
         timestep=args.timestep,
+        hmr_mass=args.hmr_mass,
+        fast_nonbond=args.fast_nonbond,
+        nb_precision=args.nb_precision,
         lig_resname=args.lig_resname,
         cysbond=args.cysbond,
         smoke=args.smoke,

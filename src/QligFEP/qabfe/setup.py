@@ -66,7 +66,10 @@ class QABFEConfig:
     apbs_bin: Path = Path(APBS_BIN)
     replicates: int = 5
     temperature: float = 298.15
-    timestep: Literal["1fs", "2fs"] = "2fs"
+    timestep: Literal["1fs", "2fs", "4fs"] = "2fs"
+    hmr_mass: float = 0.0
+    fast_nonbond: Literal["on", "off"] | None = None
+    nb_precision: Literal["double", "mixed"] | None = None
     random_seed: int = 42
 
     # Stage schedules (state-2 lambda weights from 0 -> 1)
@@ -109,6 +112,14 @@ class QABFEConfig:
             raise ValueError(f"Unsupported charge_mode: {self.charge_mode!r}")
         if self.softcore_method not in {"beutler", "gapsys"}:
             raise ValueError(f"Unsupported softcore_method: {self.softcore_method!r}")
+        if self.timestep not in {"1fs", "2fs", "4fs"}:
+            raise ValueError(f"Unsupported timestep: {self.timestep!r}")
+        if self.hmr_mass < 0.0:
+            raise ValueError(f"hmr_mass must be >= 0.0, got {self.hmr_mass}")
+        if self.fast_nonbond is not None and self.fast_nonbond not in {"on", "off"}:
+            raise ValueError(f"Unsupported fast_nonbond: {self.fast_nonbond!r}")
+        if self.nb_precision is not None and self.nb_precision not in {"double", "mixed"}:
+            raise ValueError(f"Unsupported nb_precision: {self.nb_precision!r}")
         if self.cluster not in CLUSTER_DICT:
             raise ValueError(f"Unknown cluster {self.cluster!r}; expected one of {sorted(CLUSTER_DICT)}")
         if self.smoke:
@@ -433,8 +444,19 @@ class QABFESetup:
         foreign_lambdas: list[str] | None = None,
         charge_changing_solvent: bool = True,
     ) -> str:
-        constrain_h = "on" if self.cfg.timestep == "2fs" and not is_eq1 else "off"
+        constrain_h = "on" if self.cfg.timestep in {"2fs", "4fs"} and not is_eq1 else "off"
         eq_start = "random_seed               SEED_VAR\ninitial_temperature       1\n" if is_eq1 else ""
+        hmr_line = f"hmr_mass                  {self.cfg.hmr_mass}\n" if self.cfg.hmr_mass > 0.0 else ""
+        fast_nb_line = (
+            f"fast_nonbond              {self.cfg.fast_nonbond}\n"
+            if self.cfg.fast_nonbond is not None
+            else ""
+        )
+        nb_prec_line = (
+            f"nb_precision              {self.cfg.nb_precision}\n"
+            if self.cfg.nb_precision is not None
+            else ""
+        )
         ene_int = f"energy                    {self.cfg.interval_energy}\n" if energy_file else ""
         traj_int = self.cfg.interval_trajectory if trajectory_file else 0
         rst_line = f"restart                   {restart_file}\n" if restart_file else ""
@@ -465,7 +487,8 @@ class QABFESetup:
             f"constrain_solute          off\n"
             f"constraint_algorithm      lincs settle\n"
             f"lrf                       on\n"
-            f"separate_scaling          on\n\n"
+            f"separate_scaling          on\n"
+            f"{hmr_line}{fast_nb_line}{nb_prec_line}\n"
             f"[cut-offs]\n"
             f"solute_solvent            10\n"
             f"solute_solute             10\n"
@@ -652,7 +675,7 @@ class QABFESetup:
         prod_seq = "\n".join(seq_lines)
 
         # Write eq1..eq5 (first stage only, or self-contained)
-        stepsize = 2.0 if self.cfg.timestep == "2fs" else 1.0
+        stepsize = {"1fs": 1.0, "2fs": 2.0, "4fs": 4.0}[self.cfg.timestep]
         eq_temps = [1, 50, 150, 275, "T_VAR"]
         eq_steps = [self.cfg.eq_steps] * 4 + [self.cfg.eq_final_steps]
         eq_files: list[str] = []
@@ -667,7 +690,7 @@ class QABFESetup:
                 steps=s_eq,
                 stepsize=0.2 if idx_eq == 1 else stepsize,
                 temperature=t_eq,
-                bath_coupling=0.2 if idx_eq == 1 else (2.0 if idx_eq <= 4 else 10.0),
+                bath_coupling=0.2 if idx_eq == 1 else (max(2.0, stepsize) if idx_eq <= 4 else 10.0),
                 lambda1="1.000",
                 lambda2="0.000",
                 final_file=f"eq{idx_eq}.re",

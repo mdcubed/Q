@@ -266,15 +266,15 @@ test-lincs-mpi: test_lincs test_lincs_mpi
 	${MPIEXEC} ${MPIEXEC_FLAGS} -np 4 ./test_lincs_mpi
 
 test-softcore: qsoftcore.o test_softcore.o
-	${FC} ${FFLAGS} $+ -o test_softcore
+	${FC} ${FFLAGS} ${FLIBS} $+ -o test_softcore
 	./test_softcore
 
 test-boresch: boresch.o test_boresch.o
-	${FC} ${FFLAGS} $+ -o test_boresch
+	${FC} ${FFLAGS} ${FLIBS} $+ -o test_boresch
 	./test_boresch
 
 test-neq-abfe: neq_abfe.o test_neq_abfe.o
-	${FC} ${FFLAGS} $+ -o test_neq_abfe
+	${FC} ${FFLAGS} ${FLIBS} $+ -o test_neq_abfe
 	./test_neq_abfe
 
 debug:
