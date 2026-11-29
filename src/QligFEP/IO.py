@@ -9,8 +9,20 @@ from typing import NamedTuple, Optional
 import numpy as np
 import pandas as pd
 
-from .functions import sigmoid
-from .logger import logger
+try:
+    from .functions import sigmoid
+except ImportError:
+    def sigmoid(t, k):
+        return k * t / (k - t + 1.0)
+
+
+try:
+    from .logger import logger
+except ImportError:
+    import logging
+
+    logger = logging.getLogger(__name__)
+
 from .settings.settings import CONFIGS, FF_DIR
 
 qfep_error_regex = re.compile(r"ERROR:")
@@ -672,153 +684,181 @@ def read_qfep(qfep):
     return [Zwanzig, Zwanzig_f, Zwanzig_r, overlap_sampling, bar]
 
 
-def read_qfep_verbose(file_path):
-    """
-    Reads a qfep output file and extracts data from Part 0 and Part 6 into pandas DataFrames.
+def _parse_qfep_float(token: str) -> float:
+    """Parse a numeric qfep token, mapping Fortran overflow/Inf/NaN markers to NaN."""
+    stripped = token.strip()
+    if not stripped or set(stripped) == {"*"}:
+        return float("nan")
+    if stripped.lower() in {"-infinity", "infinity", "-inf", "inf", "+inf", "+infinity", "nan"}:
+        return float("nan")
+    return float(stripped)
+
+
+def read_qfep_profiles(file_path) -> dict:
+    """Parse ``qfep.out`` Part 0, Part 1, Part 5, and Part 6 into DataFrames.
+
+    Never raises on missing, empty, or error-containing ``qfep.out`` files so analysis
+    loaders can report missing/failed states cleanly.
 
     Args:
-        file_path (str): Path to the qfep output file.
+        file_path: Path to a ``qfep.out`` file.
 
     Returns:
-        tuple: A tuple containing two pandas DataFrames:
-               - part0_df: DataFrame for Part 0 data, or None if Part 0 is not found.
-               - part6_df: DataFrame for Part 6 data, or None if Part 6 is not found.
+        Dictionary with keys:
+          - ``"part0"``: Part 0 average energies per state/file, or ``None``.
+          - ``"part1"``: Part 1 Zwanzig forward/reverse summary
+            (``lambda_val``, ``dGf``, ``sum_dGf``, ``dGr``, ``sum_dGr``, ``dG``), or ``None``.
+          - ``"part5"``: Part 5 Overlap Sampling summary (``lambda_val``, ``dG``, ``sum_dG``), or ``None``.
+          - ``"part6"``: Part 6 BAR Bennett summary (``lambda_val``, ``dG``, ``sum_dG``), or ``None``.
+          - ``"error"``: First ``ERROR:`` / I/O error message encountered, or ``None``.
     """
     part0_start = ">>>>> Enter a new file name (or nothing to cancel): "
     part0_data = []
+    part1_data = []
+    part5_data = []
     part6_data = []
-    in_part0 = False
-    in_part6 = False
+    section = None
+    error_msg = None
 
     try:
-        with open(file_path) as f:
-            for line in f:
-                line = line.strip()
+        with open(file_path, errors="ignore") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if "ERROR:" in line and error_msg is None:
+                    error_msg = line
 
-                if line.startswith("# Part 0: Average energies for all states in all files"):
-                    in_part0 = True
-                    in_part6 = False  # Ensure other parts are not active
+                if line.startswith("# Part 0:"):
+                    section = "part0"
                     continue
-                elif line.startswith("# Part 1:"):  # Stop reading Part 0 when Part 1 starts
-                    in_part0 = False
-                elif line.startswith("# Part 6: BAR Bennet:"):
-                    in_part6 = True
-                    in_part0 = False  # Ensure other parts are not active
+                if line.startswith("# Part 1:"):
+                    section = "part1"
                     continue
-                elif line.startswith("# Part"):  # Stop reading Part 6 when next Part starts
-                    in_part6 = False
+                if line.startswith("# Part 5:"):
+                    section = "part5"
+                    continue
+                if line.startswith("# Part 6:"):
+                    section = "part6"
+                    continue
+                if line.startswith("# Part "):
+                    section = None
+                    continue
 
-                if in_part0:
+                if section == "part0":
                     if line.startswith("--> Name of file number"):
-                        continue  # Skip header lines for file numbers
-                    if line.startswith(">>>>> Failed to open"):  # Handle error lines
-                        continue  # Skip error lines
+                        continue
+                    if line.startswith(">>>>> Failed to open"):
+                        continue
                     if line.startswith("#") or not line:
-                        continue  # Skip comment lines and empty lines
+                        continue
                     if line.startswith(part0_start):
-                        line = line.replace(part0_start, "")  # Remove the start of the line
+                        line = line.replace(part0_start, "")
 
                     parts = line.split()
-                    if len(parts) >= 17:  # Check if line has enough parts to parse
+                    if len(parts) >= 17:
                         try:
                             file_name = parts[0]
                             state = int(parts[1])
                             pts = int(parts[2])
-                            lambda_val = float(parts[3])
-                            eqtot = float(parts[4]) if parts[4] != "********" else float("nan")
-                            eqbond = float(parts[5]) if parts[5] != "********" else float("nan")
-                            eqang = float(parts[6]) if parts[6] != "********" else float("nan")
-                            eqtor = float(parts[7]) if parts[7] != "********" else float("nan")
-                            eqimp = float(parts[8]) if parts[8] != "********" else float("nan")
-                            eqel = float(parts[9]) if parts[9] != "********" else float("nan")
-                            eqvdw = float(parts[10]) if parts[10] != "********" else float("nan")
-                            eel_qq = float(parts[11]) if parts[11] != "********" else float("nan")
-                            evdw_qq = float(parts[12]) if parts[12] != "********" else float("nan")
-                            eel_qp = float(parts[13]) if parts[13] != "********" else float("nan")
-                            evdw_qp = float(parts[14]) if parts[14] != "********" else float("nan")
-                            eel_qw = float(parts[15]) if parts[15] != "********" else float("nan")
-                            evdw_qw = float(parts[16]) if parts[16] != "********" else float("nan")
+                            lambda_val = _parse_qfep_float(parts[3])
+                            energies = [_parse_qfep_float(tok) for tok in parts[4:17]]
                             eqrstr = (
-                                float(parts[17])
-                                if len(parts) > 17 and parts[17] != "********"
+                                _parse_qfep_float(parts[17])
+                                if len(parts) > 17
                                 else float("nan")
                             )
-
                             part0_data.append(
-                                [
-                                    file_name,
-                                    state,
-                                    pts,
-                                    lambda_val,
-                                    eqtot,
-                                    eqbond,
-                                    eqang,
-                                    eqtor,
-                                    eqimp,
-                                    eqel,
-                                    eqvdw,
-                                    eel_qq,
-                                    evdw_qq,
-                                    eel_qp,
-                                    evdw_qp,
-                                    eel_qw,
-                                    evdw_qw,
-                                    eqrstr,
-                                ]
+                                [file_name, state, pts, lambda_val, *energies, eqrstr]
                             )
                         except ValueError:
-                            print(f"Warning: Skipping line due to parsing error in Part 0: {line}")
-                            continue  # Skip line if parsing fails
+                            logger.warning(f"Skipping malformed Part 0 line in {file_path}: {line}")
+                            continue
 
-                elif in_part6:
+                elif section == "part1":
                     if line.startswith("#") or not line:
-                        continue  # Skip comment lines and empty lines
-
+                        continue
                     parts = line.split()
-                    if len(parts) == 3:  # Check if line has enough parts to parse for Part 6
+                    if len(parts) >= 6:
                         try:
-                            lambda_val_p6 = float(parts[0])
-                            dg = float(parts[1])
-                            sum_dg = float(parts[2])
-                            part6_data.append([lambda_val_p6, dg, sum_dg])
+                            part1_data.append([_parse_qfep_float(tok) for tok in parts[:6]])
                         except ValueError:
-                            print(f"Warning: Skipping line due to parsing error in Part 6: {line}")
-                            continue  # Skip line if parsing fails
+                            logger.warning(f"Skipping malformed Part 1 line in {file_path}: {line}")
+                            continue
 
+                elif section in ("part5", "part6"):
+                    if line.startswith("#") or not line:
+                        continue
+                    parts = line.split()
+                    if len(parts) == 3:
+                        try:
+                            row = [_parse_qfep_float(tok) for tok in parts[:3]]
+                            if section == "part5":
+                                part5_data.append(row)
+                            else:
+                                part6_data.append(row)
+                        except ValueError:
+                            logger.warning(
+                                f"Skipping malformed {section} line in {file_path}: {line}"
+                            )
+                            continue
     except FileNotFoundError:
-        print(f"Error: File not found: {file_path}")
-        return None, None
-    except Exception as e:
-        print(f"An error occurred while reading the file: {e}")
-        return None, None
+        return {
+            "part0": None,
+            "part1": None,
+            "part5": None,
+            "part6": None,
+            "error": f"File not found: {file_path}",
+        }
+    except OSError as exc:
+        return {
+            "part0": None,
+            "part1": None,
+            "part5": None,
+            "part6": None,
+            "error": f"Failed to read {file_path}: {exc}",
+        }
 
-    part0_df = None
-    if part0_data:
-        part0_columns = [
-            "file_name",
-            "state",
-            "pts",
-            "lambda_val",
-            "EQtot",
-            "EQbond",
-            "EQang",
-            "EQtor",
-            "EQimp",
-            "EQel",
-            "EQvdW",
-            "Eel_qq",
-            "EvdW_qq",
-            "Eel_qp",
-            "EvdW_qp",
-            "Eel_qw",
-            "EvdW_qw",
-            "Eqrstr",
-        ]
-        part0_df = pd.DataFrame(part0_data, columns=part0_columns)
+    part0_columns = [
+        "file_name",
+        "state",
+        "pts",
+        "lambda_val",
+        "EQtot",
+        "EQbond",
+        "EQang",
+        "EQtor",
+        "EQimp",
+        "EQel",
+        "EQvdW",
+        "Eel_qq",
+        "EvdW_qq",
+        "Eel_qp",
+        "EvdW_qp",
+        "Eel_qw",
+        "EvdW_qw",
+        "Eqrstr",
+    ]
+    part1_columns = ["lambda_val", "dGf", "sum_dGf", "dGr", "sum_dGr", "dG"]
+    profile_columns = ["lambda_val", "dG", "sum_dG"]
 
-    part6_df = None
-    if part6_data:
-        part6_columns = ["lambda_val", "dG", "sum_dG"]
-        part6_df = pd.DataFrame(part6_data, columns=part6_columns)
+    return {
+        "part0": pd.DataFrame(part0_data, columns=part0_columns) if part0_data else None,
+        "part1": pd.DataFrame(part1_data, columns=part1_columns) if part1_data else None,
+        "part5": pd.DataFrame(part5_data, columns=profile_columns) if part5_data else None,
+        "part6": pd.DataFrame(part6_data, columns=profile_columns) if part6_data else None,
+        "error": error_msg,
+    }
 
-    return part0_df, part6_df
+
+def read_qfep_verbose(file_path, include_profiles: bool = False):
+    """Read ``qfep.out`` Part 0 and Part 6 (and optionally Part 1 and Part 5) DataFrames.
+
+    Args:
+        file_path: Path to the ``qfep.out`` output file.
+        include_profiles: When ``False`` (default, backward compatible), returns
+            ``(part0_df, part6_df)``. When ``True``, returns
+            ``(part0_df, part1_df, part5_df, part6_df)``.
+    """
+    profiles = read_qfep_profiles(file_path)
+    if include_profiles:
+        return profiles["part0"], profiles["part1"], profiles["part5"], profiles["part6"]
+    return profiles["part0"], profiles["part6"]

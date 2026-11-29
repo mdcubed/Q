@@ -28,7 +28,17 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .logger import logger, setup_logger
+from .IO import read_qfep_profiles
+
+try:
+    from .logger import logger, setup_logger
+except ImportError:
+    import logging
+
+    logger = logging.getLogger(__name__)
+
+    def setup_logger(level: str = "INFO") -> None:
+        logging.basicConfig(level=getattr(logging, level.upper(), logging.INFO))
 
 #: Free energy estimators read from each qfep.out, in reporting order. BAR is the
 #: primary result; the one-directional Zwanzig sums are kept because the gap
@@ -189,6 +199,212 @@ def _stage_direction(wild_type: str, start: str, stage: int) -> bool:
     if start == "0.5":
         return stage == 1
     return False
+
+
+def _normalize_profile_to_canonical(
+    part1_df: pd.DataFrame | None,
+    part5_df: pd.DataFrame | None,
+    part6_df: pd.DataFrame | None,
+    reverse_direction: bool,
+) -> tuple[pd.DataFrame | None, dict[str, float]]:
+    """Normalize Part 1 / Part 5 / Part 6 cumulative profiles into ``progress`` ``0 -> 1``.
+
+    When ``reverse_direction`` is ``False`` (``lambda(1): 1.0 -> 0.0``), ``progress``
+    equals ``1.0 - lambda_val`` and cumulative forward/BAR/OS curves already start at 0 at
+    ``progress=0`` while ``rev_dG`` is anchored at 0 via ``sum_dGr - sum_dGr[start]``.
+    When ``reverse_direction`` is ``True`` (``lambda(1): 0.0 -> 1.0``, e.g. ``GLY`` or
+    ``start="0.5"`` stage 1), signs and zero-offsets are inverted so ``progress=0``
+    (``lambda(1)=1.0``) sits at 0.0 and ``progress=1`` (``lambda(1)=0.0``) matches
+    :func:`read_qfep_stage` endpoints (``dG_forward``, ``-dG_reverse``, ``dG_bar``).
+    """
+    summary = {
+        "dG": math.nan,
+        "dG_forward": math.nan,
+        "dG_reverse": math.nan,
+        "dG_bar": math.nan,
+        "hysteresis": math.nan,
+    }
+    if part1_df is None or part1_df.empty:
+        return None, summary
+
+    df = pd.DataFrame({"lambda_val": part1_df["lambda_val"].astype(float)})
+    df["progress"] = 1.0 - df["lambda_val"]
+
+    if reverse_direction:
+        end_idx = df["lambda_val"].idxmax()  # lambda == 1.000 (WT / stage start)
+        fwd_anchor = float(part1_df.loc[end_idx, "sum_dGf"])
+        df["fwd_dG"] = part1_df["sum_dGf"].astype(float) - fwd_anchor
+        df["rev_dG"] = part1_df["sum_dGr"].astype(float)
+        # Note: sum_dGf - fwd_anchor starts at 0 at end_idx and arrives at -sum_dGf[end_idx]
+        # at progress=1, matching read_qfep_stage's dG_forward = -sum_dGf[end_idx].
+        start_idx = df["lambda_val"].idxmin()  # lambda == 0.000
+        dG_f = float(df.loc[start_idx, "fwd_dG"])
+        dG_r = float(-df.loc[start_idx, "rev_dG"])
+        mid_anchor = float(part1_df.loc[end_idx, "dG"])
+        df["mid_dG"] = part1_df["dG"].astype(float) - mid_anchor
+    else:
+        start_idx = df["lambda_val"].idxmax()  # lambda == 1.000 (WT / stage start)
+        end_idx = df["lambda_val"].idxmin()  # lambda == 0.000 (MUT / stage end)
+        rev_anchor = float(part1_df.loc[start_idx, "sum_dGr"])
+        df["fwd_dG"] = part1_df["sum_dGf"].astype(float)
+        df["rev_dG"] = part1_df["sum_dGr"].astype(float) - rev_anchor
+        df["mid_dG"] = part1_df["dG"].astype(float)
+        dG_f = float(part1_df.loc[end_idx, "sum_dGf"])
+        dG_r = float(part1_df.loc[start_idx, "sum_dGr"])
+
+    summary["dG_forward"] = dG_f
+    summary["dG_reverse"] = dG_r
+    summary["dG"] = (
+        0.5 * (dG_f - dG_r) if math.isfinite(dG_f) and math.isfinite(dG_r) else math.nan
+    )
+    summary["hysteresis"] = (
+        abs(dG_f + dG_r) if math.isfinite(dG_f) and math.isfinite(dG_r) else math.nan
+    )
+
+    for label, part_df in (("os_dG", part5_df), ("bar_dG", part6_df)):
+        if part_df is not None and len(part_df) == len(part1_df):
+            vals = part_df["sum_dG"].astype(float)
+            if reverse_direction:
+                anchor_pos = int(df["lambda_val"].values.argmax())
+                norm_vals = vals.to_numpy() - float(vals.iloc[anchor_pos])
+            else:
+                norm_vals = vals.to_numpy()
+            df[label] = norm_vals
+        else:
+            df[label] = np.nan
+
+    df = df.sort_values("progress", kind="mergesort").reset_index(drop=True)
+    if np.isfinite(df["bar_dG"].iloc[-1]):
+        summary["dG_bar"] = float(df["bar_dG"].iloc[-1])
+    return df, summary
+
+
+def read_qfep_stage_profile(qfep_out: Path, reverse_direction: bool) -> dict:
+    """Read and direction-normalize Part 1/5/6 cumulative profiles from one ``qfep.out``."""
+    profiles = read_qfep_profiles(qfep_out)
+    df, summary = _normalize_profile_to_canonical(
+        profiles["part1"], profiles["part5"], profiles["part6"], reverse_direction
+    )
+    return {
+        "profile": df,
+        "reverse_direction": reverse_direction,
+        "error": profiles["error"],
+        **summary,
+    }
+
+
+def _aggregate_stage_profiles(replicates: dict[str, dict]) -> dict:
+    """Aggregate per-replicate normalized curves across a common ``progress`` grid."""
+    valid_frames = [
+        rep["profile"]
+        for rep in replicates.values()
+        if rep.get("profile") is not None and not rep["profile"].empty
+    ]
+    if not valid_frames:
+        return {
+            "summary_df": None,
+            "n_valid": 0,
+            "mean_hysteresis": math.nan,
+            "max_hysteresis": math.nan,
+        }
+
+    ref_progress = valid_frames[0]["progress"].to_numpy(dtype=float)
+    metrics = {}
+    for col in ("fwd_dG", "rev_dG", "bar_dG", "os_dG", "mid_dG"):
+        stacked = []
+        for frame in valid_frames:
+            if len(frame) == len(ref_progress) and np.allclose(
+                frame["progress"].to_numpy(dtype=float), ref_progress, atol=1e-4
+            ):
+                stacked.append(frame[col].to_numpy(dtype=float))
+            else:
+                stacked.append(
+                    np.interp(
+                        ref_progress,
+                        frame["progress"].to_numpy(dtype=float),
+                        frame[col].to_numpy(dtype=float),
+                    )
+                )
+        arr = np.vstack(stacked)
+        with np.errstate(all="ignore"):
+            metrics[f"{col}_mean"] = np.nanmean(arr, axis=0)
+            metrics[f"{col}_std"] = np.nanstd(arr, axis=0, ddof=1) if arr.shape[0] > 1 else np.zeros_like(ref_progress)
+
+    summary_df = pd.DataFrame({"progress": ref_progress, "lambda_val": 1.0 - ref_progress, **metrics})
+    hyst_vals = [
+        float(rep["hysteresis"])
+        for rep in replicates.values()
+        if math.isfinite(rep.get("hysteresis", math.nan))
+    ]
+    return {
+        "summary_df": summary_df,
+        "n_valid": len(valid_frames),
+        "mean_hysteresis": float(np.mean(hyst_vals)) if hyst_vals else math.nan,
+        "max_hysteresis": float(np.max(hyst_vals)) if hyst_vals else math.nan,
+    }
+
+
+def read_resfep_stage_profiles(
+    fep_dir: Path,
+    leg: str = "protein",
+    temperature: str = "298",
+    stages: tuple[int, ...] = (1, 2),
+) -> dict:
+    """Read stage-split forward/reverse ``ΔG(λ)`` profiles for one QresFEP mutation leg.
+
+    Strictly applies :func:`_stage_direction` (including ``GLY`` reverse transformations and
+    ``start == "0.5"`` split runs) so all stages share a canonical ``0 -> 1`` reaction coordinate.
+    Never raises on missing directories or incomplete replicates.
+    """
+    fep_dir = Path(fep_dir)
+    match = _FEP_DIR.match(fep_dir.name)
+    wild_type = match.group(1) if match else ""
+
+    start = "1"
+    config = fep_dir / "inputfiles" / "resfep_config.json"
+    if config.exists():
+        try:
+            start = str(json.loads(config.read_text()).get("start", "1"))
+        except (OSError, ValueError, TypeError):
+            start = "1"
+
+    stage_payloads: dict[str, dict] = {}
+    for stage in stages:
+        stage_name = f"FEP{stage}"
+        reverse_dir = _stage_direction(wild_type, start, stage)
+        temp_dir = fep_dir / stage_name / str(temperature)
+        rep_map: dict[str, dict] = {}
+        missing_reps: list[str] = []
+
+        if temp_dir.is_dir():
+            rep_dirs = sorted(
+                (p for p in temp_dir.iterdir() if p.is_dir()),
+                key=lambda p: (0, int(p.name)) if p.name.isdigit() else (1, p.name),
+            )
+            for rep_dir in rep_dirs:
+                qfep_out = rep_dir / "qfep.out"
+                if qfep_out.exists():
+                    rep_map[rep_dir.name] = read_qfep_stage_profile(qfep_out, reverse_dir)
+                else:
+                    missing_reps.append(rep_dir.name)
+
+        agg = _aggregate_stage_profiles(rep_map)
+        stage_payloads[stage_name] = {
+            "stage": stage,
+            "reverse_direction": reverse_dir,
+            "replicates": rep_map,
+            "missing_replicates": missing_reps,
+            **agg,
+        }
+
+    return {
+        "mutation": fep_dir.name.removeprefix("FEP_"),
+        "leg": leg,
+        "wild_type": wild_type,
+        "start": start,
+        "temperature": str(temperature),
+        "stages": stage_payloads,
+    }
 
 
 def read_mutation_leg(fep_dir: Path, leg: str, temperature: str) -> LegResult:
