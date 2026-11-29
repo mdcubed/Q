@@ -4,6 +4,7 @@ import base64
 import json
 import math
 import os
+import shlex
 import stat
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
@@ -1479,10 +1480,28 @@ def build_qligfep_setup_plan(
     hmr_mass: float = 3.024,
     fast_nonbond: bool = True,
     nb_precision: str = "double",
+    compact_outputs: Optional[bool] = None,
+    scratch_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Validate and assemble a Mode A QligFEP setup configuration + cluster bundle spec."""
     if cluster not in CLUSTER_DICT and cluster not in {"LOCAL", "LOCALP"}:
         raise ValueError("Unknown cluster profile: " + repr(cluster))
+
+    cleaned_scratch = (
+        str(scratch_dir).strip()
+        if scratch_dir is not None and str(scratch_dir).strip()
+        else None
+    )
+    compact_opt = None if compact_outputs is None else bool(compact_outputs)
+
+    io_flags = []
+    if compact_opt is True:
+        io_flags.append("--compact-outputs")
+    elif compact_opt is False:
+        io_flags.append("--no-compact-outputs")
+    if cleaned_scratch is not None:
+        io_flags.append("--scratch-dir " + shlex.quote(cleaned_scratch))
+    io_suffix = (" " + " ".join(io_flags)) if io_flags else ""
 
     edges = list(network.get("edges", []))
     cli_commands = []
@@ -1490,7 +1509,7 @@ def build_qligfep_setup_plan(
         if protocol == "neq":
             cmd = (
                 "qligfep -l1 '{0}' -l2 '{1}' -FF {2} -c {3} -R {4} -w {5} -ts {6} --neq"
-            ).format(edge["from"], edge["to"], force_field, cluster, replicates, windows, timestep)
+            ).format(edge["from"], edge["to"], force_field, cluster, replicates, windows, timestep) + io_suffix
         else:
             cmd = (
                 "qligfep -l1 '{0}' -l2 '{1}' -FF {2} -c {3} -R {4} -S {5} -l {6} -w {7} -ts {8} -sc {9} -cm {10}"
@@ -1506,7 +1525,7 @@ def build_qligfep_setup_plan(
                 timestep,
                 softcore_method,
                 charge_method,
-            )
+            ) + io_suffix
         cli_commands.append(cmd)
 
     return {
@@ -1526,6 +1545,8 @@ def build_qligfep_setup_plan(
         "hmr_mass": float(hmr_mass),
         "fast_nonbond": bool(fast_nonbond),
         "nb_precision": nb_precision,
+        "compact_outputs": compact_opt,
+        "scratch_dir": cleaned_scratch,
         "n_edges": len(edges),
         "cli_commands": cli_commands,
     }

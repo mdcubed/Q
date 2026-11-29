@@ -19,6 +19,9 @@ PROFILE_FIELDS = (
     "ACCOUNT",
     "MODULES",
     "USE_MPI",
+    "SCRATCH_DIR",
+    "ARCHIVE_LOGS",
+    "COMPACT_OUTPUTS",
     "QDYN",
     "QDYNP",
     "QDYN_NEQ",
@@ -136,6 +139,11 @@ def build_cluster_tab(
         }
         for name, cfg in profiles.items()
     ]
+    compact_flags = []
+    if current.get("COMPACT_OUTPUTS"):
+        compact_flags.append("compact_outputs")
+    if current.get("ARCHIVE_LOGS"):
+        compact_flags.append("archive_logs")
 
     return html.Div(
         id="md3-cluster-tab",
@@ -199,6 +207,37 @@ def build_cluster_tab(
                                 html.Label("TIME / SLURM Directives"),
                                 dcc.Input(id="md3-cluster-time", type="text", value=str(current.get("TIME", "")), className="md3-input", style={"width": "100%"}),
                             ]),
+                            html.Div([
+                                html.Label("SCRATCH_DIR (Node-Local)"),
+                                dcc.Input(
+                                    id="md3-cluster-scratch-dir",
+                                    type="text",
+                                    value=str(current.get("SCRATCH_DIR", "") or ""),
+                                    placeholder="/scratch or $TMPDIR (blank = off)",
+                                    className="md3-input",
+                                    style={"width": "100%"},
+                                ),
+                            ]),
+                        ],
+                    ),
+                    html.Div(
+                        style={"marginTop": "10px"},
+                        children=[
+                            dcc.Checklist(
+                                id="md3-cluster-compact-outputs",
+                                options=[
+                                    {
+                                        "label": " COMPACT_OUTPUTS (prune *.dcd/*.en on completion)",
+                                        "value": "compact_outputs",
+                                    },
+                                    {
+                                        "label": " ARCHIVE_LOGS (pack logs into logs_rep*.tar.gz)",
+                                        "value": "archive_logs",
+                                    },
+                                ],
+                                value=compact_flags,
+                                labelStyle={"display": "inline-block", "marginRight": "16px", "fontSize": "0.86rem"},
+                            ),
                         ],
                     ),
                     html.Div(

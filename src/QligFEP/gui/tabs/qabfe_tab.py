@@ -401,6 +401,14 @@ def build_qabfe_tab(
                             _labeled_input(html, dcc, "Prod Steps (Eq)", "md3-qabfe-prod-steps", value=33333, input_type="number"),
                             _labeled_input(html, dcc, "NEQ Switches / Rep", "md3-qabfe-n-switches", value=100, input_type="number"),
                             _labeled_input(html, dcc, "NEQ Switch Steps", "md3-qabfe-switch-steps", value=250000, input_type="number"),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "Node-Local Scratch Dir",
+                                "md3-qabfe-scratch-dir",
+                                value="",
+                                placeholder="Cluster default (e.g. /scratch or $TMPDIR)",
+                            ),
                         ],
                     ),
                     html.Div(
@@ -410,11 +418,12 @@ def build_qabfe_tab(
                                 id="md3-qabfe-setup-flags",
                                 options=[
                                     {"label": " hmr_qatoms (HMR on Q-atoms)", "value": "hmr_qatoms"},
+                                    {"label": " Compact outputs & archive logs (--compact-outputs)", "value": "compact_outputs"},
                                     {"label": " Dry-run (skip qprep)", "value": "dry_run"},
                                     {"label": " Skip APBS PB solver", "value": "skip_pb"},
                                     {"label": " Smoke schedule", "value": "smoke"},
                                 ],
-                                value=["hmr_qatoms"],
+                                value=["hmr_qatoms", "compact_outputs"],
                                 labelStyle={"display": "inline-block", "marginRight": "14px", "fontSize": "0.86rem"},
                             ),
                             html.Button("Preview 3D Boresch Anchors", id="md3-qabfe-preview-anchors-btn", n_clicks=0, className="md3-btn-secondary"),
@@ -704,6 +713,7 @@ def register_qabfe_callbacks(
             State("md3-qabfe-n-switches", "value"),
             State("md3-qabfe-switch-steps", "value"),
             State("md3-qabfe-setup-flags", "value"),
+            State("md3-qabfe-scratch-dir", "value"),
         ],
     )
     def _export_setup(
@@ -739,10 +749,12 @@ def register_qabfe_callbacks(
         n_switches,
         switch_steps,
         setup_flags,
+        scratch_dir=None,
     ):
         if not n_clicks:
             return html.Span("Ready to configure QABFE.")
         flags = set(setup_flags or [])
+        cleaned_scratch = str(scratch_dir or "").strip() or None
         params = {
             "ligand_path": ligand_path,
             "ligand_pdb": ligand_pdb or None,
@@ -764,6 +776,8 @@ def register_qabfe_callbacks(
             "timestep": timestep,
             "hmr_mass": hmr_mass,
             "hmr_qatoms": ("hmr_qatoms" in flags),
+            "compact_outputs": ("compact_outputs" in flags),
+            "scratch_dir": cleaned_scratch,
             "fast_nonbond": fast_nonbond or None,
             "nb_precision": nb_precision or None,
             "cluster": cluster_val,

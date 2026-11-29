@@ -117,10 +117,11 @@ export OMP_PLACES=cores
 /path/to/qdyn_omp equil.inp > equil.log
 ```
 
-### Node-Local Scratch Staging (`/scratch` / `$TMPDIR`) & Output Compaction (`ILF` / `ILF_SERIAL`)
-On ILFGrid, both `ILF` and `ILF_SERIAL` in `src/QligFEP/settings/settings.py` enable `"SCRATCH_DIR": "/scratch"`, `"ARCHIVE_LOGS": True`, and `"COMPACT_OUTPUTS": True`:
+### Node-Local Scratch Staging (`/scratch` / `$TMPDIR`) & Output Compaction (`ILF` / Any HPC)
+On ILFGrid, both `ILF` and `ILF_SERIAL` in `src/QligFEP/settings/settings.py` enable `"SCRATCH_DIR": "/scratch"`, `"ARCHIVE_LOGS": True`, and `"COMPACT_OUTPUTS": True` by default—and you can opt any upstream cluster profile (`SNELLIUS`, `CSB`, `TETRA`, `MY_HPC`, etc.) in or override defaults explicitly across all 7 setup CLIs (`setupFEP`, `qligfep`, `setup_resFEP`, `qresfep`, `qabfe`, `qligfep_setup`, `qresfep_setup`), all 5 Slurm script generators, and the `Q-FEP GUI`:
 
-- **Zero shared-storage metadata storms:** All 5 Slurm runners (`QligFEP` Eq & NEQ², `QresFEP`, `QABFE` Eq & NEQ-TI) stage each replicate/array task into node-local `/scratch/$USER` (falling back cleanly to `${TMPDIR:-/tmp}/$USER` if `/scratch` is unavailable), keeping heavy trajectory/energy I/O off `/projects/...`.
+- **Zero shared-storage metadata storms:** All 5 Slurm runners (`QligFEP` Eq & NEQ², `QresFEP`, `QABFE` Eq & NEQ-TI) stage each replicate/array task into node-local `$SCRATCH_DIR/$USER` (falling back cleanly to `${TMPDIR:-/tmp}/$USER` if unavailable), keeping heavy trajectory/energy I/O off `/projects/...`.
+- **CLI & GUI per-run overrides:** Pass `--compact-outputs` / `--no-compact-outputs` and `--scratch-dir <dir>` (`off` disables scratch staging) on any of the 7 CLI setup commands, toggle them in GUI Mode A (`QligFEP`, `QresFEP`, `QABFE`), or save default `SCRATCH_DIR` / `COMPACT_OUTPUTS` / `ARCHIVE_LOGS` settings per cluster in `qfep-gui` → **Cluster Profiles** (`~/.qgui/clusters.json`).
 - **Validated compaction on exit:** Once `qdyn`/`qdynp` completes cleanly, logs are packed into `logs_rep<N>.tar.gz` (`eq_logs_rep<N>.tar.gz` / `switch.log.gz` for NEQ), analysis files (`qfep.out`, `energies.csv`, `qfep.inp`, `neq_*.log`, `foreign_bar.*`, `*.en.fhe`, `*.en.boresch`, `*.work`, final restart `.re`, `eq5.done`) are preserved, and bulky `*.dcd`, `*.en`, intermediate `*.re`, `*.top`, `*.inp`, and `*.fep` files are pruned before syncing back. On any non-zero failure, full diagnostic logs + `EXPRESS LOG` footer are synced back first.
 - **Archive-aware diagnostics & post-hoc cleanup:** `qfep_workflow --check` inspects both plain logs and `logs_rep*.tar.gz` / `eq_logs_rep*.tar.gz` archives transparently. To reclaim space/inodes in existing completed campaigns, run:
 

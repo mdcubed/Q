@@ -184,6 +184,12 @@ def resfep_options(args, timestep, center):
         opts += ['--fast-nonbond', args.fast_nonbond]
     if getattr(args, 'nb_precision', None) is not None:
         opts += ['--nb-precision', args.nb_precision]
+    if getattr(args, 'compact_outputs', None) is True:
+        opts += ['--compact-outputs']
+    elif getattr(args, 'compact_outputs', None) is False:
+        opts += ['--no-compact-outputs']
+    if getattr(args, 'scratch_dir', None) is not None:
+        opts += ['--scratch-dir', str(args.scratch_dir)]
     eq5, prod = args.eq5_steps, args.production_steps  # None: setup_resFEP's own defaults
     if eq5:
         opts += ['-eqs', str(eq5)]
@@ -399,6 +405,10 @@ def parse_args(argv=None):
                    help='Q6 [MD] fast_nonbond (on/off; omitted uses engine default)')
     s.add_argument('--nb-precision', choices=('double', 'mixed'), default=None,
                    help='Q6 [MD] nb_precision (double/mixed; defaults to double with --fast-nonbond on)')
+    s.add_argument('--compact-outputs', action=argparse.BooleanOptionalAction, default=None,
+                   help='archive logs and compact bulky outputs on completion (default: cluster profile)')
+    s.add_argument('--scratch-dir', type=str, default=None,
+                   help='node-local scratch base directory (e.g. /scratch, or off; default: cluster profile)')
     s.add_argument('--eq5-steps', type=int,
                    help='eq5 length in steps (setup_resFEP -eqs; default: setup_resFEP\'s own)')
     s.add_argument('--production-steps', type=int,

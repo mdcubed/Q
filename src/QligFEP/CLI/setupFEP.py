@@ -4,6 +4,7 @@ import argparse
 import json
 import logging
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -66,6 +67,12 @@ def create_call(**kwargs):
         template += " --fast-nonbond {fast_nonbond}"
     if kwargs.get("nb_precision") is not None:
         template += " --nb-precision {nb_precision}"
+    if kwargs.get("compact_outputs") is True:
+        template += " --compact-outputs"
+    elif kwargs.get("compact_outputs") is False:
+        template += " --no-compact-outputs"
+    if kwargs.get("scratch_dir") is not None:
+        template += " --scratch-dir " + shlex.quote(str(kwargs["scratch_dir"]))
     return template.format(**kwargs)
 
 
@@ -181,6 +188,8 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
                 hmr_mass=getattr(args, "hmr_mass", 0.0),
                 fast_nonbond=getattr(args, "fast_nonbond", None),
                 nb_precision=getattr(args, "nb_precision", None),
+                compact_outputs=getattr(args, "compact_outputs", None),
+                scratch_dir=getattr(args, "scratch_dir", None),
             )
             command = create_call(**call_kwargs)
             logger.info(f"Submitting the command:\n{command}")

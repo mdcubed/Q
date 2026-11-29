@@ -489,6 +489,8 @@ class QNEQABFEConfig:
     hmr_mass: float = 0.0
     fast_nonbond: Literal["on", "off"] | None = None
     nb_precision: Literal["double", "mixed"] | None = None
+    compact_outputs: bool | None = None
+    scratch_dir: str | None = None
     random_seed: int = 42
 
     # End-state equilibrium MD steps
@@ -938,7 +940,11 @@ class QNEQABFESetup:
                 f'workdir="{stage_dir.resolve()}"',
                 'inputfiles="$workdir/inputfiles"',
                 'rundir="$workdir/$temperature/$run_num"',
-                *render_scratch_preamble(cluster_cfg),
+                *render_scratch_preamble(
+                    cluster_cfg,
+                    compact_outputs=self.cfg.compact_outputs,
+                    scratch_dir=self.cfg.scratch_dir,
+                ),
                 *render_scratch_enter(f"neqeq_{job_name}"),
                 'cp "$inputfiles"/*.inp "$inputfiles"/*.top . 2>/dev/null || true',
                 'if [ -f "$inputfiles/FEP1.fep" ]; then cp "$inputfiles/FEP1.fep" .; fi',
@@ -1067,7 +1073,11 @@ class QNEQABFESetup:
                 'inputfiles="$workdir/inputfiles"',
                 f'snapdir="{eq_source_dir.resolve()}/$temperature/$rep/snapshots"',
                 'rundir="$workdir/$temperature/$rep/$sw"',
-                *render_scratch_preamble(cluster_cfg),
+                *render_scratch_preamble(
+                    cluster_cfg,
+                    compact_outputs=self.cfg.compact_outputs,
+                    scratch_dir=self.cfg.scratch_dir,
+                ),
                 *render_scratch_enter(f"qneq_{leg_name}_{direction}"),
                 'cp "$inputfiles/switch.inp" "$inputfiles/dualtop.top" "$inputfiles/FEP1.fep" .',
                 'if [ -f "$snapdir/snap_${sw}.re" ]; then cp "$snapdir/snap_${sw}.re" start.re; else echo "ERROR: Missing snapshot $snapdir/snap_${sw}.re" >&2; exit 1; fi',

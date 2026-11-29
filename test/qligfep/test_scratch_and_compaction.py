@@ -430,3 +430,289 @@ def test_qfep_compact_dry_run_and_safe_compaction(tmp_path):
     assert rc == 0
     assert not (comp_rep / "md_0000.re").exists()
     assert (inc_rep / "md_0000.dcd").is_file()
+
+
+def test_resolve_io_options_precedence_and_sentinel():
+    from QligFEP.settings.settings import SNELLIUS, resolve_io_options
+
+    assert resolve_io_options(ILF_SERIAL) == {
+        "scratch_dir": "/scratch",
+        "archive_logs": True,
+        "compact_outputs": True,
+    }
+    assert resolve_io_options(SNELLIUS) == {
+        "scratch_dir": "",
+        "archive_logs": False,
+        "compact_outputs": False,
+    }
+    # --compact-outputs on non-ILF enables both compact_outputs and archive_logs
+    assert resolve_io_options(SNELLIUS, compact_outputs=True, scratch_dir="/tmp/nvme") == {
+        "scratch_dir": "/tmp/nvme",
+        "archive_logs": True,
+        "compact_outputs": True,
+    }
+    # Explicit archive_logs=False still wins over compact_outputs=True
+    assert resolve_io_options(SNELLIUS, compact_outputs=True, archive_logs=False) == {
+        "scratch_dir": "",
+        "archive_logs": False,
+        "compact_outputs": True,
+    }
+    # --no-compact-outputs and sentinel scratch values disable ILF defaults
+    for off_val in ("off", "OFF", "none", "false", ""):
+        assert resolve_io_options(ILF_SERIAL, compact_outputs=False, scratch_dir=off_val) == {
+            "scratch_dir": "",
+            "archive_logs": False,
+            "compact_outputs": False,
+        }
+
+
+def test_explicit_io_overrides_across_all_five_slurm_generators(tmp_path):
+    dummy_lib = tmp_path / "lig.lib"
+    dummy_pdb = tmp_path / "lig.pdb"
+    dummy_prm = tmp_path / "lig.prm"
+    dummy_lib.write_text("{LIG}\n[atoms]\n 1 C1 C1 0.0\n")
+    dummy_pdb.write_text("ATOM      1  C1  LIG A   1       0.000   0.000   0.000  1.00  0.00           C\nEND\n")
+    dummy_prm.write_text("[atom_types]\n")
+
+    scenarios = [
+        ("SNELLIUS", True, "/tmp/nvme", "/tmp/nvme", "1"),
+        ("ILF_SERIAL", False, "off", "", "0"),
+    ]
+    for cluster, compact_opt, scratch_opt, exp_scratch, exp_flag in scenarios:
+        tag = f"{cluster}_{exp_flag}"
+
+        # 1. QligFEP Eq
+        qlig = QligFEP(
+            lig1="ligA",
+            lig2="ligB",
+            FF="AMBER14sb",
+            system="water",
+            cluster=cluster,
+            replicates=2,
+            compact_outputs=compact_opt,
+            scratch_dir=scratch_opt,
+        )
+        eq_dir = tmp_path / f"qlig_eq_{tag}"
+        eq_dir.mkdir()
+        qlig.write_runfile(str(eq_dir), [["eq1.inp", "md_1000_0000.inp"], ["md_0000_1000.inp"]])
+        eq_sh = eq_dir / f"run{cluster}.sh"
+        eq_txt = eq_sh.read_text()
+        assert f'QFEP_SCRATCH_BASE="{exp_scratch}"' in eq_txt
+        assert f"QFEP_ARCHIVE_LOGS={exp_flag}" in eq_txt
+        assert f"QFEP_COMPACT_OUTPUTS={exp_flag}" in eq_txt
+        subprocess.run(["bash", "-n", str(eq_sh)], check=True)
+
+        # 2. QligFEP NEQ (exercise TETRA as another non-ILF profile when enabling)
+        neq_cluster = "TETRA" if cluster == "SNELLIUS" else cluster
+        qlig_neq = QligFEP(
+            lig1="ligA",
+            lig2="ligB",
+            FF="AMBER14sb",
+            system="water",
+            cluster=neq_cluster,
+            replicates=2,
+            neq=True,
+            neq_reps=2,
+            compact_outputs=compact_opt,
+            scratch_dir=scratch_opt,
+        )
+        neq_dir = tmp_path / f"qlig_neq_{tag}"
+        neq_dir.mkdir()
+        qlig_neq.write_neq_runfile(str(neq_dir), [])
+        neq_sh = neq_dir / f"run{neq_cluster}.sh"
+        neq_txt = neq_sh.read_text()
+        assert f'QFEP_SCRATCH_BASE="{exp_scratch}"' in neq_txt
+        assert f"QFEP_ARCHIVE_LOGS={exp_flag}" in neq_txt
+        assert f"QFEP_COMPACT_OUTPUTS={exp_flag}" in neq_txt
+        subprocess.run(["bash", "-n", str(neq_sh)], check=True)
+
+        # 3. QresFEP
+        res_work = tmp_path / f"qres_{tag}"
+        res_inp = res_work / "FEP_LEU39ALA" / "inputfiles"
+        res_inp.mkdir(parents=True)
+        (res_inp / "eq1.inp").write_text("eq1")
+        qres = QresFEP(
+            mutation="LEU39ALA",
+            chain="A",
+            system="tripeptide",
+            force_field="AMBER14sb",
+            cluster=cluster,
+            workdir=res_work,
+            replicates=2,
+            compact_outputs=compact_opt,
+            scratch_dir=scratch_opt,
+        )
+        qres.write_runfile([["md_1_1000_0000"], ["md_2_0000_1000"]])
+        res_sh = res_inp / f"run{cluster}.sh"
+        res_txt = res_sh.read_text()
+        assert f'QFEP_SCRATCH_BASE="{exp_scratch}"' in res_txt
+        assert f"QFEP_ARCHIVE_LOGS={exp_flag}" in res_txt
+        assert f"QFEP_COMPACT_OUTPUTS={exp_flag}" in res_txt
+        subprocess.run(["bash", "-n", str(res_sh)], check=True)
+
+        # 4. QABFE Eq
+        abfe_stage = tmp_path / f"abfe_eq_{tag}" / "1.elec"
+        (abfe_stage / "inputfiles").mkdir(parents=True)
+        abfe_cfg = QABFEConfig(
+            mode="hydration",
+            ligand_lib=dummy_lib,
+            ligand_pdb=dummy_pdb,
+            ligand_prm=dummy_prm,
+            out_dir=abfe_stage.parent,
+            cluster=cluster,
+            replicates=2,
+            temperature=298.15,
+            dry_run=True,
+            compact_outputs=compact_opt,
+            scratch_dir=scratch_opt,
+        )
+        QABFESetup(abfe_cfg)._write_run_script(
+            stage_dir=abfe_stage,
+            leg_name="water",
+            stage_kind="elec",
+            eq_files=["eq1"],
+            md_files=["md_01", "md_02"],
+            bins={"QDYN": "qdyn=/bin/echo"},
+            prev_stage_dir=None,
+        )
+        abfe_sh = abfe_stage / f"run{cluster}.sh"
+        abfe_txt = abfe_sh.read_text()
+        assert f'SCRATCH_BASE="{exp_scratch}"' in abfe_txt
+        assert f"ARCHIVE_LOGS={exp_flag}" in abfe_txt
+        assert f"COMPACT_OUTPUTS={exp_flag}" in abfe_txt
+        subprocess.run(["bash", "-n", str(abfe_sh)], check=True)
+
+        # 5. QABFE NEQ (eq + switch array)
+        neq_eq_dir = tmp_path / f"abfe_neq_{tag}" / "eq"
+        neq_sw_dir = tmp_path / f"abfe_neq_{tag}" / "sw"
+        (neq_eq_dir / "inputfiles").mkdir(parents=True)
+        (neq_sw_dir / "inputfiles").mkdir(parents=True)
+        neq_cfg = QNEQABFEConfig(
+            mode="hydration",
+            ligand_lib=dummy_lib,
+            ligand_pdb=dummy_pdb,
+            ligand_prm=dummy_prm,
+            out_dir=tmp_path / f"abfe_neq_root_{tag}",
+            cluster=cluster,
+            replicates=2,
+            n_switches=3,
+            dry_run=True,
+            compact_outputs=compact_opt,
+            scratch_dir=scratch_opt,
+        )
+        neq_setup = QNEQABFESetup(neq_cfg)
+        for sh in (
+            neq_setup._write_eq_run_script(neq_eq_dir, "w_eq", ["eq1", "eq_prod"]),
+            neq_setup._write_neq_array_script(neq_sw_dir, "water", "forward", neq_eq_dir),
+        ):
+            txt = sh.read_text()
+            assert f'SCRATCH_BASE="{exp_scratch}"' in txt
+            assert f"ARCHIVE_LOGS={exp_flag}" in txt
+            assert f"COMPACT_OUTPUTS={exp_flag}" in txt
+            subprocess.run(["bash", "-n", str(sh)], check=True)
+
+
+def test_cli_parsers_and_forwarding_for_io_flags(tmp_path, monkeypatch):
+    import sys
+
+    from QligFEP.CLI import parser_base, qabfe_cli, qresfep_cli, setup_resfep_cli
+    from QligFEP.pipeline import qligfep_setup, qresfep_setup
+
+    def _parse_with_argv(fn, *args, argv):
+        monkeypatch.setattr(sys, "argv", ["prog", *argv])
+        return fn(*args)
+
+    # 1. QligFEP
+    base_qlig = ["-l1", "A", "-l2", "B", "-FF", "AMBER14sb", "-s", "water", "-c", "ILF"]
+    assert _parse_with_argv(parser_base.parse_arguments, "QligFEP", argv=base_qlig).compact_outputs is None
+    assert _parse_with_argv(parser_base.parse_arguments, "QligFEP", argv=base_qlig).scratch_dir is None
+    ns_qlig = _parse_with_argv(
+        parser_base.parse_arguments,
+        "QligFEP",
+        argv=[*base_qlig, "--compact-outputs", "--scratch-dir", "/tmp/nvme"],
+    )
+    assert ns_qlig.compact_outputs is True
+    assert ns_qlig.scratch_dir == "/tmp/nvme"
+    assert (
+        _parse_with_argv(parser_base.parse_arguments, "QligFEP", argv=[*base_qlig, "--no-compact-outputs"]).compact_outputs
+        is False
+    )
+
+    # 2. setupFEP
+    base_setup = ["-FF", "AMBER14sb", "-c", "SNELLIUS"]
+    assert _parse_with_argv(parser_base.parse_arguments, "setupFEP", argv=base_setup).compact_outputs is None
+    ns_setup = _parse_with_argv(
+        parser_base.parse_arguments,
+        "setupFEP",
+        argv=[*base_setup, "--no-compact-outputs", "--scratch-dir", "off"],
+    )
+    assert ns_setup.compact_outputs is False
+    assert ns_setup.scratch_dir == "off"
+
+    # 3. qresfep
+    base_qres = ["-m", "LEU39ALA", "-mc", "A", "-S", "tripeptide", "-c", "SNELLIUS"]
+    assert _parse_with_argv(qresfep_cli.parse_arguments, argv=base_qres).compact_outputs is None
+    ns_qres = _parse_with_argv(
+        qresfep_cli.parse_arguments,
+        argv=[*base_qres, "--compact-outputs", "--scratch-dir", "/tmp/nvme"],
+    )
+    assert ns_qres.compact_outputs is True
+    assert ns_qres.scratch_dir == "/tmp/nvme"
+
+    # 4. setup_resFEP (+ _qresfep_options forwarding)
+    base_sres = ["-i", "prot.pdb", "-m", "LEU39ALA", "-mc", "A", "-c", "SNELLIUS"]
+    ns_sres_default = _parse_with_argv(setup_resfep_cli.parse_arguments, argv=base_sres)
+    assert ns_sres_default.compact_outputs is None
+    assert "--compact-outputs" not in setup_resfep_cli._qresfep_options(ns_sres_default)
+    assert "--scratch-dir" not in setup_resfep_cli._qresfep_options(ns_sres_default)
+
+    ns_sres_on = _parse_with_argv(
+        setup_resfep_cli.parse_arguments,
+        argv=[*base_sres, "--compact-outputs", "--scratch-dir", "/tmp/nvme"],
+    )
+    opts_on = setup_resfep_cli._qresfep_options(ns_sres_on)
+    assert "--compact-outputs" in opts_on
+    assert "--scratch-dir" in opts_on and opts_on[opts_on.index("--scratch-dir") + 1] == "/tmp/nvme"
+
+    ns_sres_off = _parse_with_argv(
+        setup_resfep_cli.parse_arguments,
+        argv=[*base_sres, "--no-compact-outputs", "--scratch-dir", "off"],
+    )
+    assert "--no-compact-outputs" in setup_resfep_cli._qresfep_options(ns_sres_off)
+
+    # 5. qabfe
+    p_abfe = qabfe_cli.build_setup_parser()
+    ns_abfe = p_abfe.parse_args(
+        ["--ligand", "lig.pdb", "-o", str(tmp_path), "--compact-outputs", "--scratch-dir", "/tmp/nvme"]
+    )
+    assert ns_abfe.compact_outputs is True
+    assert ns_abfe.scratch_dir == "/tmp/nvme"
+    assert p_abfe.parse_args(["--ligand", "lig.pdb", "-o", str(tmp_path)]).compact_outputs is None
+    assert p_abfe.parse_args(["--ligand", "lig.pdb", "-o", str(tmp_path), "--no-compact-outputs"]).compact_outputs is False
+
+    # 6. qligfep_setup
+    p_qlig_pipe = qligfep_setup.parser()
+    ns_qlig_pipe = p_qlig_pipe.parse_args(
+        ["--system", "sys.pdb", "--out", str(tmp_path), "-c", "ILF", "--no-compact-outputs", "--scratch-dir", "off"]
+    )
+    assert ns_qlig_pipe.compact_outputs is False
+    assert ns_qlig_pipe.scratch_dir == "off"
+    assert p_qlig_pipe.parse_args(["--system", "sys.pdb", "--out", str(tmp_path), "-c", "ILF"]).compact_outputs is None
+
+    # 7. qresfep_setup (+ resfep_options forwarding)
+    base_qres_pipe = ["--system", "sys.pdb", "--out", str(tmp_path), "--chain", "A", "-c", "SNELLIUS"]
+    ns_qres_pipe_def = qresfep_setup.parse_args(base_qres_pipe)
+    assert ns_qres_pipe_def.compact_outputs is None
+    assert "--compact-outputs" not in qresfep_setup.resfep_options(ns_qres_pipe_def, "2fs", "1 2 3")
+
+    ns_qres_pipe_on = qresfep_setup.parse_args(
+        [*base_qres_pipe, "--compact-outputs", "--scratch-dir", "/tmp/nvme"]
+    )
+    pipe_opts = qresfep_setup.resfep_options(ns_qres_pipe_on, "2fs", "1 2 3")
+    assert "--compact-outputs" in pipe_opts
+    assert "--scratch-dir" in pipe_opts and pipe_opts[pipe_opts.index("--scratch-dir") + 1] == "/tmp/nvme"
+
+    ns_qres_pipe_off = qresfep_setup.parse_args(
+        ["--system", "sys.pdb", "--out", str(tmp_path), "--chain", "A", "-c", "ILF_SERIAL", "--no-compact-outputs"]
+    )
+    assert "--no-compact-outputs" in qresfep_setup.resfep_options(ns_qres_pipe_off, "2fs", "1 2 3")

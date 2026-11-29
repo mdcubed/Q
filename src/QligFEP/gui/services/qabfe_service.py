@@ -286,6 +286,14 @@ def build_qabfe_config(
     smoke = bool(params.get("smoke", False))
     dry_run = bool(params.get("dry_run", False))
     run_pb = bool(params.get("run_pb", True))
+    raw_compact = params.get("compact_outputs")
+    compact_outputs: Optional[bool] = None if raw_compact is None else bool(raw_compact)
+    raw_scratch = params.get("scratch_dir")
+    scratch_dir: Optional[str] = (
+        str(raw_scratch).strip()
+        if raw_scratch is not None and str(raw_scratch).strip()
+        else None
+    )
 
     common: Dict[str, Any] = {
         "ligand_sdf": lig_sdf,
@@ -326,10 +334,20 @@ def build_qabfe_config(
         common["n_switches"] = int(params.get("n_switches", 100) or 100)
         common["switch_steps"] = int(params.get("switch_steps", 250000) or 250000)
         common["work_interval"] = int(params.get("work_interval", 100) or 100)
+        neq_fields = getattr(QNEQABFEConfig, "__dataclass_fields__", {})
+        if "compact_outputs" in neq_fields:
+            common["compact_outputs"] = compact_outputs
+        if "scratch_dir" in neq_fields:
+            common["scratch_dir"] = scratch_dir
         cfg: Any = QNEQABFEConfig(**common)
         if params.get("eq_prod_steps") not in (None, ""):
             cfg.eq_prod_steps = int(params["eq_prod_steps"])
     else:
+        eq_fields = getattr(QABFEConfig, "__dataclass_fields__", {})
+        if "compact_outputs" in eq_fields:
+            common["compact_outputs"] = compact_outputs
+        if "scratch_dir" in eq_fields:
+            common["scratch_dir"] = scratch_dir
         cfg = QABFEConfig(**common)
         if params.get("prod_steps") not in (None, ""):
             cfg.prod_steps = int(params["prod_steps"])
@@ -340,6 +358,11 @@ def build_qabfe_config(
                 cfg.elec_lambdas = _default_windows(int(params["n_elec_windows"]))
             if params.get("n_vdw_windows") not in (None, ""):
                 cfg.vdw_lambdas = _default_windows(int(params["n_vdw_windows"]))
+
+    if not hasattr(cfg, "compact_outputs"):
+        cfg.compact_outputs = compact_outputs
+    if not hasattr(cfg, "scratch_dir"):
+        cfg.scratch_dir = scratch_dir
 
     if params.get("eq_steps") not in (None, ""):
         cfg.eq_steps = int(params["eq_steps"])
@@ -353,6 +376,8 @@ def build_qabfe_config(
         "hmr_qatoms_requested": hmr_qatoms,
         "interval_non_bond": cfg.interval_non_bond,
         "nb_precision": cfg.nb_precision,
+        "compact_outputs": getattr(cfg, "compact_outputs", compact_outputs),
+        "scratch_dir": getattr(cfg, "scratch_dir", scratch_dir),
     }
     return cfg, extra
 
@@ -564,6 +589,8 @@ def export_qabfe_cluster_bundle(
             "fast_nonbond": cfg.fast_nonbond,
             "nb_precision": cfg.nb_precision,
             "interval_non_bond": cfg.interval_non_bond,
+            "compact_outputs": extra.get("compact_outputs"),
+            "scratch_dir": extra.get("scratch_dir"),
             "partial": False,
         },
     )
@@ -591,6 +618,8 @@ def export_qabfe_cluster_bundle(
         "timestep": cfg.timestep,
         "hmr_mass": cfg.hmr_mass,
         "hmr_qatoms": extra["hmr_qatoms"],
+        "compact_outputs": extra.get("compact_outputs"),
+        "scratch_dir": extra.get("scratch_dir"),
         "interval_non_bond": cfg.interval_non_bond,
         "nb_precision": cfg.nb_precision,
         "manifest": manifest,

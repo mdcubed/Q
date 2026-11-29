@@ -1,5 +1,6 @@
 import warnings
 from multiprocessing import cpu_count
+from typing import Any, Dict, Mapping, Optional
 
 from QligFEP import SRC
 
@@ -257,3 +258,36 @@ CLUSTER_DICT = {
     "LOCAL": LOCAL,
     "LOCALP": LOCALP,
 }
+
+
+def resolve_io_options(
+    cluster_cfg: Mapping[str, Any],
+    *,
+    compact_outputs: Optional[bool] = None,
+    archive_logs: Optional[bool] = None,
+    scratch_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Resolve effective ``scratch_dir``, ``archive_logs``, and ``compact_outputs`` options."""
+    resolved_compact = (
+        bool(cluster_cfg.get("COMPACT_OUTPUTS", False))
+        if compact_outputs is None
+        else bool(compact_outputs)
+    )
+    if archive_logs is not None:
+        resolved_archive = bool(archive_logs)
+    elif compact_outputs is not None:
+        resolved_archive = bool(compact_outputs)
+    else:
+        resolved_archive = bool(cluster_cfg.get("ARCHIVE_LOGS", False))
+
+    if scratch_dir is None:
+        resolved_scratch = str(cluster_cfg.get("SCRATCH_DIR", "") or "").strip()
+    else:
+        s_val = str(scratch_dir).strip()
+        resolved_scratch = "" if s_val.lower() in {"", "off", "none", "false"} else s_val
+
+    return {
+        "scratch_dir": resolved_scratch,
+        "archive_logs": resolved_archive,
+        "compact_outputs": resolved_compact,
+    }

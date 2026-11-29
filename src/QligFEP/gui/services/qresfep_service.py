@@ -422,6 +422,8 @@ def validate_qresfep_setup_plan(
     mutant_pdb_dir: Optional[Union[str, Path]] = None,
     cofactors: Sequence[str] = (),
     workdir: Union[str, Path] = "./qresfep_run",
+    compact_outputs: Optional[bool] = None,
+    scratch_dir: Optional[str] = None,
     theme: str = "light",
     user_clusters_path: Optional[Union[str, Path]] = None,
 ) -> Dict[str, Any]:
@@ -601,6 +603,19 @@ def validate_qresfep_setup_plan(
     if cofactors:
         cli_tokens += ["-cof", *(str(c) for c in cofactors)]
 
+    cleaned_scratch = (
+        str(scratch_dir).strip()
+        if scratch_dir is not None and str(scratch_dir).strip()
+        else None
+    )
+    compact_opt = None if compact_outputs is None else bool(compact_outputs)
+    if compact_opt is True:
+        cli_tokens.append("--compact-outputs")
+    elif compact_opt is False:
+        cli_tokens.append("--no-compact-outputs")
+    if cleaned_scratch is not None:
+        cli_tokens += ["--scratch-dir", cleaned_scratch]
+
     # Build qresfep_options list matching setup_resfep_cli._qresfep_options
     qresfep_options = [
         "-t", str(tripeptide_flanks),
@@ -622,6 +637,12 @@ def validate_qresfep_setup_plan(
         qresfep_options += ["--fast-nonbond", fast_nonbond]
     if nb_precision in {"double", "mixed"}:
         qresfep_options += ["--nb-precision", nb_precision]
+    if compact_opt is True:
+        qresfep_options.append("--compact-outputs")
+    elif compact_opt is False:
+        qresfep_options.append("--no-compact-outputs")
+    if cleaned_scratch is not None:
+        qresfep_options += ["--scratch-dir", cleaned_scratch]
 
     preview_center = shared_center
     if preview_center is None and per_mutation_checks:
@@ -649,6 +670,8 @@ def validate_qresfep_setup_plan(
         "cofactors": list(cofactors),
         "mutant_pdb_dir": str(mp_dir) if mp_dir is not None else None,
         "workdir": str(out_dir),
+        "compact_outputs": compact_opt,
+        "scratch_dir": cleaned_scratch,
         "qresfep_options": qresfep_options,
     }
 
@@ -662,6 +685,8 @@ def validate_qresfep_setup_plan(
         "shared_center": shared_center,
         "mutations": [m.name for m in parsed_mutations],
         "per_mutation_checks": per_mutation_checks,
+        "compact_outputs": compact_opt,
+        "scratch_dir": cleaned_scratch,
         "cli_command": " ".join(shlex.quote(tok) for tok in cli_tokens),
         "cli_tokens": cli_tokens,
         "series_kwargs": series_kwargs,
@@ -728,6 +753,8 @@ def export_or_run_qresfep_setup(
             "radius_A": plan.get("radius_A"),
             "center": plan.get("shared_center"),
             "mutations": list(plan.get("mutations") or []),
+            "compact_outputs": plan.get("compact_outputs"),
+            "scratch_dir": plan.get("scratch_dir"),
             "cli_command": plan.get("cli_command"),
             "action": action,
         },

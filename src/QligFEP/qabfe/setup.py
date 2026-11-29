@@ -17,7 +17,7 @@ import numpy as np
 from ..IO import get_force_field_paths
 from ..logger import logger
 from ..pdb_utils import pdb_parse_in, pdb_parse_out
-from ..settings.settings import CLUSTER_DICT
+from ..settings.settings import CLUSTER_DICT, resolve_io_options
 from .anchors import select_boresch_anchors
 from .charge_correction import (
     APBS_BIN,
@@ -93,15 +93,27 @@ def resolve_eq_stage_md_params(timestep: str, idx_eq: int) -> tuple[float, float
     return eq_dt, eq_bc, None
 
 
-def render_scratch_preamble(cluster_cfg: Mapping[str, Any]) -> list[str]:
+def render_scratch_preamble(
+    cluster_cfg: Mapping[str, Any],
+    *,
+    compact_outputs: bool | None = None,
+    archive_logs: bool | None = None,
+    scratch_dir: str | None = None,
+) -> list[str]:
     """Return shared bash scratch resolution + failure-sync/EXPRESS LOG trap helpers."""
-    scratch_base = str(cluster_cfg.get("SCRATCH_DIR", "") or "")
-    archive_logs = 1 if cluster_cfg.get("ARCHIVE_LOGS", False) else 0
-    compact_outputs = 1 if cluster_cfg.get("COMPACT_OUTPUTS", False) else 0
+    io_opts = resolve_io_options(
+        cluster_cfg,
+        compact_outputs=compact_outputs,
+        archive_logs=archive_logs,
+        scratch_dir=scratch_dir,
+    )
+    scratch_base = io_opts["scratch_dir"]
+    archive_flag = 1 if io_opts["archive_logs"] else 0
+    compact_flag = 1 if io_opts["compact_outputs"] else 0
     return [
         f'SCRATCH_BASE="{scratch_base}"',
-        f"ARCHIVE_LOGS={archive_logs}",
-        f"COMPACT_OUTPUTS={compact_outputs}",
+        f"ARCHIVE_LOGS={archive_flag}",
+        f"COMPACT_OUTPUTS={compact_flag}",
         "",
         "resolve_scratch_base() {",
         '    local base="$1"',
@@ -225,6 +237,8 @@ class QABFEConfig:
     hmr_mass: float = 0.0
     fast_nonbond: Literal["on", "off"] | None = None
     nb_precision: Literal["double", "mixed"] | None = None
+    compact_outputs: bool | None = None
+    scratch_dir: str | None = None
     random_seed: int = 42
 
     # Stage schedules (state-2 lambda weights from 0 -> 1)
@@ -987,7 +1001,11 @@ class QABFESetup:
                 f'workdir="{stage_dir.resolve()}"',
                 'inputfiles="$workdir/inputfiles"',
                 'rundir="$workdir/FEP1/$temperature/$run_num"',
-                *render_scratch_preamble(cluster_cfg),
+                *render_scratch_preamble(
+                    cluster_cfg,
+                    compact_outputs=self.cfg.compact_outputs,
+                    scratch_dir=self.cfg.scratch_dir,
+                ),
                 *render_scratch_enter(f"abfe_{leg_name}_{stage_kind}"),
                 'cp "$inputfiles"/*.inp "$inputfiles"/*.top "$inputfiles"/*.fep .',
                 'sed -i "s/T_VAR/$temperature/g" *.inp',

@@ -154,6 +154,20 @@ def parse_arguments() -> argparse.Namespace:
         help="Q6 [MD] nb_precision setting (double/mixed; defaults to double when --fast-nonbond on).",
     )
     optional.add_argument(
+        "--compact-outputs",
+        dest="compact_outputs",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Archive Q logs (.tar.gz) and remove bulky .dcd/.en/.re/.top/.inp on completion (default: cluster profile).",
+    )
+    optional.add_argument(
+        "--scratch-dir",
+        dest="scratch_dir",
+        type=str,
+        default=None,
+        help="Node-local scratch base directory (e.g. /scratch, or 'off' to disable; default: cluster profile).",
+    )
+    optional.add_argument(
         "-T",
         "--temperature",
         dest="temperature",
@@ -314,6 +328,8 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> Path:
             "hmr_mass": getattr(args, "hmr_mass", 0.0),
             "fast_nonbond": getattr(args, "fast_nonbond", None),
             "nb_precision": getattr(args, "nb_precision", None),
+            "compact_outputs": getattr(args, "compact_outputs", None),
+            "scratch_dir": getattr(args, "scratch_dir", None),
         }
     parameters.update(kwargs)
 
@@ -350,6 +366,8 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> Path:
                 "hmr_mass": run.hmr_mass,
                 "fast_nonbond": run.fast_nonbond,
                 "nb_precision": run.nb_precision,
+                "compact_outputs": run.compact_outputs,
+                "scratch_dir": run.scratch_dir,
                 "seeds": run.seeds,
                 "manuscript_settings": bool(args is not None and getattr(args, "manuscript_settings", False)),
                 "q_position": run.q_position,

@@ -3,6 +3,7 @@
 import argparse
 import datetime
 import json
+import shlex
 from pathlib import Path
 from typing import Optional
 
@@ -56,6 +57,8 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
             "hmr_mass": getattr(args, "hmr_mass", 0.0),
             "fast_nonbond": getattr(args, "fast_nonbond", None),
             "nb_precision": getattr(args, "nb_precision", None),
+            "compact_outputs": getattr(args, "compact_outputs", None),
+            "scratch_dir": getattr(args, "scratch_dir", None),
         }
         if args.protein_charge is not None:
             param_dict["protein_charge"] = args.protein_charge
@@ -108,6 +111,14 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
         elif k == "nb_precision":
             if v is not None:
                 command_str += f" --nb-precision {v}"
+        elif k == "compact_outputs":
+            if v is True:
+                command_str += " --compact-outputs"
+            elif v is False:
+                command_str += " --no-compact-outputs"
+        elif k == "scratch_dir":
+            if v is not None:
+                command_str += f" --scratch-dir {shlex.quote(str(v))}"
         else:
             command_str += f" --{k} {v}"
     command_str += f" --restraint_method {args.restraint_method}"

@@ -167,6 +167,20 @@ def parse_arguments(program: str) -> argparse.Namespace:
         help="Q6 [MD] nb_precision setting (double/mixed; defaults to double when --fast-nonbond on)",
     )
     parser.add_argument(
+        "--compact-outputs",
+        dest="compact_outputs",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Archive Q logs (.tar.gz) and remove bulky .dcd/.en/.re/.top/.inp on completion (default: cluster profile)",
+    )
+    parser.add_argument(
+        "--scratch-dir",
+        dest="scratch_dir",
+        type=str,
+        default=None,
+        help="Node-local scratch base directory (e.g. /scratch, or 'off' to disable; default: cluster profile)",
+    )
+    parser.add_argument(
         "--minimize",
         action="store_true",
         help="Run FIRE energy minimization before the first equilibration stage. Disabled by default.",

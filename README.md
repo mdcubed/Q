@@ -210,8 +210,13 @@ CLUSTER_DICT = {
 }
 ```
 
-Pass the profile name, such as `MY_HPC`, to a QligFEP or QresFEP setup command
-with `--cluster`. On ILFGrid, `ILF` and `ILF_SERIAL` enable `"SCRATCH_DIR": "/scratch"`, `"ARCHIVE_LOGS": True`, and `"COMPACT_OUTPUTS": True` so Slurm runners automatically stage jobs onto node-local `/scratch/$USER` (fallback `$TMPDIR/$USER`) and archive/compact completed outputs back to shared storage.
+Pass the profile name, such as `MY_HPC`, to a QligFEP, QresFEP, or QABFE setup command
+with `--cluster` (or customize/save `SCRATCH_DIR`, `COMPACT_OUTPUTS`, and `ARCHIVE_LOGS`
+per cluster inside `qfep-gui` → **Cluster Profiles**). On ILFGrid, `ILF` and `ILF_SERIAL`
+enable `"SCRATCH_DIR": "/scratch"`, `"ARCHIVE_LOGS": True`, and `"COMPACT_OUTPUTS": True` by
+default, and **all 7 setup CLIs** (`setupFEP`, `qligfep`, `setup_resFEP`, `qresfep`, `qabfe`,
+`qligfep_setup`, `qresfep_setup`) accept `--compact-outputs` / `--no-compact-outputs` and
+`--scratch-dir <dir>` (`off` disables staging) for any upstream HPC profile (`SNELLIUS`, `CSB`, `TETRA`, etc.).
 
 ## Q engine executables
 
@@ -277,8 +282,9 @@ The package provides these shared preparation tools:
 - `qabfe` sets up double-decoupling equilibrium (`--protocol eq`, default) or
   non-equilibrium (`--protocol neq`) absolute binding (`--mode abfe`) or hydration
   (`--mode hydration`) free energy calculations, automatic Boresch restraints,
-  `--charge-mode coion|pb|auto|none`, `--softcore-method beutler|gapsys`, and
-  `--timestep 3fs --hmr-mass 2.5 --fast-nonbond on --nb-precision double`.
+  `--charge-mode coion|pb|auto|none`, `--softcore-method beutler|gapsys`,
+  `--timestep 3fs --hmr-mass 2.5 --fast-nonbond on --nb-precision double`, and
+  `--compact-outputs` / `--no-compact-outputs` + `--scratch-dir`.
 - `qabfe_analyze` aggregates replicate `.fhe` / `.boresch` (Eq MBAR/BAR) or `.work`
   (NEQ Crooks/BAR) data with analytical Boresch standard-state, symmetry, and charge
   corrections (`--json`, `--protocol eq|neq`).

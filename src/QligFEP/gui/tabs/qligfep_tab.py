@@ -299,6 +299,25 @@ def _render_mode_a(
                                 clearable=False,
                                 style={"width": "170px"},
                             ),
+                            dcc.Dropdown(
+                                id="qlig-compact-outputs",
+                                options=[
+                                    {"label": "Cluster default", "value": "default"},
+                                    {"label": "Compact outputs & zip logs (--compact-outputs)", "value": "compact"},
+                                    {"label": "Keep all raw files (--no-compact-outputs)", "value": "raw"},
+                                ],
+                                value="default",
+                                clearable=False,
+                                style={"minWidth": "240px"},
+                            ),
+                            dcc.Input(
+                                id="qlig-scratch-dir",
+                                type="text",
+                                value="",
+                                placeholder="Cluster default (e.g. /scratch or $TMPDIR)",
+                                className="md3-input",
+                                style={"minWidth": "240px"},
+                            ),
                             html.Button("Write Cluster Bundle", id="qlig-export-bundle-btn", n_clicks=0, className="md3-btn"),
                         ],
                     ),
@@ -849,6 +868,8 @@ def register_qligfep_callbacks(app: Any) -> None:
             State("qlig-windows", "value"),
             State("qlig-timestep", "value"),
             State("qlig-cluster", "value"),
+            State("qlig-compact-outputs", "value"),
+            State("qlig-scratch-dir", "value"),
         ],
     )
     def _export_bundle_callback(
@@ -861,11 +882,15 @@ def register_qligfep_callbacks(app: Any) -> None:
         windows: Optional[int],
         timestep: Optional[str],
         cluster: Optional[str],
+        compact_mode: Optional[str] = None,
+        scratch_dir: Optional[str] = None,
     ) -> Any:
         if not n_clicks:
             return [html.P("Ready to generate 1.water/, 2.protein/, submit_all.sh, and qfep_project.json.")]
         if not project_dir:
             return [html.P("Specify a Project Root path in the project bar first.")]
+        compact_opt = True if compact_mode == "compact" else (False if compact_mode == "raw" else None)
+        cleaned_scratch = (scratch_dir or "").strip() or None
         out = export_qligfep_bundle(
             project_dir,
             network or {"nodes": [], "edges": []},
@@ -876,6 +901,8 @@ def register_qligfep_callbacks(app: Any) -> None:
                 "windows": int(windows or 11),
                 "timestep": timestep or "3fs",
                 "cluster": cluster or "ILF_SERIAL",
+                "compact_outputs": compact_opt,
+                "scratch_dir": cleaned_scratch,
             },
             dry_run=True,
         )

@@ -490,6 +490,30 @@ def build_qresfep_tab(
                             html.Div([html.Label("Production Steps"), dcc.Input(id="qresfep-prod-steps", type="number", value=DEFAULT_PRODUCTION_STEPS, min=100, className="md3-input", style={"width": "100%"})]),
                             html.Div([html.Label("Softcore Method"), dcc.Dropdown(id="qresfep-softcore", options=[{"label": s, "value": s} for s in ("standard", "gapsys", "beutler")], value="standard", clearable=False)]),
                             html.Div([html.Label("Output / Workdir"), dcc.Input(id="qresfep-setup-workdir", type="text", value="./qresfep_run", className="md3-input", style={"width": "100%"})]),
+                            html.Div([
+                                html.Label("Output Compaction & Logs"),
+                                dcc.Dropdown(
+                                    id="qresfep-compact-outputs",
+                                    options=[
+                                        {"label": "Cluster default", "value": "default"},
+                                        {"label": "Compact outputs & zip logs (--compact-outputs)", "value": "compact"},
+                                        {"label": "Keep all raw files (--no-compact-outputs)", "value": "raw"},
+                                    ],
+                                    value="default",
+                                    clearable=False,
+                                ),
+                            ]),
+                            html.Div([
+                                html.Label("Node-Local Scratch Dir"),
+                                dcc.Input(
+                                    id="qresfep-scratch-dir",
+                                    type="text",
+                                    value="",
+                                    placeholder="Cluster default (e.g. /scratch or $TMPDIR)",
+                                    className="md3-input",
+                                    style={"width": "100%"},
+                                ),
+                            ]),
                         ],
                     ),
                     html.Div(
@@ -792,6 +816,8 @@ def register_qresfep_callbacks(
             State("qresfep-softcore", "value"),
             State("qresfep-setup-workdir", "value"),
             State("md3-theme-store", "data"),
+            State("qresfep-compact-outputs", "value"),
+            State("qresfep-scratch-dir", "value"),
         ],
     )
     def _handle_mode_a(
@@ -831,6 +857,8 @@ def register_qresfep_callbacks(
         softcore: Optional[str],
         workdir: Optional[str],
         theme: Optional[str],
+        compact_mode: Optional[str] = None,
+        scratch_dir: Optional[str] = None,
     ) -> Tuple[Any, ...]:
         cur_theme = theme or "light"
         cur_chain_opts = list(chain_options or [{"label": "Chain A", "value": "A"}])
@@ -911,6 +939,8 @@ def register_qresfep_callbacks(
                 if sphere_mode == "shared_cog" and None not in (cog_x, cog_y, cog_z)
                 else None
             )
+            compact_opt = True if compact_mode == "compact" else (False if compact_mode == "raw" else None)
+            cleaned_scratch = (scratch_dir or "").strip() or None
             plan = validate_qresfep_setup_plan(
                 structure_path=pdb_path or "",
                 mutations=cur_muts,
@@ -934,6 +964,8 @@ def register_qresfep_callbacks(
                 production_steps=int(prod_steps or DEFAULT_PRODUCTION_STEPS),
                 softcore_method=softcore or "standard",
                 workdir=workdir or "./qresfep_run",
+                compact_outputs=compact_opt,
+                scratch_dir=cleaned_scratch,
                 theme=cur_theme,
                 user_clusters_path=user_clusters_path,
             )

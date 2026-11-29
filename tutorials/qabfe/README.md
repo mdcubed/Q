@@ -180,6 +180,7 @@ qabfe_analyze hyd_prod --protocol eq
      --prod-steps 33333 \
      -o abfe_prod
    ```
+   *(On `ILF`/`ILF_SERIAL`, runs automatically stage onto `/scratch/$USER` and pack/compact logs on validated completion; on any cluster profile you can override per run with `--compact-outputs` / `--no-compact-outputs` and `--scratch-dir <dir>` or `off`.)*
 4. **Submit the Slurm dependency chain:**
    `submit_all.sh` chains `water/1.elec → water/2.vdw` and `complex/1.restr → complex/2.elec → complex/3.vdw` using `--dependency=afterok:...`:
    ```bash

@@ -181,6 +181,20 @@ def parse_arguments() -> argparse.Namespace:
         help="Q6 [MD] nb_precision setting (double/mixed; defaults to double when --fast-nonbond on).",
     )
     optional.add_argument(
+        "--compact-outputs",
+        dest="compact_outputs",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Archive Q logs (.tar.gz) and remove bulky .dcd/.en/.re/.top/.inp on completion (default: cluster profile).",
+    )
+    optional.add_argument(
+        "--scratch-dir",
+        dest="scratch_dir",
+        type=str,
+        default=None,
+        help="Node-local scratch base directory (e.g. /scratch, or 'off' to disable; default: cluster profile).",
+    )
+    optional.add_argument(
         "-T",
         "--temperature",
         dest="temperature",
@@ -366,6 +380,14 @@ def _qresfep_options(args: argparse.Namespace) -> list[str]:
     nb_precision = getattr(args, "nb_precision", None)
     if nb_precision is not None:
         options += ["--nb-precision", nb_precision]
+    compact_outputs = getattr(args, "compact_outputs", None)
+    if compact_outputs is True:
+        options += ["--compact-outputs"]
+    elif compact_outputs is False:
+        options += ["--no-compact-outputs"]
+    scratch_dir = getattr(args, "scratch_dir", None)
+    if scratch_dir is not None:
+        options += ["--scratch-dir", str(scratch_dir)]
     if args.to_clean:
         options += ["-clean", *args.to_clean]
     if not args.write_trajectories:

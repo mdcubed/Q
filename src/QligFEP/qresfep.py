@@ -39,7 +39,7 @@ from .pdb_utils import pdb_parse_in, pdb_parse_out
 from .peptide_caps import PeptideBuildError, build_reference_peptide
 from .provenance import copy_with_provenance, provenance_header
 from .resfep_protocols import DEFAULT_PRODUCTION_STEPS
-from .settings.settings import CLUSTER_DICT, CONFIGS
+from .settings.settings import CLUSTER_DICT, CONFIGS, resolve_io_options
 from .sphere_prep import SpherePrep, residue_distance_from_center
 from .templates import (
     QprepResFEPParameters,
@@ -236,6 +236,8 @@ class QresFEP:
         hmr_mass: float = 0.0,
         fast_nonbond: str | None = None,
         nb_precision: str | None = None,
+        compact_outputs: bool | None = None,
+        scratch_dir: str | None = None,
     ):
         """
         Args:
@@ -295,6 +297,8 @@ class QresFEP:
         self.hmr_mass = float(hmr_mass)
         self.fast_nonbond = fast_nonbond
         self.nb_precision = nb_precision
+        self.compact_outputs = compact_outputs
+        self.scratch_dir = scratch_dir
         self.cluster = cluster
         self.windows = int(windows)
         self.sampling = sampling
@@ -1461,15 +1465,20 @@ class QresFEP:
         target = self.inputfiles / f"run{self.cluster}.sh"
 
         cluster_cfg = CLUSTER_DICT[self.cluster]
+        io_opts = resolve_io_options(
+            cluster_cfg,
+            compact_outputs=getattr(self, "compact_outputs", None),
+            scratch_dir=getattr(self, "scratch_dir", None),
+        )
         substitutions = {k: v for k, v in cluster_cfg.items() if isinstance(v, str)}
         substitutions["FEPS"] = " ".join(FEP_STAGES)
         substitutions["JOBNAME"] = f"{self.system[0]}_{self.name}"
         substitutions["TOTAL_JOBS"] = str(self.replicates * len(self.temperature.split(",")))
         substitutions["TEMP_VAR"] = self.temperature.replace(",", " ")
         substitutions["RANDOM_SEEDS"] = " ".join(str(seed) for seed in self.seeds)
-        substitutions["SCRATCH_DIR_VAR"] = str(cluster_cfg.get("SCRATCH_DIR", "") or "")
-        substitutions["ARCHIVE_LOGS_VAR"] = "1" if cluster_cfg.get("ARCHIVE_LOGS", False) else "0"
-        substitutions["COMPACT_OUTPUTS_VAR"] = "1" if cluster_cfg.get("COMPACT_OUTPUTS", False) else "0"
+        substitutions["SCRATCH_DIR_VAR"] = io_opts["scratch_dir"]
+        substitutions["ARCHIVE_LOGS_VAR"] = "1" if io_opts["archive_logs"] else "0"
+        substitutions["COMPACT_OUTPUTS_VAR"] = "1" if io_opts["compact_outputs"] else "0"
         # Stage 2 restarts from stage 1's last window.
         substitutions["RESTARTFILE"] = f"{stage_files[0][-1]}.re"
 

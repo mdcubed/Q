@@ -769,6 +769,8 @@ def _register_shell_callbacks(
             Output("md3-cluster-account", "value"),
             Output("md3-cluster-time", "value"),
             Output("md3-cluster-modules", "value"),
+            Output("md3-cluster-scratch-dir", "value"),
+            Output("md3-cluster-compact-outputs", "value"),
             Output("md3-cluster-save-status", "children"),
         ],
         [Input("md3-cluster-select", "value"), Input("md3-cluster-save-btn", "n_clicks")],
@@ -779,6 +781,8 @@ def _register_shell_callbacks(
             State("md3-cluster-account", "value"),
             State("md3-cluster-time", "value"),
             State("md3-cluster-modules", "value"),
+            State("md3-cluster-scratch-dir", "value"),
+            State("md3-cluster-compact-outputs", "value"),
         ],
     )
     def _handle_cluster_profile(
@@ -790,7 +794,9 @@ def _register_shell_callbacks(
         account: Optional[str],
         time_val: Optional[str],
         modules: Optional[str],
-    ) -> Tuple[str, str, str, str, str, str, str]:
+        scratch_dir: Optional[str] = None,
+        compact_flags: Optional[List[str]] = None,
+    ) -> Tuple[str, str, str, str, str, str, str, List[str], str]:
         triggered = getattr(callback_context, "triggered", None) or []
         trigger_id = triggered[0].get("prop_id", "").split(".", 1)[0] if triggered else ""
 
@@ -799,6 +805,15 @@ def _register_shell_callbacks(
             target_name = (save_name or selected_name or "").strip()
             base_profile = dict(profiles.get(selected_name or "", {}))
             base_profile.pop("_source", None)
+            flags_set = set(compact_flags or [])
+            scratch_val = str(scratch_dir or "").strip()
+            compact_bool = "compact_outputs" in flags_set
+            archive_bool = "archive_logs" in flags_set
+            saved_flags = []  # type: List[str]
+            if compact_bool:
+                saved_flags.append("compact_outputs")
+            if archive_bool:
+                saved_flags.append("archive_logs")
             base_profile.update(
                 {
                     "NODES": str(nodes or "1"),
@@ -806,6 +821,9 @@ def _register_shell_callbacks(
                     "ACCOUNT": str(account or ""),
                     "TIME": str(time_val or ""),
                     "MODULES": str(modules or ""),
+                    "SCRATCH_DIR": scratch_val,
+                    "COMPACT_OUTPUTS": compact_bool,
+                    "ARCHIVE_LOGS": archive_bool,
                 }
             )
             saved_path = save_user_profile(target_name, base_profile, path=user_clusters_path)
@@ -816,11 +834,18 @@ def _register_shell_callbacks(
                 base_profile["ACCOUNT"],
                 base_profile["TIME"],
                 base_profile["MODULES"],
+                scratch_val,
+                saved_flags,
                 f"Saved profile '{target_name}' to {saved_path}.",
             )
 
         prof_name = selected_name or next(iter(profiles), "LOCAL")
         prof = profiles.get(prof_name, {})
+        load_flags = []  # type: List[str]
+        if prof.get("COMPACT_OUTPUTS"):
+            load_flags.append("compact_outputs")
+        if prof.get("ARCHIVE_LOGS"):
+            load_flags.append("archive_logs")
         return (
             prof_name,
             str(prof.get("NODES", "1")),
@@ -828,6 +853,8 @@ def _register_shell_callbacks(
             str(prof.get("ACCOUNT", "")),
             str(prof.get("TIME", "")),
             str(prof.get("MODULES", "")),
+            str(prof.get("SCRATCH_DIR", "") or ""),
+            load_flags,
             f"Loaded profile '{prof_name}' (USE_MPI={prof.get('USE_MPI', True)}).",
         )
 

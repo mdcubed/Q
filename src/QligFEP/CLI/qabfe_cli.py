@@ -63,6 +63,18 @@ def build_setup_parser() -> argparse.ArgumentParser:
         default=None,
         help="Q6 [MD] nb_precision setting (double/mixed; omitted to use engine default)",
     )
+    parser.add_argument(
+        "--compact-outputs",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Archive Q logs (.tar.gz/.gz) and remove bulky intermediates on completion (default: cluster profile)",
+    )
+    parser.add_argument(
+        "--scratch-dir",
+        type=str,
+        default=None,
+        help="Node-local scratch base directory (e.g. /scratch, or 'off' to disable; default: cluster profile)",
+    )
     parser.add_argument("--lig-resname", default="LIG")
     parser.add_argument("--cysbond", default="auto", help="Disulfide bonds: 'auto', 'none', or '81_160,246_250'")
     parser.add_argument("--eq-steps", type=int, default=None, help="Steps per eq1..eq4 stage")
@@ -115,6 +127,8 @@ def main_setup(argv: list[str] | None = None) -> None:
             hmr_mass=args.hmr_mass,
             fast_nonbond=args.fast_nonbond,
             nb_precision=args.nb_precision,
+            compact_outputs=getattr(args, "compact_outputs", None),
+            scratch_dir=getattr(args, "scratch_dir", None),
             n_switches=args.n_switches,
             switch_steps=args.switch_steps,
             work_interval=args.work_interval,
@@ -161,6 +175,8 @@ def main_setup(argv: list[str] | None = None) -> None:
         hmr_mass=args.hmr_mass,
         fast_nonbond=args.fast_nonbond,
         nb_precision=args.nb_precision,
+        compact_outputs=getattr(args, "compact_outputs", None),
+        scratch_dir=getattr(args, "scratch_dir", None),
         lig_resname=args.lig_resname,
         cysbond=args.cysbond,
         smoke=args.smoke,

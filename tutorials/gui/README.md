@@ -100,7 +100,7 @@ When you run `qfep-gui` locally and want direct push / `sbatch` / `squeue` / lig
 
 ### Tab 1 — `QligFEP` (Ligand RBFE)
 
-- **Mode A (Setup & Export):** Configure protein/sphere 3D preview (`build_mol_viewer_component`), inspect ligand readiness (`Overview` table), build or edit edges (`qlomap`, `qkonnektor`, `qmapfep` add/delete edge), pick `2fs` vs `3fs` HMR (`hmr_mass=2.5`) + `ILF_SERIAL`, and export a `setupFEP` cluster bundle.
+- **Mode A (Setup & Export):** Configure protein/sphere 3D preview (`build_mol_viewer_component`), inspect ligand readiness (`Overview` table), build or edit edges (`qlomap`, `qkonnektor`, `qmapfep` add/delete edge), pick `2fs` vs `3fs` HMR (`hmr_mass=2.5`) + `ILF_SERIAL`, choose **Output Compaction** (`--compact-outputs` / `--no-compact-outputs`) & **Node-Local Scratch Dir** (`--scratch-dir`), and export a `setupFEP` cluster bundle.
 - **Mode B (Triage & Analysis):**
   - **Interactive Perturbation Map (`dash-cytoscape`):** 2D aligned RDKit ligand nodes, colorblind-safe edge grades, basis cycle highlighting, and label toggles (`BAR`, `CCC`, `Exp`, `Hysteresis`, `Replicates`).
   - **Non-destructive exclusions:** Toggle suspect edges/nodes off to recompute cycle-closure MLE/WLS $\Delta G$ (`solve_cycle_closure_mle`) live without altering disk files.
@@ -109,12 +109,12 @@ When you run `qfep-gui` locally and want direct push / `sbatch` / `squeue` / lig
 
 ### Tab 2 — `QresFEP` (Protein Residue Mutation FEP)
 
-- **Mode A (Setup & Validation):** Parse protein chains/residues, generate an **Alanine Scan** within cutoff Å of a bound ligand or site, choose per-mutation spheres vs. shared `-cog` sphere (`boundary = radius − neutralization_offset` check), pick `OPLSAAM` or `AMBER14sb` + `3fs` HMR, and export.
+- **Mode A (Setup & Validation):** Parse protein chains/residues, generate an **Alanine Scan** within cutoff Å of a bound ligand or site, choose per-mutation spheres vs. shared `-cog` sphere (`boundary = radius − neutralization_offset` check), pick `OPLSAAM` or `AMBER14sb` + `3fs` HMR, override **Output Compaction & Logs** or **Node-Local Scratch Dir**, and export.
 - **Mode B (3D Heatmap & 4-Panel Convergence):** View the diverging 3D mutation $\Delta\Delta G$ color map on the receptor, inspect the 4-panel stage-split $\Delta G(\lambda)$ curves (`Protein FEP1`, `Protein FEP2`, `Tripeptide FEP1`, `Tripeptide FEP2`, automatically handling `GLY` reverse and `start="0.5"` split directions), residue-ordered $\Delta\Delta G \pm \text{SEM}$ bars, and `ΔΔG_calc` vs. `ΔΔG_exp` scatter.
 
 ### Tab 3 — `QABFE` (Absolute Binding & Hydration Free Energy)
 
-- **Mode A (Setup & 3D Boresch Anchor Preview):** Configure `abfe` or `hydration`, `eq` or `neq`, `charge_mode` (`coion` / `pb` / `auto` / `none`), `softcore_method` (`beutler` / `gapsys`), `--timestep 3fs --hmr-mass 2.5 --fast-nonbond on --nb-precision double`, and `ILF_SERIAL`. Click **Preview 3D Boresch Anchors** to inspect the 6 selected atoms (`p1–p3`, `l1–l3`), equilibrium $(r, \theta_A, \theta_B, \phi_A, \phi_B, \phi_C)$, analytical vs. quadrature $\Delta G_{\text{restr,bulk}}$, and collinearity margin.
+- **Mode A (Setup & 3D Boresch Anchor Preview):** Configure `abfe` or `hydration`, `eq` or `neq`, `charge_mode` (`coion` / `pb` / `auto` / `none`), `softcore_method` (`beutler` / `gapsys`), `--timestep 3fs --hmr-mass 2.5 --fast-nonbond on --nb-precision double`, **`--compact-outputs`** toggle + **Node-Local Scratch Dir**, and `ILF_SERIAL`. Click **Preview 3D Boresch Anchors** to inspect the 6 selected atoms (`p1–p3`, `l1–l3`), equilibrium $(r, \theta_A, \theta_B, \phi_A, \phi_B, \phi_C)$, analytical vs. quadrature $\Delta G_{\text{restr,bulk}}$, and collinearity margin.
 - **Mode B (Cycle Waterfall, Overlap & Batch Correlation):**
   - **Thermodynamic Cycle Waterfall & Component Table:** Breaks down `water/{1.elec,2.vdw}`, `complex/{1.restr,2.elec,3.vdw}`, $\Delta G_{\text{restr,bulk}}$, $\Delta G_{\text{sym}}$, and $\Delta G_{\text{charge}}$ into $\Delta G^\circ_{\text{bind}}$ or $\Delta G_{\text{hyd}}$.
   - **MBAR Overlap Matrix ($O_{ij}$):** Flags any adjacent state pair with $O_{i,i+1} < 0.03$ (`LOW_OVERLAP`).
@@ -123,7 +123,7 @@ When you run `qfep-gui` locally and want direct push / `sbatch` / `squeue` / lig
 
 ### Tab 4 — `Cluster Profiles`
 
-Inspect all built-in `CLUSTER_DICT` profiles (`ILF`, `ILF_SERIAL`, `SNELLIUS`, `CSB`, `LOCAL`, etc.) and save custom presets or overrides to `~/.qgui/clusters.json`.
+Inspect all built-in `CLUSTER_DICT` profiles (`ILF`, `ILF_SERIAL`, `SNELLIUS`, `CSB`, `LOCAL`, etc.) and edit or save custom presets—including `SCRATCH_DIR`, `COMPACT_OUTPUTS`, and `ARCHIVE_LOGS`—to `~/.qgui/clusters.json`.
 
 ---
 

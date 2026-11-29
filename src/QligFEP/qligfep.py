@@ -26,7 +26,7 @@ from .pdb_utils import (
     shift_from_ligand_collision,
 )
 from .provenance import copy_with_provenance, is_comment, provenance_header
-from .settings.settings import CLUSTER_DICT, CONFIGS
+from .settings.settings import CLUSTER_DICT, CONFIGS, resolve_io_options
 from .templates import (
     QprepFEPParameters,
     format_energy_files,
@@ -189,6 +189,8 @@ class QligFEP:
         hmr_mass: float = 0.0,
         fast_nonbond: Optional[Literal["on", "off"]] = None,
         nb_precision: Optional[Literal["double", "mixed"]] = None,
+        compact_outputs: Optional[bool] = None,
+        scratch_dir: Optional[str] = None,
     ):
         if timestep not in {"1fs", "2fs", "3fs", "4fs"}:
             raise ValueError(f"Unsupported timestep: {timestep!r}")
@@ -206,6 +208,8 @@ class QligFEP:
         self.hmr_mass = float(hmr_mass)
         self.fast_nonbond = fast_nonbond
         self.nb_precision = nb_precision
+        self.compact_outputs = compact_outputs
+        self.scratch_dir = scratch_dir
         self.minimize = minimize
         self.production = production
         if softcore_method not in {"standard", "beutler", "gapsys"}:
@@ -1657,12 +1661,17 @@ class QligFEP:
         tgt = writedir + "/run" + self.cluster + ".sh"
 
         cluster_cfg = CLUSTER_DICT[self.cluster]
+        io_opts = resolve_io_options(
+            cluster_cfg,
+            compact_outputs=getattr(self, "compact_outputs", None),
+            scratch_dir=getattr(self, "scratch_dir", None),
+        )
         replacements = {k: v for k, v in cluster_cfg.items() if isinstance(v, str)}
         replacements["FEPS"] = "FEP1.fep"
         replacements["NEQ_REPS"] = str(self.neq_reps)
-        replacements["SCRATCH_DIR_VAR"] = str(cluster_cfg.get("SCRATCH_DIR", "") or "")
-        replacements["ARCHIVE_LOGS_VAR"] = "1" if cluster_cfg.get("ARCHIVE_LOGS", False) else "0"
-        replacements["COMPACT_OUTPUTS_VAR"] = "1" if cluster_cfg.get("COMPACT_OUTPUTS", False) else "0"
+        replacements["SCRATCH_DIR_VAR"] = io_opts["scratch_dir"]
+        replacements["ARCHIVE_LOGS_VAR"] = "1" if io_opts["archive_logs"] else "0"
+        replacements["COMPACT_OUTPUTS_VAR"] = "1" if io_opts["compact_outputs"] else "0"
         n_switches = 2 * self.neq_reps
         ncores = max(n_switches, int(replacements["NTASKS"]))
         replacements["NTASKS"] = str(ncores)
@@ -1821,11 +1830,16 @@ class QligFEP:
         )
 
         cluster_cfg = CLUSTER_DICT[self.cluster]
+        io_opts = resolve_io_options(
+            cluster_cfg,
+            compact_outputs=getattr(self, "compact_outputs", None),
+            scratch_dir=getattr(self, "scratch_dir", None),
+        )
         replacements = {k: v for k, v in cluster_cfg.items() if isinstance(v, str)}
         replacements["FEPS"] = "FEP1.fep"
-        replacements["SCRATCH_DIR_VAR"] = str(cluster_cfg.get("SCRATCH_DIR", "") or "")
-        replacements["ARCHIVE_LOGS_VAR"] = "1" if cluster_cfg.get("ARCHIVE_LOGS", False) else "0"
-        replacements["COMPACT_OUTPUTS_VAR"] = "1" if cluster_cfg.get("COMPACT_OUTPUTS", False) else "0"
+        replacements["SCRATCH_DIR_VAR"] = io_opts["scratch_dir"]
+        replacements["ARCHIVE_LOGS_VAR"] = "1" if io_opts["archive_logs"] else "0"
+        replacements["COMPACT_OUTPUTS_VAR"] = "1" if io_opts["compact_outputs"] else "0"
         temps = [t.strip() for t in str(self.temperature).split(",") if t.strip()]
         nonlinear = getattr(self, "softcore_method", "standard") in {"gapsys", "beutler"}
         in_qfep_block = False
