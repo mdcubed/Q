@@ -94,7 +94,7 @@ def test_templates_preserve_2fs_defaults_and_support_4fs_hmr_cpu_opt():
     assert neq_3fs.hmr_qatoms is True
     resfep_eq_3fs = get_resfep_equilibration_configs("3fs", shell_radius=25, hmr_mass=2.5, fast_nonbond="on")
     assert resfep_eq_3fs[4].params.stepsize == 3.0
-    assert resfep_eq_3fs[4].params.steps == 833333
+    assert resfep_eq_3fs[4].params.steps == 33333
     assert resfep_eq_3fs[4].params.interval_non_bond == 16
     assert resfep_eq_3fs[4].params.hmr_qatoms is True
 

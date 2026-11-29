@@ -275,8 +275,8 @@ RESFEP_EQ4_PARAMS = dict(
 _RESFEP_EQ5_BY_TIMESTEP = {
     "1fs": (EQ5_1FS_PARAMS["steps"], 1.0, False, 25),
     "2fs": (EQ5_2FS_PARAMS["steps"], 2.0, True, 25),
-    "3fs": (833333, 3.0, True, 16),
-    "4fs": (625000, 4.0, True, 12),
+    "3fs": (EQ5_3FS_PARAMS["steps"], 3.0, True, 16),
+    "4fs": (EQ5_4FS_PARAMS["steps"], 4.0, True, 12),
 }
 
 
