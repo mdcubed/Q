@@ -2534,6 +2534,13 @@ body {
   }
 }
 
+.md3-setup-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: var(--sp-5);
+  align-items: start;
+}
+
 @media (max-width: 1023px) {
   .md3-analysis-shell {
     grid-template-columns: minmax(0, 1fr) 40px;
@@ -2548,9 +2555,184 @@ body {
   }
 
   .md3-method-grid,
-  .md3-two-col {
+  .md3-two-col,
+  .md3-setup-shell {
     grid-template-columns: 1fr;
   }
+}
+
+/* ====================================== Phase 5: Shared Setup Stepper + Review */
+
+.md3-setup-steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+
+.md3-setup-side {
+  position: sticky;
+  top: calc(var(--header-h) + var(--sp-4));
+}
+
+.md3-setup-step {
+  padding: 0 !important;
+  overflow: hidden;
+}
+
+.md3-setup-step-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  cursor: pointer;
+  list-style: none;
+  min-height: 44px;
+}
+
+.md3-setup-step-header::-webkit-details-marker {
+  display: none;
+}
+
+.md3-setup-step-left {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.md3-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  font-size: var(--fs-body);
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.md3-step-num.is-done {
+  color: var(--good-text);
+}
+
+.md3-setup-step-title {
+  font-family: var(--font-title);
+  font-size: var(--fs-title);
+  font-weight: 700;
+  color: var(--text-heading);
+}
+
+.md3-setup-step-summary {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 55%;
+}
+
+.md3-setup-step-body {
+  padding: 0 var(--sp-4) var(--sp-4) var(--sp-4);
+  border-top: var(--stroke-1) solid var(--divider);
+  padding-top: var(--sp-3);
+}
+
+.md3-folded-group {
+  margin-top: var(--sp-3);
+  border-top: var(--stroke-1) solid var(--divider);
+  padding-top: var(--sp-2);
+}
+
+.md3-folded-summary {
+  cursor: pointer;
+  font-family: var(--font-body);
+  font-size: var(--fs-body);
+  font-weight: 700;
+  color: var(--label);
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+}
+
+.md3-folded-body {
+  padding-top: var(--sp-2);
+}
+
+.md3-viewer-placeholder {
+  height: 160px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  background-color: var(--page);
+  border: var(--stroke-1) dashed var(--input-border);
+  border-radius: var(--radius-control);
+}
+
+.md3-review-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin: var(--sp-3) 0;
+}
+
+.md3-review-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--sp-3);
+  padding: 4px 0;
+  border-bottom: var(--stroke-1) solid var(--divider);
+}
+
+.md3-review-issues {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin-bottom: var(--sp-2);
+}
+
+.md3-review-issue {
+  font-size: var(--fs-small);
+  color: var(--warn);
+  text-decoration: none;
+}
+
+.md3-review-issue:hover {
+  text-decoration: underline;
+}
+
+.md3-review-cli-wrap {
+  margin: var(--sp-2) 0;
+}
+
+.md3-cli-preview {
+  max-height: 110px;
+  overflow-y: auto;
+  margin-top: var(--sp-1);
+}
+
+.md3-review-env {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) 0;
+}
+
+.md3-review-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: var(--sp-2) 0;
+}
+
+.md3-review-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: var(--sp-2);
 }
 
 @media (max-width: 760px) {

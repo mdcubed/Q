@@ -173,6 +173,15 @@ _SHELL_CLIENT_SCRIPT = """
   document.addEventListener("click", function (ev) {
     var t = ev.target;
     if (!t || !t.closest) { return; }
+    var copyBtn = t.closest('[data-md3-copy-target]');
+    if (copyBtn) {
+      var targetId = copyBtn.getAttribute("data-md3-copy-target");
+      var srcEl = targetId ? document.getElementById(targetId) : null;
+      if (srcEl && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(srcEl.innerText || srcEl.textContent || "").catch(function () {});
+      }
+      return;
+    }
     var toggle = t.closest('[data-md3-toggle="inspector"]');
     if (toggle) {
       var aside = toggle.closest(".md3-sticky-inspector");

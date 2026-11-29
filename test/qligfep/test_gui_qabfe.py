@@ -664,7 +664,7 @@ class TestMD3ComplianceAndDashSmoke:
         ):
             assert deleted_id not in ids, f"Deleted v2 ID still present: {deleted_id}"
 
-        assert len(app.callback_map) == 14
+        assert len(app.callback_map) == 15
         resp = app.server.test_client().get("/")
         assert resp.status_code == 200
 
@@ -758,3 +758,60 @@ class TestMD3ComplianceAndDashSmoke:
         # Overlap & Boresch not populated in pure hydration/NEQ run without .boresch -> clean empty-state instead of blank axes
         assert "md3-empty-state" in repr(overlap_body)
         assert "md3-empty-state" in repr(boresch_body)
+
+    @pytest.mark.skipif(not has_dash(), reason="Dash not installed in base Python environment")
+    def test_dash_qabfe_phase5_setup_stepper_and_review_card(self):
+        layout = qabfe_tab.build_qabfe_tab(theme="light", mode="setup")
+        ids = self._collect_ids(layout)
+        for expected_id in (
+            "qabfe-setup-shell",
+            "qabfe-step-inputs",
+            "qabfe-step-boresch",
+            "qabfe-step-sim",
+            "qabfe-step-cluster",
+            "qabfe-optional-files-group",
+            "qabfe-perf-group",
+            "qabfe-advanced-group",
+            "md3-qabfe-mol-placeholder",
+            "md3-qabfe-review-card",
+            "md3-qabfe-export-btn",
+            "md3-qabfe-review-cli",
+        ):
+            assert expected_id in ids, f"Missing Phase 5 Q-ABFE Setup ID: {expected_id}"
+
+        assert "md3-qabfe-submit-guide" not in ids
+
+        review_state = qabfe_tab._compute_qabfe_review_and_steps(
+            ligand_path="",
+            protein_pdb="",
+            out_dir="qabfe_run",
+            lig_resname="LIG",
+            center_str="",
+            sphere_radius=25.0,
+            mode_val="abfe",
+            protocol_val="eq",
+            charge_mode="auto",
+            softcore="beutler",
+            ff_val="AMBER14sb",
+            timestep="auto",
+            hmr_mass="",
+            fast_nonbond_toggle=["on"],
+            nb_precision="double",
+            cluster_val="ILF_SERIAL",
+            replicates=5,
+            temperature=298.15,
+            n_restr="",
+            n_elec="",
+            n_vdw="",
+            prod_steps=33333,
+            n_switches=100,
+            switch_steps=250000,
+            setup_flags=[],
+            scratch_dir="",
+            hmr_toggle=["on"],
+            hmr_qatoms_toggle=["on"],
+            boresch_state={},
+        )
+        assert review_state["cli_command"].startswith("qabfe ")
+        assert len(review_state["issues"]) >= 2
+        assert review_state["issues"][0]["target_id"] == "md3-qabfe-ligand-path"

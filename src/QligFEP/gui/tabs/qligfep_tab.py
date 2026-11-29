@@ -25,6 +25,7 @@ from ..components.edge_drawer import (
     QLIG_DRAWER_TABS,
     build_qlig_drawer_tab_body,
 )
+from ..components.icons import icon_button
 from ..components.graph_view import (
     QFEP_GRAPH_CONFIG,
     build_cytoscape_stylesheet,
@@ -50,9 +51,18 @@ from ..components.results_layout import (
     build_status_filter_options,
     build_summary_strip,
 )
+from ..components.setup_layout import (
+    build_folded_group,
+    build_review_write_card,
+    build_setup_shell,
+    build_setup_step,
+    build_viewer_placeholder,
+)
+from ..components.home_views import manual_submit_commands
 from ..hpc import detect_execution_environment, dispatch_bundle_submission
 from ..services.qligfep_service import (
     build_perturbation_network,
+    build_qligfep_setup_plan,
     compute_ligand_overview,
     compute_pair_similarity,
     design_intermediate_compounds,
@@ -138,13 +148,13 @@ ANALYZE_GRAPH_ID = "qlig-analyze-graph"
 SELECTED_EDGE_STORE = "md3-selected-edge-store"
 EMPTY_NETWORK = {"method": "mcs", "nodes": [], "edges": []}  # type: Dict[str, Any]
 
-# (id, label, one-line help, default ON)
+# (id, label, one-line help <= 60 chars, default ON)
 SIM_TOGGLES = (
-    ("qlig-hmr", "HMR 3.0 fs / 2.5 amu", "Hydrogen mass repartitioning: 3 fs timestep with 2.5 amu hydrogens.", True),
+    ("qlig-hmr", "HMR 3.0 fs / 2.5 amu", "3 fs timestep with 2.5 amu hydrogens.", True),
     ("qlig-fast-nonbond", "Fast Nonbonded SIMD", "Q6 vectorized nonbonded kernels (--fast-nonbond on).", True),
-    ("qlig-compact-outputs", "Compact Outputs & Archive Logs", "Tar logs, prune .dcd/.en/.re after validated completion.", True),
-    ("qlig-fire-min", "FIRE Minimization", "FIRE energy minimization before the first equilibration stage.", False),
-    ("qlig-production", "Production Cleanup", "No trajectories; remove .en/.re/dualtop.top once qfep.out exists.", False),
+    ("qlig-compact-outputs", "Compact Outputs & Archive Logs", "Tar logs and prune trajectories after validation.", True),
+    ("qlig-fire-min", "FIRE Minimization", "FIRE energy minimization before equilibration.", False),
+    ("qlig-production", "Production Cleanup", "Prune trajectories and .en/.re after qfep.out.", False),
 )
 
 
@@ -862,44 +872,313 @@ def render_custom_intermediate_preview(result: Dict[str, Any], *, html: Any = No
     return html.Div(className="md3-intermediate-card md3-intermediate-preview is-selected", children=children)
 
 
-def build_submit_panel(env: Dict[str, Any], *, html: Any = None) -> Any:
-    """Smart HPC-vs-local submit action panel (``.md3-submit-panel``)."""
+def _parse_sphere_center(raw: Optional[str]) -> Optional[List[float]]:
+    parts = [p.strip() for p in re.split(r"[,\s]+", str(raw or "").strip()) if p.strip()]
+    if len(parts) != 3:
+        return None
+    try:
+        return [float(x) for x in parts]
+    except ValueError:
+        return None
+
+
+def build_ligand_overview_table(
+    network: Optional[Dict[str, Any]],
+    *,
+    status_message: str = "",
+    html: Any = None,
+) -> Any:
+    """Render compact Ligand Overview table (charges, .lib/.prm status, SMILES)."""
     if html is None:
         html = get_dash_modules()["html"]
-    badge_mod = {"direct_slurm": "is-direct", "ssh_slurm": "is-ssh"}.get(str(env.get("mode")), "is-offline")
-    return html.Div(
-        className="md3-card md3-submit-panel",
-        id="qlig-submit-panel",
+    nodes = list((network or {}).get("nodes", []))
+    nodes_children = []  # type: List[Any]
+    if status_message:
+        cls = "md3-caption is-warning" if status_message.startswith("\u26a0") else "md3-caption"
+        nodes_children.append(html.P(status_message, className=cls, style={"margin": "4px 0 8px"}))
+    if not nodes:
+        if not status_message:
+            nodes_children.append(
+                html.P(
+                    "Load ligands (.sdf, .smi, or SMILES) to build and score the map.",
+                    className="md3-caption",
+                    style={"margin": "6px 0"},
+                )
+            )
+        return html.Div(nodes_children)
+    rows = []
+    for n in nodes[:30]:
+        nid = str(n.get("id") or n.get("name") or "")
+        q = int(n.get("formal_charge") or 0)
+        q_txt = "{0:+d}".format(q) if q != 0 else "0"
+        n_at = str(n.get("n_atoms")) if n.get("n_atoms") is not None else "\u2014"
+        if n.get("param_ready") or (n.get("has_lib") and n.get("has_prm")):
+            p_cell = html.Span("\u2713 Ready", className="md3-status-pill is-good")
+        elif n.get("has_lib") or n.get("has_prm"):
+            p_cell = html.Span("\u25b2 Partial", className="md3-status-pill is-fair")
+        else:
+            p_cell = html.Span("Pending", className="md3-caption")
+        smi = str(n.get("smiles") or "\u2014")
+        if len(smi) > 36:
+            smi = smi[:33] + "\u2026"
+        rows.append(
+            html.Tr(
+                [
+                    html.Td(nid),
+                    html.Td(q_txt, className="md3-num"),
+                    html.Td(n_at, className="md3-num"),
+                    html.Td(p_cell),
+                    html.Td(html.Code(smi)),
+                ]
+            )
+        )
+    table = html.Table(
+        className="md3-compact-table",
+        style={"width": "100%", "borderCollapse": "collapse", "fontSize": "0.82rem", "marginTop": "6px"},
         children=[
-            _eyebrow(html, "Submit"),
-            html.Div(
-                className="md3-exec-badge " + badge_mod,
-                id="qlig-exec-env-badge",
-                role="status",
-                children=env.get("label", ""),
-            ),
-            html.P(env.get("description", ""), className="md3-setting-help"),
-            html.Button(
-                env.get("primary_action_label", "Write Slurm Wrappers & Bundle"),
-                id="qlig-submit-primary-btn",
-                n_clicks=0,
-                className="md3-btn md3-submit-primary",
-            ),
-            html.Button(
-                env.get("secondary_action_label", "Show Manual Submit Commands"),
-                id="qlig-export-bundle-btn",
-                n_clicks=0,
-                className="md3-btn-secondary",
-                style={"marginLeft": "8px"},
-            ),
-            html.Div(
-                id="qlig-export-status",
-                className="md3-note-rule",
-                children=[html.P("Writes mapping.json, setup_qligfep.sh, 1.water/, 2.protein/, submit_all.sh and qfep_project.json.")],
-            ),
-            html.Pre(id="qlig-submit-instructions", className="md3-copy-block", children=""),
+            html.Thead(html.Tr([html.Th("Ligand"), html.Th("Charge"), html.Th("Atoms"), html.Th(".lib/.prm"), html.Th("SMILES")])),
+            html.Tbody(rows),
         ],
     )
+    nodes_children.append(html.Div(style={"maxHeight": "180px", "overflowY": "auto"}, children=[table]))
+    return html.Div(nodes_children)
+
+
+def _render_setup_3d_viewer(
+    *,
+    receptor: Optional[str] = None,
+    sphere_radius: Optional[float] = 25.0,
+    sphere_center: Optional[str] = None,
+    reset_clicks: Optional[int] = 0,
+    theme: str = "light",
+    html: Any = None,
+) -> Any:
+    """Return 160 px placeholder until receptor PDB is loaded; else 3D viewer or WebGL fallback."""
+    if html is None:
+        html = get_dash_modules()["html"]
+    rec_clean = str(receptor or "").strip()
+    if not rec_clean:
+        return [
+            build_viewer_placeholder(
+                "Load a protein to preview the sphere",
+                comp_id="qlig-setup-3d-placeholder",
+            )
+        ]
+    dash_molstar = get_dash_modules().get("dash_molstar")
+    if dash_molstar is None or not hasattr(dash_molstar, "MolstarViewer"):
+        return [
+            html.Div(
+                className="md3-viewer-placeholder",
+                id="qlig-setup-3d",
+                children=[
+                    html.Span("3D view needs WebGL", className="md3-setting-label"),
+                    html.Span(
+                        "Receptor: {0} \u00b7 Sphere {1:.1f} \u00c5".format(
+                            Path(rec_clean).name or rec_clean,
+                            float(sphere_radius) if sphere_radius else 25.0,
+                        ),
+                        className="md3-caption",
+                    ),
+                ],
+            )
+        ]
+    spec = build_mol_viewer_spec(
+        theme=theme or "light",
+        receptor_path=rec_clean,
+        sphere_center=_parse_sphere_center(sphere_center),
+        sphere_radius=float(sphere_radius) if sphere_radius else 25.0,
+    )
+    if reset_clicks:
+        spec = reset_mol_viewer_spec(spec, reset_clicks)
+    return [build_mol_viewer_component(spec, theme=theme or "light", component_id="qlig-setup-3d", height="240px")]
+
+
+def _build_review_postwrite_children(
+    *,
+    html: Any,
+    files_written: Optional[Sequence[str]] = None,
+    submit_commands: Optional[Sequence[str]] = None,
+    bundle_dir: str = "./qfep_run",
+) -> List[Any]:
+    out = []  # type: List[Any]
+    if files_written:
+        out.append(
+            html.Div(
+                className="md3-review-files",
+                children=[html.Code(str(f)) for f in files_written],
+            )
+        )
+    cmds = list(submit_commands or manual_submit_commands(bundle_dir or "./qfep_run"))
+    out.append(
+        html.Details(
+            className="md3-folded-group",
+            children=[
+                html.Summary("Submit commands", className="md3-folded-summary"),
+                html.Div(
+                    style={"position": "relative", "marginTop": "6px"},
+                    children=[
+                        html.Pre(
+                            "\n".join(str(c) for c in cmds),
+                            id="qlig-submit-cmds-pre",
+                            className="md3-copy-block",
+                        ),
+                    ],
+                ),
+            ],
+        )
+    )
+    return out
+
+
+def compute_qlig_setup_summary(
+    network: Optional[Dict[str, Any]],
+    *,
+    receptor: Optional[str] = None,
+    sphere_radius: Optional[float] = 25.0,
+    ff: Optional[str] = "OPLS2015",
+    protocol: Optional[str] = "eq",
+    replicates: Optional[int] = 5,
+    windows: Optional[int] = 11,
+    temperature: Optional[float] = 300.0,
+    sampling: Optional[str] = "sigmoidal",
+    timestep: Optional[str] = "auto",
+    hmr: Any = ("on",),
+    fast_nonbond: Any = ("on",),
+    compact: Any = ("on",),
+    fire: Any = (),
+    production: Any = (),
+    scratch_dir: Optional[str] = None,
+    cluster: Optional[str] = "ILF_SERIAL",
+    output_dir: Optional[str] = None,
+    project_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build unified step summaries, Review & Write rows, issues, and live CLI preview."""
+    net = network or dict(EMPTY_NETWORK)
+    m = net.get("network_metrics") or {}
+    n_nodes = int(m.get("n_nodes") if m.get("n_nodes") is not None else len(net.get("nodes", [])))
+    n_edges = int(m.get("n_edges") if m.get("n_edges") is not None else len(net.get("edges", [])))
+    n_cycles = int(m.get("n_cycles") or 0)
+    n_comp = int(m.get("n_components") or (1 if n_nodes else 0))
+
+    rec_clean = str(receptor or "").strip()
+    rec_lbl = Path(rec_clean).name if rec_clean else "No protein loaded"
+    if n_nodes:
+        step1_sum = "{0} ligands \u00b7 {1}".format(n_nodes, rec_lbl)
+    elif rec_clean:
+        step1_sum = "No ligands \u00b7 {0}".format(rec_lbl)
+    else:
+        step1_sum = "Load ligands and receptor"
+
+    if n_edges:
+        step2_sum = "{0} ligands \u00b7 {1} edges \u00b7 {2} cycles".format(n_nodes, n_edges, n_cycles)
+    elif n_nodes:
+        step2_sum = "{0} ligands \u00b7 add perturbation edges".format(n_nodes)
+    else:
+        step2_sum = "Build or edit the perturbation map"
+
+    ff_clean = str(ff or "OPLS2015")
+    proto_clean = str(protocol or "eq").lower()
+    proto_lbl = "NEQ Switching" if proto_clean == "neq" else "Equilibrium"
+    rep_i = int(replicates or 5)
+    win_i = int(windows or 11)
+    try:
+        temp_f = float(temperature if temperature not in (None, "") else 300.0)
+    except (TypeError, ValueError):
+        temp_f = 300.0
+    temp_str = "{0:g} K".format(temp_f)
+
+    md_cfg = resolve_md_settings(
+        hmr=hmr,
+        fast_nonbond=fast_nonbond,
+        compact=compact,
+        fire=fire,
+        production=production,
+        timestep_override=timestep,
+    )
+    hmr_lbl = "HMR {0}".format(md_cfg["timestep"]) if float(md_cfg.get("hmr_mass") or 0.0) > 0 else md_cfg["timestep"]
+    step3_sum = "{0} \u00b7 {1} \u00b7 {2}\u00d7{3} \u03bb \u00b7 {4}".format(
+        ff_clean, proto_lbl, rep_i, win_i, temp_str
+    )
+
+    cluster_clean = str(cluster or "ILF_SERIAL")
+    resolved_out = str(output_dir or "").strip() or str(project_dir or "").strip()
+    out_lbl = Path(resolved_out).name if resolved_out else "./qfep_run"
+    step4_sum = "{0} \u00b7 {1}".format(cluster_clean, out_lbl)
+
+    issues = []  # type: List[Dict[str, str]]
+    if n_nodes == 0:
+        issues.append({"message": "Load ligands in Step 1", "target_id": "qlig-step-inputs"})
+    if n_edges == 0:
+        issues.append({"message": "Build or add edges in Step 2", "target_id": "qlig-step-map"})
+    elif n_comp > 1:
+        issues.append({"message": "{0} disconnected map components".format(n_comp), "target_id": "qlig-step-map"})
+    if not resolved_out:
+        issues.append({"message": "Set output directory or open workspace", "target_id": "qlig-step-cluster"})
+
+    try:
+        plan_net = net if n_edges > 0 else {"nodes": [{"name": "lig1"}, {"name": "lig2"}], "edges": [{"from": "<lig1>", "to": "<lig2>"}]}
+        plan = build_qligfep_setup_plan(
+            resolved_out or "./qfep_run",
+            plan_net,
+            force_field=ff_clean,
+            protocol=proto_clean,
+            cluster=cluster_clean,
+            replicates=rep_i,
+            windows=win_i,
+            sampling=str(sampling or "sigmoidal"),
+            sphere_radius=float(sphere_radius) if sphere_radius else 25.0,
+            scratch_dir=(scratch_dir or "").strip() or None,
+            **md_cfg,
+        )
+        cmds = list(plan.get("cli_commands") or [])
+        if n_edges > 0:
+            cli_cmd = "\n".join(cmds)
+        else:
+            cli_cmd = "# Add edges in Step 2 to generate per-edge commands:\n" + (cmds[0] if cmds else "")
+    except ValueError as exc:
+        cli_cmd = "# {0}".format(exc)
+
+    out_display = (
+        (Path(resolved_out).name or resolved_out)
+        if resolved_out and len(resolved_out) > 26
+        else (resolved_out or "Workspace root required")
+    )
+
+    return {
+        "step1_summary": step1_sum,
+        "step2_summary": step2_sum,
+        "step3_summary": step3_sum,
+        "step4_summary": step4_sum,
+        "step1_done": n_nodes > 0 and bool(rec_clean),
+        "step2_done": n_edges > 0 and n_comp <= 1,
+        "step3_done": False,
+        "step4_done": bool(resolved_out),
+        "subtitle": "QligFEP \u00b7 {0}".format(proto_lbl),
+        "summary_rows": [
+            ("Ligands", str(n_nodes)),
+            ("Edges \u00b7 Cycles", "{0} edges \u00b7 {1} cycles".format(n_edges, n_cycles)),
+            ("Force field", "{0} \u00b7 {1}".format(ff_clean, hmr_lbl)),
+            ("Sampling", "{0} \u00b7 {1}\u00d7{2} \u03bb".format(sampling or "sigmoidal", rep_i, win_i)),
+            ("Cluster", cluster_clean),
+            ("Output", out_display),
+        ],
+        "issues": issues,
+        "cli_command": cli_cmd,
+        "bundle_dir": resolved_out or "./qfep_run",
+    }
+
+
+def _selection_pair(sel_state: Optional[Dict[str, Any]], edge_from: Optional[str], edge_to: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+    state = sel_state or {}
+    edge = state.get("edge")
+    if isinstance(edge, dict) and edge.get("from") and edge.get("to"):
+        return str(edge["from"]), str(edge["to"])
+    nodes = list(state.get("nodes") or [])
+    if len(nodes) >= 2 and nodes[0] != nodes[1]:
+        return str(nodes[0]), str(nodes[1])
+    if edge_from and edge_to and edge_from != edge_to:
+        return str(edge_from), str(edge_to)
+    return None, None
 
 
 def _render_mode_a(
@@ -909,275 +1188,574 @@ def _render_mode_a(
     dcc: Any,
     network: Optional[Dict[str, Any]] = None,
     env: Optional[Dict[str, Any]] = None,
+    project_dir: str = "",
 ) -> Any:
-    """Build focused Mode A: 62% map / edge editor / intermediate designer + 38% settings & submit."""
+    """Build QligFEP Setup on the shared v3 stepper + sticky Review & Write template (§3.6)."""
     net = network or dict(EMPTY_NETWORK)
     env_info = env or detect_execution_environment(None)
     node_opts = [{"label": n, "value": n} for n in _node_ids(net)]
     cluster_opts = [{"label": c, "value": c} for c in CLUSTER_DICT]
     default_cluster = "ILF_SERIAL" if "ILF_SERIAL" in CLUSTER_DICT else next(iter(CLUSTER_DICT))
-    viewer_spec = build_mol_viewer_spec(theme=theme, sphere_radius=25.0)
+    has_nodes = bool(net.get("nodes"))
+    has_edges = bool(net.get("edges"))
 
-    map_card = html.Div(
-        className="md3-card",
+    summary_info = compute_qlig_setup_summary(
+        net,
+        ff="OPLS2015",
+        protocol="eq",
+        replicates=5,
+        windows=11,
+        temperature=300.0,
+        sampling="sigmoidal",
+        timestep="auto",
+        cluster=default_cluster,
+        output_dir=project_dir,
+        project_dir=project_dir,
+    )
+
+    # ---- Step 1: Ligands and protein (open by default) ----
+    step1_children = [
+        html.Div(
+            style={"display": "flex", "gap": "8px", "flexWrap": "wrap", "alignItems": "center"},
+            children=[
+                dcc.Input(
+                    id="qlig-ligands-sdf",
+                    type="text",
+                    placeholder="Path to .sdf or .smi, or inline SMILES name pairs",
+                    className="md3-input",
+                    style={"flex": "1 1 260px"},
+                ),
+                dcc.Input(
+                    id="qlig-param-dir",
+                    type="text",
+                    placeholder=".lib/.prm folder",
+                    className="md3-input",
+                    style={"width": "150px"},
+                ),
+                dcc.Dropdown(
+                    id="qlig-map-method",
+                    options=[
+                        {"label": "MCS / LOMAP score", "value": "mcs"},
+                        {"label": "qlomap", "value": "qlomap"},
+                        {"label": "qkonnektor", "value": "qkonnektor"},
+                        {"label": "qmapfep", "value": "qmapfep"},
+                    ],
+                    value="mcs",
+                    clearable=False,
+                    searchable=False,
+                    style={"width": "175px"},
+                ),
+                html.Button("Build Map", id="qlig-build-map-btn", n_clicks=0, type="button", className="md3-btn"),
+            ],
+        ),
+        html.Div(id="qlig-overview-container", children=[build_ligand_overview_table(net, html=html)]),
+        html.Div(
+            style={"display": "flex", "gap": "8px", "flexWrap": "wrap", "alignItems": "center", "margin": "10px 0"},
+            children=[
+                dcc.Input(
+                    id="qlig-receptor-pdb",
+                    type="text",
+                    placeholder="receptor.pdb path",
+                    debounce=True,
+                    className="md3-input",
+                    style={"flex": "1 1 200px"},
+                ),
+                dcc.Input(
+                    id="qlig-sphere-center",
+                    type="text",
+                    placeholder="Center X,Y,Z or ref ligand",
+                    debounce=True,
+                    className="md3-input",
+                    style={"flex": "1 1 170px"},
+                ),
+                html.Span(
+                    title="Solvation sphere radius in Angstrom",
+                    children=[
+                        dcc.Input(
+                            id="qlig-sphere-radius",
+                            type="number",
+                            value=25.0,
+                            min=10,
+                            step=1,
+                            className="md3-input",
+                            style={"width": "90px"},
+                        )
+                    ],
+                ),
+                dcc.Input(
+                    id="qlig-cysbonds",
+                    type="text",
+                    placeholder="Cysbonds (-b)",
+                    className="md3-input",
+                    style={"width": "130px"},
+                ),
+                html.Span(
+                    title="Water exclusion shell radius (Angstrom)",
+                    children=[
+                        dcc.Input(
+                            id="qlig-wath",
+                            type="number",
+                            value=1.4,
+                            step=0.1,
+                            className="md3-input",
+                            style={"width": "85px"},
+                        )
+                    ],
+                ),
+                html.Span(
+                    id="qlig-setup-3d-reset-wrap",
+                    style={"display": "none"},
+                    children=[
+                        icon_button(
+                            "qlig-setup-3d-reset-view-btn",
+                            "reset",
+                            aria_label="Reset 3D sphere view",
+                            title="Reset 3D sphere camera",
+                        )
+                    ],
+                ),
+            ],
+        ),
+        html.Div(id="qlig-setup-3d-wrap", children=_render_setup_3d_viewer(theme=theme, html=html)),
+    ]
+    step_inputs = build_setup_step(
+        "qlig-step-inputs",
+        1,
+        "Ligands and protein",
+        summary_info["step1_summary"],
+        step1_children,
+        open_=True,
+        completed=summary_info["step1_done"],
+        summary_id="qlig-step-inputs-summary",
+    )
+
+    # ---- Step 2: Perturbation map (full-width >= 480 px + on-map toolbar) ----
+    add_edge_popover = html.Div(
+        className="md3-popover-wrap",
         children=[
-            _eyebrow(html, "1 \u00b7 Ligands & Interactive Perturbation Map"),
+            icon_button(
+                "qlig-edge-popover-btn",
+                "more",
+                aria_label="Pick source and target ligands",
+                title="Pick source and target ligands for edge edits",
+            ),
             html.Div(
-                style={"display": "flex", "gap": "8px", "flexWrap": "wrap", "marginBottom": "10px"},
+                className="md3-popover-panel",
+                style={"minWidth": "240px", "left": "0", "right": "auto"},
                 children=[
-                    dcc.Input(
-                        id="qlig-ligands-sdf",
-                        type="text",
-                        placeholder="Ligand .sdf or .smi path, or SMILES name, SMILES name",
-                        className="md3-input",
-                        style={"flex": "1 1 260px"},
-                    ),
-                    dcc.Input(id="qlig-param-dir", type="text", placeholder=".lib/.prm folder", className="md3-input", style={"width": "150px"}),
+                    html.Div("Pick ligand pair", className="md3-setting-label", style={"marginBottom": "6px"}),
                     dcc.Dropdown(
-                        id="qlig-map-method",
-                        options=[
-                            {"label": "MCS / LOMAP score", "value": "mcs"},
-                            {"label": "qlomap", "value": "qlomap"},
-                            {"label": "qkonnektor", "value": "qkonnektor"},
-                            {"label": "qmapfep", "value": "qmapfep"},
-                        ],
-                        value="mcs",
-                        clearable=False,
-                        style={"width": "170px"},
+                        id="qlig-edge-from",
+                        options=node_opts,
+                        value=None,
+                        placeholder="Source ligand",
+                        style={"marginBottom": "6px"},
                     ),
-                    html.Button("Build Map", id="qlig-build-map-btn", n_clicks=0, className="md3-btn"),
-                ],
-            ),
-            build_graph_toolbar(SETUP_GRAPH_PREFIX, default_layout="cose", metrics=net.get("network_metrics")),
-            html.Div(
-                id="qlig-setup-graph-container",
-                children=[
-                    build_perturbation_graph_component(
-                        net,
-                        theme=theme,
-                        component_id=SETUP_GRAPH_ID,
-                        mode="setup",
-                        layout_name="cose",
-                        height="440px",
-                    )
-                ],
-            ),
-            html.Div(
-                id="qlig-overview-container",
-                className="md3-caption",
-                children=[
-                    html.P(
-                        "Edges are scored live: score = exp(\u22120.1 \u00b7 unmatched heavy atoms) \u00d7 0.6 if the net charge changes."
-                        if net.get("nodes")
-                        else "Load ligands to build a similarity-scored perturbation map.",
-                        className="md3-caption",
-                    )
-                ],
-            ),
-        ],
-    )
-
-    editor_card = html.Div(
-        className="md3-card",
-        children=[
-            _eyebrow(html, "2 \u00b7 Map Edge Editor"),
-            html.P("Add or remove perturbations \u2014 similarity scores, cycles and Min Sim update instantly.", className="md3-setting-help"),
-            html.Div(
-                style={"display": "flex", "gap": "8px", "flexWrap": "wrap", "alignItems": "center", "marginBottom": "10px"},
-                children=[
-                    dcc.Dropdown(id="qlig-edge-from", options=node_opts, value=None, placeholder="Source", style={"width": "150px"}),
-                    dcc.Dropdown(id="qlig-edge-to", options=node_opts, value=None, placeholder="Target", style={"width": "150px"}),
-                    html.Button("+ Add Edge", id="qlig-add-edge-btn", n_clicks=0, className="md3-btn-secondary"),
-                    html.Button("\u2212 Remove Edge", id="qlig-del-edge-btn", n_clicks=0, className="md3-btn-secondary"),
+                    dcc.Dropdown(
+                        id="qlig-edge-to",
+                        options=node_opts,
+                        value=None,
+                        placeholder="Target ligand",
+                        style={"marginBottom": "8px"},
+                    ),
                     html.Button(
-                        "+ Close Cycles",
-                        id="qlig-close-cycles-btn",
+                        "Add Selected Pair",
+                        id="qlig-popover-add-edge-btn",
                         n_clicks=0,
-                        className="md3-btn-secondary",
-                        title="Add up to 3 high-similarity edges that close cycles through uncycled ligands",
+                        type="button",
+                        className="md3-btn",
+                        style={"width": "100%"},
                     ),
                 ],
             ),
-            html.Div(id="qlig-setup-edge-table", children=[build_setup_edge_table(net, html=html)]),
         ],
     )
 
-    designer_card = html.Div(
-        className="md3-card",
+    map_toolbar = html.Div(
+        className="md3-graph-toolbar",
+        style={"display": "flex", "alignItems": "center", "gap": "8px", "flexWrap": "wrap", "marginBottom": "8px"},
         children=[
-            _eyebrow(html, "3 \u00b7 Intermediate Compound Designer"),
-            html.P(
-                "Bridge a hard perturbation A \u2192 B through an MCS-guided intermediate so both legs score higher than the direct edge.",
-                className="md3-setting-help",
+            html.Button(
+                "Add Edge",
+                id="qlig-add-edge-btn",
+                n_clicks=0,
+                type="button",
+                disabled=True,
+                className="md3-btn-secondary",
+                title="Select 2 ligands on the map (or via picker) to add an edge",
+            ),
+            add_edge_popover,
+            html.Button(
+                "Remove",
+                id="qlig-del-edge-btn",
+                n_clicks=0,
+                type="button",
+                disabled=True,
+                className="md3-btn-secondary",
+                title="Click an edge on the map to enable removal",
+            ),
+            html.Button(
+                "Close Cycles",
+                id="qlig-close-cycles-btn",
+                n_clicks=0,
+                type="button",
+                className="md3-btn-secondary",
+                title="Add high-similarity edges closing open cycles",
+            ),
+            html.Button(
+                "Suggest Intermediate",
+                id="qlig-suggest-int-btn",
+                n_clicks=0,
+                type="button",
+                disabled=True,
+                className="md3-btn-secondary",
+                title="Click an edge (or select 2 ligands) to design an intermediate",
+            ),
+            dcc.Dropdown(
+                id=SETUP_GRAPH_PREFIX + "-layout-select",
+                options=[{"label": l, "value": v} for v, l in [("cose", "CoSE"), ("grid", "Grid"), ("circle", "Circle"), ("breadthfirst", "Hierarchy")]],
+                value="cose",
+                clearable=False,
+                searchable=False,
+                placeholder="Map layout",
+                className="md3-layout-select",
+                style={"width": "135px"},
+            ),
+            html.Button(
+                "\u21ba Reset",
+                id=SETUP_GRAPH_PREFIX + "-reset-view-btn",
+                n_clicks=0,
+                type="button",
+                className="md3-reset-btn",
+                title="Re-run layout and fit perturbation map",
+                **{"aria-label": "Reset perturbation map view"},
             ),
             html.Div(
-                style={"display": "flex", "gap": "8px", "flexWrap": "wrap", "alignItems": "center", "marginBottom": "10px"},
-                children=[
-                    dcc.Dropdown(id="qlig-int-pair-a", options=node_opts, value=None, placeholder="Ligand A", style={"width": "160px"}),
-                    dcc.Dropdown(id="qlig-int-pair-b", options=node_opts, value=None, placeholder="Ligand B", style={"width": "160px"}),
-                    html.Button("Suggest Intermediates", id="qlig-suggest-int-btn", n_clicks=0, className="md3-btn-secondary"),
-                ],
-            ),
-            html.Div(id="qlig-int-pair-info", className="md3-caption"),
-            dcc.Store(id="qlig-int-candidates-store", data=[]),
-            html.Div(id="qlig-int-candidates", className="md3-intermediate-grid", children=[]),
-            html.Div(
-                style={"display": "flex", "gap": "8px", "flexWrap": "wrap", "alignItems": "center", "marginTop": "10px"},
-                children=[
-                    dcc.Input(
-                        id="qlig-int-custom-smiles",
-                        type="text",
-                        debounce=True,
-                        placeholder="Custom intermediate SMILES (live 2D preview)",
-                        className="md3-input",
-                        style={"flex": "1 1 280px"},
-                    ),
-                    dcc.Input(id="qlig-int-name", type="text", placeholder="Name (auto: int_A_B)", className="md3-input", style={"width": "170px"}),
-                ],
-            ),
-            html.Div(id="qlig-int-custom-preview", style={"marginTop": "8px"}),
-            html.Div(
-                style={"display": "flex", "gap": "12px", "flexWrap": "wrap", "alignItems": "center", "marginTop": "10px"},
-                children=[
-                    _setting_row(
-                        html,
-                        "Keep direct edge for cycle closure",
-                        "Keeps A \u2014 B so A \u2192 Int \u2192 B closes a 3-membered cycle.",
-                        _toggle(dcc, "qlig-int-keep-direct", True),
-                    ),
-                    html.Button("Insert into Map", id="qlig-insert-int-btn", n_clicks=0, className="md3-btn"),
-                ],
+                id=SETUP_GRAPH_PREFIX + "-metrics-badge",
+                className="md3-network-metrics",
+                style={"display": "flex", "gap": "6px", "flexWrap": "wrap", "marginLeft": "auto"},
+                children=render_network_metric_chips(net.get("network_metrics"), html=html),
             ),
         ],
     )
 
-    protein_details = html.Details(
-        className="md3-advanced",
-        children=[
-            html.Summary("Protein, Sphere & 3D Preview"),
-            html.Div(
-                style={"display": "flex", "gap": "8px", "flexWrap": "wrap", "margin": "10px 0"},
-                children=[
-                    dcc.Input(id="qlig-receptor-pdb", type="text", placeholder="receptor.pdb", className="md3-input"),
-                    dcc.Input(id="qlig-sphere-center", type="text", placeholder="Center X,Y,Z or ref ligand", className="md3-input"),
-                    dcc.Input(id="qlig-sphere-radius", type="number", value=25.0, className="md3-input", style={"width": "90px"}),
-                    dcc.Input(id="qlig-cysbonds", type="text", placeholder="Cysbonds (-b)", className="md3-input", style={"width": "140px"}),
-                    dcc.Input(id="qlig-wath", type="number", value=1.4, className="md3-input", style={"width": "90px"}),
-                ],
-            ),
-            build_resettable_viewer_header("qlig-setup-3d", title="3D Restraint & Sphere Preview"),
-            html.Div(
-                id="qlig-setup-3d-wrap",
-                children=[build_mol_viewer_component(viewer_spec, theme=theme, component_id="qlig-setup-3d", height="240px")],
-            ),
-        ],
+    step2_children = [
+        map_toolbar,
+        html.Div(
+            id="qlig-setup-graph-container",
+            children=[
+                build_perturbation_graph_component(
+                    net,
+                    theme=theme,
+                    component_id=SETUP_GRAPH_ID,
+                    mode="setup",
+                    layout_name="cose",
+                    height="480px",
+                    show_title=False,
+                )
+            ],
+        ),
+        html.P(
+            "Click two ligands to enable Add Edge, or click an edge to Remove or Suggest Intermediate.",
+            id="qlig-map-selection-hint",
+            className="md3-caption",
+            style={"margin": "8px 0 0"},
+        ),
+        build_folded_group(
+            "Edge list",
+            [html.Div(id="qlig-setup-edge-table", children=[build_setup_edge_table(net, html=html)])],
+            open_=False,
+            group_id="qlig-edge-list-fold",
+        ),
+    ]
+    step_map = build_setup_step(
+        "qlig-step-map",
+        2,
+        "Perturbation map",
+        summary_info["step2_summary"],
+        step2_children,
+        open_=has_nodes or has_edges,
+        completed=summary_info["step2_done"],
+        summary_id="qlig-step-map-summary",
     )
 
+    # ---- Step 3: Simulation (essential rows + folded Performance & Advanced) ----
     toggles = [
         _setting_row(html, label, help_text, _toggle(dcc, tid, default_on))
         for tid, label, help_text, default_on in SIM_TOGGLES
     ]
-    settings_card = html.Div(
-        className="md3-card",
-        children=[
-            _eyebrow(html, "Simulation Settings"),
-            _setting_row(
-                html,
-                "Force Field",
-                "Ligand + protein parameter set.",
-                dcc.Dropdown(
-                    id="qlig-ff",
-                    options=[{"label": x, "value": x} for x in ("OPLS2015", "OPLS2005", "AMBER14sb")],
-                    value="OPLS2015",
-                    clearable=False,
-                    style={"width": "140px"},
-                ),
-            ),
-            _setting_row(
-                html,
-                "Protocol",
-                "Equilibrium \u03bb-windows (BAR) or NEQ switching.",
-                dcc.Dropdown(
-                    id="qlig-protocol",
-                    options=[{"label": "Equilibrium", "value": "eq"}, {"label": "NEQ Switching", "value": "neq"}],
-                    value="eq",
-                    clearable=False,
-                    style={"width": "140px"},
-                ),
-            ),
-        ]
-        + toggles
+    perf_group = build_folded_group(
+        "Performance & storage",
+        toggles
         + [
-            html.Details(
-                className="md3-advanced",
+            _setting_row(
+                html,
+                "Scratch dir",
+                "Node-local scratch base ('off' disables).",
+                dcc.Input(
+                    id="qlig-scratch-dir",
+                    type="text",
+                    value="",
+                    placeholder="/scratch or $TMPDIR",
+                    className="md3-input",
+                    style={"width": "150px"},
+                ),
+            ),
+        ],
+        open_=False,
+        group_id="qlig-sim-perf-fold",
+    )
+    adv_group = build_folded_group(
+        "Advanced overrides",
+        [
+            _setting_row(
+                html,
+                "\u03bb sampling",
+                "Window spacing schedule.",
+                dcc.Dropdown(
+                    id="qlig-sampling",
+                    options=[{"label": x, "value": x} for x in ("sigmoidal", "linear", "exponential", "reverse_exponential")],
+                    value="sigmoidal",
+                    clearable=False,
+                    searchable=False,
+                    style={"width": "155px"},
+                ),
+            ),
+            _setting_row(
+                html,
+                "Timestep override",
+                "Auto = 3 fs with HMR, 2 fs without.",
+                dcc.Dropdown(
+                    id="qlig-timestep",
+                    options=[{"label": "Auto", "value": "auto"}] + [{"label": x, "value": x} for x in ("1fs", "2fs", "3fs", "4fs")],
+                    value="auto",
+                    clearable=False,
+                    searchable=False,
+                    style={"width": "110px"},
+                ),
+            ),
+        ],
+        open_=False,
+        group_id="qlig-sim-adv-fold",
+    )
+    step3_children = [
+        _setting_row(
+            html,
+            "Force Field",
+            "Ligand and protein parameter set.",
+            dcc.Dropdown(
+                id="qlig-ff",
+                options=[{"label": x, "value": x} for x in ("OPLS2015", "OPLS2005", "AMBER14sb")],
+                value="OPLS2015",
+                clearable=False,
+                searchable=False,
+                style={"width": "150px"},
+            ),
+        ),
+        _setting_row(
+            html,
+            "Protocol",
+            "Equilibrium \u03bb-windows (BAR) or NEQ switching.",
+            dcc.Dropdown(
+                id="qlig-protocol",
+                options=[{"label": "Equilibrium", "value": "eq"}, {"label": "NEQ Switching", "value": "neq"}],
+                value="eq",
+                clearable=False,
+                searchable=False,
+                style={"width": "150px"},
+            ),
+        ),
+        _setting_row(
+            html,
+            "Replicates",
+            "Independent seeds per leg.",
+            dcc.Input(id="qlig-replicates", type="number", value=5, min=1, className="md3-input", style={"width": "85px"}),
+        ),
+        _setting_row(
+            html,
+            "\u03bb-windows",
+            "Alchemical windows per leg.",
+            dcc.Input(id="qlig-windows", type="number", value=11, min=3, className="md3-input", style={"width": "85px"}),
+        ),
+        _setting_row(
+            html,
+            "Temperature (K)",
+            "Thermostat target bath temperature.",
+            dcc.Input(id="qlig-temperature", type="number", value=300.0, min=50, className="md3-input", style={"width": "85px"}),
+        ),
+        perf_group,
+        adv_group,
+    ]
+    step_sim = build_setup_step(
+        "qlig-step-sim",
+        3,
+        "Simulation",
+        summary_info["step3_summary"],
+        step3_children,
+        open_=False,
+        completed=summary_info["step3_done"],
+        summary_id="qlig-step-sim-summary",
+    )
+
+    # ---- Step 4: Cluster & output ----
+    step4_children = [
+        _setting_row(
+            html,
+            "Cluster profile",
+            "Slurm template used for run wrappers.",
+            dcc.Dropdown(
+                id="qlig-cluster",
+                options=cluster_opts,
+                value=default_cluster,
+                clearable=False,
+                style={"width": "170px"},
+            ),
+        ),
+        _setting_row(
+            html,
+            "Output directory",
+            "Folder receiving mapping.json and Slurm wrappers.",
+            dcc.Input(
+                id="qlig-output-dir",
+                type="text",
+                value=project_dir,
+                placeholder="Bundle directory (defaults to open workspace)",
+                className="md3-input",
+                style={"width": "240px"},
+            ),
+        ),
+    ]
+    step_cluster = build_setup_step(
+        "qlig-step-cluster",
+        4,
+        "Cluster & output",
+        summary_info["step4_summary"],
+        step4_children,
+        open_=False,
+        completed=summary_info["step4_done"],
+        summary_id="qlig-step-cluster-summary",
+    )
+
+    # ---- Sticky Right Column: Review & Write ----
+    review_card = build_review_write_card(
+        "qlig",
+        subtitle=summary_info["subtitle"],
+        summary_rows=summary_info["summary_rows"],
+        issues=summary_info["issues"],
+        cli_command=summary_info["cli_command"],
+        env=env_info,
+        primary_id="qlig-write-bundle-btn",
+        primary_label="Write Bundle",
+        submit_id="qlig-submit-now-btn",
+        bundle_dir=summary_info["bundle_dir"],
+        status_id="qlig-setup-status",
+    )
+
+    # ---- Intermediate Designer Modal (opened from Suggest Intermediate) ----
+    intermediate_modal = html.Div(
+        id="qlig-intermediate-modal-backdrop",
+        className="md3-modal-backdrop",
+        style={"display": "none"},
+        children=[
+            html.Div(
+                id="qlig-intermediate-modal",
+                className="md3-modal",
+                role="dialog",
+                **{"aria-modal": "true", "aria-labelledby": "qlig-intermediate-modal-title"},
                 children=[
-                    html.Summary("Advanced Overrides"),
-                    _setting_row(
-                        html,
-                        "Cluster profile",
-                        "Slurm template used for run*.sh wrappers.",
-                        dcc.Dropdown(id="qlig-cluster", options=cluster_opts, value=default_cluster, clearable=False, style={"width": "150px"}),
+                    html.Div(
+                        className="md3-modal-header",
+                        children=[
+                            html.H3("Suggest Intermediate", id="qlig-intermediate-modal-title"),
+                            icon_button(
+                                "qlig-int-modal-close-btn",
+                                "close",
+                                aria_label="Close intermediate designer",
+                                title="Close (Esc)",
+                                **{"data-md3-close": "true"},
+                            ),
+                        ],
                     ),
-                    _setting_row(
-                        html,
-                        "\u03bb-windows",
-                        "Number of alchemical windows per leg.",
-                        dcc.Input(id="qlig-windows", type="number", value=11, min=3, className="md3-input", style={"width": "80px"}),
+                    html.Div(
+                        className="md3-modal-body",
+                        children=[
+                            html.P(
+                                "Bridge a hard perturbation A \u2192 B with an MCS-guided intermediate.",
+                                className="md3-setting-help",
+                            ),
+                            html.Div(
+                                style={"display": "flex", "gap": "8px", "flexWrap": "wrap", "alignItems": "center", "marginBottom": "10px"},
+                                children=[
+                                    dcc.Dropdown(id="qlig-int-pair-a", options=node_opts, value=None, placeholder="Ligand A", style={"width": "160px"}),
+                                    dcc.Dropdown(id="qlig-int-pair-b", options=node_opts, value=None, placeholder="Ligand B", style={"width": "160px"}),
+                                    html.Button("Refresh Candidates", id="qlig-int-refresh-btn", n_clicks=0, type="button", className="md3-btn-secondary"),
+                                ],
+                            ),
+                            html.Div(id="qlig-int-pair-info", className="md3-caption"),
+                            dcc.Store(id="qlig-int-candidates-store", data=[]),
+                            html.Div(id="qlig-int-candidates", className="md3-intermediate-grid", children=[]),
+                            html.Div(
+                                style={"display": "flex", "gap": "8px", "flexWrap": "wrap", "alignItems": "center", "marginTop": "10px"},
+                                children=[
+                                    dcc.Input(
+                                        id="qlig-int-custom-smiles",
+                                        type="text",
+                                        debounce=True,
+                                        placeholder="Custom intermediate SMILES (live 2D preview)",
+                                        className="md3-input",
+                                        style={"flex": "1 1 260px"},
+                                    ),
+                                    dcc.Input(
+                                        id="qlig-int-name",
+                                        type="text",
+                                        placeholder="Name (auto: int_A_B)",
+                                        className="md3-input",
+                                        style={"width": "165px"},
+                                    ),
+                                ],
+                            ),
+                            html.Div(id="qlig-int-custom-preview", style={"marginTop": "8px"}),
+                            html.Div(
+                                style={"marginTop": "10px"},
+                                children=[
+                                    _setting_row(
+                                        html,
+                                        "Keep direct edge for cycle closure",
+                                        "Retain A \u2014 B so A \u2192 Int \u2192 B closes a 3-cycle.",
+                                        _toggle(dcc, "qlig-int-keep-direct", True),
+                                    )
+                                ],
+                            ),
+                        ],
                     ),
-                    _setting_row(
-                        html,
-                        "Replicates",
-                        "Independent seeds per leg.",
-                        dcc.Input(id="qlig-replicates", type="number", value=5, min=1, className="md3-input", style={"width": "80px"}),
-                    ),
-                    _setting_row(
-                        html,
-                        "\u03bb sampling",
-                        "Window spacing schedule.",
-                        dcc.Dropdown(
-                            id="qlig-sampling",
-                            options=[{"label": x, "value": x} for x in ("sigmoidal", "linear", "exponential", "reverse_exponential")],
-                            value="sigmoidal",
-                            clearable=False,
-                            style={"width": "150px"},
-                        ),
-                    ),
-                    _setting_row(
-                        html,
-                        "Timestep override",
-                        "Auto = 3 fs with HMR, 2 fs without.",
-                        dcc.Dropdown(
-                            id="qlig-timestep",
-                            options=[{"label": "Auto", "value": "auto"}] + [{"label": x, "value": x} for x in ("1fs", "2fs", "3fs", "4fs")],
-                            value="auto",
-                            clearable=False,
-                            style={"width": "110px"},
-                        ),
-                    ),
-                    _setting_row(
-                        html,
-                        "Scratch dir",
-                        "Node-local scratch base (blank = cluster default, 'off' disables).",
-                        dcc.Input(
-                            id="qlig-scratch-dir",
-                            type="text",
-                            value="",
-                            placeholder="/scratch or $TMPDIR",
-                            className="md3-input",
-                            style={"width": "150px"},
-                        ),
+                    html.Div(
+                        className="md3-modal-footer",
+                        children=[
+                            html.Button(
+                                "Cancel",
+                                id="qlig-int-modal-cancel-btn",
+                                n_clicks=0,
+                                type="button",
+                                className="md3-btn-ghost",
+                                **{"data-md3-close": "true"},
+                            ),
+                            html.Button("Insert into Map", id="qlig-insert-int-btn", n_clicks=0, type="button", className="md3-btn"),
+                        ],
                     ),
                 ],
-            ),
+            )
         ],
     )
 
     return html.Div(
         id="qlig-mode-a-panel",
-        className="md3-two-col",
         children=[
-            html.Div(className="md3-col-main", children=[map_card, editor_card, designer_card, protein_details]),
-            html.Div(className="md3-col-side", children=[settings_card, build_submit_panel(env_info, html=html)]),
+            build_setup_shell(
+                [step_inputs, step_map, step_sim, step_cluster],
+                review_card,
+                shell_id="qlig-setup-shell",
+            ),
+            intermediate_modal,
         ],
     )
 
@@ -1544,9 +2122,21 @@ def build_qligfep_tab(
             children=[
                 dcc.Store(id="qlig-setup-network-store", data=network),
                 dcc.Store(id="qlig-active-mode-store", data="setup"),
+                dcc.Store(id="qlig-setup-selection-store", data={"nodes": [], "edge": None}),
+                dcc.Store(id="qlig-int-modal-open-store", data=False),
+                dcc.Store(id="qlig-submit-trigger-store", data=0),
                 html.Div(
                     id="qlig-mode-a-wrapper",
-                    children=[_render_mode_a(theme=theme, html=html, dcc=dcc, network=network, env=env)],
+                    children=[
+                        _render_mode_a(
+                            theme=theme,
+                            html=html,
+                            dcc=dcc,
+                            network=network,
+                            env=env,
+                            project_dir=str(proj_path) if is_qlig_project else "",
+                        )
+                    ],
                 ),
             ],
         )
@@ -2607,12 +3197,112 @@ def register_qligfep_callbacks(app: Any) -> None:
     _register_mode_b_callbacks(app, dash_mods)
 
     # ------------------------------------------------------------------ Mode A
+    if cyto is not None:
+
+        @app.callback(
+            Output("qlig-setup-selection-store", "data"),
+            [
+                Input(SETUP_GRAPH_ID, "tapNodeData"),
+                Input(SETUP_GRAPH_ID, "tapEdgeData"),
+                Input("qlig-setup-network-store", "data"),
+            ],
+            [State("qlig-setup-selection-store", "data")],
+        )
+        def _handle_setup_map_tap(
+            tap_node: Optional[Dict[str, Any]],
+            tap_edge: Optional[Dict[str, Any]],
+            _network_changed: Optional[Dict[str, Any]],
+            cur_sel: Optional[Dict[str, Any]],
+        ) -> Dict[str, Any]:
+            trig_id = _triggered_id(dash_mods["callback_context"])
+            if trig_id == "qlig-setup-network-store":
+                return {"nodes": [], "edge": None}
+            if trig_id == SETUP_GRAPH_ID:
+                # Inspect which property triggered (tapEdgeData vs tapNodeData)
+                triggered = getattr(dash_mods["callback_context"], "triggered", None) or []
+                prop = str(triggered[0].get("prop_id") or "") if triggered else ""
+                if prop.endswith(".tapEdgeData") and isinstance(tap_edge, dict):
+                    src = str(tap_edge.get("source") or "")
+                    dst = str(tap_edge.get("target") or "")
+                    if src and dst:
+                        return {"nodes": [src, dst], "edge": {"from": src, "to": dst}}
+                if prop.endswith(".tapNodeData") and isinstance(tap_node, dict):
+                    nid = str(tap_node.get("id") or "")
+                    if nid:
+                        prev = [str(n) for n in (cur_sel or {}).get("nodes") or [] if n]
+                        if not prev or prev[-1] == nid:
+                            new_nodes = [nid]
+                        else:
+                            new_nodes = [prev[-1], nid]
+                        return {"nodes": new_nodes, "edge": None}
+            return no_update
+
+    else:
+
+        @app.callback(
+            Output("qlig-setup-selection-store", "data"),
+            [Input("qlig-setup-network-store", "data")],
+        )
+        def _reset_setup_selection(_network_changed: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+            return {"nodes": [], "edge": None}
+
+    @app.callback(
+        [
+            Output("qlig-add-edge-btn", "disabled"),
+            Output("qlig-del-edge-btn", "disabled"),
+            Output("qlig-suggest-int-btn", "disabled"),
+            Output("qlig-map-selection-hint", "children"),
+        ],
+        [
+            Input("qlig-setup-selection-store", "data"),
+            Input("qlig-edge-from", "value"),
+            Input("qlig-edge-to", "value"),
+        ],
+        [State("qlig-setup-network-store", "data")],
+    )
+    def _sync_setup_selection_buttons(
+        sel_state: Optional[Dict[str, Any]],
+        edge_from: Optional[str],
+        edge_to: Optional[str],
+        network: Optional[Dict[str, Any]],
+    ) -> Tuple[bool, bool, bool, str]:
+        a, b = _selection_pair(sel_state, edge_from, edge_to)
+        edges = list((network or {}).get("edges") or [])
+        has_edge = bool(a and b and any({str(e.get("from")), str(e.get("to"))} == {a, b} for e in edges))
+        if (sel_state or {}).get("edge") and a and b:
+            return (
+                True,
+                not has_edge,
+                False,
+                "Selected edge: {0} \u2014 {1}. Use Remove or Suggest Intermediate.".format(a, b),
+            )
+        if a and b:
+            hint = "Selected {0} and {1}. ".format(a, b) + (
+                "Edge exists \u2014 click Remove or Suggest Intermediate." if has_edge else "Click Add Edge or Suggest Intermediate."
+            )
+            return has_edge, not has_edge, False, hint
+        nodes_sel = list((sel_state or {}).get("nodes") or [])
+        if len(nodes_sel) == 1:
+            return (
+                True,
+                True,
+                True,
+                "Selected ligand: {0}. Click a second ligand to add an edge.".format(nodes_sel[0]),
+            )
+        return (
+            True,
+            True,
+            True,
+            "Click two ligands to enable Add Edge, or click an edge to Remove or Suggest Intermediate.",
+        )
+
     map_buttons = {
         "qlig-build-map-btn": "build",
         "qlig-add-edge-btn": "add",
         "qlig-del-edge-btn": "delete",
         "qlig-close-cycles-btn": "close_cycles",
         "qlig-insert-int-btn": "insert",
+        "qlig-popover-add-edge-btn": "add_popover",
     }
 
     @app.callback(
@@ -2626,6 +3316,7 @@ def register_qligfep_callbacks(app: Any) -> None:
             Output("qlig-edge-to", "options"),
             Output("qlig-int-pair-a", "options"),
             Output("qlig-int-pair-b", "options"),
+            Output("qlig-step-map", "open"),
         ],
         [Input(btn_id, "n_clicks") for btn_id in map_buttons],
         [
@@ -2641,11 +3332,11 @@ def register_qligfep_callbacks(app: Any) -> None:
             State("qlig-int-keep-direct", "value"),
             State("qlig-setup-network-store", "data"),
             State(SETUP_GRAPH_PREFIX + "-layout-select", "value"),
+            State("qlig-setup-selection-store", "data"),
         ],
     )
     def _update_setup_map(*args: Any) -> Tuple[Any, ...]:
         n_btn = len(map_buttons)
-        clicks = args[:n_btn]
         rest = args[n_btn:]
         (
             lig_input,
@@ -2660,17 +3351,24 @@ def register_qligfep_callbacks(app: Any) -> None:
             keep_direct,
             current_network,
             layout_name,
-        ) = rest[:12]
-        theme = rest[12] if len(rest) > 12 else "light"
+            sel_state,
+        ) = rest[:13]
+        theme = rest[13] if len(rest) > 13 else "light"
         trig_id = _triggered_id(dash_mods["callback_context"])
         action = map_buttons.get(trig_id)
         if action is None:
-            return (no_update,) * 9
+            return (no_update,) * 10
 
         if action == "insert":
             src, dst = pair_a, pair_b
+        elif action == "add_popover":
+            action = "add"
+            src, dst = edge_from, edge_to
+        elif action in ("add", "delete"):
+            src, dst = _selection_pair(sel_state, edge_from, edge_to)
         else:
             src, dst = edge_from, edge_to
+
         net, message = apply_setup_map_action(
             current_network,
             action,
@@ -2689,20 +3387,22 @@ def register_qligfep_callbacks(app: Any) -> None:
             component_id=SETUP_GRAPH_ID,
             mode="setup",
             layout_name=layout_name or "cose",
-            height="440px",
+            height="480px",
+            show_title=False,
         )
         opts = _node_options(net)
-        status_cls = "md3-caption" if not message.startswith("\u26a0") else "md3-caption is-warning"
+        open_map = True if (action == "build" and bool(net.get("nodes"))) else no_update
         return (
             net,
             [graph],
             render_network_metric_chips(net.get("network_metrics"), html=html),
-            [html.P(message, className=status_cls)],
+            [build_ligand_overview_table(net, status_message=message, html=html)],
             [build_setup_edge_table(net, html=html)],
             opts,
             opts,
             opts,
             opts,
+            open_map,
         )
 
     _register_reset_view_callback(
@@ -2711,25 +3411,63 @@ def register_qligfep_callbacks(app: Any) -> None:
 
     @app.callback(
         [
+            Output("qlig-intermediate-modal-backdrop", "style"),
+            Output("qlig-int-pair-a", "value"),
+            Output("qlig-int-pair-b", "value"),
+            Output("qlig-int-modal-open-store", "data"),
+        ],
+        [
+            Input("qlig-suggest-int-btn", "n_clicks"),
+            Input("qlig-int-modal-close-btn", "n_clicks"),
+            Input("qlig-int-modal-cancel-btn", "n_clicks"),
+            Input("qlig-setup-network-store", "data"),
+        ],
+        [
+            State("qlig-setup-selection-store", "data"),
+            State("qlig-edge-from", "value"),
+            State("qlig-edge-to", "value"),
+            State("qlig-int-modal-open-store", "data"),
+        ],
+    )
+    def _toggle_intermediate_modal(
+        n_open: Optional[int],
+        n_close: Optional[int],
+        n_cancel: Optional[int],
+        _network_changed: Optional[Dict[str, Any]],
+        sel_state: Optional[Dict[str, Any]],
+        edge_from: Optional[str],
+        edge_to: Optional[str],
+        is_open: Optional[bool],
+    ) -> Tuple[Any, Any, Any, Any]:
+        trig_id = _triggered_id(dash_mods["callback_context"])
+        if trig_id == "qlig-suggest-int-btn" and n_open:
+            a, b = _selection_pair(sel_state, edge_from, edge_to)
+            return {"display": "flex"}, a, b, True
+        if trig_id in ("qlig-int-modal-close-btn", "qlig-int-modal-cancel-btn") and (n_close or n_cancel):
+            return {"display": "none"}, no_update, no_update, False
+        if trig_id == "qlig-setup-network-store" and is_open:
+            return {"display": "none"}, no_update, no_update, False
+        return no_update, no_update, no_update, no_update
+
+    @app.callback(
+        [
             Output("qlig-int-candidates", "children"),
             Output("qlig-int-candidates-store", "data"),
             Output("qlig-int-pair-info", "children"),
         ],
-        [Input("qlig-suggest-int-btn", "n_clicks")],
         [
-            State("qlig-int-pair-a", "value"),
-            State("qlig-int-pair-b", "value"),
-            State("qlig-setup-network-store", "data"),
+            Input("qlig-int-refresh-btn", "n_clicks"),
+            Input("qlig-int-pair-a", "value"),
+            Input("qlig-int-pair-b", "value"),
         ],
+        [State("qlig-setup-network-store", "data")],
     )
     def _suggest_intermediates(
-        n_clicks: Optional[int],
+        _n_clicks: Optional[int],
         pair_a: Optional[str],
         pair_b: Optional[str],
         network: Optional[Dict[str, Any]],
     ) -> Tuple[Any, Any, Any]:
-        if not n_clicks:
-            return no_update, no_update, no_update
         lookup = _node_lookup(network)
         if not pair_a or not pair_b or pair_a == pair_b or pair_a not in lookup or pair_b not in lookup:
             return [], [], "Pick two different ligands A and B from the map."
@@ -2753,7 +3491,7 @@ def register_qligfep_callbacks(app: Any) -> None:
         [Input({"type": "qlig-int-use", "index": ALL}, "n_clicks")],
         [State("qlig-int-candidates-store", "data")],
     )
-    def _use_candidate(n_clicks_list: Optional[List[Optional[int]]], candidates: Optional[List[Dict[str, Any]]]) -> Tuple[Any, Any]:
+    def _use_candidate(_n_clicks_list: Optional[List[Optional[int]]], candidates: Optional[List[Dict[str, Any]]]) -> Tuple[Any, Any]:
         trig = getattr(dash_mods["callback_context"], "triggered", None) or []
         if not trig or not trig[0].get("value"):
             return no_update, no_update
@@ -2788,35 +3526,159 @@ def register_qligfep_callbacks(app: Any) -> None:
         return render_custom_intermediate_preview(result, html=html)
 
     @app.callback(
-        Output("qlig-setup-3d-wrap", "children"),
-        [Input("qlig-setup-3d-reset-view-btn", "n_clicks")],
-        [State("qlig-receptor-pdb", "value"), State("qlig-sphere-radius", "value")],
+        [Output("qlig-setup-3d-wrap", "children"), Output("qlig-setup-3d-reset-wrap", "style")],
+        [
+            Input("qlig-receptor-pdb", "value"),
+            Input("qlig-sphere-radius", "value"),
+            Input("qlig-sphere-center", "value"),
+            Input("qlig-setup-3d-reset-view-btn", "n_clicks"),
+        ],
     )
-    def _reset_setup_3d(n_clicks: Optional[int], receptor: Optional[str], radius: Optional[float], theme: Optional[str] = "light") -> Any:
-        if not n_clicks:
-            return no_update
-        spec = build_mol_viewer_spec(
-            theme=theme or "light",
-            receptor_path=receptor or None,
-            sphere_radius=float(radius) if radius else 25.0,
+    def _update_setup_3d_preview(
+        receptor: Optional[str],
+        radius: Optional[float],
+        center: Optional[str],
+        n_clicks: Optional[int],
+    ) -> Tuple[Any, Dict[str, str]]:
+        rec_clean = str(receptor or "").strip()
+        children = _render_setup_3d_viewer(
+            receptor=rec_clean,
+            sphere_radius=radius,
+            sphere_center=center,
+            reset_clicks=n_clicks or 0,
+            html=html,
         )
-        return [
-            build_mol_viewer_component(
-                reset_mol_viewer_spec(spec, n_clicks),
-                theme=theme or "light",
-                component_id="qlig-setup-3d",
-                height="240px",
+        has_webgl = bool(get_dash_modules().get("dash_molstar"))
+        btn_style = {"display": "inline-flex"} if (rec_clean and has_webgl) else {"display": "none"}
+        return children, btn_style
+
+    @app.callback(
+        [
+            Output("qlig-step-inputs-summary", "children"),
+            Output("qlig-step-map-summary", "children"),
+            Output("qlig-step-sim-summary", "children"),
+            Output("qlig-step-cluster-summary", "children"),
+            Output("qlig-review-subtitle", "children"),
+            Output("qlig-review-rows", "children"),
+            Output("qlig-review-issues", "children"),
+            Output("qlig-review-cli", "children"),
+        ],
+        [
+            Input("qlig-setup-network-store", "data"),
+            Input("qlig-receptor-pdb", "value"),
+            Input("qlig-sphere-radius", "value"),
+            Input("qlig-ff", "value"),
+            Input("qlig-protocol", "value"),
+            Input("qlig-replicates", "value"),
+            Input("qlig-windows", "value"),
+            Input("qlig-temperature", "value"),
+            Input("qlig-sampling", "value"),
+            Input("qlig-timestep", "value"),
+            Input("qlig-hmr", "value"),
+            Input("qlig-fast-nonbond", "value"),
+            Input("qlig-compact-outputs", "value"),
+            Input("qlig-fire-min", "value"),
+            Input("qlig-production", "value"),
+            Input("qlig-scratch-dir", "value"),
+            Input("qlig-cluster", "value"),
+            Input("qlig-output-dir", "value"),
+            Input("md3-project-store", "data"),
+        ],
+    )
+    def _sync_setup_review_and_steps(
+        network: Optional[Dict[str, Any]],
+        receptor: Optional[str],
+        sphere_radius: Optional[float],
+        ff: Optional[str],
+        protocol: Optional[str],
+        replicates: Optional[int],
+        windows: Optional[int],
+        temperature: Optional[float],
+        sampling: Optional[str],
+        timestep: Optional[str],
+        hmr: Any,
+        fast_nb: Any,
+        compact: Any,
+        fire: Any,
+        production: Any,
+        scratch_dir: Optional[str],
+        cluster: Optional[str],
+        output_dir: Optional[str],
+        project_state_or_dir: Any,
+    ) -> Tuple[Any, ...]:
+        proj_dir = (
+            str(project_state_or_dir.get("resolved_root") or project_state_or_dir.get("path") or "")
+            if isinstance(project_state_or_dir, dict)
+            else str(project_state_or_dir or "")
+        )
+        info = compute_qlig_setup_summary(
+            network,
+            receptor=receptor,
+            sphere_radius=sphere_radius,
+            ff=ff,
+            protocol=protocol,
+            replicates=replicates,
+            windows=windows,
+            temperature=temperature,
+            sampling=sampling,
+            timestep=timestep,
+            hmr=hmr,
+            fast_nonbond=fast_nb,
+            compact=compact,
+            fire=fire,
+            production=production,
+            scratch_dir=scratch_dir,
+            cluster=cluster,
+            output_dir=output_dir,
+            project_dir=proj_dir,
+        )
+        rows_el = [
+            html.Div(
+                className="md3-review-row",
+                children=[
+                    html.Span(str(lbl), className="md3-caption"),
+                    html.Span(str(val), className="md3-num"),
+                ],
             )
+            for lbl, val in info["summary_rows"]
         ]
+        issue_nodes = [
+            html.A(
+                "\u25b2 {0}".format(iss["message"]),
+                href="#{0}".format(iss["target_id"]),
+                className="md3-review-issue",
+            )
+            for iss in info["issues"]
+        ]
+        return (
+            info["step1_summary"],
+            info["step2_summary"],
+            info["step3_summary"],
+            info["step4_summary"],
+            info["subtitle"],
+            rows_el,
+            issue_nodes,
+            info["cli_command"],
+        )
 
     backend = getattr(app, "qfep_hpc_backend", None)
     job_runner = getattr(app, "qfep_job_runner", None)
 
     @app.callback(
-        [Output("qlig-export-status", "children"), Output("qlig-submit-instructions", "children")],
-        [Input("qlig-submit-primary-btn", "n_clicks"), Input("qlig-export-bundle-btn", "n_clicks")],
+        Output("qlig-submit-trigger-store", "data"),
+        [Input("qlig-submit-now-btn", "n_clicks")],
+    )
+    def _forward_hpc_submit(n_clicks: Optional[int]) -> Any:
+        if not n_clicks:
+            return no_update
+        return int(n_clicks)
+
+    @app.callback(
+        [Output("qlig-setup-status", "children"), Output("qlig-review-postwrite", "children")],
+        [Input("qlig-write-bundle-btn", "n_clicks"), Input("qlig-submit-trigger-store", "data")],
         [
             State("md3-project-store", "data"),
+            State("qlig-output-dir", "value"),
             State("qlig-setup-network-store", "data"),
             State("qlig-ff", "value"),
             State("qlig-protocol", "value"),
@@ -2826,6 +3688,8 @@ def register_qligfep_callbacks(app: Any) -> None:
             State("qlig-timestep", "value"),
             State("qlig-cluster", "value"),
             State("qlig-scratch-dir", "value"),
+            State("qlig-sphere-radius", "value"),
+            State("qlig-sphere-center", "value"),
             State("qlig-hmr", "value"),
             State("qlig-fast-nonbond", "value"),
             State("qlig-compact-outputs", "value"),
@@ -2834,9 +3698,10 @@ def register_qligfep_callbacks(app: Any) -> None:
         ],
     )
     def _export_bundle_callback(
-        n_primary: Optional[int],
-        n_secondary: Optional[int],
+        n_write: Optional[int],
+        n_submit_trig: Optional[int],
         project_state_or_dir: Any,
+        output_dir: Optional[str],
         network: Optional[Dict[str, Any]],
         ff: Optional[str],
         protocol: Optional[str],
@@ -2846,6 +3711,8 @@ def register_qligfep_callbacks(app: Any) -> None:
         timestep: Optional[str],
         cluster: Optional[str],
         scratch_dir: Optional[str],
+        sphere_radius: Optional[float],
+        sphere_center: Optional[str],
         hmr: Any,
         fast_nb: Any,
         compact: Any,
@@ -2853,17 +3720,19 @@ def register_qligfep_callbacks(app: Any) -> None:
         production: Any,
     ) -> Tuple[Any, Any]:
         trig_id = _triggered_id(dash_mods["callback_context"])
-        if trig_id not in ("qlig-submit-primary-btn", "qlig-export-bundle-btn") or not (n_primary or n_secondary):
+        if trig_id not in ("qlig-write-bundle-btn", "qlig-submit-trigger-store") or not (n_write or n_submit_trig):
             return no_update, no_update
-        if isinstance(project_state_or_dir, dict):
-            project_dir = str(project_state_or_dir.get("resolved_root") or project_state_or_dir.get("path") or "")
-        else:
-            project_dir = str(project_state_or_dir or "")
+        resolved_proj = (
+            str(project_state_or_dir.get("resolved_root") or project_state_or_dir.get("path") or "")
+            if isinstance(project_state_or_dir, dict)
+            else str(project_state_or_dir or "")
+        )
+        project_dir = str(output_dir or "").strip() or resolved_proj
         if not project_dir:
-            return [html.P("Open or create a project workspace first.")], ""
+            return [html.P("\u26a0 Open a workspace or set Output directory first.", className="md3-caption is-warning")], no_update
         net = network or dict(EMPTY_NETWORK)
         if not net.get("edges"):
-            return [html.P("The perturbation map has no edges yet \u2014 build or edit the map first.")], ""
+            return [html.P("\u26a0 Perturbation map has no edges yet.", className="md3-caption is-warning")], no_update
         params = {
             "force_field": ff or "OPLS2015",
             "protocol": protocol or "eq",
@@ -2872,6 +3741,8 @@ def register_qligfep_callbacks(app: Any) -> None:
             "sampling": sampling or "sigmoidal",
             "cluster": cluster or "ILF_SERIAL",
             "scratch_dir": (scratch_dir or "").strip() or None,
+            "sphere_radius": float(sphere_radius) if sphere_radius else 25.0,
+            "sphere_center": _parse_sphere_center(sphere_center),
         }
         params.update(
             resolve_md_settings(
@@ -2883,26 +3754,69 @@ def register_qligfep_callbacks(app: Any) -> None:
                 timestep_override=timestep,
             )
         )
+
+        def _do_export() -> Dict[str, Any]:
+            res = export_qligfep_bundle(project_dir, net, params, dry_run=True)
+            for cmd in (res.get("plan") or {}).get("cli_commands") or []:
+                print("[CLI] " + cmd)
+            return res
+
         try:
-            out = export_qligfep_bundle(project_dir, net, params, dry_run=True)
+            if job_runner is not None and hasattr(job_runner, "submit_callable"):
+                first_cmd = ""
+                try:
+                    preview = build_qligfep_setup_plan(project_dir, net, **params)
+                    first_cmd = "; ".join(preview.get("cli_commands") or [])
+                except ValueError:
+                    first_cmd = ""
+                jid = job_runner.submit_callable(
+                    "Write QligFEP bundle",
+                    _do_export,
+                    metadata={"workflow": "qligfep", "cli_command": first_cmd},
+                )
+                rec = job_runner.wait(jid, timeout=15.0)
+                if not isinstance(rec.result, dict):
+                    raise OSError(str(rec.error or "Bundle export failed"))
+                out = rec.result
+            else:
+                out = _do_export()
         except (ValueError, OSError) as exc:
-            return [html.P("\u26a0 Export failed: {0}".format(exc))], ""
+            return [html.P("\u26a0 Export failed: {0}".format(exc), className="md3-caption is-warning")], no_update
+
         env = detect_execution_environment(backend)
-        submit_now = trig_id == "qlig-submit-primary-btn" and bool(env["can_submit_now"])
+        submit_now = trig_id == "qlig-submit-trigger-store" and bool(env["can_submit_now"])
         disp = dispatch_bundle_submission(project_dir, backend=backend, runner=job_runner, submit_now=submit_now)
         status = [
-            html.P("Exported QligFEP bundle to " + out["qfep_project_json"]),
+            html.P("Wrote QligFEP bundle to " + out["qfep_project_json"], className="md3-caption"),
             html.P(disp.get("message", ""), className="md3-caption"),
         ]
         if out.get("intermediates_smi"):
             status.append(
                 html.P(
-                    "Virtual intermediates listed in intermediates.smi \u2014 parametrize them before running setup_qligfep.sh.",
+                    "Virtual intermediates written to intermediates.smi.",
                     className="md3-caption",
                 )
             )
-        instructions = disp.get("instructions", "") if not disp.get("submitted") else "# Submitted: " + " ".join(disp.get("command") or [])
-        return status, instructions
+        written_names = [
+            "mapping.json",
+            "setup_qligfep.sh",
+            "submit_all.sh",
+            "qfep_project.json",
+        ]
+        if out.get("intermediates_smi"):
+            written_names.append("intermediates.smi")
+        submit_cmds = (
+            list(disp.get("manual_commands") or [])
+            if not disp.get("submitted")
+            else ["# Submitted: " + " ".join(disp.get("command") or [])]
+        )
+        postwrite = _build_review_postwrite_children(
+            html=html,
+            files_written=written_names,
+            submit_commands=submit_cmds,
+            bundle_dir=project_dir,
+        )
+        return status, postwrite
 
 
 __all__ = [
@@ -2911,9 +3825,10 @@ __all__ = [
     "apply_setup_map_action",
     "build_ag_grid_column_defs",
     "build_intermediate_cards",
+    "build_ligand_overview_table",
     "build_qligfep_tab",
     "build_setup_edge_table",
-    "build_submit_panel",
+    "compute_qlig_setup_summary",
     "filter_edge_triage_rows",
     "format_edge_triage_rows",
     "load_setup_network_from_project",

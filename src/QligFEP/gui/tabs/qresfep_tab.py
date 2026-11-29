@@ -20,19 +20,18 @@ from .. import get_dash_modules
 from ..components.graph_view import QFEP_GRAPH_CONFIG
 from ..components.home_views import (
     EXPORT_FIG_OPEN_TYPE,
-    build_advanced_details,
     build_setting_row,
-    build_submit_panel,
     build_toggle_switch,
     dispatch_submission,
     get_execution_environment,
+    manual_submit_commands,
     normalize_mode,
     render_dispatch_result,
     status_pill,
     toggle_is_on,
 )
 from ..components.icons import ICON_COLOR_HEADING, icon_button
-from ..components.mol_viewer import build_mol_viewer_component
+from ..components.mol_viewer import build_mol_viewer_component, build_mol_viewer_spec
 from ..components.results_layout import (
     build_correlation_card,
     build_detail_drawer,
@@ -41,6 +40,13 @@ from ..components.results_layout import (
     build_split_primary_table,
     build_status_filter_options,
     build_summary_strip,
+)
+from ..components.setup_layout import (
+    build_folded_group,
+    build_review_write_card,
+    build_setup_shell,
+    build_setup_step,
+    build_viewer_placeholder,
 )
 from ..services.qresfep_service import (
     QRESFEP_FORCE_FIELD,
@@ -661,6 +667,213 @@ def _resolve_hmr_protocol(
     return ts, mass
 
 
+def _render_qresfep_viewer(
+    html: Any,
+    spec: Optional[Mapping[str, Any]],
+    *,
+    theme: str = "light",
+    nonce: Any = 0,
+) -> List[Any]:
+    """Render 160 px sphere placeholder until a PDB is loaded, or WebGL/Mol* once loaded."""
+    has_pdb = bool(spec and (spec.get("pdb_path") or spec.get("pdb_text")))
+    if not has_pdb:
+        return [
+            build_viewer_placeholder(
+                "Load a protein to preview the sphere",
+                comp_id="qresfep-setup-mol-placeholder",
+            )
+        ]
+    if get_dash_modules().get("dash_molstar") is None:
+        return [
+            html.Div(
+                id="qresfep-setup-mol-webgl-fallback",
+                className="md3-viewer-placeholder",
+                children=[html.Span("3D view needs WebGL", className="md3-caption")],
+            )
+        ]
+    return [
+        html.Div(
+            key=f"qresfep-setup-mol-{nonce or 0}",
+            children=[
+                build_mol_viewer_component(
+                    dict(spec or {}),
+                    theme=theme,
+                    component_id="qresfep-setup-mol-viewer",
+                    height="260px",
+                )
+            ],
+        )
+    ]
+
+
+def _qresfep_issue_target_id(msg: str) -> str:
+    low = str(msg or "").lower()
+    if "pdb" in low or "structure" in low or "chain" in low:
+        return "qresfep-setup-pdb-input"
+    if "mutation" in low or "residue" in low:
+        return "qresfep-mutations-text"
+    if "center" in low or "cog" in low or "sphere" in low or "boundary" in low:
+        return "qresfep-cog-x"
+    if "hmr" in low or "timestep" in low:
+        return "qresfep-hmr-mass"
+    if "cluster" in low:
+        return "qresfep-cluster"
+    return "qresfep-setup-workdir"
+
+
+def _compute_qresfep_review_and_steps(
+    *,
+    pdb_path: Optional[str],
+    chain: Optional[str],
+    mutations_text: Optional[str],
+    sphere_mode: Optional[str],
+    cog_x: Any,
+    cog_y: Any,
+    cog_z: Any,
+    radius: Any,
+    nbo: Any,
+    ff: Optional[str],
+    cluster: Optional[str],
+    flanks: Optional[str],
+    windows: Any,
+    sampling: Optional[str],
+    start_lambda: Optional[str],
+    timestep: Optional[str],
+    hmr_mass: Any,
+    fast_nonbond_toggle: Any,
+    nb_precision: Optional[str],
+    setup_temp: Optional[str],
+    replicates: Any,
+    prod_steps: Any,
+    softcore: Optional[str],
+    workdir: Optional[str],
+    compact_toggle: Any,
+    scratch_dir: Optional[str],
+    hmr_toggle: Any,
+    user_clusters_path: Optional[Union[Path, str]] = None,
+) -> Dict[str, Any]:
+    pdb_clean = str(pdb_path or "").strip()
+    chain_clean = str(chain or "A").strip() or "A"
+    mut_raw = str(mutations_text or "").strip()
+    mut_tokens = [tok for tok in mut_raw.replace(",", " ").split() if tok.strip()]
+    ff_clean = str(ff or QRESFEP_FORCE_FIELD)
+    cluster_clean = str(cluster or "ILF_SERIAL")
+    workdir_clean = str(workdir or "./qresfep_run").strip() or "./qresfep_run"
+    sphere_clean = str(sphere_mode or "per_mutation")
+    radius_val = float(radius or 25.0)
+    nbo_val = float(nbo if nbo not in (None, "") else 3.0)
+    win_val = int(windows or 25)
+    rep_val = int(replicates or 10)
+    temp_val = str(setup_temp or "298").strip() or "298"
+    hmr_on = toggle_is_on(hmr_toggle)
+    ts_val, mass_val = _resolve_hmr_protocol(hmr_on, timestep, hmr_mass)
+    center_arg = (
+        [float(cog_x), float(cog_y), float(cog_z)]
+        if sphere_clean == "shared_cog" and None not in (cog_x, cog_y, cog_z) and "" not in (cog_x, cog_y, cog_z)
+        else None
+    )
+
+    try:
+        plan = validate_qresfep_setup_plan(
+            structure_path=pdb_clean,
+            mutations=mut_raw,
+            chain=chain_clean,
+            force_field=ff_clean,
+            cluster=cluster_clean,
+            sphere_mode=sphere_clean,
+            radius=radius_val,
+            center=center_arg,
+            neutralization_offset=nbo_val,
+            tripeptide_flanks=flanks or "A",
+            windows=win_val,
+            sampling=sampling or "exponential",
+            start=start_lambda or "1",
+            timestep=ts_val,
+            hmr_mass=mass_val,
+            fast_nonbond="on" if toggle_is_on(fast_nonbond_toggle) else None,
+            nb_precision=None if nb_precision in (None, "default") else nb_precision,
+            temperature=temp_val,
+            replicates=rep_val,
+            production_steps=int(prod_steps or DEFAULT_PRODUCTION_STEPS),
+            softcore_method=softcore or "standard",
+            workdir=workdir_clean,
+            compact_outputs=toggle_is_on(compact_toggle),
+            scratch_dir=(str(scratch_dir or "").strip() or None),
+            theme="light",
+            user_clusters_path=user_clusters_path,
+        )
+    except Exception as exc:
+        plan = {"ok": False, "errors": [str(exc)], "warnings": [], "cli_command": ""}
+
+    issues = []  # type: List[Dict[str, str]]
+    for err in plan.get("errors") or ():
+        issues.append({"message": str(err), "target_id": _qresfep_issue_target_id(str(err))})
+    for warn in plan.get("warnings") or ():
+        issues.append({"message": str(warn), "target_id": _qresfep_issue_target_id(str(warn))})
+
+    hmr_label = f"{ts_val} HMR" if hmr_on else ts_val
+    sphere_lbl = "Shared -cog" if sphere_clean == "shared_cog" else "Per-mutation"
+    pdb_name = Path(pdb_clean).name if pdb_clean else "No PDB loaded"
+    struct_sum = f"{pdb_name} \u00b7 Chain {chain_clean}" if pdb_clean else "No PDB loaded"
+    mut_sum = f"{len(mut_tokens)} mutation(s)" if mut_tokens else "No mutations listed"
+    sphere_sum = f"{sphere_lbl} \u00b7 {radius_val:g} \u00c5"
+    sim_sum = f"{ff_clean} \u00b7 {rep_val} reps \u00b7 {win_val} \u03bb \u00b7 {temp_val} K"
+    cluster_sum = f"{cluster_clean} \u00b7 {workdir_clean}"
+
+    review_rows = [
+        ("Structure", struct_sum),
+        ("Mutations", f"{len(mut_tokens)} ({ff_clean})"),
+        ("Protocol", f"{win_val} \u03bb \u00b7 {rep_val} reps \u00b7 {hmr_label}"),
+        ("Sphere", sphere_sum),
+        ("Cluster", cluster_clean),
+        ("Output", workdir_clean),
+    ]
+    return {
+        "plan": plan,
+        "step_summaries": {
+            "structure": struct_sum,
+            "mutations": mut_sum,
+            "sphere": sphere_sum,
+            "sim": sim_sum,
+            "cluster": cluster_sum,
+        },
+        "review_rows": review_rows,
+        "issues": issues,
+        "cli_command": str(plan.get("cli_command") or ""),
+    }
+
+
+def _render_qresfep_postwrite(html: Any, files: Sequence[str], bundle_dir: str) -> List[Any]:
+    cmds = manual_submit_commands(bundle_dir or "./qresfep_run")
+    nodes = []  # type: List[Any]
+    if files:
+        nodes.append(
+            html.Div(
+                className="md3-review-files",
+                children=[html.Code(str(f)) for f in files],
+            )
+        )
+    nodes.append(
+        html.Details(
+            className="md3-folded-group",
+            children=[
+                html.Summary("Submit commands", className="md3-folded-summary"),
+                html.Div(
+                    style={"position": "relative", "marginTop": "6px"},
+                    children=[
+                        html.Pre(
+                            "\n".join(str(c) for c in cmds),
+                            id="qresfep-submit-cmds-pre",
+                            className="md3-copy-block",
+                        ),
+                    ],
+                ),
+            ],
+        )
+    )
+    return nodes
+
+
 def _build_qresfep_mode_a(
     html: Any,
     dcc: Any,
@@ -675,17 +888,52 @@ def _build_qresfep_mode_a(
         for name, cfg in clusters.items()
     ]
     default_cluster = "ILF_SERIAL" if "ILF_SERIAL" in clusters else next(iter(clusters), "LOCAL")
+    default_compact = _default_compact_for_cluster(clusters, default_cluster)
     full = {"width": "100%"}
 
-    structure_card = html.Div(
-        className="md3-card",
-        children=[
-            html.H3("1 \u00b7 Structure & Chain"),
+    initial_review = _compute_qresfep_review_and_steps(
+        pdb_path="",
+        chain="A",
+        mutations_text="LEU39ALA\nSER44ALA",
+        sphere_mode="per_mutation",
+        cog_x=None,
+        cog_y=None,
+        cog_z=None,
+        radius=25.0,
+        nbo=3.0,
+        ff=QRESFEP_FORCE_FIELD,
+        cluster=default_cluster,
+        flanks="A",
+        windows=25,
+        sampling="exponential",
+        start_lambda="1",
+        timestep="auto",
+        hmr_mass=None,
+        fast_nonbond_toggle=[],
+        nb_precision="default",
+        setup_temp="298",
+        replicates=10,
+        prod_steps=DEFAULT_PRODUCTION_STEPS,
+        softcore="standard",
+        workdir="./qresfep_run",
+        compact_toggle=["on"] if default_compact else [],
+        scratch_dir="",
+        hmr_toggle=[],
+        user_clusters_path=user_path,
+    )
+    sums = initial_review["step_summaries"]
+
+    step_structure = build_setup_step(
+        "qresfep-step-structure",
+        1,
+        "Structure and chain",
+        sums["structure"],
+        [
             html.Div(
                 style={"display": "flex", "gap": "10px", "flexWrap": "wrap", "alignItems": "flex-end"},
                 children=[
                     html.Div(
-                        style={"flex": "2 1 300px"},
+                        style={"flex": "2 1 280px"},
                         children=[
                             _qresfep_field(
                                 html,
@@ -727,13 +975,39 @@ def _build_qresfep_mode_a(
                 style={"marginTop": "6px"},
                 children="Load a prepared PDB to inspect chains and anchor ligands.",
             ),
+            html.Div(
+                style={"marginTop": "12px"},
+                children=[
+                    html.Div(
+                        className="md3-viewer-header",
+                        children=[
+                            html.Span("3D Sphere Preview", className="md3-field-label"),
+                            html.Button(
+                                "\u21ba Reset 3D View",
+                                id="qresfep-setup-mol-reset-btn",
+                                n_clicks=0,
+                                className="md3-reset-btn",
+                                title="Re-centre and re-fit the 3D camera",
+                            ),
+                        ],
+                    ),
+                    html.Div(
+                        id="qresfep-setup-mol-container",
+                        children=_render_qresfep_viewer(html, None, theme=theme),
+                    ),
+                ],
+            ),
         ],
+        open_=True,
+        summary_id="qresfep-step-structure-summary",
     )
 
-    mutations_card = html.Div(
-        className="md3-card",
-        children=[
-            html.H3("2 \u00b7 Mutations & Alanine Scan"),
+    step_mutations = build_setup_step(
+        "qresfep-step-mutations",
+        2,
+        "Mutations",
+        sums["mutations"],
+        [
             html.Div(
                 className="md3-form-grid",
                 style={"alignItems": "end"},
@@ -809,7 +1083,7 @@ def _build_qresfep_mode_a(
                     html.Div(
                         id="qresfep-alascan-status",
                         className="md3-caption",
-                        children="Finds every residue within the cutoff of the ligand/site.",
+                        children="Finds residues within cutoff of the ligand or site.",
                     ),
                 ],
             ),
@@ -829,17 +1103,21 @@ def _build_qresfep_mode_a(
                                 "fontFamily": "var(--md3-font-mono)",
                             },
                         ),
-                        "One per line or space-separated, e.g. LEU39ALA SER44ALA.",
+                        "One per line or space-separated (e.g. LEU39ALA).",
                     )
                 ],
             ),
         ],
+        open_=False,
+        summary_id="qresfep-step-mutations-summary",
     )
 
-    sphere_card = html.Div(
-        className="md3-card",
-        children=[
-            html.H3("3 \u00b7 Sphere Boundary"),
+    step_sphere = build_setup_step(
+        "qresfep-step-sphere",
+        3,
+        "Sphere boundary",
+        sums["sphere"],
+        [
             dcc.RadioItems(
                 id="qresfep-sphere-mode",
                 options=[
@@ -917,60 +1195,19 @@ def _build_qresfep_mode_a(
                 ],
             ),
         ],
+        open_=False,
+        summary_id="qresfep-step-sphere-summary",
     )
 
-    preview_card = html.Div(
-        className="md3-card",
-        children=[
-            html.Div(
-                className="md3-viewer-header",
-                children=[
-                    html.H4("3D Mutation-Site Preview"),
-                    html.Button(
-                        "\u21ba Reset 3D View",
-                        id="qresfep-setup-mol-reset-btn",
-                        n_clicks=0,
-                        className="md3-reset-btn",
-                        title="Re-centre and re-fit the 3D camera",
-                    ),
-                ],
-            ),
-            html.Div(
-                id="qresfep-setup-mol-container",
-                children=[
-                    html.Div(
-                        key="qresfep-setup-mol-0",
-                        children=[
-                            build_mol_viewer_component(
-                                theme=theme, component_id="qresfep-setup-mol-viewer", height="300px"
-                            )
-                        ],
-                    )
-                ],
-            ),
-        ],
-    )
-
-    validation_card = html.Div(
-        className="md3-card",
-        children=[
-            html.H4("Validation & CLI Preview"),
-            html.Div(id="qresfep-setup-validation-output"),
-            html.Pre(
-                id="qresfep-setup-cli-preview",
-                className="md3-log-pre",
-                children="# Click Validate or Generate to preview the setup_resFEP command & bundle.",
-            ),
-        ],
-    )
-
-    settings_card = html.Div(
-        className="md3-card",
-        children=[
-            html.H3("Simulation Settings"),
+    step_sim = build_setup_step(
+        "qresfep-step-sim",
+        4,
+        "Simulation",
+        sums["sim"],
+        [
             build_setting_row(
                 "Force Field",
-                "Protein force field used for both legs.",
+                "Protein force field for both legs.",
                 dcc.Dropdown(
                     id="qresfep-ff",
                     options=[{"label": f, "value": f} for f in QRESFEP_FORCE_FIELDS],
@@ -978,31 +1215,6 @@ def _build_qresfep_mode_a(
                     clearable=False,
                 ),
                 wide=True,
-            ),
-            build_setting_row(
-                "Cluster Profile",
-                "Slurm preset (Settings \u2192 Cluster Profiles to edit).",
-                dcc.Dropdown(
-                    id="qresfep-cluster", options=cluster_options, value=default_cluster, clearable=False
-                ),
-                wide=True,
-            ),
-            build_setting_row(
-                "HMR (3.0 fs / 2.5 amu)",
-                "Hydrogen mass repartitioning for a 3 fs timestep.",
-                build_toggle_switch("qresfep-hmr-toggle", value=False),
-            ),
-            build_setting_row(
-                "Fast Nonbonded SIMD",
-                "Q6 vectorised nonbonded kernel (off = engine default).",
-                build_toggle_switch("qresfep-fast-nonbond-toggle", value=False),
-            ),
-            build_setting_row(
-                "Compact Outputs & Archive Logs",
-                "Prune intermediate files and zip logs after each run.",
-                build_toggle_switch(
-                    "qresfep-compact-toggle", value=_default_compact_for_cluster(clusters, default_cluster)
-                ),
             ),
             build_setting_row(
                 "Replicates",
@@ -1018,7 +1230,7 @@ def _build_qresfep_mode_a(
             ),
             build_setting_row(
                 "\u03bb-Windows / Stage",
-                "FEP windows for each of the two stages.",
+                "FEP windows for each stage.",
                 dcc.Input(
                     id="qresfep-windows",
                     type="number",
@@ -1039,20 +1251,43 @@ def _build_qresfep_mode_a(
                     style={"width": "90px"},
                 ),
             ),
-            build_setting_row(
-                "Output Directory",
-                "Where the bundle & FEP folders are written.",
-                dcc.Input(
-                    id="qresfep-setup-workdir",
-                    type="text",
-                    value="./qresfep_run",
-                    className="md3-input",
-                    style=full,
-                ),
-                wide=True,
+            build_folded_group(
+                "Performance & storage",
+                [
+                    build_setting_row(
+                        "HMR (3.0 fs / 2.5 amu)",
+                        "Hydrogen mass repartitioning for 3 fs step.",
+                        build_toggle_switch("qresfep-hmr-toggle", value=False),
+                    ),
+                    build_setting_row(
+                        "Fast Nonbonded SIMD",
+                        "Q6 vectorised nonbonded kernel.",
+                        build_toggle_switch("qresfep-fast-nonbond-toggle", value=False),
+                    ),
+                    build_setting_row(
+                        "Compact Outputs & Archive Logs",
+                        "Prune intermediate files and zip logs.",
+                        build_toggle_switch("qresfep-compact-toggle", value=default_compact),
+                    ),
+                    build_setting_row(
+                        "Scratch Dir",
+                        "Optional node-local scratch directory.",
+                        dcc.Input(
+                            id="qresfep-scratch-dir",
+                            type="text",
+                            value="",
+                            placeholder="cluster default",
+                            className="md3-input",
+                            style=full,
+                        ),
+                        wide=True,
+                    ),
+                ],
+                open_=False,
+                group_id="qresfep-perf-group",
             ),
-            build_advanced_details(
-                "Advanced Overrides",
+            build_folded_group(
+                "Advanced overrides",
                 [
                     html.Div(
                         className="md3-form-grid",
@@ -1154,70 +1389,68 @@ def _build_qresfep_mode_a(
                                     style=full,
                                 ),
                             ),
-                            _qresfep_field(
-                                html,
-                                "Node-Local Scratch",
-                                dcc.Input(
-                                    id="qresfep-scratch-dir",
-                                    type="text",
-                                    value="",
-                                    placeholder="cluster default",
-                                    className="md3-input",
-                                    style=full,
-                                ),
-                            ),
                         ],
                     )
                 ],
+                open_=False,
+                group_id="qresfep-advanced-group",
             ),
         ],
+        open_=False,
+        summary_id="qresfep-step-sim-summary",
     )
 
-    submit_card = html.Div(
-        className="md3-card",
-        children=[
-            html.Div(
-                className="md3-card-title-row",
-                children=[
-                    html.H3("Generate & Submit"),
-                    html.Button(
-                        "Validate Series & Boundary",
-                        id="qresfep-validate-btn",
-                        n_clicks=0,
-                        className="md3-btn-secondary",
-                    ),
-                ],
+    step_cluster = build_setup_step(
+        "qresfep-step-cluster",
+        5,
+        "Cluster & output",
+        sums["cluster"],
+        [
+            build_setting_row(
+                "Cluster Profile",
+                "Slurm preset (edit in Cluster Profiles).",
+                dcc.Dropdown(
+                    id="qresfep-cluster", options=cluster_options, value=default_cluster, clearable=False
+                ),
+                wide=True,
             ),
-            build_submit_panel(
-                "qresfep",
-                dict(env),
-                primary_id="qresfep-export-btn",
-                write_only_id="qresfep-write-only-btn",
-                guide_id="qresfep-submit-guide",
-                bundle_hint="./qresfep_run",
+            build_setting_row(
+                "Output Directory",
+                "Target directory for bundle & scripts.",
+                dcc.Input(
+                    id="qresfep-setup-workdir",
+                    type="text",
+                    value="./qresfep_run",
+                    className="md3-input",
+                    style=full,
+                ),
+                wide=True,
             ),
         ],
+        open_=False,
+        summary_id="qresfep-step-cluster-summary",
+    )
+
+    review_card = build_review_write_card(
+        "qresfep",
+        subtitle="QresFEP \u00b7 Equilibrium",
+        summary_rows=initial_review["review_rows"],
+        issues=initial_review["issues"],
+        cli_command=initial_review["cli_command"],
+        env=dict(env),
+        primary_id="qresfep-export-btn",
+        primary_label="Write Bundle",
+        submit_id="qresfep-write-only-btn",
+        bundle_dir="./qresfep_run",
+        status_id="qresfep-submit-guide",
     )
 
     return [
-        html.Div(
-            className="md3-panel-header",
-            children=[
-                html.H2("QresFEP \u00b7 Mutation Series Setup"),
-                html.Span(
-                    "Mode A \u2014 structure, mutations, protocol & Slurm bundle", className="md3-caption"
-                ),
-            ],
-        ),
-        html.Div(
-            className="md3-two-col",
-            children=[
-                html.Div(
-                    className="md3-col-main",
-                    children=[structure_card, mutations_card, sphere_card, preview_card, validation_card],
-                ),
-                html.Div(className="md3-col-side", children=[settings_card, submit_card]),
-            ],
+        dcc.Store(id="qresfep-setup-mol-spec-store", data=None),
+        build_setup_shell(
+            [step_structure, step_mutations, step_sphere, step_sim, step_cluster],
+            review_card,
+            shell_id="qresfep-setup-shell",
         ),
     ]
 
@@ -1546,6 +1779,19 @@ def register_qresfep_callbacks(
             return {"display": "block"}, {"display": "none"}
         return {"display": "none"}, {"display": "block"}
 
+    can_submit_env = bool(get_execution_environment(hpc_backend).get("can_submit_now"))
+    mode_a_inputs = [
+        Input("qresfep-parse-pdb-btn", "n_clicks"),
+        Input("qresfep-alascan-btn", "n_clicks"),
+        Input("qresfep-export-btn", "n_clicks"),
+        Input("qresfep-setup-mol-reset-btn", "n_clicks"),
+    ]
+    if can_submit_env:
+        mode_a_inputs.append(Input("qresfep-write-only-btn", "n_clicks"))
+    else:
+        # Use pattern-matching ALL when local so Dash 4 never blocks on missing Slurm button
+        mode_a_inputs.append(Input({"type": "qresfep-submit-extra", "index": ALL}, "n_clicks"))
+
     @app.callback(
         [
             Output("qresfep-chain-select", "options"),
@@ -1553,19 +1799,12 @@ def register_qresfep_callbacks(
             Output("qresfep-pdb-parse-status", "children"),
             Output("qresfep-mutations-text", "value"),
             Output("qresfep-alascan-status", "children"),
-            Output("qresfep-setup-validation-output", "children"),
-            Output("qresfep-setup-cli-preview", "children"),
             Output("qresfep-setup-mol-container", "children"),
+            Output("qresfep-setup-mol-spec-store", "data"),
             Output("qresfep-submit-guide", "children"),
+            Output("qresfep-review-postwrite", "children"),
         ],
-        [
-            Input("qresfep-parse-pdb-btn", "n_clicks"),
-            Input("qresfep-alascan-btn", "n_clicks"),
-            Input("qresfep-validate-btn", "n_clicks"),
-            Input("qresfep-export-btn", "n_clicks"),
-            Input("qresfep-write-only-btn", "n_clicks"),
-            Input("qresfep-setup-mol-reset-btn", "n_clicks"),
-        ],
+        mode_a_inputs,
         [
             State("qresfep-setup-pdb-input", "value"),
             State("qresfep-chain-select", "options"),
@@ -1601,47 +1840,46 @@ def register_qresfep_callbacks(
             State("qresfep-compact-toggle", "value"),
             State("qresfep-scratch-dir", "value"),
             State("qresfep-hmr-toggle", "value"),
-            State("qresfep-setup-mol-viewer-spec", "data"),
+            State("qresfep-setup-mol-spec-store", "data"),
         ],
     )
     def _handle_mode_a(
         parse_clicks: Optional[int],
         alascan_clicks: Optional[int],
-        val_clicks: Optional[int],
         exp_clicks: Optional[int],
-        write_clicks: Optional[int],
         reset_clicks: Optional[int],
-        pdb_path: Optional[str],
-        chain_options: Optional[List[Dict[str, str]]],
-        chain_val: Optional[str],
-        parse_status: Any,
-        mutations_text: Optional[str],
-        alascan_status: Any,
-        anchor_mode: Optional[str],
-        anchor_target: Optional[str],
-        cutoff: Optional[float],
-        alascan_opts: Optional[List[str]],
-        sphere_mode: Optional[str],
-        cog_x: Optional[float],
-        cog_y: Optional[float],
-        cog_z: Optional[float],
-        radius: Optional[float],
-        nbo: Optional[float],
-        ff: Optional[str],
-        cluster: Optional[str],
-        flanks: Optional[str],
-        windows: Optional[int],
-        sampling: Optional[str],
-        start_lambda: Optional[str],
-        timestep: Optional[str],
-        hmr_mass: Optional[float],
-        fast_nonbond_toggle: Any,
-        nb_precision: Optional[str],
-        setup_temp: Optional[str],
-        replicates: Optional[int],
-        prod_steps: Optional[int],
-        softcore: Optional[str],
-        workdir: Optional[str],
+        write_clicks: Any = None,
+        pdb_path: Optional[str] = None,
+        chain_options: Optional[List[Dict[str, str]]] = None,
+        chain_val: Optional[str] = None,
+        parse_status: Any = None,
+        mutations_text: Optional[str] = None,
+        alascan_status: Any = None,
+        anchor_mode: Optional[str] = None,
+        anchor_target: Optional[str] = None,
+        cutoff: Optional[float] = None,
+        alascan_opts: Optional[List[str]] = None,
+        sphere_mode: Optional[str] = None,
+        cog_x: Optional[float] = None,
+        cog_y: Optional[float] = None,
+        cog_z: Optional[float] = None,
+        radius: Optional[float] = None,
+        nbo: Optional[float] = None,
+        ff: Optional[str] = None,
+        cluster: Optional[str] = None,
+        flanks: Optional[str] = None,
+        windows: Optional[int] = None,
+        sampling: Optional[str] = None,
+        start_lambda: Optional[str] = None,
+        timestep: Optional[str] = None,
+        hmr_mass: Optional[float] = None,
+        fast_nonbond_toggle: Any = None,
+        nb_precision: Optional[str] = None,
+        setup_temp: Optional[str] = None,
+        replicates: Optional[int] = None,
+        prod_steps: Optional[int] = None,
+        softcore: Optional[str] = None,
+        workdir: Optional[str] = None,
         compact_toggle: Any = None,
         scratch_dir: Optional[str] = None,
         hmr_toggle: Any = None,
@@ -1658,24 +1896,18 @@ def register_qresfep_callbacks(
         triggered = getattr(callback_context, "triggered", None) or []
         trigger_id = triggered[0].get("prop_id", "").split(".", 1)[0] if triggered else ""
 
-        def _viewer(spec: Optional[Dict[str, Any]], nonce: Any = 0) -> List[Any]:
-            return [
-                html.Div(
-                    key=f"qresfep-setup-mol-{nonce or 0}",
-                    children=[
-                        build_mol_viewer_component(
-                            spec, theme=cur_theme, component_id="qresfep-setup-mol-viewer", height="300px"
-                        )
-                    ],
-                )
-            ]
-
         if trigger_id == "qresfep-setup-mol-reset-btn":
             if not reset_clicks:
                 return (no_update,) * 9
-            return (no_update,) * 7 + (_viewer(viewer_spec, reset_clicks), no_update)
+            return (no_update,) * 5 + (
+                _render_qresfep_viewer(html, viewer_spec, theme=cur_theme, nonce=reset_clicks),
+                no_update,
+                no_update,
+                no_update,
+            )
 
         if trigger_id == "qresfep-parse-pdb-btn":
+            new_spec = None  # type: Optional[Dict[str, Any]]
             try:
                 parsed = parse_pdb_residues(pdb_path or "")
                 cur_chain_opts = [{"label": f"Chain {c}", "value": c} for c in parsed["chains"]]
@@ -1686,6 +1918,17 @@ def register_qresfep_callbacks(
                     f"Parsed {len(parsed['residues'])} protein residues across chains "
                     f"{', '.join(parsed['chains'])} (ligands/heteroatoms: {lig_names})."
                 )
+                center_arg = (
+                    [float(cog_x), float(cog_y), float(cog_z)]
+                    if None not in (cog_x, cog_y, cog_z) and "" not in (cog_x, cog_y, cog_z)
+                    else None
+                )
+                new_spec = build_mol_viewer_spec(
+                    pdb_path=str(pdb_path or "").strip() or None,
+                    sphere_center=center_arg,
+                    sphere_radius=float(radius or 25.0),
+                    theme=cur_theme,
+                )
             except Exception as exc:
                 cur_parse_status = f"PDB parse error: {exc}"
             return (
@@ -1694,9 +1937,9 @@ def register_qresfep_callbacks(
                 cur_parse_status,
                 cur_muts,
                 cur_alascan_status,
-                html.Div(),
-                "# PDB parsed cleanly.",
-                _viewer(None),
+                _render_qresfep_viewer(html, new_spec, theme=cur_theme, nonce=parse_clicks),
+                new_spec,
+                no_update,
                 no_update,
             )
 
@@ -1742,13 +1985,13 @@ def register_qresfep_callbacks(
                 cur_parse_status,
                 cur_muts,
                 cur_alascan_status,
-                html.Div(),
-                "# Alanine scan complete \u2014 validate series next.",
-                _viewer(None),
+                no_update,
+                no_update,
+                no_update,
                 no_update,
             )
 
-        if trigger_id in {"qresfep-validate-btn", "qresfep-export-btn", "qresfep-write-only-btn"}:
+        if trigger_id in {"qresfep-export-btn", "qresfep-write-only-btn"} and (exp_clicks or write_clicks):
             center_arg = (
                 [float(cog_x), float(cog_y), float(cog_z)]
                 if sphere_mode == "shared_cog" and None not in (cog_x, cog_y, cog_z)
@@ -1785,57 +2028,55 @@ def register_qresfep_callbacks(
                 theme=cur_theme,
                 user_clusters_path=user_clusters_path,
             )
-            val_card = _render_setup_validation_box(html, plan)
-            cli_txt = plan["cli_command"]
+            cli_txt = str(plan.get("cli_command") or "")
+            new_spec = plan.get("mol_viewer_spec")
             guide = no_update
-            if trigger_id in {"qresfep-export-btn", "qresfep-write-only-btn"}:
-                if plan["ok"]:
-                    try:
-                        bundle = export_or_run_qresfep_setup(plan, action="export")
-                        _write_qresfep_submit_all(bundle["workdir"])
-                        env = get_execution_environment(hpc_backend)
-                        submit_now = trigger_id == "qresfep-export-btn" and bool(env.get("can_submit_now"))
-                        result = dispatch_submission(
-                            bundle["workdir"], backend=hpc_backend, runner=job_runner, submit_now=submit_now
-                        )
-                        guide = render_dispatch_result(result, bundle_dir=str(bundle["workdir"]))
-                        cli_txt = (
-                            f"# Bundle written -> {bundle['workdir']}\n"
-                            "# Files: mutations.txt, setup_resfep.sh, submit_all_qresfep.sh, submit_all.sh, "
-                            "qfep_project.json\n" + cli_txt
-                        )
-                    except Exception as exc:
-                        guide = html.Span(
-                            f"Bundle export failed: {exc}", className="md3-grade-badge md3-badge-bad"
-                        )
-                else:
-                    guide = html.Span(
-                        "\u2715 Fix the validation issues above before writing the bundle.",
-                        className="md3-grade-badge md3-badge-bad",
+            postwrite = no_update
+            if plan["ok"]:
+                try:
+                    bundle = export_or_run_qresfep_setup(plan, action="export")
+                    _write_qresfep_submit_all(bundle["workdir"])
+                    if job_runner is not None and hasattr(job_runner, "append_log"):
+                        try:
+                            job_runner.append_log(f"[CLI] {cli_txt}")
+                        except Exception:
+                            pass
+                    env_info = get_execution_environment(hpc_backend)
+                    submit_now = trigger_id == "qresfep-write-only-btn" and bool(env_info.get("can_submit_now"))
+                    result = dispatch_submission(
+                        bundle["workdir"], backend=hpc_backend, runner=job_runner, submit_now=submit_now
                     )
+                    guide = render_dispatch_result(result, bundle_dir=str(bundle["workdir"]))
+                    files_written = [
+                        "mutations.txt",
+                        "setup_resfep.sh",
+                        "submit_all_qresfep.sh",
+                        "submit_all.sh",
+                        "qfep_project.json",
+                    ]
+                    postwrite = _render_qresfep_postwrite(html, files_written, str(bundle["workdir"]))
+                except Exception as exc:
+                    guide = html.Span(
+                        f"Bundle export failed: {exc}", className="md3-status-pill is-bad"
+                    )
+            else:
+                guide = html.Span(
+                    "\u2715 Fix validation issues above before writing the bundle.",
+                    className="md3-status-pill is-bad",
+                )
             return (
                 cur_chain_opts,
                 cur_chain,
                 cur_parse_status,
                 cur_muts,
                 cur_alascan_status,
-                val_card,
-                cli_txt,
-                _viewer(plan.get("mol_viewer_spec")),
+                _render_qresfep_viewer(html, new_spec, theme=cur_theme, nonce=exp_clicks or write_clicks),
+                new_spec,
                 guide,
+                postwrite,
             )
 
-        return (
-            cur_chain_opts,
-            cur_chain,
-            cur_parse_status,
-            cur_muts,
-            cur_alascan_status,
-            html.Div(),
-            "# Ready.",
-            _viewer(None),
-            no_update,
-        )
+        return (no_update,) * 9
 
     @app.callback(
         Output("qresfep-triage-store", "data"),
@@ -2382,6 +2623,134 @@ def register_qresfep_callbacks(
             {"display": "flex" if is_open else "none"},
             cli_txt,
             files_txt,
+        )
+
+    @app.callback(
+        [
+            Output("qresfep-step-structure-summary", "children"),
+            Output("qresfep-step-mutations-summary", "children"),
+            Output("qresfep-step-sphere-summary", "children"),
+            Output("qresfep-step-sim-summary", "children"),
+            Output("qresfep-step-cluster-summary", "children"),
+            Output("qresfep-review-rows", "children"),
+            Output("qresfep-review-issues", "children"),
+            Output("qresfep-review-cli", "children"),
+        ],
+        [
+            Input("qresfep-setup-pdb-input", "value"),
+            Input("qresfep-chain-select", "value"),
+            Input("qresfep-mutations-text", "value"),
+            Input("qresfep-sphere-mode", "value"),
+            Input("qresfep-cog-x", "value"),
+            Input("qresfep-cog-y", "value"),
+            Input("qresfep-cog-z", "value"),
+            Input("qresfep-radius", "value"),
+            Input("qresfep-nbo", "value"),
+            Input("qresfep-ff", "value"),
+            Input("qresfep-cluster", "value"),
+            Input("qresfep-flanks", "value"),
+            Input("qresfep-windows", "value"),
+            Input("qresfep-sampling", "value"),
+            Input("qresfep-start-lambda", "value"),
+            Input("qresfep-timestep", "value"),
+            Input("qresfep-hmr-mass", "value"),
+            Input("qresfep-fast-nonbond-toggle", "value"),
+            Input("qresfep-nb-precision", "value"),
+            Input("qresfep-setup-temp", "value"),
+            Input("qresfep-replicates", "value"),
+            Input("qresfep-prod-steps", "value"),
+            Input("qresfep-softcore", "value"),
+            Input("qresfep-setup-workdir", "value"),
+            Input("qresfep-compact-toggle", "value"),
+            Input("qresfep-scratch-dir", "value"),
+            Input("qresfep-hmr-toggle", "value"),
+        ],
+    )
+    def _update_qresfep_review_and_steps(
+        pdb_path: Optional[str],
+        chain: Optional[str],
+        mutations_text: Optional[str],
+        sphere_mode: Optional[str],
+        cog_x: Any,
+        cog_y: Any,
+        cog_z: Any,
+        radius: Any,
+        nbo: Any,
+        ff: Optional[str],
+        cluster: Optional[str],
+        flanks: Optional[str],
+        windows: Any,
+        sampling: Optional[str],
+        start_lambda: Optional[str],
+        timestep: Optional[str],
+        hmr_mass: Any,
+        fast_nonbond_toggle: Any,
+        nb_precision: Optional[str],
+        setup_temp: Optional[str],
+        replicates: Any,
+        prod_steps: Any,
+        softcore: Optional[str],
+        workdir: Optional[str],
+        compact_toggle: Any,
+        scratch_dir: Optional[str],
+        hmr_toggle: Any,
+    ) -> Tuple[Any, ...]:
+        info = _compute_qresfep_review_and_steps(
+            pdb_path=pdb_path,
+            chain=chain,
+            mutations_text=mutations_text,
+            sphere_mode=sphere_mode,
+            cog_x=cog_x,
+            cog_y=cog_y,
+            cog_z=cog_z,
+            radius=radius,
+            nbo=nbo,
+            ff=ff,
+            cluster=cluster,
+            flanks=flanks,
+            windows=windows,
+            sampling=sampling,
+            start_lambda=start_lambda,
+            timestep=timestep,
+            hmr_mass=hmr_mass,
+            fast_nonbond_toggle=fast_nonbond_toggle,
+            nb_precision=nb_precision,
+            setup_temp=setup_temp,
+            replicates=replicates,
+            prod_steps=prod_steps,
+            softcore=softcore,
+            workdir=workdir,
+            compact_toggle=compact_toggle,
+            scratch_dir=scratch_dir,
+            hmr_toggle=hmr_toggle,
+            user_clusters_path=user_clusters_path,
+        )
+        sums = info["step_summaries"]
+        rows_el = [
+            html.Div(
+                className="md3-review-row",
+                children=[html.Span(lbl, className="md3-caption"), html.Span(val, className="md3-num")],
+            )
+            for lbl, val in info["review_rows"]
+        ]
+        issue_nodes = [
+            html.A(
+                f"\u25b2 {iss['message']}",
+                href=f"#{iss['target_id']}",
+                className="md3-review-issue",
+            )
+            for iss in info["issues"]
+        ]
+        cli_txt = info["cli_command"] or "# Configure inputs to preview CLI command"
+        return (
+            sums["structure"],
+            sums["mutations"],
+            sums["sphere"],
+            sums["sim"],
+            sums["cluster"],
+            rows_el,
+            issue_nodes,
+            cli_txt,
         )
 
     if hasattr(app, "clientside_callback"):

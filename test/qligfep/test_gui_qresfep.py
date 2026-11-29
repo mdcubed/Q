@@ -582,12 +582,38 @@ def test_qresfep_tab_layout_and_callbacks_with_mocked_dash(monkeypatch, tmp_path
         "qresfep-mutation-dropdown",
         "qresfep-analysis-shell",
         "qresfep-sec-resubmit",
+        "qresfep-validate-btn",
+        "qresfep-setup-validation-output",
+        "qresfep-setup-cli-preview",
     ):
         assert removed_id not in ids, f"Deleted v2 ID still present: {removed_id}"
 
+    setup_tab = build_qresfep_tab(theme="light", mode="setup")
+    setup_ids = _collect_component_ids(setup_tab)
+    for setup_id in (
+        "qresfep-setup-shell",
+        "qresfep-step-structure",
+        "qresfep-step-mutations",
+        "qresfep-step-sphere",
+        "qresfep-step-sim",
+        "qresfep-step-cluster",
+        "qresfep-perf-group",
+        "qresfep-advanced-group",
+        "qresfep-setup-mol-placeholder",
+        "qresfep-review-card",
+        "qresfep-export-btn",
+    ):
+        assert setup_id in setup_ids, f"Missing Phase 5 Setup ID: {setup_id}"
+    for removed_setup_id in (
+        "qresfep-validate-btn",
+        "qresfep-setup-validation-output",
+        "qresfep-setup-cli-preview",
+    ):
+        assert removed_setup_id not in setup_ids, f"Deleted v2 Setup ID still present: {removed_setup_id}"
+
     app = _DummyDash()
     register_qresfep_callbacks(app)
-    assert len(app.callbacks) == 7
+    assert len(app.callbacks) == 8
     assert len(app.clientside_callbacks) == 3
 
     # Verify zero duplicate Output targets across all QresFEP callbacks (Dash 1.14.0 rule)
@@ -674,6 +700,46 @@ def test_qresfep_tab_layout_and_callbacks_with_mocked_dash(monkeypatch, tmp_path
     assert "is-open" in open_cls2
     assert struct_body is not None
 
+    # Exercise live Phase 5 Review & Write + stepper summary callback (index 7)
+    review_cb = app.callbacks[7][2]
+    s_sum, m_sum, sp_sum, sim_sum, cl_sum, rev_rows, rev_issues, rev_cli = review_cb(
+        "",
+        "A",
+        "LEU39ALA",
+        "per_mutation",
+        None,
+        None,
+        None,
+        25.0,
+        3.0,
+        "OPLSAAM",
+        "ILF_SERIAL",
+        "A",
+        25,
+        "exponential",
+        "1",
+        "auto",
+        None,
+        [],
+        "default",
+        "298",
+        10,
+        10000,
+        "standard",
+        "./qresfep_run",
+        [],
+        "",
+        [],
+    )
+    assert "No PDB loaded" in s_sum
+    assert "1 mutation" in m_sum
+    assert "25 Å" in sp_sum
+    assert "OPLSAAM" in sim_sum
+    assert "ILF_SERIAL" in cl_sum
+    assert len(rev_rows) == 6
+    assert len(rev_issues) >= 1
+    assert "setup_resfep" in rev_cli or "#" in rev_cli or rev_cli
+
 
 def test_real_simba_dash_smoke_if_available():
     dash_py_env = os.environ.get("QFEP_DASH_PYTHON", "")
@@ -685,14 +751,16 @@ def test_real_simba_dash_smoke_if_available():
     env["PYTHONPATH"] = repo_src
     code = (
         "import dash; "
+        "from QligFEP.gui import get_dash_modules; "
         "from QligFEP.gui.tabs.qresfep_tab import build_qresfep_tab, register_qresfep_callbacks; "
         "from QligFEP.gui.services.qresfep_service import ("
         "build_ddg_bar_figure, build_stage_convergence_figure, build_exp_scatter_figure, compute_3d_heatmap_colors, build_heatmap_strip_figure"
         "); "
+        "html = get_dash_modules()['html']; "
         "app = dash.Dash(__name__, suppress_callback_exceptions=True); "
-        "app.layout = build_qresfep_tab(theme='light', mode='analyze'); "
+        "app.layout = html.Div([build_qresfep_tab(theme='light', mode='analyze'), build_qresfep_tab(theme='light', mode='setup')]); "
         "register_qresfep_callbacks(app); "
-        "assert len(app.callback_map) >= 7; "
+        "assert len(app.callback_map) >= 8; "
         "fig1 = build_stage_convergence_figure(None, theme='light'); "
         "fig2 = build_ddg_bar_figure([{'mutation': 'LEU39ALA', 'position': 39, 'ddg': -2.1, 'ddg_sem': 0.2, 'status': 'GOOD'}], theme='light'); "
         "fig3 = build_exp_scatter_figure([{'mutation': 'LEU39ALA', 'position': 39, 'ddg': -2.1, 'ddg_sem': 0.2, 'exp_ddg': -1.9, 'status': 'GOOD'}], theme='dark'); "

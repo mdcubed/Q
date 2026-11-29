@@ -10,6 +10,7 @@ Results view uses the shared method-agnostic ``results_layout.py`` builders:
 
 import json
 import math
+import shlex
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
@@ -17,12 +18,11 @@ from .. import get_dash_modules
 from ..components.graph_view import QFEP_GRAPH_CONFIG
 from ..components.home_views import (
     EXPORT_FIG_OPEN_TYPE,
-    build_advanced_details,
     build_setting_row,
-    build_submit_panel,
     build_toggle_switch,
     dispatch_submission,
     get_execution_environment,
+    manual_submit_commands,
     normalize_mode,
     render_dispatch_result,
     status_pill,
@@ -38,6 +38,13 @@ from ..components.results_layout import (
     build_split_primary_table,
     build_status_filter_options,
     build_summary_strip,
+)
+from ..components.setup_layout import (
+    build_folded_group,
+    build_review_write_card,
+    build_setup_shell,
+    build_setup_step,
+    build_viewer_placeholder,
 )
 from ..services.qabfe_service import (
     GRADE_COLORS,
@@ -615,19 +622,230 @@ def _resolve_qabfe_hmr(
 
 
 def _qabfe_viewer(spec: Optional[Mapping[str, Any]], *, theme: str, nonce: Any = 0) -> List[Any]:
-    """3D Boresch viewer wrapped in a keyed Div so ``↺ Reset 3D View`` remounts (re-fits) it."""
+    """Render 160 px sphere placeholder until protein & anchors load, or WebGL/Mol* once loaded."""
     html = get_dash_modules()["html"]
-    resolved = dict(spec) if spec else build_mol_viewer_spec(theme=theme, sphere_radius=25.0)
+    has_struct = bool(spec and (spec.get("pdb_path") or spec.get("pdb_text") or spec.get("protein_anchors")))
+    if not has_struct:
+        return [
+            build_viewer_placeholder(
+                "Load a protein to preview the sphere",
+                comp_id="md3-qabfe-mol-placeholder",
+            )
+        ]
+    if get_dash_modules().get("dash_molstar") is None:
+        return [
+            html.Div(
+                id="md3-qabfe-mol-webgl-fallback",
+                className="md3-viewer-placeholder",
+                children=[html.Span("3D view needs WebGL", className="md3-caption")],
+            )
+        ]
     return [
         html.Div(
             key=f"md3-qabfe-mol-{nonce or 0}",
             children=[
                 build_mol_viewer_component(
-                    resolved, theme=theme, component_id="md3-qabfe-mol-viewer", height="340px"
+                    dict(spec), theme=theme, component_id="md3-qabfe-mol-viewer", height="320px"
                 )
             ],
         )
     ]
+
+
+def _compute_qabfe_review_and_steps(
+    *,
+    ligand_path: Optional[str],
+    protein_pdb: Optional[str],
+    out_dir: Optional[str],
+    lig_resname: Optional[str],
+    center_str: Optional[str],
+    sphere_radius: Any,
+    mode_val: Optional[str],
+    protocol_val: Optional[str],
+    charge_mode: Optional[str],
+    softcore: Optional[str],
+    ff_val: Optional[str],
+    timestep: Optional[str],
+    hmr_mass: Any,
+    fast_nonbond_toggle: Any,
+    nb_precision: Optional[str],
+    cluster_val: Optional[str],
+    replicates: Any,
+    temperature: Any,
+    n_restr: Any,
+    n_elec: Any,
+    n_vdw: Any,
+    prod_steps: Any,
+    n_switches: Any,
+    switch_steps: Any,
+    setup_flags: Any,
+    scratch_dir: Optional[str],
+    hmr_toggle: Any,
+    hmr_qatoms_toggle: Any,
+    boresch_state: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    lig_clean = str(ligand_path or "").strip()
+    prot_clean = str(protein_pdb or "").strip()
+    out_clean = str(out_dir or "qabfe_run").strip() or "qabfe_run"
+    mode_clean = str(mode_val or "abfe").lower()
+    proto_clean = str(protocol_val or "eq").lower()
+    ff_clean = str(ff_val or "AMBER14sb")
+    cluster_clean = str(cluster_val or "ILF_SERIAL")
+    rep_val = int(replicates or 5)
+    temp_val = float(temperature or 298.15)
+    radius_val = float(sphere_radius or 25.0)
+    hmr_on = toggle_is_on(hmr_toggle)
+    ts_val, mass_val = _resolve_qabfe_hmr(hmr_on, timestep, hmr_mass)
+    flags = set(setup_flags or [])
+
+    issues = []  # type: List[Dict[str, str]]
+    if not lig_clean:
+        issues.append({"message": "Ligand structure (.sdf / .pdb) is required", "target_id": "md3-qabfe-ligand-path"})
+    elif not Path(lig_clean).exists() and "dry_run" not in flags:
+        issues.append({"message": f"Ligand file not found: {lig_clean}", "target_id": "md3-qabfe-ligand-path"})
+    if mode_clean == "abfe":
+        if not prot_clean:
+            issues.append({"message": "Protein Complex PDB is required for ABFE", "target_id": "md3-qabfe-protein-pdb"})
+        elif not Path(prot_clean).exists() and "dry_run" not in flags:
+            issues.append({"message": f"Protein PDB not found: {prot_clean}", "target_id": "md3-qabfe-protein-pdb"})
+    if center_str and str(center_str).strip():
+        parts = str(center_str).replace(",", " ").split()
+        try:
+            if len(parts) != 3 or any(not math.isfinite(float(p)) for p in parts):
+                raise ValueError("invalid")
+        except ValueError:
+            issues.append({"message": "Sphere center must be 3 numbers (X Y Z)", "target_id": "md3-qabfe-center"})
+    if hmr_on and mass_val <= 0:
+        issues.append({"message": "HMR mass must be positive when HMR is enabled", "target_id": "md3-qabfe-hmr-mass"})
+
+    cli_tokens = [
+        "qabfe",
+        "--mode",
+        mode_clean,
+        "--protocol",
+        proto_clean,
+        "--forcefield",
+        ff_clean,
+        "--cluster",
+        cluster_clean,
+        "--replicates",
+        str(rep_val),
+        "--temperature",
+        f"{temp_val:g}",
+        "--sphere-radius",
+        f"{radius_val:g}",
+        "--out-dir",
+        out_clean,
+    ]
+    if lig_clean:
+        cli_tokens.extend(["--ligand", lig_clean])
+    if prot_clean and mode_clean == "abfe":
+        cli_tokens.extend(["--protein", prot_clean])
+    if lig_resname and str(lig_resname).strip() != "LIG":
+        cli_tokens.extend(["--lig-resname", str(lig_resname).strip()])
+    cli_tokens.extend(["--timestep", ts_val])
+    if hmr_on:
+        cli_tokens.extend(["--hmr-mass", f"{mass_val:g}"])
+        if toggle_is_on(hmr_qatoms_toggle):
+            cli_tokens.append("--hmr-qatoms")
+    if toggle_is_on(fast_nonbond_toggle):
+        cli_tokens.extend(["--fast-nonbond", "on"])
+    if nb_precision:
+        cli_tokens.extend(["--nb-precision", str(nb_precision)])
+    if charge_mode and charge_mode != "auto":
+        cli_tokens.extend(["--charge-mode", str(charge_mode)])
+    if softcore:
+        cli_tokens.extend(["--softcore", str(softcore)])
+    if n_restr not in (None, ""):
+        cli_tokens.extend(["--n-restr", str(n_restr)])
+    if n_elec not in (None, ""):
+        cli_tokens.extend(["--n-elec", str(n_elec)])
+    if n_vdw not in (None, ""):
+        cli_tokens.extend(["--n-vdw", str(n_vdw)])
+    if proto_clean == "neq":
+        cli_tokens.extend(["--n-switches", str(int(n_switches or 100)), "--switch-steps", str(int(switch_steps or 250000))])
+    else:
+        cli_tokens.extend(["--prod-steps", str(int(prod_steps or 33333))])
+    if scratch_dir and str(scratch_dir).strip():
+        cli_tokens.extend(["--scratch-dir", str(scratch_dir).strip()])
+    if "dry_run" in flags:
+        cli_tokens.append("--dry-run")
+    if "skip_pb" in flags:
+        cli_tokens.append("--skip-pb")
+
+    lig_lbl = Path(lig_clean).name if lig_clean else "No ligand"
+    prot_lbl = Path(prot_clean).name if prot_clean else ("Not used" if mode_clean == "hydration" else "No protein")
+    inputs_sum = (
+        f"{lig_lbl} \u00b7 {prot_lbl} \u00b7 R={radius_val:g} \u00c5"
+        if (lig_clean or prot_clean)
+        else "No ligand or protein loaded"
+    )
+    if boresch_state and boresch_state.get("collinearity_check"):
+        col_ok = bool((boresch_state.get("collinearity_check") or {}).get("ok"))
+        boresch_sum = "Anchors OK (6 atoms)" if col_ok else "COLLINEAR_RISK detected"
+    elif mode_clean == "hydration":
+        boresch_sum = "Skipped (hydration)"
+    else:
+        boresch_sum = "Anchors not previewed"
+
+    calc_lbl = "Hydration" if mode_clean == "hydration" else "ABFE"
+    proto_lbl = "NEQ" if proto_clean == "neq" else "EQ"
+    hmr_lbl = f"{ts_val} HMR" if hmr_on else ts_val
+    sim_sum = f"{calc_lbl} \u00b7 {proto_lbl} \u00b7 {ff_clean} \u00b7 {rep_val} reps \u00b7 {temp_val:g} K"
+    cluster_sum = f"{cluster_clean} \u00b7 {out_clean}"
+    subtitle = f"Q-ABFE \u00b7 {calc_lbl} \u00b7 {proto_lbl}"
+
+    review_rows = [
+        ("Calculation", f"{calc_lbl} ({proto_lbl})"),
+        ("Ligand", lig_lbl),
+        ("Force Field", f"{ff_clean} \u00b7 {hmr_lbl}"),
+        ("Sampling", f"{rep_val} reps \u00b7 {temp_val:g} K"),
+        ("Cluster", cluster_clean),
+        ("Output", out_clean),
+    ]
+    return {
+        "subtitle": subtitle,
+        "step_summaries": {
+            "inputs": inputs_sum,
+            "boresch": boresch_sum,
+            "sim": sim_sum,
+            "cluster": cluster_sum,
+        },
+        "review_rows": review_rows,
+        "issues": issues,
+        "cli_command": " ".join(shlex.quote(tok) for tok in cli_tokens),
+    }
+
+
+def _render_qabfe_postwrite(html: Any, files: Sequence[str], bundle_dir: str) -> List[Any]:
+    cmds = manual_submit_commands(bundle_dir or "qabfe_run")
+    nodes = []  # type: List[Any]
+    if files:
+        nodes.append(
+            html.Div(
+                className="md3-review-files",
+                children=[html.Code(str(f)) for f in files],
+            )
+        )
+    nodes.append(
+        html.Details(
+            className="md3-folded-group",
+            children=[
+                html.Summary("Submit commands", className="md3-folded-summary"),
+                html.Div(
+                    style={"position": "relative", "marginTop": "6px"},
+                    children=[
+                        html.Pre(
+                            "\n".join(str(c) for c in cmds),
+                            id="md3-qabfe-submit-cmds-pre",
+                            className="md3-copy-block",
+                        ),
+                    ],
+                ),
+            ],
+        )
+    )
+    return nodes
 
 
 def _build_qabfe_setup_children(
@@ -643,10 +861,45 @@ def _build_qabfe_setup_children(
     default_cluster = "ILF_SERIAL" if "ILF_SERIAL" in profiles else next(iter(profiles), "ILF")
     default_compact = bool((profiles.get(default_cluster) or {}).get("COMPACT_OUTPUTS", True))
 
-    inputs_card = html.Div(
-        className="md3-card",
-        children=[
-            html.H3("1 \u00b7 Ligand, Protein & Sphere"),
+    initial_review = _compute_qabfe_review_and_steps(
+        ligand_path="",
+        protein_pdb="",
+        out_dir="qabfe_run",
+        lig_resname="LIG",
+        center_str="",
+        sphere_radius=25.0,
+        mode_val="abfe",
+        protocol_val="eq",
+        charge_mode="auto",
+        softcore="beutler",
+        ff_val="AMBER14sb",
+        timestep="auto",
+        hmr_mass="",
+        fast_nonbond_toggle=["on"],
+        nb_precision="double",
+        cluster_val=default_cluster,
+        replicates=5,
+        temperature=298.15,
+        n_restr="",
+        n_elec="",
+        n_vdw="",
+        prod_steps=33333,
+        n_switches=100,
+        switch_steps=250000,
+        setup_flags=[],
+        scratch_dir="",
+        hmr_toggle=["on"],
+        hmr_qatoms_toggle=["on"],
+        boresch_state={},
+    )
+    sums = initial_review["step_summaries"]
+
+    step_inputs = build_setup_step(
+        "qabfe-step-inputs",
+        1,
+        "Ligand, protein and sphere",
+        sums["inputs"],
+        [
             html.Div(
                 className="md3-form-grid",
                 children=[
@@ -663,9 +916,6 @@ def _build_qabfe_setup_children(
                         "Protein Complex PDB (abfe)",
                         "md3-qabfe-protein-pdb",
                         placeholder="/path/to/protein.pdb",
-                    ),
-                    _labeled_input(
-                        html, dcc, "Output Bundle Directory", "md3-qabfe-out-dir", value="qabfe_run"
                     ),
                     _labeled_input(html, dcc, "Ligand Resname", "md3-qabfe-lig-resname", value="LIG"),
                     _labeled_input(
@@ -685,62 +935,74 @@ def _build_qabfe_setup_children(
                     ),
                 ],
             ),
-            build_advanced_details(
-                "Optional input files",
-                [
-                    html.Div(
-                        className="md3-form-grid",
-                        children=[
-                            _labeled_input(
-                                html,
-                                dcc,
-                                "Ligand PDB",
-                                "md3-qabfe-ligand-pdb",
-                                placeholder="auto <ligand>.pdb",
-                            ),
-                            _labeled_input(
-                                html,
-                                dcc,
-                                "Ligand .lib",
-                                "md3-qabfe-ligand-lib",
-                                placeholder="auto <ligand>.lib",
-                            ),
-                            _labeled_input(
-                                html,
-                                dcc,
-                                "Ligand .prm",
-                                "md3-qabfe-ligand-prm",
-                                placeholder="auto <ligand>.prm",
-                            ),
-                            _labeled_input(
-                                html,
-                                dcc,
-                                "Water Sphere PDB",
-                                "md3-qabfe-water-pdb",
-                                placeholder="optional pre-solvated water.pdb",
-                            ),
-                            _labeled_input(
-                                html,
-                                dcc,
-                                "Trajectory (.dcd/.pdb)",
-                                "md3-qabfe-trajectory-path",
-                                placeholder="optional anchor refinement traj",
-                            ),
-                            _labeled_input(html, dcc, "Cysbond Spec", "md3-qabfe-cysbond", value="auto"),
+            html.Div(
+                style={"marginTop": "12px"},
+                children=[
+                    build_folded_group(
+                        "Optional input files",
+                        [
+                            html.Div(
+                                className="md3-form-grid",
+                                children=[
+                                    _labeled_input(
+                                        html,
+                                        dcc,
+                                        "Ligand PDB",
+                                        "md3-qabfe-ligand-pdb",
+                                        placeholder="auto <ligand>.pdb",
+                                    ),
+                                    _labeled_input(
+                                        html,
+                                        dcc,
+                                        "Ligand .lib",
+                                        "md3-qabfe-ligand-lib",
+                                        placeholder="auto <ligand>.lib",
+                                    ),
+                                    _labeled_input(
+                                        html,
+                                        dcc,
+                                        "Ligand .prm",
+                                        "md3-qabfe-ligand-prm",
+                                        placeholder="auto <ligand>.prm",
+                                    ),
+                                    _labeled_input(
+                                        html,
+                                        dcc,
+                                        "Water Sphere PDB",
+                                        "md3-qabfe-water-pdb",
+                                        placeholder="optional pre-solvated water.pdb",
+                                    ),
+                                    _labeled_input(
+                                        html,
+                                        dcc,
+                                        "Trajectory (.dcd/.pdb)",
+                                        "md3-qabfe-trajectory-path",
+                                        placeholder="optional anchor refinement traj",
+                                    ),
+                                    _labeled_input(html, dcc, "Cysbond Spec", "md3-qabfe-cysbond", value="auto"),
+                                ],
+                            )
                         ],
+                        open_=False,
+                        group_id="qabfe-optional-files-group",
                     )
                 ],
             ),
         ],
+        open_=True,
+        summary_id="qabfe-step-inputs-summary",
     )
 
-    preview_card = html.Div(
-        className="md3-card",
-        children=[
+    step_boresch = build_setup_step(
+        "qabfe-step-boresch",
+        2,
+        "Boresch anchors",
+        sums["boresch"],
+        [
             html.Div(
                 className="md3-viewer-header",
                 children=[
-                    html.H4("3D Boresch Anchor Preview"),
+                    html.Span("3D Boresch Anchor Preview", className="md3-field-label"),
                     html.Div(
                         style={"display": "flex", "gap": "8px", "alignItems": "center"},
                         children=[
@@ -767,21 +1029,25 @@ def _build_qabfe_setup_children(
                 style={"marginTop": "10px"},
                 children=[
                     html.P(
-                        "Selected anchors (p1\u2013p3, l1\u2013l3) and the collinearity check appear here.",
+                        "Selected anchors (p1\u2013p3, l1\u2013l3) and collinearity check appear here.",
                         className="md3-caption",
                     )
                 ],
             ),
         ],
+        open_=False,
+        summary_id="qabfe-step-boresch-summary",
     )
 
-    settings_card = html.Div(
-        className="md3-card",
-        children=[
-            html.H3("Simulation Settings"),
+    step_sim = build_setup_step(
+        "qabfe-step-sim",
+        3,
+        "Simulation",
+        sums["sim"],
+        [
             build_setting_row(
                 "Calculation",
-                "Absolute binding (complex + water) or hydration only.",
+                "Binding (complex + water) or hydration only.",
                 dcc.Dropdown(
                     id="md3-qabfe-mode",
                     options=[
@@ -795,7 +1061,7 @@ def _build_qabfe_setup_children(
             ),
             build_setting_row(
                 "Protocol",
-                "Equilibrium windows (MBAR/BAR) or NEQ switching (Crooks).",
+                "Equilibrium MBAR/BAR or NEQ Crooks switching.",
                 dcc.Dropdown(
                     id="md3-qabfe-protocol",
                     options=[
@@ -809,7 +1075,7 @@ def _build_qabfe_setup_children(
             ),
             build_setting_row(
                 "Force Field",
-                "Protein/ligand force field family.",
+                "Protein and ligand force field family.",
                 dcc.Dropdown(
                     id="md3-qabfe-ff",
                     options=[
@@ -820,34 +1086,6 @@ def _build_qabfe_setup_children(
                     clearable=False,
                 ),
                 wide=True,
-            ),
-            build_setting_row(
-                "Cluster Profile",
-                "Slurm preset (Settings \u2192 Cluster Profiles to edit).",
-                dcc.Dropdown(
-                    id="md3-qabfe-cluster", options=cluster_options, value=default_cluster, clearable=False
-                ),
-                wide=True,
-            ),
-            build_setting_row(
-                "HMR (3.0 fs / 2.5 amu)",
-                "Hydrogen mass repartitioning for a 3 fs timestep.",
-                build_toggle_switch("md3-qabfe-hmr-toggle", value=True),
-            ),
-            build_setting_row(
-                "HMR on Q-atoms (hmr_qatoms)",
-                "Also repartition the perturbed ligand's hydrogens.",
-                build_toggle_switch("md3-qabfe-hmr-qatoms-toggle", value=True),
-            ),
-            build_setting_row(
-                "Fast Nonbonded SIMD",
-                "Q6 vectorised nonbonded kernel for CPU throughput.",
-                build_toggle_switch("md3-qabfe-fast-nonbond-toggle", value=True),
-            ),
-            build_setting_row(
-                "Compact Outputs & Archive Logs",
-                "Prune intermediate files and zip logs after each run.",
-                build_toggle_switch("md3-qabfe-compact-toggle", value=default_compact),
             ),
             build_setting_row(
                 "Replicates",
@@ -863,7 +1101,7 @@ def _build_qabfe_setup_children(
             ),
             build_setting_row(
                 "Temperature (K)",
-                "Simulation temperature.",
+                "Simulation temperature in Kelvin.",
                 dcc.Input(
                     id="md3-qabfe-temperature",
                     type="number",
@@ -872,8 +1110,48 @@ def _build_qabfe_setup_children(
                     style={"width": "90px"},
                 ),
             ),
-            build_advanced_details(
-                "Advanced Overrides",
+            build_folded_group(
+                "Performance & storage",
+                [
+                    build_setting_row(
+                        "HMR (3.0 fs / 2.5 amu)",
+                        "Hydrogen mass repartitioning for 3 fs step.",
+                        build_toggle_switch("md3-qabfe-hmr-toggle", value=True),
+                    ),
+                    build_setting_row(
+                        "HMR on Q-atoms",
+                        "Also repartition perturbed ligand hydrogens.",
+                        build_toggle_switch("md3-qabfe-hmr-qatoms-toggle", value=True),
+                    ),
+                    build_setting_row(
+                        "Fast Nonbonded SIMD",
+                        "Q6 vectorised nonbonded kernel.",
+                        build_toggle_switch("md3-qabfe-fast-nonbond-toggle", value=True),
+                    ),
+                    build_setting_row(
+                        "Compact Outputs & Archive Logs",
+                        "Prune intermediate files and zip logs.",
+                        build_toggle_switch("md3-qabfe-compact-toggle", value=default_compact),
+                    ),
+                    build_setting_row(
+                        "Scratch Dir",
+                        "Optional node-local scratch directory.",
+                        dcc.Input(
+                            id="md3-qabfe-scratch-dir",
+                            type="text",
+                            value="",
+                            placeholder="cluster default",
+                            className="md3-input",
+                            style={"width": "100%"},
+                        ),
+                        wide=True,
+                    ),
+                ],
+                open_=False,
+                group_id="qabfe-perf-group",
+            ),
+            build_folded_group(
+                "Advanced overrides",
                 [
                     html.Div(
                         className="md3-form-grid",
@@ -975,14 +1253,6 @@ def _build_qabfe_setup_children(
                                 value=250000,
                                 input_type="number",
                             ),
-                            _labeled_input(
-                                html,
-                                dcc,
-                                "Node-Local Scratch",
-                                "md3-qabfe-scratch-dir",
-                                value="",
-                                placeholder="cluster default",
-                            ),
                         ],
                     ),
                     html.Div(
@@ -1006,47 +1276,66 @@ def _build_qabfe_setup_children(
                         ],
                     ),
                 ],
+                open_=False,
+                group_id="qabfe-advanced-group",
             ),
         ],
+        open_=False,
+        summary_id="qabfe-step-sim-summary",
     )
 
-    submit_card = html.Div(
-        className="md3-card",
-        children=[
-            html.H3("Generate & Submit"),
-            build_submit_panel(
-                "md3-qabfe",
-                dict(env),
-                primary_id="md3-qabfe-export-btn",
-                write_only_id="md3-qabfe-write-only-btn",
-                guide_id="md3-qabfe-submit-guide",
-                bundle_hint="./qabfe_run",
+    step_cluster = build_setup_step(
+        "qabfe-step-cluster",
+        4,
+        "Cluster & output",
+        sums["cluster"],
+        [
+            build_setting_row(
+                "Cluster Profile",
+                "Slurm preset (edit in Cluster Profiles).",
+                dcc.Dropdown(
+                    id="md3-qabfe-cluster", options=cluster_options, value=default_cluster, clearable=False
+                ),
+                wide=True,
             ),
-            html.Div(
-                id="md3-qabfe-setup-status",
-                className="md3-note-rule",
-                children=[html.Span("Ready to configure Q-ABFE.")],
+            build_setting_row(
+                "Output Bundle Directory",
+                "Target folder for Q-ABFE bundle & scripts.",
+                dcc.Input(
+                    id="md3-qabfe-out-dir",
+                    type="text",
+                    value="qabfe_run",
+                    className="md3-input",
+                    style={"width": "100%"},
+                ),
+                wide=True,
             ),
         ],
+        open_=False,
+        summary_id="qabfe-step-cluster-summary",
+    )
+
+    review_card = build_review_write_card(
+        "md3-qabfe",
+        subtitle=initial_review["subtitle"],
+        summary_rows=initial_review["review_rows"],
+        issues=initial_review["issues"],
+        cli_command=initial_review["cli_command"],
+        env=dict(env),
+        primary_id="md3-qabfe-export-btn",
+        primary_label="Write Bundle",
+        submit_id="md3-qabfe-write-only-btn",
+        bundle_dir="qabfe_run",
+        status_id="md3-qabfe-setup-status",
+        status_children=[html.Span("Ready to configure Q-ABFE.")],
     )
 
     return [
-        html.Div(
-            className="md3-panel-header",
-            children=[
-                html.H2("Q-ABFE \u00b7 Absolute Free Energy Setup"),
-                html.Span(
-                    "Mode A \u2014 inputs, Boresch anchors, protocol & Slurm bundle", className="md3-caption"
-                ),
-            ],
-        ),
-        html.Div(
-            className="md3-two-col",
-            children=[
-                html.Div(className="md3-col-main", children=[inputs_card, preview_card]),
-                html.Div(className="md3-col-side", children=[settings_card, submit_card]),
-            ],
-        ),
+        build_setup_shell(
+            [step_inputs, step_boresch, step_sim, step_cluster],
+            review_card,
+            shell_id="qabfe-setup-shell",
+        )
     ]
 
 
@@ -1691,13 +1980,13 @@ def register_qabfe_callbacks(
         if trig_id == "md3-qabfe-mol-reset-btn":
             if not reset_clicks:
                 return no_update, no_update, no_update
-            spec = (boresch_state or {}).get("viewer_spec") or default_spec
+            spec = (boresch_state or {}).get("viewer_spec")
             return no_update, _qabfe_viewer(spec, theme=cur_theme, nonce=reset_clicks), no_update
 
         if not n_clicks:
             return (
                 {},
-                _qabfe_viewer(default_spec, theme=cur_theme),
+                _qabfe_viewer(None, theme=cur_theme),
                 html.P(
                     "Click 'Preview Anchors' to compute optimal Boresch anchors.", className="md3-caption"
                 ),
@@ -1705,7 +1994,7 @@ def register_qabfe_callbacks(
         if not protein_pdb:
             return (
                 {},
-                _qabfe_viewer(default_spec, theme=cur_theme),
+                _qabfe_viewer(None, theme=cur_theme),
                 html.P("Enter a Protein Complex PDB path first.", style={"color": GRADE_COLORS["fair"]}),
             )
         center = None
@@ -1741,13 +2030,20 @@ def register_qabfe_callbacks(
         except Exception as exc:
             return (
                 {},
-                _qabfe_viewer(default_spec, theme=cur_theme),
+                _qabfe_viewer(None, theme=cur_theme),
                 html.P(f"Anchor preview error: {exc}", style={"color": GRADE_COLORS["bad"]}),
             )
 
+    can_submit_env = bool(get_execution_environment(hpc_backend).get("can_submit_now"))
+    export_inputs = [Input("md3-qabfe-export-btn", "n_clicks")]
+    if can_submit_env:
+        export_inputs.append(Input("md3-qabfe-write-only-btn", "n_clicks"))
+    else:
+        export_inputs.append(Input({"type": "qabfe-submit-extra", "index": ALL}, "n_clicks"))
+
     @app.callback(
-        [Output("md3-qabfe-setup-status", "children"), Output("md3-qabfe-submit-guide", "children")],
-        [Input("md3-qabfe-export-btn", "n_clicks"), Input("md3-qabfe-write-only-btn", "n_clicks")],
+        [Output("md3-qabfe-setup-status", "children"), Output("md3-qabfe-review-postwrite", "children")],
+        export_inputs,
         [
             State("md3-qabfe-ligand-path", "value"),
             State("md3-qabfe-ligand-pdb", "value"),
@@ -1788,7 +2084,7 @@ def register_qabfe_callbacks(
     )
     def _export_setup(
         n_clicks: Optional[int],
-        write_clicks: Optional[int],
+        write_clicks: Any,
         ligand_path,
         ligand_pdb,
         ligand_lib,
@@ -1874,6 +2170,36 @@ def register_qabfe_callbacks(
             "run_pb": ("skip_pb" not in flags),
             "smoke": ("smoke" in flags),
         }
+        review_state = _compute_qabfe_review_and_steps(
+            ligand_path=ligand_path,
+            protein_pdb=protein_pdb,
+            out_dir=out_dir,
+            lig_resname=lig_resname,
+            center_str=center_str,
+            sphere_radius=sphere_radius,
+            mode_val=mode_val,
+            protocol_val=protocol_val,
+            charge_mode=charge_mode,
+            softcore=softcore,
+            ff_val=ff_val,
+            timestep=timestep,
+            hmr_mass=hmr_mass,
+            fast_nonbond_toggle=fast_nonbond_toggle,
+            nb_precision=nb_precision,
+            cluster_val=cluster_val,
+            replicates=replicates,
+            temperature=temperature,
+            n_restr=n_restr,
+            n_elec=n_elec,
+            n_vdw=n_vdw,
+            prod_steps=prod_steps,
+            n_switches=n_switches,
+            switch_steps=switch_steps,
+            setup_flags=setup_flags,
+            scratch_dir=scratch_dir,
+            hmr_toggle=hmr_toggle,
+            hmr_qatoms_toggle=hmr_qatoms_toggle,
+        )
         try:
             res = export_qabfe_cluster_bundle(
                 params,
@@ -1885,17 +2211,28 @@ def register_qabfe_callbacks(
                 html.Span(f"Setup export failed: {exc}", style={"color": GRADE_COLORS["bad"]}),
                 no_update,
             )
-        env = get_execution_environment(hpc_backend)
-        submit_now = trig_id == "md3-qabfe-export-btn" and bool(env.get("can_submit_now"))
+        if job_runner is not None and hasattr(job_runner, "append_log"):
+            try:
+                job_runner.append_log(f"[CLI] {review_state['cli_command']}")
+            except Exception:
+                pass
+        env_info = get_execution_environment(hpc_backend)
+        submit_now = trig_id == "md3-qabfe-write-only-btn" and bool(env_info.get("can_submit_now"))
         result = dispatch_submission(
             res["out_dir"], backend=hpc_backend, runner=job_runner, submit_now=submit_now
         )
-        status = html.Span(
-            f"Wrote {res['protocol'].upper()} ({res['mode']}) bundle to {res['out_dir']} | "
-            f"timestep={res['timestep']}, hmr_mass={res['hmr_mass']}, non_bond={res['interval_non_bond']}, "
-            f"charge_mode={res['charge_mode']}"
-        )
-        return status, render_dispatch_result(result, bundle_dir=str(res["out_dir"]))
+        status = render_dispatch_result(result, bundle_dir=str(res["out_dir"]))
+        written_files = [
+            f"{p.name}"
+            for p in (
+                Path(res["out_dir"]) / "run_manifest.json",
+                Path(res["out_dir"]) / "qfep_project.json",
+                Path(res["out_dir"]) / "submit_all.sh",
+                Path(res["out_dir"]) / ".offline_submit_plan.json",
+            )
+            if p.exists()
+        ] or ["run_manifest.json", "qfep_project.json", "submit_all.sh"]
+        return status, _render_qabfe_postwrite(html, written_files, str(res["out_dir"]))
 
     @app.callback(
         [
@@ -2558,6 +2895,138 @@ def register_qabfe_callbacks(
             chosen_legs,
             cli_txt,
             files_txt,
+        )
+
+    @app.callback(
+        [
+            Output("qabfe-step-inputs-summary", "children"),
+            Output("qabfe-step-boresch-summary", "children"),
+            Output("qabfe-step-sim-summary", "children"),
+            Output("qabfe-step-cluster-summary", "children"),
+            Output("md3-qabfe-review-subtitle", "children"),
+            Output("md3-qabfe-review-rows", "children"),
+            Output("md3-qabfe-review-issues", "children"),
+            Output("md3-qabfe-review-cli", "children"),
+        ],
+        [
+            Input("md3-qabfe-ligand-path", "value"),
+            Input("md3-qabfe-protein-pdb", "value"),
+            Input("md3-qabfe-out-dir", "value"),
+            Input("md3-qabfe-lig-resname", "value"),
+            Input("md3-qabfe-center", "value"),
+            Input("md3-qabfe-sphere-radius", "value"),
+            Input("md3-qabfe-mode", "value"),
+            Input("md3-qabfe-protocol", "value"),
+            Input("md3-qabfe-charge-mode", "value"),
+            Input("md3-qabfe-softcore", "value"),
+            Input("md3-qabfe-ff", "value"),
+            Input("md3-qabfe-timestep", "value"),
+            Input("md3-qabfe-hmr-mass", "value"),
+            Input("md3-qabfe-fast-nonbond-toggle", "value"),
+            Input("md3-qabfe-nb-precision", "value"),
+            Input("md3-qabfe-cluster", "value"),
+            Input("md3-qabfe-replicates", "value"),
+            Input("md3-qabfe-temperature", "value"),
+            Input("md3-qabfe-n-restr", "value"),
+            Input("md3-qabfe-n-elec", "value"),
+            Input("md3-qabfe-n-vdw", "value"),
+            Input("md3-qabfe-prod-steps", "value"),
+            Input("md3-qabfe-n-switches", "value"),
+            Input("md3-qabfe-switch-steps", "value"),
+            Input("md3-qabfe-setup-flags", "value"),
+            Input("md3-qabfe-scratch-dir", "value"),
+            Input("md3-qabfe-hmr-toggle", "value"),
+            Input("md3-qabfe-hmr-qatoms-toggle", "value"),
+            Input("md3-qabfe-boresch-store", "data"),
+        ],
+    )
+    def _update_qabfe_review_and_steps(
+        ligand_path,
+        protein_pdb,
+        out_dir,
+        lig_resname,
+        center_str,
+        sphere_radius,
+        mode_val,
+        protocol_val,
+        charge_mode,
+        softcore,
+        ff_val,
+        timestep,
+        hmr_mass,
+        fast_nonbond_toggle,
+        nb_precision,
+        cluster_val,
+        replicates,
+        temperature,
+        n_restr,
+        n_elec,
+        n_vdw,
+        prod_steps,
+        n_switches,
+        switch_steps,
+        setup_flags,
+        scratch_dir,
+        hmr_toggle,
+        hmr_qatoms_toggle,
+        boresch_state,
+    ):
+        info = _compute_qabfe_review_and_steps(
+            ligand_path=ligand_path,
+            protein_pdb=protein_pdb,
+            out_dir=out_dir,
+            lig_resname=lig_resname,
+            center_str=center_str,
+            sphere_radius=sphere_radius,
+            mode_val=mode_val,
+            protocol_val=protocol_val,
+            charge_mode=charge_mode,
+            softcore=softcore,
+            ff_val=ff_val,
+            timestep=timestep,
+            hmr_mass=hmr_mass,
+            fast_nonbond_toggle=fast_nonbond_toggle,
+            nb_precision=nb_precision,
+            cluster_val=cluster_val,
+            replicates=replicates,
+            temperature=temperature,
+            n_restr=n_restr,
+            n_elec=n_elec,
+            n_vdw=n_vdw,
+            prod_steps=prod_steps,
+            n_switches=n_switches,
+            switch_steps=switch_steps,
+            setup_flags=setup_flags,
+            scratch_dir=scratch_dir,
+            hmr_toggle=hmr_toggle,
+            hmr_qatoms_toggle=hmr_qatoms_toggle,
+            boresch_state=boresch_state,
+        )
+        sums = info["step_summaries"]
+        rows_el = [
+            html.Div(
+                className="md3-review-row",
+                children=[html.Span(lbl, className="md3-caption"), html.Span(val, className="md3-num")],
+            )
+            for lbl, val in info["review_rows"]
+        ]
+        issue_nodes = [
+            html.A(
+                f"\u25b2 {iss['message']}",
+                href=f"#{iss['target_id']}",
+                className="md3-review-issue",
+            )
+            for iss in info["issues"]
+        ]
+        return (
+            sums["inputs"],
+            sums["boresch"],
+            sums["sim"],
+            sums["cluster"],
+            info["subtitle"],
+            rows_el,
+            issue_nodes,
+            info["cli_command"],
         )
 
     if hasattr(app, "clientside_callback"):
