@@ -140,7 +140,7 @@ Example flags for each workflow:
 
 ```bash
 # QligFEP (windowed or NEQ²)
-qligfep_setup ... -c ILF_SERIAL --timestep 3fs --hmr-mass 2.5 --fast-nonbond on --nb-precision double --minimize --production
+qligfep_setup ... -c ILF_SERIAL --timestep 3fs --hmr-mass 2.5 --fast-nonbond on --nb-precision double --setupfep-args "--minimize --production"
 
 # QresFEP
 qresfep_setup ... -c ILF_SERIAL --timestep 3fs --hmr-mass 2.5 --fast-nonbond on --nb-precision double

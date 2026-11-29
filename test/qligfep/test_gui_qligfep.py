@@ -161,8 +161,8 @@ def _make_qligfep_eq_project(root: Path) -> Path:
     return root
 
 
-def test_qligfep_eq_loader_cache_exclusions_and_resubmit(tmp_path):
-    assert "dash" not in sys.modules
+def test_qligfep_eq_loader_cache_exclusions_and_resubmit(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "dash", None)
     proj = _make_qligfep_eq_project(tmp_path / "eq_proj")
 
     data = load_qligfep_project(proj, use_cache=True)
