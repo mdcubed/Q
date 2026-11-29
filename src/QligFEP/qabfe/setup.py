@@ -44,6 +44,54 @@ def _default_windows(n: int) -> list[float]:
     return [round(float(x), 4) for x in np.linspace(0.0, 1.0, n)]
 
 
+TIMESTEP_FS: dict[str, float] = {"1fs": 1.0, "2fs": 2.0, "3fs": 3.0, "4fs": 4.0}
+DEFAULT_NONBOND_INTERVAL: dict[str, int] = {"1fs": 25, "2fs": 25, "3fs": 16, "4fs": 12}
+HMR_TIMESTEPS: frozenset[str] = frozenset({"3fs", "4fs"})
+
+
+def validate_timestep_and_perf(
+    timestep: str,
+    hmr_mass: float,
+    fast_nonbond: str | None,
+    nb_precision: str | None,
+    interval_non_bond: int | None,
+) -> tuple[str | None, int]:
+    """Validate timestep/HMR/fast-nonbond flags and resolve defaults."""
+    if timestep not in TIMESTEP_FS:
+        raise ValueError(f"Unsupported timestep: {timestep!r}")
+    if hmr_mass < 0.0:
+        raise ValueError(f"hmr_mass must be >= 0.0, got {hmr_mass}")
+    if timestep in HMR_TIMESTEPS and hmr_mass <= 0.0:
+        raise ValueError(
+            f"timestep={timestep!r} requires HMR (hmr_mass > 0.0, e.g. 2.5 for 3fs, 3.024 for 4fs)"
+        )
+    if fast_nonbond is not None and fast_nonbond not in {"on", "off"}:
+        raise ValueError(f"Unsupported fast_nonbond: {fast_nonbond!r}")
+    if nb_precision is not None and nb_precision not in {"double", "mixed"}:
+        raise ValueError(f"Unsupported nb_precision: {nb_precision!r}")
+    resolved_precision = "double" if (fast_nonbond == "on" and nb_precision is None) else nb_precision
+    if interval_non_bond is None:
+        resolved_nonbond = DEFAULT_NONBOND_INTERVAL[timestep]
+    elif interval_non_bond < 1:
+        raise ValueError(f"interval_non_bond must be >= 1, got {interval_non_bond}")
+    else:
+        resolved_nonbond = interval_non_bond
+    return resolved_precision, resolved_nonbond
+
+
+def resolve_eq_stage_md_params(timestep: str, idx_eq: int) -> tuple[float, float, int | None]:
+    """Return (stepsize_fs, bath_coupling_fs, interval_non_bond) for eq1..eq5."""
+    stepsize = TIMESTEP_FS[timestep]
+    if timestep in HMR_TIMESTEPS:
+        eq_dt = {1: 0.1, 2: 1.0, 3: 2.0, 4: 2.0, 5: stepsize}[idx_eq]
+        eq_bc = {1: 0.2, 2: 2.0, 3: 2.0, 4: 2.0, 5: stepsize}[idx_eq]
+        eq_nb = 25 if idx_eq <= 4 else None
+        return eq_dt, eq_bc, eq_nb
+    eq_dt = 0.2 if idx_eq == 1 else stepsize
+    eq_bc = 0.2 if idx_eq == 1 else (max(2.0, stepsize) if idx_eq <= 4 else 10.0)
+    return eq_dt, eq_bc, None
+
+
 @dataclass
 class QABFEConfig:
     """Configuration for staged equilibrium ABFE or hydration free energy setup."""
@@ -69,7 +117,7 @@ class QABFEConfig:
     apbs_bin: Path = Path(APBS_BIN)
     replicates: int = 5
     temperature: float = 298.15
-    timestep: Literal["1fs", "2fs", "4fs"] = "2fs"
+    timestep: Literal["1fs", "2fs", "3fs", "4fs"] = "2fs"
     hmr_mass: float = 0.0
     fast_nonbond: Literal["on", "off"] | None = None
     nb_precision: Literal["double", "mixed"] | None = None
@@ -115,22 +163,13 @@ class QABFEConfig:
             raise ValueError(f"Unsupported charge_mode: {self.charge_mode!r}")
         if self.softcore_method not in {"beutler", "gapsys"}:
             raise ValueError(f"Unsupported softcore_method: {self.softcore_method!r}")
-        if self.timestep not in {"1fs", "2fs", "4fs"}:
-            raise ValueError(f"Unsupported timestep: {self.timestep!r}")
-        if self.hmr_mass < 0.0:
-            raise ValueError(f"hmr_mass must be >= 0.0, got {self.hmr_mass}")
-        if self.timestep == "4fs" and self.hmr_mass <= 0.0:
-            raise ValueError("timestep='4fs' requires HMR (hmr_mass > 0.0, e.g. 3.024)")
-        if self.fast_nonbond is not None and self.fast_nonbond not in {"on", "off"}:
-            raise ValueError(f"Unsupported fast_nonbond: {self.fast_nonbond!r}")
-        if self.nb_precision is not None and self.nb_precision not in {"double", "mixed"}:
-            raise ValueError(f"Unsupported nb_precision: {self.nb_precision!r}")
-        if self.fast_nonbond == "on" and self.nb_precision is None:
-            self.nb_precision = "double"
-        if self.interval_non_bond is None:
-            self.interval_non_bond = 12 if self.timestep == "4fs" else 25
-        elif self.interval_non_bond < 1:
-            raise ValueError(f"interval_non_bond must be >= 1, got {self.interval_non_bond}")
+        self.nb_precision, self.interval_non_bond = validate_timestep_and_perf(
+            self.timestep,
+            self.hmr_mass,
+            self.fast_nonbond,
+            self.nb_precision,
+            self.interval_non_bond,
+        )
         if self.cluster not in CLUSTER_DICT:
             raise ValueError(f"Unknown cluster {self.cluster!r}; expected one of {sorted(CLUSTER_DICT)}")
         if self.smoke:
@@ -457,7 +496,7 @@ class QABFESetup:
         charge_changing_solvent: bool = True,
         interval_non_bond: int | None = None,
     ) -> str:
-        constrain_h = "on" if self.cfg.timestep in {"2fs", "4fs"} and not is_eq1 else "off"
+        constrain_h = "on" if self.cfg.timestep != "1fs" and not is_eq1 else "off"
         eq_start = "random_seed               SEED_VAR\ninitial_temperature       1\n" if is_eq1 else ""
         hmr_line = (
             f"hmr_mass                  {self.cfg.hmr_mass}\n"
@@ -694,7 +733,7 @@ class QABFESetup:
         prod_seq = "\n".join(seq_lines)
 
         # Write eq1..eq5 (first stage only, or self-contained)
-        stepsize = {"1fs": 1.0, "2fs": 2.0, "4fs": 4.0}[self.cfg.timestep]
+        stepsize = TIMESTEP_FS[self.cfg.timestep]
         eq_temps = [1, 50, 150, 275, "T_VAR"]
         eq_steps = [self.cfg.eq_steps] * 4 + [self.cfg.eq_final_steps]
         eq_files: list[str] = []
@@ -705,14 +744,7 @@ class QABFESetup:
                 eq_seq = f"{lig_serials[0]:<6d} {lig_serials[-1]:<6d} 10.0 0  0"
                 if prod_seq:
                     eq_seq = f"{eq_seq}\n{prod_seq}"
-            if self.cfg.timestep == "4fs":
-                eq_dt = {1: 0.1, 2: 1.0, 3: 2.0, 4: 2.0, 5: 4.0}[idx_eq]
-                eq_bc = {1: 0.2, 2: 2.0, 3: 2.0, 4: 2.0, 5: 4.0}[idx_eq]
-                eq_nb: int | None = 25 if idx_eq <= 4 else None
-            else:
-                eq_dt = 0.2 if idx_eq == 1 else stepsize
-                eq_bc = 0.2 if idx_eq == 1 else (max(2.0, stepsize) if idx_eq <= 4 else 10.0)
-                eq_nb = None
+            eq_dt, eq_bc, eq_nb = resolve_eq_stage_md_params(self.cfg.timestep, idx_eq)
             inp_txt = self._render_inp(
                 steps=s_eq,
                 stepsize=eq_dt,

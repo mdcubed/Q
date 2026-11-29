@@ -46,6 +46,7 @@ from .charge_correction import (
     select_coion_water,
     write_cwt_parameters,
 )
+from .setup import TIMESTEP_FS, resolve_eq_stage_md_params, validate_timestep_and_perf
 from .restraint_math import (
     KB_KCAL,
     BoreschParams,
@@ -477,7 +478,7 @@ class QNEQABFEConfig:
     apbs_bin: Path = Path(APBS_BIN)
     replicates: int = 5
     temperature: float = 298.15
-    timestep: Literal["1fs", "2fs", "4fs"] = "2fs"
+    timestep: Literal["1fs", "2fs", "3fs", "4fs"] = "2fs"
     hmr_mass: float = 0.0
     fast_nonbond: Literal["on", "off"] | None = None
     nb_precision: Literal["double", "mixed"] | None = None
@@ -521,22 +522,13 @@ class QNEQABFEConfig:
             raise ValueError(f"Unsupported charge_mode: {self.charge_mode!r}")
         if self.softcore_method not in {"beutler", "gapsys"}:
             raise ValueError(f"Unsupported softcore_method: {self.softcore_method!r}")
-        if self.timestep not in {"1fs", "2fs", "4fs"}:
-            raise ValueError(f"Unsupported timestep: {self.timestep!r}")
-        if self.hmr_mass < 0.0:
-            raise ValueError(f"hmr_mass must be >= 0.0, got {self.hmr_mass}")
-        if self.timestep == "4fs" and self.hmr_mass <= 0.0:
-            raise ValueError("timestep='4fs' requires HMR (hmr_mass > 0.0, e.g. 3.024)")
-        if self.fast_nonbond is not None and self.fast_nonbond not in {"on", "off"}:
-            raise ValueError(f"Unsupported fast_nonbond: {self.fast_nonbond!r}")
-        if self.nb_precision is not None and self.nb_precision not in {"double", "mixed"}:
-            raise ValueError(f"Unsupported nb_precision: {self.nb_precision!r}")
-        if self.fast_nonbond == "on" and self.nb_precision is None:
-            self.nb_precision = "double"
-        if self.interval_non_bond is None:
-            self.interval_non_bond = 12 if self.timestep == "4fs" else 25
-        elif self.interval_non_bond < 1:
-            raise ValueError(f"interval_non_bond must be >= 1, got {self.interval_non_bond}")
+        self.nb_precision, self.interval_non_bond = validate_timestep_and_perf(
+            self.timestep,
+            self.hmr_mass,
+            self.fast_nonbond,
+            self.nb_precision,
+            self.interval_non_bond,
+        )
         if self.cluster not in CLUSTER_DICT:
             raise ValueError(f"Unknown cluster {self.cluster!r}; expected one of {sorted(CLUSTER_DICT)}")
         if self.n_switches < 1:
@@ -728,7 +720,7 @@ class QNEQABFESetup:
         charge_changing_solvent: bool = True,
         interval_non_bond: int | None = None,
     ) -> str:
-        constrain_h = "on" if self.cfg.timestep in {"2fs", "4fs"} and not is_eq1 else "off"
+        constrain_h = "on" if self.cfg.timestep != "1fs" and not is_eq1 else "off"
         hmr_line = (
             f"hmr_mass                  {self.cfg.hmr_mass}\n"
             f"hmr_qatoms                on\n"
@@ -1178,7 +1170,7 @@ class QNEQABFESetup:
                 stage_mode="combined",
             )
 
-        stepsize = {"1fs": 1.0, "2fs": 2.0, "4fs": 4.0}[self.cfg.timestep]
+        stepsize = TIMESTEP_FS[self.cfg.timestep]
         eq_temps = [1, 50, 150, 275, "T_VAR"]
         eq_steps = [self.cfg.eq_steps] * 4 + [self.cfg.eq_final_steps]
         fep_arg = "FEP_VAR" if has_ligand else None
@@ -1190,14 +1182,7 @@ class QNEQABFESetup:
                 eq_seq = f"{lig_serials[0]:<6d} {lig_serials[-1]:<6d} 10.0 0  0"
                 if eff_seq:
                     eq_seq = f"{eq_seq}\n{eff_seq}"
-            if self.cfg.timestep == "4fs":
-                eq_dt = {1: 0.1, 2: 1.0, 3: 2.0, 4: 2.0, 5: 4.0}[idx_eq]
-                eq_bc = {1: 0.2, 2: 2.0, 3: 2.0, 4: 2.0, 5: 4.0}[idx_eq]
-                eq_nb: int | None = 25 if idx_eq <= 4 else None
-            else:
-                eq_dt = 0.2 if idx_eq == 1 else stepsize
-                eq_bc = 0.2 if idx_eq == 1 else (max(2.0, stepsize) if idx_eq <= 4 else 10.0)
-                eq_nb = None
+            eq_dt, eq_bc, eq_nb = resolve_eq_stage_md_params(self.cfg.timestep, idx_eq)
             txt = self._render_md_inp(
                 steps=s_eq,
                 stepsize=eq_dt,
@@ -1301,7 +1286,7 @@ class QNEQABFESetup:
             ]
         )
 
-        stepsize = {"1fs": 1.0, "2fs": 2.0, "4fs": 4.0}[self.cfg.timestep]
+        stepsize = TIMESTEP_FS[self.cfg.timestep]
         inp_txt = self._render_md_inp(
             steps=self.cfg.switch_steps,
             stepsize=stepsize,
@@ -1499,7 +1484,7 @@ if __name__ == "__main__":
             except Exception as exc:
                 logger.warning(f"Symmetry analysis skipped for {sym_source}: {exc}")
 
-        dt_ps = {"1fs": 0.001, "2fs": 0.002, "4fs": 0.004}[self.cfg.timestep]
+        dt_ps = round(TIMESTEP_FS[self.cfg.timestep] * 0.001, 6)
         manifest: dict[str, Any] = {
             "protocol": "neq",
             "mode": self.cfg.mode,

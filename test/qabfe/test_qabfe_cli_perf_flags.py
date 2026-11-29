@@ -212,7 +212,8 @@ def test_qabfe_cli_rejects_negative_hmr_mass(tmp_path: Path, cli_mod):
 
 
 @pytest.mark.parametrize("protocol", ["eq", "neq"])
-def test_qabfe_cli_rejects_4fs_without_hmr(tmp_path: Path, cli_mod, protocol: str):
+@pytest.mark.parametrize("timestep", ["3fs", "4fs"])
+def test_qabfe_cli_rejects_hmr_timesteps_without_hmr(tmp_path: Path, cli_mod, protocol: str, timestep: str):
     lig = _require_tyk2()
     with pytest.raises(ValueError, match="HMR"):
         cli_mod.main_setup(
@@ -220,12 +221,68 @@ def test_qabfe_cli_rejects_4fs_without_hmr(tmp_path: Path, cli_mod, protocol: st
                 "--protocol", protocol,
                 "--mode", "hydration",
                 "--ligand", str(lig),
-                "--timestep", "4fs",
+                "--timestep", timestep,
                 "--dry-run",
                 "--skip-pb",
-                "-o", str(tmp_path / f"bad_4fs_{protocol}"),
+                "-o", str(tmp_path / f"bad_{timestep}_{protocol}"),
             ]
         )
+
+
+def test_qabfe_cli_eq_and_neq_3fs_hmr_defaults_nonbond_16(tmp_path: Path, cli_mod):
+    lig = _require_tyk2()
+    out_eq = tmp_path / "eq_3fs"
+    cli_mod.main_setup(
+        [
+            "--protocol", "eq",
+            "--mode", "hydration",
+            "--ligand", str(lig),
+            "--timestep", "3fs",
+            "--hmr-mass", "2.5",
+            "--fast-nonbond", "on",
+            "--prod-steps", "33333",
+            "--smoke",
+            "--dry-run",
+            "--skip-pb",
+            "-o", str(out_eq),
+        ]
+    )
+    eq_in = out_eq / "water" / "1.elec" / "inputfiles"
+    kv_prod = _kv_map(sorted(eq_in.glob("md_*.inp"))[0].read_text())
+    assert kv_prod["steps"] == "33333"
+    assert kv_prod["stepsize"] == "3.0"
+    assert kv_prod["bath_coupling"] == "10.0"
+    assert kv_prod["non_bond"] == "16"
+    assert kv_prod["hmr_mass"] == "2.5"
+    assert kv_prod["hmr_qatoms"] == "on"
+    assert kv_prod["nb_precision"] == "double"
+    eq1 = _kv_map((eq_in / "eq1.inp").read_text())
+    eq5 = _kv_map((eq_in / "eq5.inp").read_text())
+    assert eq1["stepsize"] == "0.1" and eq1["bath_coupling"] == "0.2" and eq1["non_bond"] == "25"
+    assert eq5["stepsize"] == "3.0" and eq5["bath_coupling"] == "3.0" and eq5["non_bond"] == "16"
+
+    out_neq = tmp_path / "neq_3fs"
+    cli_mod.main_setup(
+        [
+            "--protocol", "neq",
+            "--mode", "hydration",
+            "--ligand", str(lig),
+            "--timestep", "3fs",
+            "--hmr-mass", "2.5",
+            "--fast-nonbond", "on",
+            "--smoke",
+            "--dry-run",
+            "--skip-pb",
+            "-o", str(out_neq),
+        ]
+    )
+    manifest = json.loads((out_neq / "run_manifest.json").read_text())
+    assert manifest["switch_time_ps"] == pytest.approx(1.5)
+    kv_sw = _kv_map((out_neq / "water" / "forward" / "inputfiles" / "switch.inp").read_text())
+    assert kv_sw["stepsize"] == "3.0"
+    assert kv_sw["non_bond"] == "16"
+    assert kv_sw["hmr_mass"] == "2.5"
+    assert kv_sw["hmr_qatoms"] == "on"
 
 
 def test_qabfe_cli_fast_nonbond_defaults_nb_precision_double_and_4fs_nonbond_12(tmp_path: Path, cli_mod):

@@ -44,12 +44,12 @@ def build_setup_parser() -> argparse.ArgumentParser:
     parser.add_argument("--apbs-bin", type=Path, default=Path("/projects/ilfgrid/apps/pymol/bin/apbs"))
     parser.add_argument("-r", "--replicates", type=int, default=5)
     parser.add_argument("-T", "--temperature", type=float, default=298.15)
-    parser.add_argument("--timestep", choices=["1fs", "2fs", "4fs"], default="2fs")
+    parser.add_argument("--timestep", choices=["1fs", "2fs", "3fs", "4fs"], default="2fs")
     parser.add_argument(
         "--hmr-mass",
         type=float,
         default=0.0,
-        help="Target hydrogen mass (amu) for HMR (0.0 disables; e.g. 3.024 for 4fs)",
+        help="Target hydrogen mass (amu) for HMR (0.0 disables; e.g. 2.5 for 3fs, 3.024 for 4fs)",
     )
     parser.add_argument(
         "--fast-nonbond",

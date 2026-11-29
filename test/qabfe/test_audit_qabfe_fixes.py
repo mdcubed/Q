@@ -112,10 +112,16 @@ def test_aud003_config_guards_and_vdw_window_warning(tmp_path: Path, monkeypatch
 
     lig, prot = _require_tyk2()
 
-    with pytest.raises(ValueError, match="HMR"):
-        QABFEConfig(ligand_sdf=lig, out_dir=tmp_path / "eq_bad", mode="hydration", timestep="4fs")
-    with pytest.raises(ValueError, match="HMR"):
-        QNEQABFEConfig(ligand_sdf=lig, out_dir=tmp_path / "neq_bad", mode="hydration", timestep="4fs")
+    for bad_dt in ("3fs", "4fs"):
+        with pytest.raises(ValueError, match="HMR"):
+            QABFEConfig(ligand_sdf=lig, out_dir=tmp_path / f"eq_bad_{bad_dt}", mode="hydration", timestep=bad_dt)
+        with pytest.raises(ValueError, match="HMR"):
+            QNEQABFEConfig(ligand_sdf=lig, out_dir=tmp_path / f"neq_bad_{bad_dt}", mode="hydration", timestep=bad_dt)
+    eq_3fs = QABFEConfig(
+        ligand_sdf=lig, out_dir=tmp_path / "eq_3fs", mode="hydration",
+        timestep="3fs", hmr_mass=2.5, fast_nonbond="on",
+    )
+    assert eq_3fs.nb_precision == "double" and eq_3fs.interval_non_bond == 16
 
     eq_cfg = QABFEConfig(
         ligand_sdf=lig,
