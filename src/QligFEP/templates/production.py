@@ -35,6 +35,18 @@ PRODUCTION_2FS_PARAMS = dict(
     interval_non_bond=25,
 )
 
+PRODUCTION_4FS_PARAMS = dict(
+    steps=2500,
+    stepsize=4.0,
+    temperature="T_VAR",
+    bath_coupling=10.0,
+    constrain_hydrogens=True,
+    interval_output=25,
+    interval_energy=10,
+    interval_trajectory=100,
+    interval_non_bond=12,
+)
+
 PRODUCTION_1FS_PARAMS = dict(
     steps=10000,
     stepsize=1.0,
@@ -49,9 +61,12 @@ PRODUCTION_1FS_PARAMS = dict(
 
 
 def get_production_config(
-    timestep: Literal["1fs", "2fs"],
+    timestep: Literal["1fs", "2fs", "4fs"],
     shell_radius: int,
     distance_restraint_force: float = 0.5,
+    hmr_mass: float = 0.0,
+    fast_nonbond: Literal["on", "off"] | None = None,
+    nb_precision: Literal["double", "mixed"] | None = None,
     **overrides,
 ) -> ProductionConfig:
     """Return production MD configuration for the given timestep.
@@ -60,27 +75,40 @@ def get_production_config(
     for sequence restraints (empty for protein systems).
 
     Args:
-        timestep: Simulation timestep ("1fs" or "2fs")
+        timestep: Simulation timestep ("1fs", "2fs", or "4fs")
         shell_radius: Spherical boundary radius
         distance_restraint_force: Force constant for distance restraints
+        hmr_mass: Target hydrogen mass (amu) for HMR (0.0 disables)
+        fast_nonbond: Q6 [MD] fast_nonbond ("on"/"off", or None to omit)
+        nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None; defaults to
+            "double" when fast_nonbond="on")
         **overrides: Override any base parameter by name (e.g., steps=10000,
             bath_coupling=5.0, interval_energy=5)
 
     Returns:
         ProductionConfig for md_*.inp files
-
-    Examples:
-        # Standard production run
-        config = get_production_config("2fs", shell_radius=25)
-
-        # Extended sampling for difficult targets
-        config = get_production_config("2fs", shell_radius=25, steps=10000)
-
-        # Fine-grained energy output for analysis
-        config = get_production_config("2fs", shell_radius=25, interval_energy=5)
     """
-    base_params = PRODUCTION_2FS_PARAMS if timestep == "2fs" else PRODUCTION_1FS_PARAMS
-    merged_params = {**base_params, **overrides, "shell_radius": shell_radius}
+    if timestep not in {"1fs", "2fs", "4fs"}:
+        raise ValueError(f"Unsupported timestep: {timestep!r}")
+    if timestep == "4fs" and hmr_mass <= 0.0:
+        raise ValueError("timestep='4fs' requires hmr_mass > 0.0 (e.g. 3.024)")
+    if fast_nonbond == "on" and nb_precision is None:
+        nb_precision = "double"
+
+    base_map = {
+        "1fs": PRODUCTION_1FS_PARAMS,
+        "2fs": PRODUCTION_2FS_PARAMS,
+        "4fs": PRODUCTION_4FS_PARAMS,
+    }
+    base_params = base_map[timestep]
+    merged_params = {
+        **base_params,
+        "hmr_mass": hmr_mass,
+        "fast_nonbond": fast_nonbond,
+        "nb_precision": nb_precision,
+        **overrides,
+        "shell_radius": shell_radius,
+    }
 
     return ProductionConfig(
         params=MDParameters(**merged_params),

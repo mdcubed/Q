@@ -233,6 +233,9 @@ class QresFEP:
         separate_scaling: bool = True,
         workdir: Path | None = None,
         softcore_method: str = "standard",
+        hmr_mass: float = 0.0,
+        fast_nonbond: str | None = None,
+        nb_precision: str | None = None,
     ):
         """
         Args:
@@ -276,7 +279,22 @@ class QresFEP:
             )
         if softcore_method not in SOFTCORE_METHODS:
             raise MutationError(f"Unsupported softcore method: {softcore_method!r}")
+        if timestep not in {"1fs", "2fs", "4fs"}:
+            raise ValueError(f"Unsupported timestep: {timestep!r}")
+        if hmr_mass < 0.0:
+            raise ValueError(f"hmr_mass must be >= 0.0, got {hmr_mass}")
+        if timestep == "4fs" and hmr_mass <= 0.0:
+            raise ValueError("timestep='4fs' requires hmr_mass > 0.0 (e.g. 3.024)")
+        if fast_nonbond is not None and fast_nonbond not in {"on", "off"}:
+            raise ValueError(f"Unsupported fast_nonbond: {fast_nonbond!r}")
+        if nb_precision is not None and nb_precision not in {"double", "mixed"}:
+            raise ValueError(f"Unsupported nb_precision: {nb_precision!r}")
+        if fast_nonbond == "on" and nb_precision is None:
+            nb_precision = "double"
         self.softcore_method = softcore_method
+        self.hmr_mass = float(hmr_mass)
+        self.fast_nonbond = fast_nonbond
+        self.nb_precision = nb_precision
         self.cluster = cluster
         self.windows = int(windows)
         self.sampling = sampling
@@ -930,7 +948,11 @@ class QresFEP:
                 f"addbond {first}:SG {second}:SG y\n" for first, second in self.prep.disulfides
             )
 
-        density = sphere_solute_density(self.protein_pdb, self.center, self.radius)
+        density = (
+            sphere_solute_density(self.protein_pdb, self.center, self.radius)
+            if self.system == "protein"
+            else 0.05794
+        )
         params = QprepResFEPParameters(
             libraries=libraries,
             prm=self.prm_name,
@@ -1102,6 +1124,9 @@ class QresFEP:
             self.shell_radius,
             self.eq5_steps,
             separate_scaling=self.separate_scaling,
+            hmr_mass=self.hmr_mass,
+            fast_nonbond=self.fast_nonbond,
+            nb_precision=self.nb_precision,
         )
         for index, config in enumerate(configs):
             if config.use_water_restraint:
@@ -1139,6 +1164,9 @@ class QresFEP:
             steps=self.production_steps,
             interval_output=5,
             separate_scaling=self.separate_scaling,
+            hmr_mass=self.hmr_mass,
+            fast_nonbond=self.fast_nonbond,
+            nb_precision=self.nb_precision,
         )
 
         stage_files = []
@@ -1427,7 +1455,12 @@ class QresFEP:
         # Stage 2 restarts from stage 1's last window.
         substitutions["RESTARTFILE"] = f"{stage_files[0][-1]}.re"
 
-        mpirun = "time mpirun -n $SLURM_NTASKS --map-by core --bind-to core $qdyn"
+        use_mpi = CLUSTER_DICT[self.cluster].get("USE_MPI", True)
+        mpirun = (
+            "time mpirun -n $SLURM_NTASKS --map-by core --bind-to core $qdyn"
+            if use_mpi
+            else "time $qdyn"
+        )
         equilibration = [
             Path(path).stem for path in sorted(glob.glob(str(self.inputfiles / "eq*.inp")))
         ]
@@ -1436,6 +1469,9 @@ class QresFEP:
         in_qfep_block = False
         with open(template) as source, open(target, "w") as out:
             for line in source:
+                if line.startswith("workdir="):
+                    out.write(f'workdir="{self.directory.resolve()}"\n')
+                    continue
                 if line.strip() == "#SBATCH -A ACCOUNT" and "ACCOUNT" not in substitutions:
                     continue
                 # Nonlinear soft-core is not linear in lambda, so qfep's

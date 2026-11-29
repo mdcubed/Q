@@ -357,7 +357,6 @@ class FepReader:
             energies = {}
             method_results = {method: {} for method in self.methods_list}
             failed_replicates = []
-            all_replicates = [i for i in range(1, int(fep_dict["replicates"]) + 1)]
 
             # Process each replicate's energy data
             for rep in replicate_qfep_files:
@@ -374,18 +373,35 @@ class FepReader:
                 energies[repID] = replicate_energies
                 failed_replicates.extend(failed)
 
+            discovered_replicates = sorted(energies.keys())
+            expected_replicates = sorted(set(discovered_replicates) | set(range(1, n_replicates + 1)))
+            for missing_rep in expected_replicates:
+                if missing_rep not in energies:
+                    energies[missing_rep] = np.full(len(self.methods_list), np.nan)
+                    failed_replicates.append(missing_rep)
+
             # Calculate statistics for each energy method
             all_energies_arr = []
             for mname in self.methods_list:
                 method_idx = self.methods_list.index(mname)
-                method_energies = np.array([energies[repID][method_idx] for repID in all_replicates])
+                method_energies = np.array([energies[repID][method_idx] for repID in expected_replicates])
                 all_energies_arr.append(", ".join([f"{n:.3f}" for n in method_energies]))
-                available = np.isfinite(method_energies).any()
+                valid = method_energies[np.isfinite(method_energies)]
+                available = valid.size > 0
+                if valid.size >= 2:
+                    std_val = float(np.std(valid, ddof=1))
+                    sem_val = float(std_val / np.sqrt(valid.size))
+                elif valid.size == 1:
+                    std_val = 0.0
+                    sem_val = 0.0
+                else:
+                    std_val = np.nan
+                    sem_val = np.nan
                 method_results[mname] = {
                     "energies": method_energies.tolist(),
-                    "avg": np.nanmean(method_energies) if available else np.nan,
-                    "sem": float(np.nanstd(method_energies) / np.sqrt(method_energies.size)) if available else np.nan,
-                    "std": np.nanstd(method_energies) if available else np.nan,
+                    "avg": float(np.mean(valid)) if available else np.nan,
+                    "sem": sem_val,
+                    "std": std_val,
                 }
             logger.debug("energies:\n" + "\n".join(all_energies_arr))
 

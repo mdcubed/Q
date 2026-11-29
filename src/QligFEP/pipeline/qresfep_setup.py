@@ -178,6 +178,12 @@ def resfep_options(args, timestep, center):
     opts = ['-mc', args.chain, '-FF', args.ff, '-r', str(args.radius), '-c', args.cluster,
             '-w', str(args.windows), '-s', args.sampling, '-l', args.start, '-ts', timestep,
             '-T', args.temperature, '-R', str(args.replicates), '-t', args.tripeptide]
+    if getattr(args, 'hmr_mass', 0.0) > 0.0:
+        opts += ['--hmr-mass', str(args.hmr_mass)]
+    if getattr(args, 'fast_nonbond', None) is not None:
+        opts += ['--fast-nonbond', args.fast_nonbond]
+    if getattr(args, 'nb_precision', None) is not None:
+        opts += ['--nb-precision', args.nb_precision]
     eq5, prod = args.eq5_steps, args.production_steps  # None: setup_resFEP's own defaults
     if eq5:
         opts += ['-eqs', str(eq5)]
@@ -383,9 +389,16 @@ def parse_args(argv=None):
     s.add_argument('--center', type=float, nargs=3, metavar=('X', 'Y', 'Z'),
                    help='one sphere centre for all mutations (default: the ligand centre with '
                         '--ligands, else one sphere per mutated residue)')
-    s.add_argument('--timestep', default='2fs', choices=('1fs', '2fs'), help='timestep (default 2fs)')
-    s.add_argument('--holo-timestep', choices=('1fs', '2fs'),
+    s.add_argument('--timestep', default='2fs', choices=('1fs', '2fs', '4fs'),
+                   help='timestep (default 2fs; 4fs requires --hmr-mass > 0)')
+    s.add_argument('--holo-timestep', choices=('1fs', '2fs', '4fs'),
                    help='a different timestep for the holo leg only')
+    s.add_argument('--hmr-mass', type=float, default=0.0,
+                   help='target H mass (amu) for HMR (0.0 disables; e.g. 3.024 for 4fs)')
+    s.add_argument('--fast-nonbond', choices=('on', 'off'), default=None,
+                   help='Q6 [MD] fast_nonbond (on/off; omitted uses engine default)')
+    s.add_argument('--nb-precision', choices=('double', 'mixed'), default=None,
+                   help='Q6 [MD] nb_precision (double/mixed; defaults to double with --fast-nonbond on)')
     s.add_argument('--eq5-steps', type=int,
                    help='eq5 length in steps (setup_resFEP -eqs; default: setup_resFEP\'s own)')
     s.add_argument('--production-steps', type=int,

@@ -141,9 +141,30 @@ def parse_arguments(program: str) -> argparse.Namespace:
         "-ts",
         "--timestep",
         dest="timestep",
-        choices=["1fs", "2fs"],
+        choices=["1fs", "2fs", "4fs"],
         default="2fs",
-        help="Simulation timestep, default 2fs",
+        help="Simulation timestep, default 2fs (4fs requires --hmr-mass > 0)",
+    )
+    parser.add_argument(
+        "--hmr-mass",
+        dest="hmr_mass",
+        type=float,
+        default=0.0,
+        help="Target hydrogen mass (amu) for HMR (0.0 disables; e.g. 3.024 for 4fs)",
+    )
+    parser.add_argument(
+        "--fast-nonbond",
+        dest="fast_nonbond",
+        choices=["on", "off"],
+        default=None,
+        help="Q6 [MD] fast_nonbond setting (on/off; omitted to use engine default)",
+    )
+    parser.add_argument(
+        "--nb-precision",
+        dest="nb_precision",
+        choices=["double", "mixed"],
+        default=None,
+        help="Q6 [MD] nb_precision setting (double/mixed; defaults to double when --fast-nonbond on)",
     )
     parser.add_argument(
         "--minimize",

@@ -15,7 +15,7 @@ temperatures=(TEMP_VAR)
 seeds=(RANDOM_SEEDS)
 runs=${#seeds[@]}
 restartfile=RESTARTFILE
-workdir="$( cd -P "$( dirname "$SOURCE" )" && pwd )"
+workdir="${SLURM_SUBMIT_DIR:-$( cd -P "$( dirname "${BASH_SOURCE[0]}" )/.." && pwd )}"
 inputfiles=$workdir/inputfiles
 fepfiles=(FEPS)
 
@@ -53,6 +53,7 @@ QDYN
 # Fail on the first error, so a failed mpirun can't exit 0 and be recorded COMPLETED. Set after
 # `module`, which returns non-zero on some stacks just for unload warnings.
 set -eo pipefail
+export OMP_NUM_THREADS=1
 
 validate_qdyn_logs() {
     local description=$1

@@ -64,19 +64,39 @@ def zero_lj_atom_types(fep_vdw) -> set[str]:
     return zero
 
 
-def nonlinear_softcore_activation(change_vdw, zero_lj_types=("DUM",)) -> dict[int, tuple[int, int]]:
-    """Map endpoint atom types to real-state nonlinear softcore activation flags.
+def nonlinear_softcore_activation(
+    change_vdw,
+    zero_lj_types=("DUM",),
+    charges=None,
+) -> dict[int, tuple[int, int]]:
+    """Map endpoint atom types (and optional partial charges) to real-state nonlinear softcore flags.
 
-    A state is enabled when its atom is real and the other endpoint is DUM, or
-    when its atom has a Lennard-Jones wall that the other endpoint lacks (e.g.
-    a carbon turning into a charged, zero-LJ hydrogen). Mutations between two
-    atoms that both keep their wall, and DUM-to-DUM placeholders, stay hard.
+    A state is enabled when its atom is real (has LJ wall or non-zero charge) and the
+    other endpoint is dummy (zero LJ and zero charge, or ``DUM`` when charges are omitted),
+    or when its atom has a Lennard-Jones wall that the other endpoint lacks (e.g. a carbon
+    turning into a charged, zero-LJ hydrogen). An atom with zero LJ and zero charge in a
+    state is a dummy in that state and never enabled.
     """
+    charge_map: dict[int, tuple[float, float]] = {}
+    if charges is not None:
+        if isinstance(charges, dict):
+            charge_map = {int(k): (float(v[0]), float(v[1])) for k, v in charges.items()}
+        else:
+            for row in charges:
+                charge_map[int(row[0])] = (float(row[1]), float(row[2]))
+
     activation = {}
     for q_idx, type_s1, type_s2 in change_vdw:
-        real_s1, real_s2 = type_s1 != "DUM", type_s2 != "DUM"
+        idx = int(q_idx)
         wall_s1, wall_s2 = type_s1 not in zero_lj_types, type_s2 not in zero_lj_types
-        activation[int(q_idx)] = (
+        if charges is not None and idx in charge_map:
+            q1, q2 = charge_map[idx]
+            dum_s1 = (not wall_s1) and abs(q1) < 1e-12
+            dum_s2 = (not wall_s2) and abs(q2) < 1e-12
+            real_s1, real_s2 = not dum_s1, not dum_s2
+        else:
+            real_s1, real_s2 = type_s1 != "DUM", type_s2 != "DUM"
+        activation[idx] = (
             int((real_s1 and not real_s2) or (wall_s1 and not wall_s2)),
             int((real_s2 and not real_s1) or (wall_s2 and not wall_s1)),
         )
@@ -148,7 +168,7 @@ class QligFEP:
         temperature: str = "298",
         replicates: str = "10",
         sampling: Literal["sigmoidal", "linear", "exponential", "reverse_exponential"] = "sigmoidal",
-        timestep: Literal["1fs", "2fs"] = "2fs",
+        timestep: Literal["1fs", "2fs", "4fs"] = "2fs",
         to_clean: Optional[list[str]] = None,
         water_thresh: Union[float, int] = 1.4,
         dr_force: float = 0.5,
@@ -166,8 +186,26 @@ class QligFEP:
         minimize: bool = False,
         production: bool = False,
         softcore_method: str = "standard",
+        hmr_mass: float = 0.0,
+        fast_nonbond: Optional[Literal["on", "off"]] = None,
+        nb_precision: Optional[Literal["double", "mixed"]] = None,
     ):
+        if timestep not in {"1fs", "2fs", "4fs"}:
+            raise ValueError(f"Unsupported timestep: {timestep!r}")
+        if hmr_mass < 0.0:
+            raise ValueError(f"hmr_mass must be >= 0.0, got {hmr_mass}")
+        if timestep == "4fs" and hmr_mass <= 0.0:
+            raise ValueError("timestep='4fs' requires hmr_mass > 0.0 (e.g. 3.024)")
+        if fast_nonbond is not None and fast_nonbond not in {"on", "off"}:
+            raise ValueError(f"Unsupported fast_nonbond: {fast_nonbond!r}")
+        if nb_precision is not None and nb_precision not in {"double", "mixed"}:
+            raise ValueError(f"Unsupported nb_precision: {nb_precision!r}")
+        if fast_nonbond == "on" and nb_precision is None:
+            nb_precision = "double"
         self.timestep = timestep
+        self.hmr_mass = float(hmr_mass)
+        self.fast_nonbond = fast_nonbond
+        self.nb_precision = nb_precision
         self.minimize = minimize
         self.production = production
         if softcore_method not in {"standard", "beutler", "gapsys"}:
@@ -501,8 +539,14 @@ class QligFEP:
             .shape[0]
         )
 
-        if softcore_method in {"gapsys", "beutler"} and (self.counter_water_atoms or self.counter_ion_vdw):
-            raise ValueError(f"{softcore_method} has not yet been validated for charge-changing counter transformations")
+        net_s1 = sum(float(c[1]) for c in change_charges)
+        net_s2 = sum(float(c[2]) for c in change_charges)
+        if softcore_method in {"gapsys", "beutler"} and (
+            self.counter_water_atoms or self.counter_ion_vdw or abs(net_s1 - net_s2) > 1e-2
+        ):
+            raise ValueError(
+                f"{softcore_method} has not yet been validated for charge-changing or counter transformations"
+            )
 
         # Counter-water Q-atom topology indices (3 per counter-water). Empty
         # unless place_counter_water() populated them (Method 3 only).
@@ -565,7 +609,9 @@ class QligFEP:
                 # regularization. Derive semantics from [change_atoms], not from
                 # ligand-size assumptions, so mixed and future topologies remain
                 # correct.
-                activation = nonlinear_softcore_activation(change_vdw, zero_lj_atom_types(FEP_vdw))
+                activation = nonlinear_softcore_activation(
+                    change_vdw, zero_lj_atom_types(FEP_vdw), charges=change_charges
+                )
                 for i in range(1, lig_tot + 1):
                     flag_s1, flag_s2 = activation.get(i, (0, 0))
                     outfile.write(f"{i:<5}{flag_s1:>10}{flag_s2:>10}\n")
@@ -1162,6 +1208,9 @@ class QligFEP:
                 self.timestep,
                 int(self.sphereradius),
                 minimize=self.minimize,
+                hmr_mass=self.hmr_mass,
+                fast_nonbond=self.fast_nonbond,
+                nb_precision=self.nb_precision,
             )
         ):
             dr_str, seq_str = self._format_restraints_for_eq(
@@ -1277,7 +1326,14 @@ class QligFEP:
         else:  # start == "0.0" or "1"
             eq_lambda1, eq_lambda2 = "1.000", "0.000"
 
-        prod_config = get_production_config(self.timestep, int(self.sphereradius), self.dr_force)
+        prod_config = get_production_config(
+            self.timestep,
+            int(self.sphereradius),
+            self.dr_force,
+            hmr_mass=self.hmr_mass,
+            fast_nonbond=self.fast_nonbond,
+            nb_precision=self.nb_precision,
+        )
 
         # eq files + initial md file
         file_list1 = self._write_equilibration_files(
@@ -1477,7 +1533,15 @@ class QligFEP:
         return file_list1, file_list2, file_list3
 
     def _write_endpoint_file(
-        self, file_out, lambda1, lambda2, steps, distance_restraints, sequence_restraints, lambda_scaling=None
+        self,
+        file_out,
+        lambda1,
+        lambda2,
+        steps,
+        distance_restraints,
+        sequence_restraints,
+        lambda_scaling=None,
+        wall_restraints="",
     ):
         """Write a single non-equilibrium endpoint MD input file via render_md_input.
 
@@ -1488,7 +1552,14 @@ class QligFEP:
         over the run (a switching run); without it the file is a plain equilibrium MD at
         the endpoint.
         """
-        params = get_neq_endpoint_config(self.timestep, int(self.sphereradius), steps)
+        params = get_neq_endpoint_config(
+            self.timestep,
+            int(self.sphereradius),
+            steps,
+            hmr_mass=self.hmr_mass,
+            fast_nonbond=self.fast_nonbond,
+            nb_precision=self.nb_precision,
+        )
         content = render_md_input(
             params=params,
             lambda1=lambda1,
@@ -1498,19 +1569,28 @@ class QligFEP:
             restart_file="RESTARTFILE",
             distance_restraints=distance_restraints,
             sequence_restraints=sequence_restraints,
+            wall_restraints=wall_restraints,
             lambda_scaling=lambda_scaling,
         )
         Path(file_out).write_text(content)
 
-    def write_MD_neq(self, writedir, lig_size1, lig_size2, overlapping_atoms):
+    def write_MD_neq(self, writedir, lig_size1, lig_size2, overlapping_atoms, wall_restraints=""):
         """Write the non-equilibrium input files: eq1-5 (equilibration), relax_{0,1}
         (one-time endpoint relaxation), eq6_{0,1} (endpoint equilibration spacing) and
         neq_{0,1} (lambda switching). State 0 starts at lambda 0.0->1.0 and state 1 at
         1.0->0.0; the run script relaxes each endpoint once, then chains the restarts and
         repeats the switches per replicate. Returns the list of written file names.
         """
+        cw_restraint = self._format_counter_water_restraint()
         file_list = self._write_equilibration_files(
-            writedir, lig_size1, lig_size2, overlapping_atoms, "0.500", "0.500"
+            writedir,
+            lig_size1,
+            lig_size2,
+            overlapping_atoms,
+            "0.500",
+            "0.500",
+            cw_restraint=cw_restraint,
+            wall_restraints=wall_restraints,
         )
 
         dr_str = format_distance_restraints([(a, b) for a, b in overlapping_atoms], force=self.dr_force)
@@ -1520,15 +1600,29 @@ class QligFEP:
             )
         else:  # protein
             seq_str = ""
+        if cw_restraint:
+            seq_str = f"{seq_str}\n{cw_restraint}" if seq_str else cw_restraint
 
         lambda_scaling = f"scaling_parameter          {self.neq_schedule}\nL_sigmoid        {self.neq_L}"
         endpoint_lambdas = {"0": ("0.000", "1.000"), "1": ("1.000", "0.000")}
         for state, (lambda1, lambda2) in endpoint_lambdas.items():
             self._write_endpoint_file(
-                writedir + f"/relax_{state}.inp", lambda1, lambda2, self.neq_relax_steps, dr_str, seq_str
+                writedir + f"/relax_{state}.inp",
+                lambda1,
+                lambda2,
+                self.neq_relax_steps,
+                dr_str,
+                seq_str,
+                wall_restraints=wall_restraints,
             )
             self._write_endpoint_file(
-                writedir + f"/eq6_{state}.inp", lambda1, lambda2, self.neq_eq_steps, dr_str, seq_str
+                writedir + f"/eq6_{state}.inp",
+                lambda1,
+                lambda2,
+                self.neq_eq_steps,
+                dr_str,
+                seq_str,
+                wall_restraints=wall_restraints,
             )
             self._write_endpoint_file(
                 writedir + f"/neq_{state}.inp",
@@ -1538,6 +1632,7 @@ class QligFEP:
                 dr_str,
                 seq_str,
                 lambda_scaling,
+                wall_restraints=wall_restraints,
             )
             file_list += [f"relax_{state}.inp", f"eq6_{state}.inp", f"neq_{state}.inp"]
         return file_list
@@ -1568,14 +1663,17 @@ class QligFEP:
         ncores = max(n_switches, int(replacements["NTASKS"]))
         replacements["NTASKS"] = str(ncores)
         logger.info(f"NEQ run: {n_switches} switches per replicate on {ncores} cores (one concurrent wave).")
+        temps = [t.strip() for t in str(self.temperature).split(",") if t.strip()]
         with open(src) as infile, open(tgt, "w") as outfile:
             for line in infile:
                 if line.strip() == "#SBATCH --array=1-TOTAL_JOBS":
-                    replacements["TOTAL_JOBS"] = str(self.replicates)
+                    replacements["TOTAL_JOBS"] = str(int(self.replicates) * len(temps))
                 if line.strip() == "temperatures=(TEMP_VAR)":
-                    replacements["TEMP_VAR"] = str(self.temperature)
+                    replacements["TEMP_VAR"] = " ".join(temps)
                 if line.strip() == "seeds=(RANDOM_SEEDS)":
                     replacements["RANDOM_SEEDS"] = " ".join([str(s) for s in self.seeds])
+                if line.startswith("workdir="):
+                    line = f'workdir="{Path(writedir).resolve().parent}"\n'
                 if line.strip() == "#SBATCH -A ACCOUNT":
                     try:  # Try to take account info - not for all clusters!
                         replacements["ACCOUNT"]
@@ -1633,10 +1731,23 @@ class QligFEP:
     def _write_local_runfile(self, writedir, file_list):
         """Generate a local run script using the Python template."""
         cluster_config = CLUSTER_DICT[self.cluster]
-        eq_basenames = [Path(f).stem for f in sorted(glob.glob(writedir + "/eq*.inp"))]
+        eq_basenames = (
+            [Path(f).stem for f in file_list[0] if Path(f).name.startswith("eq")]
+            if file_list and file_list[0]
+            else [Path(f).stem for f in sorted(glob.glob(writedir + "/eq*.inp"))]
+        )
 
-        # Collect MD basenames in execution order
-        if self.start == "1":
+        # Collect MD basenames in execution order without picking up stale files
+        if file_list and file_list[0]:
+            initial_mds = [Path(f).stem for f in file_list[0] if Path(f).name.startswith("md")]
+            if self.start == "1":
+                md_basenames = initial_mds + [Path(f).stem for f in file_list[1]]
+            else:
+                md_basenames = initial_mds
+                for md1, md2 in zip(file_list[1], file_list[2]):
+                    md_basenames.append(Path(md1).stem)
+                    md_basenames.append(Path(md2).stem)
+        elif self.start == "1":
             md_basenames = [Path(f).stem for f in reversed(sorted(glob.glob(writedir + "/md*.inp")))]
         elif self.start == "0.5":
             md_1 = file_list[1]
@@ -1651,7 +1762,7 @@ class QligFEP:
             qfep_path=cluster_config["QFEP"],
             use_mpi=cluster_config["USE_MPI"],
             ntasks=int(cluster_config["NTASKS"]),
-            temperatures=self.temperature.split(","),
+            temperatures=[t.strip() for t in str(self.temperature).split(",") if t.strip()],
             seeds=self.seeds,
             eq_files=eq_basenames,
             md_files=md_basenames,
@@ -1679,10 +1790,18 @@ class QligFEP:
 
         src = CONFIGS["INPUT_DIR"] + "/run.sh"
         tgt = writedir + "/run" + self.cluster + ".sh"
-        EQ_files = sorted(glob.glob(writedir + "/eq*.inp"))
+        EQ_files = (
+            [f for f in file_list[0] if Path(f).name.startswith("eq")]
+            if file_list and file_list[0]
+            else sorted(glob.glob(writedir + "/eq*.inp"))
+        )
 
         if self.start == "1":
-            MD_files = reversed(sorted(glob.glob(writedir + "/md*.inp")))
+            MD_files = (
+                [f for f in file_list[0] if Path(f).name.startswith("md")] + list(file_list[1])
+                if file_list and file_list[0]
+                else reversed(sorted(glob.glob(writedir + "/md*.inp")))
+            )
 
         elif self.start == "0.5":
             md_1 = file_list[1]
@@ -1692,18 +1811,28 @@ class QligFEP:
         # spreading ranks evenly across sockets, ignoring how many cores SLURM placed on each; on an
         # uneven split (e.g. 6+2 of 8) that maps more ranks to the small socket than it has cores, and
         # --bind-to core then refuses to launch ("binding more processes than cpus on a resource").
-        mpirun = "time mpirun -n $SLURM_NTASKS --map-by core --bind-to core $qdyn"
+        use_mpi = CLUSTER_DICT[self.cluster].get("USE_MPI", True)
+        mpirun = (
+            "time mpirun -n $SLURM_NTASKS --map-by core --bind-to core $qdyn"
+            if use_mpi
+            else "time $qdyn"
+        )
 
         replacements = dict(CLUSTER_DICT[self.cluster])
         replacements["FEPS"] = "FEP1.fep"
+        temps = [t.strip() for t in str(self.temperature).split(",") if t.strip()]
+        nonlinear = getattr(self, "softcore_method", "standard") in {"gapsys", "beutler"}
+        in_qfep_block = False
         with open(src) as infile, open(tgt, "w") as outfile:
             for line in infile:
                 if line.strip() == "#SBATCH --array=1-TOTAL_JOBS":
-                    replacements["TOTAL_JOBS"] = str(self.replicates)
+                    replacements["TOTAL_JOBS"] = str(int(self.replicates) * len(temps))
                 if line.strip() == "temperatures=(TEMP_VAR)":
-                    replacements["TEMP_VAR"] = str(self.temperature)
+                    replacements["TEMP_VAR"] = " ".join(temps)
                 if line.strip() == "seeds=(RANDOM_SEEDS)":
                     replacements["RANDOM_SEEDS"] = " ".join([str(s) for s in self.seeds])
+                if line.startswith("workdir="):
+                    line = f'workdir="{Path(writedir).resolve().parent}"\n'
                 if line.strip() == "#SBATCH -A ACCOUNT":
                     try:  # Try to take account info - not for all clusters!
                         replacements["ACCOUNT"]
@@ -1726,11 +1855,22 @@ class QligFEP:
                     except Exception as e:
                         logger.error(f"Something went wrong while defining the jobname:\n{e}")
                         line = ""
-                if (
-                    getattr(self, "softcore_method", "standard") in {"gapsys", "beutler"}
-                    and "< qfep.inp" in line
-                ):
-                    line = 'qligfep_fhe_analyze . -T "$temperature" -o foreign_bar > foreign_bar.out\n'
+                if nonlinear and line.strip() == "#QFEP_BEGIN":
+                    in_qfep_block = True
+                    outfile.write(
+                        'qligfep_fhe_analyze . -T "$temperature" -o foreign_bar > foreign_bar.out || {\n'
+                        '    echo "ERROR: qligfep_fhe_analyze failed for FEP$((index+1)) replicate $run_num"\n'
+                        '    exit 1\n'
+                        '}\n'
+                        'if [ ! -s foreign_bar.json ]; then\n'
+                        '    echo "ERROR: foreign_bar.json missing or empty for FEP$((index+1)) replicate $run_num"\n'
+                        '    exit 1\n'
+                        'fi\n'
+                    )
+                    continue
+                if in_qfep_block:
+                    in_qfep_block = line.strip() != "#QFEP_END"
+                    continue
                 outline = replace(line, replacements)
                 # This configuration is not available for CSB
                 if outline.strip().startswith("#SBATCH --mem-per-cpu=512") and self.cluster == "CSB":
@@ -1768,9 +1908,10 @@ class QligFEP:
         qfep_out = self.write_dir + "/inputfiles/qfep.inp"
         # TO DO: multiple files will need to be written out for temperature range
         energy_files = format_energy_files(lambdas)
+        first_temperature = float(str(self.temperature).split(",")[0].strip())
         content = render_qfep_input(
             total_lambdas=len(lambdas),
-            temperature=float(self.temperature),
+            temperature=first_temperature,
             windows=windows,
             energy_files=energy_files,
         )
@@ -1902,14 +2043,14 @@ class QligFEP:
             solvent = "4 water.pdb"
             solvate = True
 
-        pdb_df = read_pdb_to_dataframe(Path(writedir) / self.pdb_fname)
-        density = self.get_sphere_density(pdb_df) if self.system == "protein" else 0.05794
-
         # We reindex the residues prior to defining the cysbonds because Q considers
         # the first residue to be always 1, regardless of the numbering in the PDB file.
-        reindex_pdb_residues(Path(writedir) / self.pdb_fname, Path(writedir) / self.pdb_fname)
+        merged_pdb_path = Path(writedir) / self.pdb_fname
+        reindex_pdb_residues(merged_pdb_path, merged_pdb_path)
+        pdb_df = read_pdb_to_dataframe(merged_pdb_path)
+        density = self.get_sphere_density(pdb_df) if self.system == "protein" else 0.05794
         cysbond_str = handle_cysbonds(
-            self.cysbond, Path(writedir) / self.pdb_fname, comment_out=(self.system != "protein")
+            self.cysbond, merged_pdb_path, comment_out=(self.system != "protein")
         )
         if self.system == "protein" and self.cysbond == "auto" and cysbond_str != "":
             # cysbond shouldn't be there if the AA is out of the sphere radius
@@ -1938,8 +2079,7 @@ class QligFEP:
                         )
                 else:
                     logger.warning(f"Atom information not found for bond {line}.")
-            if new_cysbond_str:
-                cysbond_str = new_cysbond_str
+            cysbond_str = new_cysbond_str
 
         params = QprepFEPParameters(
             ff_lib=self.lib_file,

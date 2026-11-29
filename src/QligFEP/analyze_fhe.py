@@ -174,22 +174,45 @@ def _bar_delta_f(forward: np.ndarray, reverse: np.ndarray, beta: float) -> float
 
 
 
+def _bar_sem_kcal(weights_forward: np.ndarray, weights_reverse: np.ndarray, beta: float) -> float:
+    """Asymptotic BAR standard error in kcal/mol from Fermi weights (uncorrelated limit)."""
+    nf = weights_forward.size
+    nr = weights_reverse.size
+    if nf < 2 and nr < 2:
+        return 0.0
+    var_f = float(np.var(weights_forward, ddof=1)) if nf >= 2 else 0.0
+    var_r = float(np.var(weights_reverse, ddof=1)) if nr >= 2 else 0.0
+    slope = float(
+        np.sum(weights_forward * (1.0 - weights_forward))
+        + np.sum(weights_reverse * (1.0 - weights_reverse))
+    )
+    if slope <= 0.0:
+        return 0.0
+    var_beta_df = (nf * var_f + nr * var_r) / (slope * slope)
+    return float(np.sqrt(max(0.0, var_beta_df)) / beta)
+
+
 def analyze_fhe(
     paths: list[str | Path],
     temperature: float = 298.0,
     skip: int = DEFAULT_SKIP,
     stride: int = 1,
+    skip_fraction: float | None = None,
 ) -> dict:
     """Analyze adjacent windows and return BAR/overlap diagnostics.
 
-    ``skip`` discards initial records from every window as burn-in. ``stride``
-    then selects every Nth retained record; it controls analysis density but
-    does not make temporally correlated configurations independent.
+    ``skip`` discards initial records from every window as burn-in (or, if
+    ``skip_fraction`` is given in ``[0, 1)``, ``int(floor(n_frames * skip_fraction))``
+    per window, useful for short/4fs trajectories). ``stride`` then selects every
+    Nth retained record; it controls analysis density but does not make temporally
+    correlated configurations independent.
     """
     if not np.isfinite(temperature) or temperature <= 0:
         raise ValueError("temperature must be positive")
     if skip < 0:
         raise ValueError("skip must be non-negative")
+    if skip_fraction is not None and (not np.isfinite(skip_fraction) or not (0.0 <= skip_fraction < 1.0)):
+        raise ValueError("skip_fraction must be in [0, 1)")
     if stride < 1:
         raise ValueError("stride must be positive")
     beta = 1.0 / (KB_KCAL * temperature)
@@ -207,9 +230,10 @@ def analyze_fhe(
         hamiltonian_metadata.add((sample.method, sample.softcore_parameters))
         if len(hamiltonian_metadata) > 1:
             raise ValueError("cannot combine different softcore methods/parameters or incomplete Hamiltonian metadata")
-        sample.values = sample.values[skip::stride]
+        effective_skip = int(sample.values.shape[0] * skip_fraction) if skip_fraction is not None else skip
+        sample.values = sample.values[effective_skip::stride]
         if sample.values.shape[0] == 0:
-            raise ValueError(f"{sample.path}: no frames remain after skip={skip}, stride={stride}")
+            raise ValueError(f"{sample.path}: no frames remain after skip={effective_skip}, stride={stride}")
         grouped.setdefault(sample.source_lambda2, []).append(sample)
         formats.add(sample.format)
     if len(grouped) < 2:
@@ -223,6 +247,7 @@ def analyze_fhe(
                     raise ValueError(f"{sample.path}: missing source window for target lambda2={target}")
     results = []
     cumulative = 0.0
+    total_var = 0.0
     for lambda_i, lambda_j in zip(windows, windows[1:]):
         samples_i = grouped[lambda_i]
         samples_j = grouped[lambda_j]
@@ -234,6 +259,8 @@ def analyze_fhe(
         count_offset = np.log(work_forward.size / work_reverse.size)
         weights_forward = _fermi_weights(beta * (work_forward - delta_g) + count_offset)
         weights_reverse = _fermi_weights(beta * (work_reverse + delta_g) - count_offset)
+        delta_g_sem = _bar_sem_kcal(weights_forward, weights_reverse, beta)
+        total_var += delta_g_sem * delta_g_sem
         acceptance_forward = float(weights_forward.mean())
         acceptance_reverse = float(weights_reverse.mean())
         ess_forward = _weight_ess(weights_forward)
@@ -248,6 +275,7 @@ def analyze_fhe(
                 "frames_forward": int(work_forward.size),
                 "frames_reverse": int(work_reverse.size),
                 "delta_g_kcal": delta_g,
+                "delta_g_sem_kcal": delta_g_sem,
                 "cumulative_delta_g_kcal": cumulative,
                 "mean_forward_work_kcal": float(work_forward.mean()),
                 "mean_reverse_work_kcal": float(work_reverse.mean()),
@@ -267,9 +295,14 @@ def analyze_fhe(
         "softcore_parameters": next(iter(hamiltonian_metadata))[1],
         "temperature_K": temperature,
         "beta_per_kcal": beta,
-        "frame_selection": {"skip": skip, "stride": stride},
+        "frame_selection": (
+            {"skip_fraction": skip_fraction, "stride": stride}
+            if skip_fraction is not None
+            else {"skip": skip, "stride": stride}
+        ),
         "windows": windows,
         "total_delta_g_kcal": cumulative,
+        "total_delta_g_sem_kcal": float(np.sqrt(total_var)),
         "poor_windows": sum(row["poor_overlap"] for row in results),
         "adjacent": results,
     }
@@ -297,6 +330,12 @@ def main_exe() -> None:
         default=DEFAULT_SKIP,
         help=f"initial records to discard from every window (default: {DEFAULT_SKIP})",
     )
+    parser.add_argument(
+        "--skip-fraction",
+        type=float,
+        default=None,
+        help="discard this fraction in [0, 1) of frames per window instead of fixed --skip",
+    )
     parser.add_argument("--stride", type=int, default=1, help="retain every Nth record after burn-in")
     parser.add_argument("-o", "--output-prefix", default="foreign_bar")
     args = parser.parse_args()
@@ -308,7 +347,13 @@ def main_exe() -> None:
             paths.extend(sorted(path.glob("*.fhe")))
         else:
             paths.append(path)
-    result = analyze_fhe(paths, temperature=args.temperature, skip=args.skip, stride=args.stride)
+    result = analyze_fhe(
+        paths,
+        temperature=args.temperature,
+        skip=args.skip,
+        stride=args.stride,
+        skip_fraction=args.skip_fraction,
+    )
     write_results(result, args.output_prefix)
     print(f"Delta G = {result['total_delta_g_kcal']:.6f} kcal/mol")
     print(f"Poor-overlap windows: {result['poor_windows']} / {len(result['adjacent'])}")

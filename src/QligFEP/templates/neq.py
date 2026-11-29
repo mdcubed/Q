@@ -19,6 +19,17 @@ NEQ_ENDPOINT_2FS_PARAMS = dict(
     interval_trajectory=100000000,
 )
 
+NEQ_ENDPOINT_4FS_PARAMS = dict(
+    stepsize=4.0,
+    temperature="T_VAR",
+    bath_coupling=10.0,
+    constrain_hydrogens=True,
+    constrain_solute=True,
+    interval_output=10,
+    interval_trajectory=100000000,
+    interval_non_bond=12,
+)
+
 NEQ_ENDPOINT_1FS_PARAMS = dict(
     stepsize=1.0,
     temperature="T_VAR",
@@ -31,9 +42,12 @@ NEQ_ENDPOINT_1FS_PARAMS = dict(
 
 
 def get_neq_endpoint_config(
-    timestep: Literal["1fs", "2fs"],
+    timestep: Literal["1fs", "2fs", "4fs"],
     shell_radius: int,
     steps: int,
+    hmr_mass: float = 0.0,
+    fast_nonbond: Literal["on", "off"] | None = None,
+    nb_precision: Literal["double", "mixed"] | None = None,
 ) -> MDParameters:
     """Return the MD parameters for a non-equilibrium endpoint input file.
 
@@ -42,12 +56,33 @@ def get_neq_endpoint_config(
     caller). Temperature stays as the "T_VAR" placeholder the run script fills.
 
     Args:
-        timestep: Simulation timestep ("1fs" or "2fs")
+        timestep: Simulation timestep ("1fs", "2fs", or "4fs")
         shell_radius: Spherical boundary radius
         steps: Number of MD steps for this endpoint file
+        hmr_mass: Target hydrogen mass (amu) for HMR (0.0 disables)
+        fast_nonbond: Q6 [MD] fast_nonbond ("on"/"off", or None to omit)
+        nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None)
 
     Returns:
         MDParameters for a relax/eq6/neq .inp file
     """
-    base_params = NEQ_ENDPOINT_2FS_PARAMS if timestep == "2fs" else NEQ_ENDPOINT_1FS_PARAMS
-    return MDParameters(**base_params, steps=steps, shell_radius=shell_radius)
+    if timestep not in {"1fs", "2fs", "4fs"}:
+        raise ValueError(f"Unsupported timestep: {timestep!r}")
+    if timestep == "4fs" and hmr_mass <= 0.0:
+        raise ValueError("timestep='4fs' requires hmr_mass > 0.0 (e.g. 3.024)")
+    if fast_nonbond == "on" and nb_precision is None:
+        nb_precision = "double"
+    base_map = {
+        "1fs": NEQ_ENDPOINT_1FS_PARAMS,
+        "2fs": NEQ_ENDPOINT_2FS_PARAMS,
+        "4fs": NEQ_ENDPOINT_4FS_PARAMS,
+    }
+    base_params = base_map[timestep]
+    return MDParameters(
+        **base_params,
+        steps=steps,
+        shell_radius=shell_radius,
+        hmr_mass=hmr_mass,
+        fast_nonbond=fast_nonbond,
+        nb_precision=nb_precision,
+    )

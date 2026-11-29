@@ -60,6 +60,12 @@ def create_call(**kwargs):
         template += " -sc {softcore_method}"
     if "charge_method" in kwargs and kwargs["charge_method"] != "ion_match":
         template += " -cm {charge_method}"
+    if kwargs.get("hmr_mass", 0.0) > 0.0:
+        template += " --hmr-mass {hmr_mass}"
+    if kwargs.get("fast_nonbond") is not None:
+        template += " --fast-nonbond {fast_nonbond}"
+    if kwargs.get("nb_precision") is not None:
+        template += " --nb-precision {nb_precision}"
     return template.format(**kwargs)
 
 
@@ -172,6 +178,9 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
                 protein_charge=protein_charge,
                 softcore_method=args.softcore_method,
                 charge_method=args.charge_method,
+                hmr_mass=getattr(args, "hmr_mass", 0.0),
+                fast_nonbond=getattr(args, "fast_nonbond", None),
+                nb_precision=getattr(args, "nb_precision", None),
             )
             command = create_call(**call_kwargs)
             logger.info(f"Submitting the command:\n{command}")

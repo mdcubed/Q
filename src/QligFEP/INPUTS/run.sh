@@ -15,7 +15,7 @@ temperatures=(TEMP_VAR)
 seeds=(RANDOM_SEEDS)
 runs=${#seeds[@]}
 restartfile=md_0000_1000.re
-workdir="$( cd -P "$( dirname "$SOURCE" )" && pwd )"
+workdir="${SLURM_SUBMIT_DIR:-$( cd -P "$( dirname "${BASH_SOURCE[0]}" )/.." && pwd )}"
 inputfiles=$workdir/inputfiles
 fepfiles=(FEPS)
 
@@ -72,6 +72,7 @@ QDYN
 # Fail on the first error, so a failed mpirun can't exit 0 and be recorded COMPLETED. Set after
 # `module`, which returns non-zero on some stacks just for unload warnings.
 set -eo pipefail
+export OMP_NUM_THREADS=1
 
 starttime=$(date +%s)
 starttime_readable=$(date)
@@ -146,10 +147,9 @@ if [ $index -lt 1 ]; then
 #EQ_FILES
 fi
 #RUN_FILES
-timeout 3m QFEP < qfep.inp > qfep.out || [ $? -eq 124 ]
 
 # qdyn's serial abort still exits 0, so a completed run is confirmed by "terminated normally" in
-# its log, not by the exit code. Failing here also stops FEP N+1 from starting on a bad eq5.re.
+# its log, not by the exit code. Failing here also stops FEP N+1 or analysis from running on a bad MD run.
 incomplete=""
 logs_to_check=(md*.log)  # only the first FEP equilibrates; later ones inherit eq5.re
 if [ $index -lt 1 ]; then
@@ -163,5 +163,30 @@ if [ -n "$incomplete" ]; then
     echo "ERROR: logs without a normal qdyn termination:$incomplete"
     exit 1
 fi
+
+#QFEP_BEGIN
+timeout 3m QFEP < qfep.inp > qfep.out || {
+    qfep_rc=$?
+    echo "ERROR: qfep failed for FEP$((index+1)) replicate $run_num with exit status $qfep_rc."
+    exit 1
+}
+if [ ! -s qfep.out ]; then
+    echo "ERROR: qfep produced an empty output for FEP$((index+1)) replicate $run_num."
+    exit 1
+fi
+if grep -q "ERROR:" qfep.out; then
+    echo "ERROR: qfep reported an error for FEP$((index+1)) replicate $run_num."
+    exit 1
+fi
+if ! awk '
+    /^# Part 3: Bin-averaged summary:/ {in_part3=1; next}
+    /^# Part [4-9]:/ {in_part3=0}
+    in_part3 && $1 !~ /^#/ && NF >= 8 {complete=1}
+    END {exit complete ? 0 : 1}
+' qfep.out; then
+    echo "ERROR: qfep Part 3 is incomplete for FEP$((index+1)) replicate $run_num."
+    exit 1
+fi
+#QFEP_END
 done
 #CLEANUP

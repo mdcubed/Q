@@ -102,6 +102,7 @@ def render_local_run(config: LocalRunConfig) -> str:
     template = dedent(f"""\
     #!/bin/bash
     set -uo pipefail
+    export OMP_NUM_THREADS=1
 
     temperatures=({" ".join(config.temperatures)})
     seeds=({" ".join(str(s) for s in config.seeds)})
@@ -152,13 +153,14 @@ def render_local_run(config: LocalRunConfig) -> str:
 
     if [ $index -lt 1 ]; then
     cp $inputfiles/eq*.inp .
-    sed -i "" "s/SEED_VAR/$seed/" eq1.inp
+    sed "s/SEED_VAR/$seed/" eq1.inp > eq1.inp.tmp && mv eq1.inp.tmp eq1.inp
     else
         lastfep=FEP$index
         cp $workdir/$lastfep/$temperature/$run_num/$finalMDrestart $rundir/eq5.re
     fi
-    sed -i "" "s/T_VAR/$temperature/" *.inp
-    sed -i "" "s/FEP_VAR/$fepfile/" *.inp
+    for inp in *.inp; do
+        sed -e "s/T_VAR/$temperature/" -e "s/FEP_VAR/$fepfile/" "$inp" > "$inp.tmp" && mv "$inp.tmp" "$inp"
+    done
 
     failed=0
 

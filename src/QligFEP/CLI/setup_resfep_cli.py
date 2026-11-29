@@ -156,8 +156,29 @@ def parse_arguments() -> argparse.Namespace:
         "--timestep",
         dest="timestep",
         default="2fs",
-        choices=["1fs", "2fs"],
-        help="Simulation timestep. Defaults to 2fs.",
+        choices=["1fs", "2fs", "4fs"],
+        help="Simulation timestep (4fs requires --hmr-mass > 0). Defaults to 2fs.",
+    )
+    optional.add_argument(
+        "--hmr-mass",
+        dest="hmr_mass",
+        type=float,
+        default=0.0,
+        help="Target hydrogen mass (amu) for HMR (0.0 disables; e.g. 3.024 for 4fs).",
+    )
+    optional.add_argument(
+        "--fast-nonbond",
+        dest="fast_nonbond",
+        choices=["on", "off"],
+        default=None,
+        help="Q6 [MD] fast_nonbond setting (on/off; omitted to use engine default).",
+    )
+    optional.add_argument(
+        "--nb-precision",
+        dest="nb_precision",
+        choices=["double", "mixed"],
+        default=None,
+        help="Q6 [MD] nb_precision setting (double/mixed; defaults to double when --fast-nonbond on).",
     )
     optional.add_argument(
         "-T",
@@ -336,6 +357,15 @@ def _qresfep_options(args: argparse.Namespace) -> list[str]:
     softcore_method = getattr(args, "softcore_method", "standard")
     if softcore_method != "standard":
         options += ["-sc", softcore_method]
+    hmr_mass = getattr(args, "hmr_mass", 0.0)
+    if hmr_mass > 0.0:
+        options += ["--hmr-mass", str(hmr_mass)]
+    fast_nonbond = getattr(args, "fast_nonbond", None)
+    if fast_nonbond is not None:
+        options += ["--fast-nonbond", fast_nonbond]
+    nb_precision = getattr(args, "nb_precision", None)
+    if nb_precision is not None:
+        options += ["--nb-precision", nb_precision]
     if args.to_clean:
         options += ["-clean", *args.to_clean]
     if not args.write_trajectories:
