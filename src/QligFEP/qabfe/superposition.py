@@ -19,14 +19,13 @@ from typing import Any
 
 import numpy as np
 
+from .charge_correction import WATER_RESNAMES
 from .restraint_math import (
     KB_KCAL,
     BoreschParams,
     analytical_dg_restr,
     compute_boresch_coords,
 )
-
-WATER_RESNAMES = frozenset({"HOH", "WAT", "TIP", "TIP3", "SPC", "SOL"})
 
 
 def _parse_pdb_atoms_minimal(pdb_path: str | Path) -> list[dict[str, Any]]:

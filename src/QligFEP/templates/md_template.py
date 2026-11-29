@@ -73,8 +73,13 @@ class MDParameters:
     # own pocket. Turn on to relax only the environment around fixed ligand poses.
     minimize_freeze_qatoms: bool = False
 
+    # Q6 CPU optimization & Hydrogen Mass Repartitioning (omitted when default/None)
+    hmr_mass: float = 0.0  # amu; 0.0 disables HMR
+    fast_nonbond: str | None = None  # "on" or "off"; None omits (engine default)
+    nb_precision: str | None = None  # "double" or "mixed"; None omits (engine default)
+
     def __post_init__(self) -> None:
-        """Normalize and validate the engine's two-part algorithm selector."""
+        """Normalize and validate the engine's two-part algorithm selector and CPU-opt fields."""
         methods = self.constraint_algorithm.lower().split()
         if len(methods) != 2:
             raise ValueError("constraint_algorithm requires solute and solvent methods")
@@ -84,6 +89,12 @@ class MDParameters:
         if solvent not in {"shake", "lincs", "settle"}:
             raise ValueError(f"unsupported solvent constraint algorithm: {solvent}")
         self.constraint_algorithm = f"{solute} {solvent}"
+        if self.hmr_mass < 0.0:
+            raise ValueError(f"hmr_mass must be >= 0.0, got {self.hmr_mass}")
+        if self.fast_nonbond is not None and self.fast_nonbond not in {"on", "off"}:
+            raise ValueError(f"Unsupported fast_nonbond: {self.fast_nonbond!r}")
+        if self.nb_precision is not None and self.nb_precision not in {"double", "mixed"}:
+            raise ValueError(f"Unsupported nb_precision: {self.nb_precision!r}")
 
 
 def onoff(val: bool) -> str:
@@ -173,6 +184,17 @@ def render_md_input(
     foreign_mode_setting = (
         f"foreign_hamiltonian_mode  {foreign_hamiltonian_mode}\n" if foreign_lambdas else ""
     )
+    hmr_setting = f"hmr_mass                  {params.hmr_mass}\n" if params.hmr_mass > 0.0 else ""
+    fast_nonbond_setting = (
+        f"fast_nonbond              {params.fast_nonbond}\n"
+        if params.fast_nonbond is not None
+        else ""
+    )
+    nb_precision_setting = (
+        f"nb_precision              {params.nb_precision}\n"
+        if params.nb_precision is not None
+        else ""
+    )
 
     return f"""\
 [MD]
@@ -187,6 +209,9 @@ constrain_solute          {onoff(params.constrain_solute)}
 constraint_algorithm      {params.constraint_algorithm}
 lrf                       {onoff(params.lrf)}
 separate_scaling          {onoff(params.separate_scaling)}
+{hmr_setting}\
+{fast_nonbond_setting}\
+{nb_precision_setting}\
 {foreign_mode_setting}\
 {minimization_settings}\
 

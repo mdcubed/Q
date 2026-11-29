@@ -1,3 +1,4 @@
+import warnings
 from multiprocessing import cpu_count
 
 from QligFEP import SRC
@@ -17,20 +18,10 @@ Q_DIR = SRC / "q6"
 BIN = Q_DIR / "bin/q6"
 
 if not BIN.exists():
-    raise FileNotFoundError(
-        f"Could not find {BIN}.\n"
-        "The qprep binary was not compiled during installation.\n"
-        "This can happen if gfortran was not available during pip install.\n\n"
-        "To fix this, please:\n"
-        "  1. Install gfortran:\n"
-        "     micromamba install gfortran -c conda-forge\n"
-        "  2. Recompile qprep manually:\n"
-        f"     cd {Q_DIR}\n"
-        "     make qprep COMP=gcc\n"
-        "     mkdir -p bin/q6 && mv qprep bin/q6/\n\n"
-        "For HPC users who need MPI support, also run:\n"
-        f"     cd {Q_DIR}\n"
-        "     make mpi COMP=gcc\n"
+    warnings.warn(
+        f"Could not find {BIN}. Compile Q binaries in {Q_DIR} before running simulations.",
+        RuntimeWarning,
+        stacklevel=2,
     )
 
 # some example schrodinger directory
@@ -200,6 +191,28 @@ ILF = {
     **Q_PATHS,
 }
 
+ILF_SERIAL = {
+    # 1-core serial Q6 profile on ILFGrid (optimal for AVX-512 fast_nonbond + HMR on small/medium spheres).
+    "NODES": "1",
+    "NTASKS": "1",
+    "TIME": nljoin(
+        ["UNLIMITED", "#SBATCH --partition=cpu_jobs", "#SBATCH --qos=cpu", "#SBATCH --cpus-per-task=2"]
+    ).rstrip("\n"),
+    "MODULES": nljoin(
+        [
+            "module purge",
+            "module load openmpi/4.1.0",
+        ]
+    ),
+    "USE_MPI": False,
+    "QDYN": "qdyn=" + str((BIN / "qdyn").absolute()),
+    "QDYNP": Q_PATHS["QDYNP"],
+    "QDYN_NEQ": Q_PATHS["QDYN_NEQ"],
+    "QPREP": Q_PATHS["QPREP"],
+    "QFEP": Q_PATHS["QFEP"],
+    "QCALC": Q_PATHS["QCALC"],
+}
+
 LOCAL = {
     "NODES": "1",
     "NTASKS": "1",
@@ -230,6 +243,7 @@ CLUSTER_DICT = {
     "DARDEL": DARDEL,
     "HABROK": HABROK,
     "ILF": ILF,
+    "ILF_SERIAL": ILF_SERIAL,
     "LOCAL": LOCAL,
     "LOCALP": LOCALP,
 }

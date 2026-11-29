@@ -113,7 +113,13 @@ def parser():
     g.add_argument('--replicates', type=int, default=10, help='replicates per leg (default: 10)')
     g.add_argument('--windows', type=int, default=100, help='lambda windows (default: 100)')
     g.add_argument('--sampling', default='sigmoidal', help='lambda spacing (default: sigmoidal)')
-    g.add_argument('--timestep', default='2fs', choices=['1fs', '2fs'])
+    g.add_argument('--timestep', default='2fs', choices=['1fs', '2fs', '4fs'])
+    g.add_argument('--hmr-mass', type=float, default=0.0,
+                   help='Target H mass (amu) for HMR (0.0 disables; e.g. 3.024 for 4fs)')
+    g.add_argument('--fast-nonbond', choices=['on', 'off'], default=None,
+                   help='Q6 [MD] fast_nonbond (on/off; omitted uses engine default)')
+    g.add_argument('--nb-precision', choices=['double', 'mixed'], default=None,
+                   help='Q6 [MD] nb_precision (double/mixed; defaults to double with --fast-nonbond on)')
     g.add_argument('--temperature', default='298', help='temperature(s) in K (default: 298)')
     g.add_argument('--seed', type=int, default=42, help='setupFEP random state for reproducible replicate seeds (default: 42)')
     g.add_argument('--restraint', default='heavyatom_p', help='setupFEP --restraint_method (default: heavyatom_p)')
@@ -1082,6 +1088,12 @@ def stage_fep(args, out, ligands):
     command = ['setupFEP', '-FF', args.ff, '-c', args.cluster, '-r', radius_text(args.radius), '-R', args.replicates,
                '-w', args.windows, '-S', args.sampling, '-ts', args.timestep, '-T', args.temperature,
                '-rs', args.seed, '-rest', args.restraint, '-j', 'mapping.json']
+    if getattr(args, 'hmr_mass', 0.0) > 0.0:
+        command += ['--hmr-mass', args.hmr_mass]
+    if getattr(args, 'fast_nonbond', None) is not None:
+        command += ['--fast-nonbond', args.fast_nonbond]
+    if getattr(args, 'nb_precision', None) is not None:
+        command += ['--nb-precision', args.nb_precision]
     if args.clean:
         command += ['-clean'] + args.clean
     extra = shlex.split(args.setupfep_args)

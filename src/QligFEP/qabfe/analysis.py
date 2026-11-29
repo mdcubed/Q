@@ -523,6 +523,18 @@ def _analyze_boresch_restraint_replicate(
     u_kn = np.hstack(u_blocks)
     f_k, df_k, ov_mat = solve_mbar(u_kn, np.asarray(n_k), temperature=temperature)
     adj_ov = [float(min(ov_mat[i, i + 1], ov_mat[i + 1, i])) for i in range(len(windows) - 1)]
+    max_half_hyst = 0.0
+    for wi, wj in zip(windows, windows[1:]):
+        ui = np.concatenate(grouped[wi])
+        uj = np.concatenate(grouped[wj])
+        if ui.size >= 4 and uj.size >= 4:
+            wf_1 = (wj - wi) * ui[: ui.size // 2]
+            wr_1 = (wi - wj) * uj[: uj.size // 2]
+            wf_2 = (wj - wi) * ui[ui.size // 2 :]
+            wr_2 = (wi - wj) * uj[uj.size // 2 :]
+            dg_h1, _ = solve_bar(wf_1, wr_1, temperature=temperature)
+            dg_h2, _ = solve_bar(wf_2, wr_2, temperature=temperature)
+            max_half_hyst = max(max_half_hyst, abs(dg_h1 - dg_h2))
     return {
         "estimator": "MBAR_BORESCH",
         "windows": windows,
@@ -532,7 +544,7 @@ def _analyze_boresch_restraint_replicate(
         "df_k_kcal": df_k.tolist(),
         "overlap_matrix": ov_mat.tolist(),
         "min_adjacent_overlap": float(min(adj_ov)) if adj_ov else 1.0,
-        "max_half_split_hysteresis_kcal": 0.0,
+        "max_half_split_hysteresis_kcal": float(max_half_hyst),
     }
 
 
@@ -541,6 +553,8 @@ def analyze_stage(
     temperature: float = 298.15,
     skip: int = 0,
     stride: int = 1,
+    expected_windows: Sequence[float] | None = None,
+    expected_replicates: int | None = None,
 ) -> dict[str, Any]:
     """Analyze a single ABFE stage directory across replicates with BAR/MBAR and QC flags."""
     sdir = Path(stage_dir)
@@ -554,6 +568,7 @@ def analyze_stage(
     rep_results: list[dict[str, Any]] = []
     qc_flags: set[str] = set()
     boresch_summaries: list[dict[str, Any]] = []
+    exp_win_list = [float(w) for w in expected_windows] if expected_windows is not None else None
 
     for rdir in rep_dirs:
         fhe_paths = sorted(rdir.glob("*.fhe"))
@@ -577,12 +592,22 @@ def analyze_stage(
             qc_flags.add("LOW_OVERLAP")
         if res["max_half_split_hysteresis_kcal"] > HIGH_HYSTERESIS_KCAL:
             qc_flags.add("HIGH_HYSTERESIS")
+        if exp_win_list is not None:
+            obs_wins = [float(w) for w in res.get("windows", [])]
+            if len(obs_wins) < len(exp_win_list) or any(
+                not any(np.isclose(ow, ew, atol=LAMBDA_ATOL, rtol=0.0) for ow in obs_wins)
+                for ew in exp_win_list
+            ):
+                qc_flags.add("INCOMPLETE_WINDOWS")
 
         res["replicate_dir"] = str(rdir)
         rep_results.append(res)
 
     if not rep_results:
         raise ValueError(f"No analyzable replicate outputs found under {sdir}")
+
+    if expected_replicates is not None and len(rep_results) < int(expected_replicates):
+        qc_flags.add("MISSING_REPLICATES")
 
     dgs = np.array([r["dg_kcal"] for r in rep_results], dtype=float)
     mean_dg = float(np.mean(dgs))
@@ -652,22 +677,51 @@ def analyze_abfe(
 
     stage_results: dict[str, dict[str, Any]] = {}
     all_flags: set[str] = set()
+    missing_stages: list[str] = []
 
-    if water_dir is not None:
-        for sname in ("1.elec", "2.vdw"):
-            sdir = water_dir / sname
-            if sdir.is_dir():
-                st = analyze_stage(sdir, temperature=temperature, skip=skip, stride=stride)
-                stage_results[f"water/{sname}"] = st
-                all_flags.update(st["qc_flags"])
+    stages_meta = manifest.get("stages", {}) if isinstance(manifest.get("stages"), dict) else {}
+    raw_reps = manifest.get("config", {}).get("replicates") if isinstance(manifest.get("config"), dict) else None
+    expected_replicates = int(raw_reps) if raw_reps is not None else None
 
-    if mode == "abfe" and complex_dir is not None:
-        for sname in ("1.restr", "2.elec", "3.vdw"):
-            sdir = complex_dir / sname
-            if sdir.is_dir():
-                st = analyze_stage(sdir, temperature=temperature, skip=skip, stride=stride)
-                stage_results[f"complex/{sname}"] = st
+    expected_stage_keys = (
+        [("water", "1.elec"), ("water", "2.vdw")]
+        if mode == "hydration"
+        else [
+            ("water", "1.elec"),
+            ("water", "2.vdw"),
+            ("complex", "1.restr"),
+            ("complex", "2.elec"),
+            ("complex", "3.vdw"),
+        ]
+    )
+    for leg_kind, sname in expected_stage_keys:
+        base_dir = water_dir if leg_kind == "water" else complex_dir
+        key = f"{leg_kind}/{sname}"
+        sdir = (base_dir / sname) if base_dir is not None else None
+        st_meta = stages_meta.get(key, {}) if isinstance(stages_meta.get(key), dict) else {}
+        exp_win = st_meta.get("lambdas")
+        if sdir is not None and sdir.is_dir():
+            try:
+                st = analyze_stage(
+                    sdir,
+                    temperature=temperature,
+                    skip=skip,
+                    stride=stride,
+                    expected_windows=exp_win,
+                    expected_replicates=expected_replicates,
+                )
+            except (FileNotFoundError, ValueError):
+                missing_stages.append(key)
+                all_flags.add("MISSING_STAGES")
+            else:
+                stage_results[key] = st
                 all_flags.update(st["qc_flags"])
+        else:
+            missing_stages.append(key)
+            all_flags.add("MISSING_STAGES")
+
+    if not stage_results:
+        raise FileNotFoundError(f"No analyzable stage outputs found under {pdir}")
 
     # Standard-state restraint correction
     dg_restr_bulk = float(manifest.get("dg_restr_on_bulk_kcal", 0.0))
@@ -792,6 +846,7 @@ def analyze_abfe(
         "dg_charge_water_kcal": float(dg_charge_water),
         "dg_charge_complex_kcal": float(dg_charge_complex),
         "qc_flags": sorted(all_flags),
+        "missing_stages": missing_stages,
         "stages": stage_results,
         "formatted_summary": formatted_summary,
     }

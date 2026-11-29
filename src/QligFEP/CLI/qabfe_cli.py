@@ -6,7 +6,7 @@ import argparse
 import json
 from pathlib import Path
 
-from ..logger import setup_logger
+from ..logger import logger, setup_logger
 from ..qabfe.analysis import analyze_abfe
 from ..qabfe.neq import QNEQABFEConfig, QNEQABFESetup, analyze_neq_abfe
 from ..qabfe.setup import QABFEConfig, QABFESetup, _default_windows
@@ -178,6 +178,11 @@ def main_setup(argv: list[str] | None = None) -> None:
     if args.n_elec_windows is not None:
         cfg.elec_lambdas = _default_windows(args.n_elec_windows)
     if args.n_vdw_windows is not None:
+        if args.n_vdw_windows == 21:
+            logger.warning(
+                "--n-vdw-windows 21 overrides the default tail-dense vdW lambda schedule "
+                "with a uniform linspace(0.0, 1.0, 21) schedule."
+            )
         cfg.vdw_lambdas = _default_windows(args.n_vdw_windows)
 
     manifest = QABFESetup(cfg).run()

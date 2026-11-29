@@ -38,7 +38,7 @@ neq_reps=NEQ_REPS
 temperatures=(TEMP_VAR)
 seeds=(RANDOM_SEEDS)
 runs=${#seeds[@]}
-workdir="$( cd -P "$( dirname "$SOURCE" )" && pwd )"
+workdir="${SLURM_SUBMIT_DIR:-$( cd -P "$( dirname "${BASH_SOURCE[0]}" )/.." && pwd )}"
 inputfiles=$workdir/inputfiles
 fepfile=FEPS
 ncores=$SLURM_NTASKS
@@ -58,11 +58,25 @@ if [ ${#temperatures[@]} -eq 0 ]; then
     echo "Error: No temperatures specified"
     exit 1
 fi
+if [ ${#seeds[@]} -eq 0 ]; then
+    echo "Error: No seeds specified"
+    exit 1
+fi
 
 # Calculate which temperature and replicate this array task corresponds to
 TID=$((SLURM_ARRAY_TASK_ID - 1))  # 0-based
 temp_idx=$((TID / runs))
 run_num=$((TID % runs + 1))
+
+if [ $temp_idx -ge ${#temperatures[@]} ]; then
+    echo "Error: Temperature index ($temp_idx) out of bounds"
+    exit 1
+fi
+if [ $((run_num - 1)) -ge ${#seeds[@]} ]; then
+    echo "Error: Run number ($run_num) exceeds number of seeds"
+    exit 1
+fi
+
 temperature=${temperatures[$temp_idx]}
 seed=${seeds[$run_num-1]}
 
@@ -76,6 +90,7 @@ QDYN_NEQ
 # Fail on the first error, so a failed mpirun can't exit 0 and be recorded COMPLETED. Set after
 # `module`, which returns non-zero on some stacks just for unload warnings.
 set -eo pipefail
+export OMP_NUM_THREADS=1
 
 # Pin one rank per core: above two ranks mpirun maps by socket, which misplaces ranks when SLURM
 # splits the allocated cores unevenly across sockets.

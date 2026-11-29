@@ -249,6 +249,7 @@ def select_boresch_anchors(
     default_kr: float = 10.0,
     default_kangle: float = 10.0,
     default_kdihedral: float = 10.0,
+    temperature: float = 298.15,
 ) -> tuple[BoreschParams, dict[str, Any]]:
     """Select optimal Boresch anchor atoms `(A, B, C, a, b, c)` from a frame or trajectory.
 
@@ -484,7 +485,7 @@ def select_boresch_anchors(
                     }
                     for label, row in zip(("A", "B", "C", "a", "b", "c"), six_rows)
                 },
-                "dg_restr_on_bulk_kcal": analytical_dg_restr(params),
+                "dg_restr_on_bulk_kcal": analytical_dg_restr(params, temperature=temperature),
             }
             best_result = (params, diagnostics)
 

@@ -100,6 +100,47 @@ EQ5_2FS_PARAMS = dict(
     interval_output=25,
 )
 
+# 4fs timestep variants (HMR)
+EQ2_4FS_PARAMS = dict(
+    steps=2500,
+    stepsize=4.0,
+    temperature=50,
+    bath_coupling=4.0,
+    constrain_hydrogens=True,
+    interval_output=5,
+    interval_non_bond=12,
+)
+
+EQ3_4FS_PARAMS = dict(
+    steps=2500,
+    stepsize=4.0,
+    temperature=150,
+    bath_coupling=4.0,
+    constrain_hydrogens=True,
+    interval_output=5,
+    interval_non_bond=12,
+)
+
+EQ4_4FS_PARAMS = dict(
+    steps=2500,
+    stepsize=4.0,
+    temperature=275,
+    bath_coupling=4.0,
+    constrain_hydrogens=True,
+    interval_output=5,
+    interval_non_bond=12,
+)
+
+EQ5_4FS_PARAMS = dict(
+    steps=25000,
+    stepsize=4.0,
+    temperature="T_VAR",
+    bath_coupling=10.0,
+    constrain_hydrogens=True,
+    interval_output=25,
+    interval_non_bond=12,
+)
+
 # 1fs timestep variants
 EQ2_1FS_PARAMS = dict(
     steps=10000,
@@ -140,6 +181,14 @@ EQ5_1FS_PARAMS = dict(
 # ======================================================================================
 # Config tuples: (name, params_dict, seq_restraint_force, dr_force, use_water_restraint)
 # ======================================================================================
+
+_CONFIGS_4FS = [
+    ("eq1", EQ1_PARAMS, 10.0, 1.5, False),
+    ("eq2", EQ2_4FS_PARAMS, 10.0, 1.5, False),
+    ("eq3", EQ3_4FS_PARAMS, 5.0, 1.5, False),
+    ("eq4", EQ4_4FS_PARAMS, 2.5, 1.5, False),
+    ("eq5", EQ5_4FS_PARAMS, 0.0, None, True),  # dr_force=None means use production dr_force
+]
 
 _CONFIGS_2FS = [
     ("eq1", EQ1_PARAMS, 10.0, 1.5, False),
@@ -188,32 +237,56 @@ RESFEP_EQ4_PARAMS = dict(
 )
 
 #: eq5 is the only stage that follows the production timestep: (steps, stepsize,
-#: constrain_hydrogens) per timestep. Its length matches ligand FEP's eq5 (0.1 ns at
-#: either timestep); the manuscript protocol overrides it with 5 ns.
+#: constrain_hydrogens, interval_non_bond) per timestep. Its length matches ligand FEP's
+#: eq5 (0.1 ns at either timestep); the manuscript protocol overrides it with 5 ns.
 _RESFEP_EQ5_BY_TIMESTEP = {
-    "1fs": (EQ5_1FS_PARAMS["steps"], 1.0, False),
-    "2fs": (EQ5_2FS_PARAMS["steps"], 2.0, True),
+    "1fs": (EQ5_1FS_PARAMS["steps"], 1.0, False, 25),
+    "2fs": (EQ5_2FS_PARAMS["steps"], 2.0, True, 25),
+    "4fs": (EQ5_4FS_PARAMS["steps"], 4.0, True, 12),
 }
 
 
+def _validate_perf_options(
+    timestep: str,
+    hmr_mass: float,
+    fast_nonbond: str | None,
+    nb_precision: str | None,
+) -> str | None:
+    if timestep not in {"1fs", "2fs", "4fs"}:
+        raise ValueError(f"Unsupported timestep: {timestep!r}")
+    if timestep == "4fs" and hmr_mass <= 0.0:
+        raise ValueError("timestep='4fs' requires hmr_mass > 0.0 (e.g. 3.024)")
+    if fast_nonbond == "on" and nb_precision is None:
+        return "double"
+    return nb_precision
+
+
 def get_resfep_equilibration_configs(
-    timestep: Literal["1fs", "2fs"],
+    timestep: Literal["1fs", "2fs", "4fs"],
     shell_radius: int,
     eq5_steps: int | None = None,
     separate_scaling: bool = True,
+    hmr_mass: float = 0.0,
+    fast_nonbond: Literal["on", "off"] | None = None,
+    nb_precision: Literal["double", "mixed"] | None = None,
 ) -> list[EquilibrationConfig]:
     """Return the QresFEP equilibration configurations.
 
     Args:
-        timestep: Production timestep ("1fs" or "2fs"); only eq5 follows it.
+        timestep: Production timestep ("1fs", "2fs", or "4fs"); only eq5 follows it.
         shell_radius: Inner radius of the restrained boundary shell.
         eq5_steps: Length of the final equilibration in steps.
         separate_scaling: Scale solute and solvent independently.
+        hmr_mass: Target hydrogen mass (amu) for HMR (0.0 disables).
+        fast_nonbond: Q6 [MD] fast_nonbond ("on"/"off", or None to omit).
+        nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None; defaults to
+            "double" when fast_nonbond="on").
 
     Returns:
         List of EquilibrationConfig for eq1 through eq5.
     """
-    steps, stepsize, constrain_hydrogens = _RESFEP_EQ5_BY_TIMESTEP[timestep]
+    nb_precision = _validate_perf_options(timestep, hmr_mass, fast_nonbond, nb_precision)
+    steps, stepsize, constrain_hydrogens, eq5_non_bond = _RESFEP_EQ5_BY_TIMESTEP[timestep]
     if eq5_steps is not None:
         steps = int(eq5_steps)
     eq5_params = dict(
@@ -223,6 +296,7 @@ def get_resfep_equilibration_configs(
         bath_coupling=10.0,
         constrain_hydrogens=constrain_hydrogens,
         interval_output=5,
+        interval_non_bond=eq5_non_bond,
         **_RESFEP_SHARED,
     )
 
@@ -242,7 +316,13 @@ def get_resfep_equilibration_configs(
         EquilibrationConfig(
             name=name,
             params=MDParameters(
-                **{**params, "separate_scaling": separate_scaling},
+                **{
+                    **params,
+                    "separate_scaling": separate_scaling,
+                    "hmr_mass": hmr_mass,
+                    "fast_nonbond": fast_nonbond,
+                    "nb_precision": nb_precision,
+                },
                 shell_radius=shell_radius,
             ),
             sequence_restraint_force=seq_force,
@@ -254,31 +334,43 @@ def get_resfep_equilibration_configs(
 
 
 def get_equilibration_configs(
-    timestep: Literal["1fs", "2fs"],
+    timestep: Literal["1fs", "2fs", "4fs"],
     shell_radius: int,
     minimize: bool = False,
+    hmr_mass: float = 0.0,
+    fast_nonbond: Literal["on", "off"] | None = None,
+    nb_precision: Literal["double", "mixed"] | None = None,
 ) -> list[EquilibrationConfig]:
     """Return equilibration configurations for the given timestep.
 
     The equilibration protocol consists of 5 stages:
-    - eq1: Initial equilibration at 1K with small timestep (0.1fs)
+    - eq1: Initial equilibration at 1K with small timestep (0.2fs)
     - eq2: Heating to 50K
     - eq3: Heating to 150K
     - eq4: Heating to 275K
     - eq5: Final equilibration at target temperature (T_VAR)
 
     Args:
-        timestep: Simulation timestep ("1fs" or "2fs")
+        timestep: Simulation timestep ("1fs", "2fs", or "4fs")
         shell_radius: Spherical boundary radius
         minimize: Run FIRE minimization before eq1. Disabled by default.
+        hmr_mass: Target hydrogen mass (amu) for HMR (0.0 disables).
+        fast_nonbond: Q6 [MD] fast_nonbond ("on"/"off", or None to omit).
+        nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None; defaults to
+            "double" when fast_nonbond="on").
 
     Returns:
         List of EquilibrationConfig for eq1 through eq5
     """
-    raw_configs = _CONFIGS_2FS if timestep == "2fs" else _CONFIGS_1FS
+    nb_precision = _validate_perf_options(timestep, hmr_mass, fast_nonbond, nb_precision)
+    configs_by_ts = {"1fs": _CONFIGS_1FS, "2fs": _CONFIGS_2FS, "4fs": _CONFIGS_4FS}
+    raw_configs = configs_by_ts[timestep]
     configs = []
     for name, params, seq_force, dr_force, use_water in raw_configs:
         stage_params = dict(params)
+        stage_params["hmr_mass"] = hmr_mass
+        stage_params["fast_nonbond"] = fast_nonbond
+        stage_params["nb_precision"] = nb_precision
         if name == "eq1":
             stage_params["minimize"] = minimize
             # FIRE always constrains hydrogen bonds internally. Match the

@@ -129,8 +129,29 @@ def parse_arguments() -> argparse.Namespace:
         "--timestep",
         dest="timestep",
         default="2fs",
-        choices=["1fs", "2fs"],
-        help="Simulation timestep; SHAKE on hydrogens follows it. Defaults to 2fs.",
+        choices=["1fs", "2fs", "4fs"],
+        help="Simulation timestep; SHAKE/LINCS on hydrogens follows it (4fs requires --hmr-mass > 0). Defaults to 2fs.",
+    )
+    optional.add_argument(
+        "--hmr-mass",
+        dest="hmr_mass",
+        type=float,
+        default=0.0,
+        help="Target hydrogen mass (amu) for HMR (0.0 disables; e.g. 3.024 for 4fs).",
+    )
+    optional.add_argument(
+        "--fast-nonbond",
+        dest="fast_nonbond",
+        choices=["on", "off"],
+        default=None,
+        help="Q6 [MD] fast_nonbond setting (on/off; omitted to use engine default).",
+    )
+    optional.add_argument(
+        "--nb-precision",
+        dest="nb_precision",
+        choices=["double", "mixed"],
+        default=None,
+        help="Q6 [MD] nb_precision setting (double/mixed; defaults to double when --fast-nonbond on).",
     )
     optional.add_argument(
         "-T",
@@ -290,6 +311,9 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> Path:
             "separate_scaling": args.separate_scaling == "on",
             "seeds": seeds,
             "softcore_method": args.softcore_method,
+            "hmr_mass": getattr(args, "hmr_mass", 0.0),
+            "fast_nonbond": getattr(args, "fast_nonbond", None),
+            "nb_precision": getattr(args, "nb_precision", None),
         }
     parameters.update(kwargs)
 
@@ -323,6 +347,9 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> Path:
                 "write_trajectories": run.write_trajectories,
                 "separate_scaling": run.separate_scaling,
                 "softcore_method": run.softcore_method,
+                "hmr_mass": run.hmr_mass,
+                "fast_nonbond": run.fast_nonbond,
+                "nb_precision": run.nb_precision,
                 "seeds": run.seeds,
                 "manuscript_settings": bool(args is not None and getattr(args, "manuscript_settings", False)),
                 "q_position": run.q_position,

@@ -53,6 +53,9 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
             "neq_schedule": args.neq_schedule,
             "softcore_method": args.softcore_method,
             "charge_method": args.charge_method,
+            "hmr_mass": getattr(args, "hmr_mass", 0.0),
+            "fast_nonbond": getattr(args, "fast_nonbond", None),
+            "nb_precision": getattr(args, "nb_precision", None),
         }
         if args.protein_charge is not None:
             param_dict["protein_charge"] = args.protein_charge
@@ -96,6 +99,15 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
         elif k == "charge_method":
             if v != "ion_match":
                 command_str += f" --charge-method {v}"
+        elif k == "hmr_mass":
+            if v and v > 0.0:
+                command_str += f" --hmr-mass {v}"
+        elif k == "fast_nonbond":
+            if v is not None:
+                command_str += f" --fast-nonbond {v}"
+        elif k == "nb_precision":
+            if v is not None:
+                command_str += f" --nb-precision {v}"
         else:
             command_str += f" --{k} {v}"
     command_str += f" --restraint_method {args.restraint_method}"
@@ -172,14 +184,6 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
     )
     overlapping_atoms = run.set_restraints(writedir, args.restraint_method, strict_check=True)
 
-    if run.neq:
-        logger.debug("Writing the non-equilibrium MD files")
-        file_list = run.write_MD_neq(inputdir, lig_size1, lig_size2, overlapping_atoms)
-        run.write_neq_runfile(inputdir, file_list)
-        logger.debug(f"Generated files: {file_list}")
-        logger.debug("Writing the submit files")
-        run.write_submitfile(writedir)
-        return
     # Build wall restraints for counter-ions or coalchemical waters (after qprep so top_p.pdb exists).
     wall_restraints_str = ""
     if run.n_counter_ions > 0:
@@ -190,6 +194,17 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
             wall_radius = int(run.sphereradius) - 5
             wall_restraints_str = format_wall_restraints(first_ion, last_ion, wall_radius, force=1.0)
             logger.debug(f"Wall restraints for counter atoms: {first_ion}-{last_ion}, radius {wall_radius}")
+
+    if run.neq:
+        logger.debug("Writing the non-equilibrium MD files")
+        file_list = run.write_MD_neq(
+            inputdir, lig_size1, lig_size2, overlapping_atoms, wall_restraints=wall_restraints_str
+        )
+        run.write_neq_runfile(inputdir, file_list)
+        logger.debug(f"Generated files: {file_list}")
+        logger.debug("Writing the submit files")
+        run.write_submitfile(writedir)
+        return
 
     # Handling the correct offset here
     logger.debug("Writing the MD files")
