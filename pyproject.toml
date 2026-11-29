@@ -47,16 +47,25 @@ test = [
     "pytest-cov>=4.0",
     "pytest-timeout>=2.0",
 ]
+gui = [
+    "dash>=2.17",
+    "dash-bootstrap-components>=1.6",
+    "dash-cytoscape>=1.0",
+    "dash-ag-grid>=31.0",
+    "dash-molstar>=1.0",
+    "plotly>=5.22",
+]
 
 [tool.setuptools]
 include-package-data = true
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["QligFEP", "Qgpu", "q6"]
+include = ["QligFEP", "QligFEP.*", "Qgpu", "Qgpu.*", "q6", "q6.*"]
 
 [tool.setuptools.package-data]
 q6 = ["bin/q6/*", "**/*.f90"]
+QligFEP = ["gui/assets/*", "gui/assets/**/*"]
 
 [tool.setuptools.dynamic]
 version = {attr = "QligFEP.__version__"}
@@ -145,3 +154,4 @@ qparams_ffld = "QligFEP.pipeline.ffld_params:main_exe"
 qpick_frame = "QligFEP.pipeline.pick_frame:main_exe"
 qabfe = "QligFEP.CLI.qabfe_cli:main_setup"
 qabfe_analyze = "QligFEP.CLI.qabfe_cli:main_analyze"
+qfep-gui = "QligFEP.gui.app:main_exe"

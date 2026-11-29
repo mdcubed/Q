@@ -1,0 +1,145 @@
+"""Q-FEP GUI package — MD³ workbench shell, caching, jobs, and HPC adapters.
+
+All static assets (CSS, SVG marks) are loaded via ``importlib.resources`` (with
+``pkgutil.get_data`` fallback on Python < 3.9) so the ``gui`` subtree remains
+self-contained and relocatable. Importing this package never requires optional
+``[gui]`` dependencies (``dash``, ``plotly``, etc.).
+"""
+
+import base64
+import pkgutil
+from pathlib import Path
+from typing import Any, Dict
+
+try:
+    from importlib import resources as _importlib_resources
+except ImportError:  # Python < 3.7 fallback
+    _importlib_resources = None
+
+LOGO_VARIANTS = ("blue", "dark", "solid")
+
+
+class GuiDependencyError(ImportError):
+    """Raised when optional ``[gui]`` dependencies are not installed."""
+
+
+def require_gui_message(missing: str = "dash") -> str:
+    """Return user-facing installation guidance for missing ``[gui]`` dependencies."""
+    return (
+        f"Optional Q-FEP GUI dependency '{missing}' is not installed.\n"
+        'Install the GUI extras with:\n    pip install -e ".[gui]"\n'
+        "Base QligFEP/QresFEP/QABFE CLI tools work without [gui]."
+    )
+
+
+def has_dash() -> bool:
+    """Return True if ``dash`` is importable in the current environment."""
+    try:
+        import dash  # noqa: F401
+
+        return True
+    except ImportError:
+        return False
+
+
+def get_dash_modules() -> Dict[str, Any]:
+    """Import Dash core, HTML, and optional component modules compatibly across Dash 1.x/2.x."""
+    try:
+        import dash
+    except ImportError as exc:
+        raise GuiDependencyError(require_gui_message("dash")) from exc
+
+    try:
+        from dash import Input, Output, State, callback_context, dcc, html
+    except ImportError:
+        import dash_core_components as dcc  # type: ignore
+        import dash_html_components as html  # type: ignore
+        from dash import callback_context
+        from dash.dependencies import Input, Output, State
+
+    try:
+        import dash_bootstrap_components as dbc
+    except ImportError:
+        dbc = None
+
+    try:
+        import dash_molstar
+    except ImportError:
+        dash_molstar = None
+
+    return {
+        "dash": dash,
+        "html": html,
+        "dcc": dcc,
+        "Input": Input,
+        "Output": Output,
+        "State": State,
+        "callback_context": callback_context,
+        "dbc": dbc,
+        "dash_molstar": dash_molstar,
+    }
+
+
+def _assets_root():
+    if _importlib_resources is not None and hasattr(_importlib_resources, "files"):
+        return _importlib_resources.files(__name__).joinpath("assets")
+    return None
+
+
+def get_asset_path(*parts: str) -> Path:
+    """Resolve an asset path via ``importlib.resources``."""
+    root = _assets_root()
+    if root is not None:
+        node = root
+        for part in parts:
+            node = node.joinpath(part)
+        with _importlib_resources.as_file(node) as resolved:
+            return Path(resolved)
+    return Path(__file__).resolve().parent.joinpath("assets", *parts)
+
+
+def read_asset_text(*parts: str) -> str:
+    """Read UTF-8 asset text via ``importlib.resources`` (or ``pkgutil.get_data``)."""
+    root = _assets_root()
+    if root is not None:
+        node = root
+        for part in parts:
+            node = node.joinpath(part)
+        return node.read_text(encoding="utf-8")
+    raw = pkgutil.get_data(__name__, "assets/" + "/".join(parts))
+    if raw is None:
+        raise FileNotFoundError(f"Asset not found: assets/{'/'.join(parts)}")
+    return raw.decode("utf-8")
+
+
+def load_theme_css() -> str:
+    """Load the vendored ``md3-theme.css`` stylesheet via ``importlib.resources``."""
+    return read_asset_text("md3-theme.css")
+
+
+def load_logo_svg(variant: str = "blue") -> str:
+    """Load an unmodified MD³ SVG mark (``blue``, ``dark``, or ``solid``)."""
+    if variant not in LOGO_VARIANTS:
+        raise ValueError(f"Invalid MD³ logo variant {variant!r}; expected one of {LOGO_VARIANTS}")
+    return read_asset_text("logos", f"md3-mark-{variant}.svg")
+
+
+def logo_data_uri(variant: str = "blue") -> str:
+    """Return an offline base64 SVG data URI for the requested MD³ mark variant."""
+    svg_bytes = load_logo_svg(variant).encode("utf-8")
+    encoded = base64.b64encode(svg_bytes).decode("ascii")
+    return f"data:image/svg+xml;base64,{encoded}"
+
+
+__all__ = [
+    "GuiDependencyError",
+    "LOGO_VARIANTS",
+    "get_asset_path",
+    "get_dash_modules",
+    "has_dash",
+    "load_logo_svg",
+    "load_theme_css",
+    "logo_data_uri",
+    "read_asset_text",
+    "require_gui_message",
+]
