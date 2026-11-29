@@ -1,8 +1,9 @@
-"""Top-level tab registry for Q-FEP GUI (QligFEP, QresFEP, Q-ABFE, Cluster Profiles).
+"""Top-level tab registry for Q-FEP GUI (QligFEP, QresFEP, Q-ABFE).
 
-Tab submodules are imported inside the registry/registration functions rather than
-at package import time so importing ``QligFEP.gui.tabs.cluster_tab`` from service
-modules never triggers a circular import with ``*_tab.py``.
+Cluster Profiles now lives inside the Settings dialog (``build_cluster_tab`` is
+exported for ``app.py``), while ``default_tab_registry()`` registers only the
+three free-energy method panels. Submodules are imported lazily so importing
+``QligFEP.gui.tabs.cluster_tab`` never triggers circular imports.
 """
 
 from typing import Any, Callable, Dict
@@ -11,7 +12,7 @@ from .cluster_tab import build_cluster_tab
 
 
 class TabSpec:
-    """Registration descriptor for a top-level workbench tab."""
+    """Registration descriptor for a top-level workbench method."""
 
     def __init__(
         self,
@@ -71,13 +72,13 @@ def register_qabfe_callbacks(app: Any, *args: Any, **kwargs: Any) -> None:
 
 
 def default_tab_registry() -> Dict[str, TabSpec]:
-    """Return ordered default tabs: QligFEP, QresFEP, Q-ABFE, and Cluster Profiles."""
+    """Return ordered method panels: QligFEP, QresFEP, Q-ABFE."""
     tabs = [
         TabSpec(
             tab_id="qligfep",
             label="QligFEP",
             builder=lambda *, theme="light", project_state=None, mode="analyze", **_: build_qligfep_tab(
-                theme=theme,
+                theme="light",
                 project_state=project_state,
                 mode=mode,
             ),
@@ -88,7 +89,7 @@ def default_tab_registry() -> Dict[str, TabSpec]:
             tab_id="qresfep",
             label="QresFEP",
             builder=lambda *, theme="light", project_state=None, mode="analyze", user_path=None, **_: build_qresfep_tab(
-                theme=theme,
+                theme="light",
                 project_state=project_state,
                 default_mode=mode,
                 user_path=user_path,
@@ -100,23 +101,13 @@ def default_tab_registry() -> Dict[str, TabSpec]:
             tab_id="qabfe",
             label="Q-ABFE",
             builder=lambda *, theme="light", project_state=None, mode="analyze", user_path=None, **_: build_qabfe_tab(
-                theme=theme,
+                theme="light",
                 project_state=project_state,
                 mode=mode,
                 user_path=user_path,
             ),
             order=30,
             description="Absolute binding and hydration free energy setup, MBAR, and Boresch diagnostics",
-        ),
-        TabSpec(
-            tab_id="cluster",
-            label="Cluster Profiles",
-            builder=lambda *, theme="light", user_path=None, **_: build_cluster_tab(
-                theme=theme,
-                user_path=user_path,
-            ),
-            order=40,
-            description="View built-in CLUSTER_DICT presets and manage ~/.qgui/clusters.json",
         ),
     ]
     return {t.tab_id: t for t in sorted(tabs, key=lambda spec: spec.order)}

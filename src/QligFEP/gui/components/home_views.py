@@ -1,23 +1,26 @@
-"""Q-FEP GUI v2.0 shell views: desktop menu bar, Home, Method selector & Settings modal.
+"""Q-FEP GUI v3 shell views: Home, Method chooser, Settings, Help & Experimental Data modals.
 
-Also hosts small shared UI helpers used by the Mode A setup panels of every method
-tab (labeled setting rows, ON/OFF pill toggle switches, ``<details>`` advanced
-overrides, and the Smart HPC-vs-Local submit panel) so QligFEP, QresFEP and Q-ABFE
-render settings identically.
+Also hosts small shared UI helpers used by Setup and Results tabs (labeled setting rows,
+ON/OFF pill toggle switches, ``<details>`` advanced overrides, Smart HPC-vs-Local submit
+panel, status pills, Export Figure dialog, and legacy ``build_analysis_shell`` until
+Phases 3-4 migrate all tabs onto ``results_layout.py``).
 
-All Dash imports happen lazily through :func:`QligFEP.gui.get_dash_modules`, so
-importing this module never requires the optional ``[gui]`` extras. Everything is
-Python 3.6 (``simba`` Dash 1.14.0) and Dash 4.x compatible.
+All Dash imports happen lazily through :func:`QligFEP.gui.get_dash_modules`, and all
+code stays Python 3.6 (``simba`` Dash 1.14.0) and Dash 4.x compatible.
 """
 
 import json
 import platform
 import shutil
 import sys
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Union
 
-from .. import TOOL_LABELS, get_dash_modules, logo_data_uri, tool_logo_data_uri
+from .. import TOOL_LABELS, get_dash_modules, tool_logo_data_uri
+from .icons import ICON_COLOR_HEADING, ICON_COLOR_PRIMARY, icon_button, render_icon
+from .project_bar import detect_project_layout, project_has_results
 
 # --------------------------------------------------------------------------- IDs
 VIEW_HOME = "home"
@@ -28,56 +31,22 @@ VIEWS = (VIEW_HOME, VIEW_METHOD_SELECT, VIEW_WORKSPACE)
 MODE_SETUP = "setup"
 MODE_ANALYZE = "analyze"
 MODE_OPTIONS = [
-    {"label": "Setup (Mode A)", "value": MODE_SETUP},
-    {"label": "Analysis (Mode B)", "value": MODE_ANALYZE},
+    {"label": "Setup", "value": MODE_SETUP},
+    {"label": "Results", "value": MODE_ANALYZE},
 ]
 
 METHOD_IDS = ("qligfep", "qresfep", "qabfe")
 
 LOCKUP_HOME_BTN_ID = "md3-lockup-home-btn"
-HPC_BADGE_ID = "md3-hpc-badge"
-
-MENU_NEW_PROJECT_ID = "md3-menu-new-project"
-MENU_OPEN_PROJECT_ID = "md3-menu-open-project"
-MENU_BROWSE_FOLDER_ID = "md3-menu-browse-folder"
-MENU_RELOAD_ID = "md3-menu-reload"
-MENU_HOME_ID = "md3-menu-home"
-MENU_MODE_SETUP_ID = "md3-menu-mode-setup"
-MENU_MODE_ANALYZE_ID = "md3-menu-mode-analyze"
-MENU_SETTINGS_CLUSTERS_ID = "md3-menu-settings-clusters"
-MENU_SETTINGS_ENV_ID = "md3-menu-settings-env"
-MENU_EXPORT_FIG_ID = "md3-menu-export-fig"
-QFEP_MARK_ID = "md3-qfep-mark-logo"
-
-TOOL_TAB_IDS = ("qligfep", "qresfep", "qabfe", "cluster")
-TOOL_TAB_LABELS = {
-    "qligfep": "QligFEP",
-    "qresfep": "QresFEP",
-    "qabfe": "Q-ABFE",
-    "cluster": "Cluster Profiles",
-}
-
-
-def tool_tab_id(tab: str) -> str:
-    """Return the workspace-bar underline tool-tab button ID for ``tab``."""
-    return f"md3-tool-tab-{tab}"
-
-
-def tool_tab_class(tab: str, active: Optional[str]) -> str:
-    """CSS class for an underline tool tab (``is-active`` on the current method)."""
-    return "md3-tool-tab is-active" if tab == active else "md3-tool-tab"
-
-
-def menu_method_id(method: str) -> str:
-    """Return the Method-menu item ID for ``method``."""
-    return f"md3-menu-method-{method}"
-
 
 HOME_VIEW_ID = "md3-home-view"
 HOME_LOGO_ID = "md3-home-logo"
 HOME_NEW_BTN_ID = "md3-home-new-btn"
 HOME_OPEN_BTN_ID = "md3-home-open-btn"
+HOME_DOCS_BTN_ID = "md3-home-docs-btn"
+HOME_CITE_BTN_ID = "md3-home-cite-btn"
 QUICKPICK_TYPE = "md3-quickpick"
+RECENT_PICK_TYPE = "md3-recent-pick"
 
 METHOD_VIEW_ID = "md3-method-view"
 METHOD_BACK_BTN_ID = "md3-method-back-btn"
@@ -98,8 +67,29 @@ WORKSPACE_VIEW_ID = "md3-workspace-view"
 SETTINGS_MODAL_ID = "md3-settings-modal"
 SETTINGS_CLOSE_BTN_ID = "md3-settings-close-btn"
 SETTINGS_TITLE_ID = "md3-settings-title"
+SETTINGS_TAB_SWITCH_ID = "md3-settings-tab-switch"
 SETTINGS_CLUSTERS_SECTION_ID = "md3-settings-clusters-section"
 SETTINGS_ENV_SECTION_ID = "md3-settings-env-section"
+
+DOCS_MODAL_ID = "md3-docs-modal"
+DOCS_CLOSE_BTN_ID = "md3-docs-close-btn"
+TUTORIALS_MODAL_ID = "md3-tutorials-modal"
+TUTORIALS_CLOSE_BTN_ID = "md3-tutorials-close-btn"
+TUTORIALS_BROWSE_BTN_ID = "md3-tutorials-browse-btn"
+CITE_MODAL_ID = "md3-cite-modal"
+CITE_CLOSE_BTN_ID = "md3-cite-close-btn"
+CITE_COPY_BTN_ID = "md3-cite-copy-btn"
+CITE_TEXT_ID = "md3-cite-text"
+CITE_STATUS_ID = "md3-cite-status"
+ABOUT_MODAL_ID = "md3-about-modal"
+ABOUT_CLOSE_BTN_ID = "md3-about-close-btn"
+
+EXP_DATA_MODAL_ID = "md3-exp-data-modal"
+EXP_DATA_CLOSE_BTN_ID = "md3-exp-data-close-btn"
+EXP_DATA_APPLY_BTN_ID = "md3-exp-data-apply-btn"
+EXP_DATA_PATH_ID = "md3-exp-data-path"
+EXP_DATA_UPLOAD_ID = "md3-exp-data-upload"
+EXP_DATA_STATUS_ID = "md3-exp-data-status"
 
 METHOD_SPECS = (
     {
@@ -108,6 +98,7 @@ METHOD_SPECS = (
         "title": "QligFEP",
         "tagline": "Ligand RBFE",
         "description": "Relative binding free energies across a ligand perturbation map.",
+        "typical_inputs": "Typical inputs: ligand SDF/SMILES, receptor PDB, force field",
     },
     {
         "id": "qresfep",
@@ -115,6 +106,7 @@ METHOD_SPECS = (
         "title": "QresFEP",
         "tagline": "Mutation FEP",
         "description": "Protein residue mutation \u0394\u0394G scans with tripeptide reference legs.",
+        "typical_inputs": "Typical inputs: prepared protein PDB, chain, residue mutations",
     },
     {
         "id": "qabfe",
@@ -122,8 +114,25 @@ METHOD_SPECS = (
         "title": "Q-ABFE",
         "tagline": "Absolute BFE",
         "description": "Absolute binding & hydration free energies with Boresch restraints.",
+        "typical_inputs": "Typical inputs: receptor PDB, ligand SDF/MOL2, Boresch anchors",
     },
 )
+
+_DEMO_READABLE_NAMES = {
+    "01_qligfep_windowed_tyk2": "TYK2 \u00b7 QligFEP windowed",
+    "02_qligfep_windowed_5ht2a_2cb_2ch": "5-HT2A \u00b7 QligFEP GPCR",
+    "03_qligfep_neq_tyk2": "TYK2 \u00b7 QligFEP NEQ",
+    "04_qresfep_t4l": "T4L \u00b7 QresFEP mutation scan",
+    "05_qabfe_eq_batch": "Batch \u00b7 Q-ABFE equilibrium",
+    "06_qabfe_neq": "Batch \u00b7 Q-ABFE NEQ",
+}
+
+_METHOD_BADGES = {
+    "qligfep": "QligFEP",
+    "qresfep": "QresFEP",
+    "qabfe": "Q-ABFE",
+    "qabfe_batch": "Q-ABFE",
+}
 
 
 def view_style(view: str, target: str) -> Dict[str, str]:
@@ -148,11 +157,7 @@ def workflow_to_method(workflow: Optional[str]) -> Optional[str]:
 
 # ------------------------------------------------------- Execution environment
 def get_execution_environment(hpc_backend: Any = None) -> Dict[str, Any]:
-    """Detect HPC vs local execution via ``QligFEP.gui.hpc.detect_execution_environment``.
-
-    Falls back to a pure-stdlib ``shutil.which("sbatch")`` probe if the HPC dispatch
-    module is unavailable, so the GUI always renders a sensible submit action.
-    """
+    """Detect HPC vs local execution via ``QligFEP.gui.hpc.detect_execution_environment``."""
     detector = None
     try:
         from ..hpc import detect_execution_environment as detector  # type: ignore
@@ -276,10 +281,7 @@ def build_toggle_switch(
     label: str = "",
     disabled: bool = False,
 ) -> Any:
-    """Return an ON/OFF pill switch (``dcc.Checklist`` styled by ``.md3-toggle-switch``).
-
-    Read the value with :func:`toggle_is_on` (``"on" in (value or [])``).
-    """
+    """Return an ON/OFF pill switch (``dcc.Checklist`` styled by ``.md3-toggle-switch``)."""
     dcc = get_dash_modules()["dcc"]
     option = {"label": label, "value": "on"}
     if disabled:
@@ -359,14 +361,7 @@ def build_submit_panel(
     guide_id: Optional[str] = None,
     bundle_hint: str = "./qfep_bundle",
 ) -> Any:
-    """Return the Smart HPC-vs-Local submit panel.
-
-    On an HPC login node (``can_submit_now``) the primary button reads
-    **Generate & Submit to Slurm Now** and a secondary *Write Scripts Only* button is
-    shown. On a local workstation the primary button reads **Write Slurm Scripts &
-    Bundle (Manual Submit)** and a copyable ``rsync`` + ``bash submit_all.sh`` guide is
-    rendered below it.
-    """
+    """Return the Smart HPC-vs-Local submit panel."""
     html = get_dash_modules()["html"]
     env = env or get_execution_environment()
     can_submit = bool(env.get("can_submit_now"))
@@ -419,7 +414,7 @@ def build_submit_panel(
 
 
 def render_dispatch_result(result: Dict[str, Any], *, bundle_dir: str = "") -> Any:
-    """Render the outcome of :func:`dispatch_submission` (submitted job IDs or manual guide)."""
+    """Render the outcome of :func:`dispatch_submission`."""
     html = get_dash_modules()["html"]
     msg = str(result.get("message") or "")
     if result.get("submitted"):
@@ -444,171 +439,48 @@ def render_dispatch_result(result: Dict[str, Any], *, bundle_dir: str = "") -> A
     )
 
 
-# ---------------------------------------------------------------- Menu bar
-def _menu(html: Any, label: str, items: Sequence[Any], *, menu_id: str) -> Any:
-    return html.Div(
-        className="md3-menu",
-        id=menu_id,
-        children=[
-            html.Button(label, className="md3-menu-trigger", n_clicks=0, id=f"{menu_id}-trigger"),
-            html.Div(className="md3-menu-panel", children=list(items)),
-        ],
-    )
-
-
-def _menu_item(html: Any, label: str, comp_id: str, *, hint: str = "") -> Any:
-    children = [html.Span(label)]
-    if hint:
-        children.append(html.Span(hint, className="md3-menu-hint"))
-    return html.Button(children, id=comp_id, n_clicks=0, className="md3-menu-item")
-
-
-def _menu_label_item(html: Any, label: str, target_id: str, *, hint: str = "") -> Any:
-    """Menu entry forwarding its click to an existing button through ``<label for=...>``."""
-    children = [html.Span(label)]
-    if hint:
-        children.append(html.Span(hint, className="md3-menu-hint"))
-    return html.Label(children, htmlFor=target_id, className="md3-menu-item")
-
-
-def build_menubar(
-    *,
-    theme: str = "light",
-    env: Optional[Dict[str, Any]] = None,
-) -> Any:
-    """Build the always-visible 56 px header (Q-FEP lockup, File/Method/View/Settings menus,
-    HPC status badge, Light / Dark switch and the MD³ crest)."""
-    html = get_dash_modules()["html"]
-    env = env or get_execution_environment()
-    is_dark = theme == "dark"
-    tone = "dark" if is_dark else "light"
-    sep = html.Div(className="md3-menu-sep")
-
-    file_menu = _menu(
-        html,
-        "File",
-        [
-            _menu_item(html, "New Project", MENU_NEW_PROJECT_ID, hint="Setup"),
-            _menu_item(html, "Open Project", MENU_OPEN_PROJECT_ID, hint="Analyze"),
-            _menu_item(html, "Browse Folder", MENU_BROWSE_FOLDER_ID),
-            _menu_item(html, "Reload Current", MENU_RELOAD_ID),
-            sep,
-            _menu_item(html, "Export Figure", MENU_EXPORT_FIG_ID),
-        ],
-        menu_id="md3-menu-file",
-    )
-    method_menu = _menu(
-        html,
-        "Method",
-        [_menu_item(html, spec["menu_label"], menu_method_id(spec["id"])) for spec in METHOD_SPECS]
-        + [sep, _menu_item(html, "Back to Home", MENU_HOME_ID)],
-        menu_id="md3-menu-method",
-    )
-    view_menu = _menu(
-        html,
-        "View",
-        [
-            _menu_item(html, "Setup Mode", MENU_MODE_SETUP_ID, hint="Mode A"),
-            _menu_item(html, "Analyze Mode", MENU_MODE_ANALYZE_ID, hint="Mode B"),
-            sep,
-            _menu_label_item(html, "Toggle Light / Dark Theme", "md3-theme-toggle-btn"),
-            _menu_label_item(html, "Activity & Job Logs", "md3-toggle-logs-btn"),
-        ],
-        menu_id="md3-menu-view",
-    )
-    settings_menu = _menu(
-        html,
-        "Settings",
-        [
-            _menu_item(html, "Cluster Profiles & Scheduler", MENU_SETTINGS_CLUSTERS_ID),
-            _menu_item(html, "Execution Environment Info", MENU_SETTINGS_ENV_ID),
-        ],
-        menu_id="md3-menu-settings",
-    )
-
-    badge_cls = "md3-hpc-badge is-ready" if env.get("hpc_ready") else "md3-hpc-badge is-local"
-    return html.Header(
-        id="md3-menubar",
-        className="md3-menubar",
-        children=[
-            html.Div(
-                className="md3-canvas md3-menubar-inner",
-                children=[
-                    html.Div(
-                        className="md3-menubar-left",
-                        children=[
-                            html.Button(
-                                id=LOCKUP_HOME_BTN_ID,
-                                n_clicks=0,
-                                className="md3-lockup-btn",
-                                title="Q-FEP Home",
-                                children=[
-                                    html.Img(
-                                        id="md3-qfep-logo",
-                                        src=tool_logo_data_uri("qfep", "lockup", tone),
-                                        alt="Q-FEP home",
-                                        className="md3-qfep-lockup",
-                                    ),
-                                    html.Img(
-                                        id=QFEP_MARK_ID,
-                                        src=tool_logo_data_uri("qfep", "mark", tone),
-                                        alt="Q-FEP home",
-                                        className="md3-qfep-mark",
-                                    ),
-                                ],
-                                **{"aria-label": "Q-FEP home"},
-                            ),
-                            file_menu,
-                            method_menu,
-                            view_menu,
-                            settings_menu,
-                        ],
-                    ),
-                    html.Div(
-                        className="md3-menubar-right",
-                        children=[
-                            html.Span(
-                                env.get("badge_text", "Local Bundle"),
-                                id=HPC_BADGE_ID,
-                                className=badge_cls,
-                                title=str(env.get("label", "")),
-                            ),
-                            html.Button(
-                                id="md3-theme-toggle-btn",
-                                n_clicks=0,
-                                className="md3-theme-switch",
-                                title="Switch between the light and dark theme",
-                                children=[
-                                    html.Span("Light", className="md3-seg md3-seg-light"),
-                                    html.Span("Dark", className="md3-seg md3-seg-dark"),
-                                ],
-                                **{"aria-label": "Light Theme" if is_dark else "Dark Theme"},
-                            ),
-                            html.Div(
-                                className="md3-logo-slot",
-                                children=[
-                                    html.Img(
-                                        id="md3-brand-logo",
-                                        src=logo_data_uri("dark" if is_dark else "blue"),
-                                        alt="MD\u00b3 Group",
-                                        className="md3-logo-mark",
-                                    )
-                                ],
-                            ),
-                        ],
-                    ),
-                ],
-            )
-        ],
-    )
-
-
 # ---------------------------------------------------------------- Home view
 def _recent_projects_path() -> Path:
     return Path.home() / ".qgui" / "recent_projects.json"
 
 
-def load_recent_projects(limit: int = 3, path: Optional[Union[str, Path]] = None) -> List[str]:
+def _format_last_opened(ts: Any) -> str:
+    if ts is None:
+        return "Recently"
+    try:
+        epoch = float(ts)
+    except (TypeError, ValueError):
+        return str(ts) or "Recently"
+    delta = max(0.0, time.time() - epoch)
+    if delta < 60:
+        return "Just now"
+    if delta < 3600:
+        return f"{int(delta // 60)}m ago"
+    if delta < 86400:
+        return f"{int(delta // 3600)}h ago"
+    return datetime.fromtimestamp(epoch).strftime("%Y-%m-%d")
+
+
+def format_project_status_summary(project_info: Dict[str, Any]) -> str:
+    """Produce a concise one-line status string from loaded project info."""
+    if not project_info.get("exists"):
+        return "Missing folder"
+    if project_info.get("n_edges") is not None:
+        n_edges = int(project_info["n_edges"])
+        n_flagged = project_info.get("n_flagged")
+        if n_flagged is not None and int(n_flagged) > 0:
+            return f"{n_edges} edges \u00b7 {int(n_flagged)} flagged"
+        return f"{n_edges} edges"
+    if project_info.get("n_mutations") is not None:
+        return f"{int(project_info['n_mutations'])} mutations"
+    if project_info.get("n_targets") is not None:
+        return f"{int(project_info['n_targets'])} targets"
+    if project_has_results(project_info):
+        return "Results ready"
+    return "Setup only"
+
+
+def load_recent_projects(limit: int = 8, path: Optional[Union[str, Path]] = None) -> List[str]:
     """Return up to ``limit`` existing recent project paths from ``~/.qgui/recent_projects.json``."""
     target = Path(path) if path else _recent_projects_path()
     try:
@@ -617,7 +489,8 @@ def load_recent_projects(limit: int = 3, path: Optional[Union[str, Path]] = None
         return []
     out = []  # type: List[str]
     for item in data if isinstance(data, list) else []:
-        p = str(item)
+        raw_p = item.get("path") if isinstance(item, dict) else item
+        p = str(raw_p or "")
         if p and p not in out and Path(p).is_dir():
             out.append(p)
         if len(out) >= limit:
@@ -625,8 +498,67 @@ def load_recent_projects(limit: int = 3, path: Optional[Union[str, Path]] = None
     return out
 
 
+def load_recent_project_entries(
+    limit: int = 8,
+    path: Optional[Union[str, Path]] = None,
+) -> List[Dict[str, Any]]:
+    """Return rich recent-project metadata entries (method badge, path, timestamp, status)."""
+    target = Path(path) if path else _recent_projects_path()
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+    out = []  # type: List[Dict[str, Any]]
+    seen = set()
+    for item in data if isinstance(data, list) else []:
+        if isinstance(item, dict):
+            p_str = str(item.get("path") or "")
+            stored_ts = item.get("last_opened")
+            stored_summary = str(item.get("status_summary") or "")
+        else:
+            p_str = str(item or "")
+            stored_ts = None
+            stored_summary = ""
+        if not p_str:
+            continue
+        p_obj = Path(p_str)
+        if not p_obj.is_dir():
+            continue
+        try:
+            key = str(p_obj.resolve())
+        except OSError:
+            key = p_str
+        if key in seen:
+            continue
+        seen.add(key)
+
+        info = detect_project_layout(p_str)
+        wf = str(info.get("workflow") or "unknown")
+        badge = _METHOD_BADGES.get(wf, "Folder")
+        status_txt = stored_summary or format_project_status_summary(info)
+        out.append(
+            {
+                "path": p_str,
+                "name": p_obj.name or p_str,
+                "workflow": wf,
+                "method_badge": badge,
+                "last_opened_label": _format_last_opened(stored_ts),
+                "status_summary": status_txt,
+            }
+        )
+        if len(out) >= limit:
+            break
+    return out
+
+
 def remember_recent_project(
-    project_path: str, path: Optional[Union[str, Path]] = None, limit: int = 10
+    project_path: str,
+    path: Optional[Union[str, Path]] = None,
+    limit: int = 10,
+    *,
+    workflow: Optional[str] = None,
+    status_summary: Optional[str] = None,
 ) -> None:
     """Prepend ``project_path`` to ``~/.qgui/recent_projects.json`` (best-effort, never raises)."""
     if not project_path:
@@ -636,7 +568,17 @@ def remember_recent_project(
         existing = json.loads(target.read_text(encoding="utf-8")) if target.is_file() else []
         if not isinstance(existing, list):
             existing = []
-        items = [str(project_path)] + [str(p) for p in existing if str(p) != str(project_path)]
+        new_entry = {
+            "path": str(project_path),
+            "last_opened": time.time(),
+            "workflow": str(workflow or ""),
+            "status_summary": str(status_summary or ""),
+        }
+        items = [new_entry]
+        for entry in existing:
+            ep = str(entry.get("path") if isinstance(entry, dict) else entry)
+            if ep and ep != str(project_path):
+                items.append(entry)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(items[:limit], indent=2), encoding="utf-8")
     except (OSError, ValueError, TypeError):
@@ -644,7 +586,7 @@ def remember_recent_project(
 
 
 def discover_demo_projects(limit: int = 6) -> List[Dict[str, str]]:
-    """Return ``[{"label", "path"}]`` for demo datasets found next to the Q checkout."""
+    """Return ``[{"label", "path"}]`` with readable demo names."""
     try:
         from .dir_browser import get_quick_bookmarks
 
@@ -660,10 +602,13 @@ def discover_demo_projects(limit: int = 6) -> List[Dict[str, str]]:
     except OSError:
         return []
     for child in children[:limit]:
-        label = child.name
-        if len(label) > 3 and label[:2].isdigit() and label[2] == "_":
-            label = label[3:]
-        out.append({"label": label.replace("_", " "), "path": str(child)})
+        raw_name = child.name
+        if raw_name in _DEMO_READABLE_NAMES:
+            label = _DEMO_READABLE_NAMES[raw_name]
+        else:
+            cleaned = raw_name[3:] if (len(raw_name) > 3 and raw_name[:2].isdigit() and raw_name[2] == "_") else raw_name
+            label = cleaned.replace("_", " ").replace("qabfe", "Q-ABFE").replace("qligfep", "QligFEP").replace("qresfep", "QresFEP")
+        out.append({"label": label, "path": str(child)})
     return out
 
 
@@ -671,133 +616,253 @@ def build_home_view(
     *,
     theme: str = "light",
     demo_projects: Optional[Iterable[Dict[str, str]]] = None,
-    recent_projects: Optional[Iterable[str]] = None,
+    recent_projects: Optional[Iterable[Union[str, Dict[str, Any]]]] = None,
     visible: bool = True,
+    version: str = "",
 ) -> Any:
-    """Build the focused starting page: hero logo, two action cards, quick-pick bar."""
+    """Build the focused v3 starting page (§3.2): hero, 2 action cards, Recent Projects, Try a Demo, Home footer."""
     html = get_dash_modules()["html"]
-    is_dark = theme == "dark"
     demos = list(demo_projects if demo_projects is not None else discover_demo_projects())
-    recents = list(recent_projects if recent_projects is not None else load_recent_projects())
 
-    chips = []  # type: List[Any]
-    seen_paths = set()
-    for rec in recents:
-        rec_key = str(Path(rec).resolve()) if rec else rec
-        if not rec or rec_key in seen_paths:
+    if recent_projects is not None:
+        rec_entries = []  # type: List[Dict[str, Any]]
+        for item in recent_projects:
+            if isinstance(item, dict):
+                rec_entries.append(item)
+            else:
+                p_str = str(item)
+                if not p_str:
+                    continue
+                info = detect_project_layout(p_str)
+                wf = str(info.get("workflow") or "unknown")
+                rec_entries.append(
+                    {
+                        "path": p_str,
+                        "name": Path(p_str).name or p_str,
+                        "workflow": wf,
+                        "method_badge": _METHOD_BADGES.get(wf, "Folder"),
+                        "last_opened_label": "Recently",
+                        "status_summary": format_project_status_summary(info),
+                    }
+                )
+    else:
+        rec_entries = load_recent_project_entries(limit=8)
+
+    recent_rows = []  # type: List[Any]
+    seen_recent = set()
+    for rec in rec_entries:
+        p_str = str(rec.get("path") or "")
+        if not p_str:
             continue
-        seen_paths.add(rec_key)
-        chips.append(
+        try:
+            r_key = str(Path(p_str).resolve())
+        except OSError:
+            r_key = p_str
+        if r_key in seen_recent:
+            continue
+        seen_recent.add(r_key)
+        recent_rows.append(
             html.Button(
-                "\u21bb " + (Path(rec).name or rec),
-                id={"type": QUICKPICK_TYPE, "index": rec},
+                id={"type": RECENT_PICK_TYPE, "index": p_str},
                 n_clicks=0,
-                className="md3-chip-btn",
-                title=rec,
+                type="button",
+                className="md3-recent-row",
+                title=p_str,
+                children=[
+                    html.Span(str(rec.get("method_badge") or "Folder"), className="md3-recent-badge"),
+                    html.Div(
+                        className="md3-recent-main",
+                        children=[
+                            html.Span(str(rec.get("name") or Path(p_str).name), className="md3-recent-name"),
+                            html.Span(p_str, className="md3-caption md3-recent-path"),
+                        ],
+                    ),
+                    html.Div(
+                        className="md3-recent-meta",
+                        children=[
+                            html.Span(str(rec.get("status_summary") or ""), className="md3-recent-status"),
+                            html.Span(str(rec.get("last_opened_label") or ""), className="md3-caption"),
+                        ],
+                    ),
+                ],
             )
         )
+
+    demo_chips = []  # type: List[Any]
+    seen_demos = set()
     for demo in demos:
         d_path = str(demo.get("path") or "")
-        d_key = str(Path(d_path).resolve()) if d_path else d_path
-        if not d_path or d_key in seen_paths:
+        if not d_path:
             continue
-        seen_paths.add(d_key)
-        chips.append(
+        try:
+            d_key = str(Path(d_path).resolve())
+        except OSError:
+            d_key = d_path
+        if d_key in seen_demos:
+            continue
+        seen_demos.add(d_key)
+        demo_chips.append(
             html.Button(
                 demo["label"],
                 id={"type": QUICKPICK_TYPE, "index": d_path},
                 n_clicks=0,
+                type="button",
                 className="md3-chip-btn",
                 title=d_path,
             )
         )
-    quick_children = (
-        [html.Span("Quick open", className="md3-quickpick-label")] + chips
-        if chips
-        else [html.Span("Tip: File \u2192 Open Project loads any finished run.", className="md3-caption")]
+
+    children_blocks = [
+        html.Div(
+            className="md3-hero",
+            children=[
+                html.Img(
+                    id=HOME_LOGO_ID,
+                    src=tool_logo_data_uri("qfep", "lockup", "light"),
+                    alt="Q-FEP",
+                    className="md3-hero-logo",
+                ),
+                html.H1("Free Energy Perturbation Workbench", className="md3-hero-title"),
+                html.P(
+                    "Set up, submit and analyse QligFEP, QresFEP and Q-ABFE campaigns \u2014 "
+                    "offline-first, Slurm-ready.",
+                    className="md3-hero-subtitle",
+                ),
+            ],
+        ),
+        html.Div(
+            className="md3-action-grid",
+            children=[
+                html.Button(
+                    id=HOME_NEW_BTN_ID,
+                    n_clicks=0,
+                    type="button",
+                    className="md3-action-card",
+                    children=[
+                        html.Span(
+                            render_icon("plus", size=28, color=ICON_COLOR_PRIMARY),
+                            className="md3-action-icon",
+                        ),
+                        html.Span("New Project", className="md3-action-title"),
+                        html.Span(
+                            "Choose a method and build inputs, settings and Slurm scripts.",
+                            className="md3-action-desc",
+                        ),
+                    ],
+                ),
+                html.Button(
+                    id=HOME_OPEN_BTN_ID,
+                    n_clicks=0,
+                    type="button",
+                    className="md3-action-card",
+                    children=[
+                        html.Span(
+                            render_icon("folder", size=28, color=ICON_COLOR_PRIMARY),
+                            className="md3-action-icon",
+                        ),
+                        html.Span("Open Project", className="md3-action-title"),
+                        html.Span(
+                            "Browse to a run folder; the method is auto-detected and opened in Results.",
+                            className="md3-action-desc",
+                        ),
+                    ],
+                ),
+            ],
+        ),
+    ]
+
+    if recent_rows:
+        children_blocks.append(
+            html.Section(
+                id="md3-recent-projects-section",
+                className="md3-home-section",
+                children=[
+                    html.Div(
+                        className="md3-eyebrow",
+                        children=[
+                            html.Span(className="md3-eyebrow-rule"),
+                            html.Span("Recent Projects"),
+                        ],
+                    ),
+                    html.Div(className="md3-recent-list", children=recent_rows),
+                ],
+            )
+        )
+
+    demo_bar_children = (
+        [html.Span("Try a demo", className="md3-quickpick-label")] + demo_chips
+        if demo_chips
+        else [html.Span("Open a project folder to load any QligFEP, QresFEP or Q-ABFE run.", className="md3-caption")]
+    )
+    children_blocks.append(
+        html.Div(className="md3-quickpick", id="md3-quickpick-bar", children=demo_bar_children)
+    )
+
+    ver_label = f"Q-FEP v{version}" if version else "Q-FEP Workbench"
+    children_blocks.append(
+        html.Footer(
+            id="md3-home-footer",
+            className="md3-home-footer",
+            children=[
+                html.Span(
+                    "MD\u00b3 Group \u2014 Mechanistic Drug Design and Discovery \u00b7 University of Copenhagen"
+                ),
+                html.Div(
+                    className="md3-home-footer-links",
+                    children=[
+                        html.Span(ver_label, className="md3-caption"),
+                        html.Button(
+                            "Documentation",
+                            id=HOME_DOCS_BTN_ID,
+                            n_clicks=0,
+                            type="button",
+                            className="md3-btn-ghost md3-home-footer-btn",
+                        ),
+                        html.Button(
+                            "Cite Q-FEP",
+                            id=HOME_CITE_BTN_ID,
+                            n_clicks=0,
+                            type="button",
+                            className="md3-btn-ghost md3-home-footer-btn",
+                        ),
+                    ],
+                ),
+            ],
+        )
     )
 
     return html.Div(
         id=HOME_VIEW_ID,
         className="md3-view md3-home",
         style={"display": "flex"} if visible else {"display": "none"},
-        children=[
-            html.Div(
-                className="md3-hero",
-                children=[
-                    html.Img(
-                        id=HOME_LOGO_ID,
-                        src=tool_logo_data_uri("qfep", "lockup", "dark" if is_dark else "light"),
-                        alt="Q-FEP",
-                        className="md3-hero-logo",
-                    ),
-                    html.H1("Free Energy Perturbation Workbench", className="md3-hero-title"),
-                    html.P(
-                        "Set up, submit and analyse QligFEP, QresFEP and Q-ABFE campaigns \u2014 "
-                        "offline-first, Slurm-ready, MD\u00b3 Group.",
-                        className="md3-hero-subtitle",
-                    ),
-                ],
-            ),
-            html.Div(
-                className="md3-action-grid",
-                children=[
-                    html.Button(
-                        id=HOME_NEW_BTN_ID,
-                        n_clicks=0,
-                        className="md3-action-card",
-                        children=[
-                            html.Span("+", className="md3-action-icon"),
-                            html.Span("New Project", className="md3-action-title"),
-                            html.Span(
-                                "Choose a method and build inputs, settings and Slurm scripts (Mode A).",
-                                className="md3-action-desc",
-                            ),
-                        ],
-                    ),
-                    html.Button(
-                        id=HOME_OPEN_BTN_ID,
-                        n_clicks=0,
-                        className="md3-action-card",
-                        children=[
-                            html.Span("\U0001F4C2", className="md3-action-icon"),
-                            html.Span("Open Project", className="md3-action-title"),
-                            html.Span(
-                                "Browse to a run folder; the method is auto-detected and opened in Analysis (Mode B).",
-                                className="md3-action-desc",
-                            ),
-                        ],
-                    ),
-                ],
-            ),
-            html.Div(className="md3-quickpick", id="md3-quickpick-bar", children=quick_children),
-        ],
+        children=children_blocks,
     )
 
 
 # ---------------------------------------------------------- Method selector
 def build_method_select_view(*, theme: str = "light", visible: bool = False) -> Any:
-    """Build the Method selector with three large iconic method cards (110 px logos)."""
+    """Build the Method selector with three method cards (no 'Mode A' jargon)."""
     html = get_dash_modules()["html"]
-    tone = "dark" if theme == "dark" else "light"
     cards = []
     for spec in METHOD_SPECS:
         cards.append(
             html.Button(
                 id=method_card_id(spec["id"]),
                 n_clicks=0,
+                type="button",
                 className="md3-method-card",
-                title=f"Start a new {spec['title']} project in Setup (Mode A)",
+                title=f"Start a new {spec['title']} project in Setup",
                 children=[
                     html.Img(
                         id=method_logo_id(spec["id"]),
-                        src=tool_logo_data_uri(spec["id"], "mark", tone),
+                        src=tool_logo_data_uri(spec["id"], "mark", "light"),
                         alt=spec["title"],
                         className="md3-method-logo",
                     ),
                     html.Span(spec["title"], className="md3-method-title"),
                     html.Span(spec["tagline"], className="md3-eyebrow", style={"marginBottom": "0"}),
                     html.Span(spec["description"], className="md3-method-desc"),
+                    html.Span(spec["typical_inputs"], className="md3-caption md3-method-inputs"),
                     html.Span("Start setup \u2192", className="md3-method-cta"),
                 ],
             )
@@ -811,10 +876,14 @@ def build_method_select_view(*, theme: str = "light", visible: bool = False) -> 
                 className="md3-method-header",
                 children=[
                     html.Button(
-                        "\u2190 Back to Home", id=METHOD_BACK_BTN_ID, n_clicks=0, className="md3-back-btn"
+                        "\u2190 Back to Home",
+                        id=METHOD_BACK_BTN_ID,
+                        n_clicks=0,
+                        type="button",
+                        className="md3-back-btn",
                     ),
                     html.H2("Choose a free-energy method"),
-                    html.Span("Opens the method workspace in Setup (Mode A)", className="md3-caption"),
+                    html.Span("Opens the method workspace in Setup", className="md3-caption"),
                 ],
             ),
             html.Div(className="md3-method-grid", children=cards),
@@ -824,7 +893,7 @@ def build_method_select_view(*, theme: str = "light", visible: bool = False) -> 
 
 # ---------------------------------------------------------- Settings modal
 def settings_modal_style(is_open: bool) -> Dict[str, str]:
-    """Inline style for the Settings modal backdrop (flex when open)."""
+    """Inline style for modal backdrops (flex when open)."""
     return {"display": "flex"} if is_open else {"display": "none"}
 
 
@@ -869,8 +938,10 @@ def build_settings_modal(
     env: Optional[Dict[str, Any]] = None,
     hpc_tier: str = "offline",
 ) -> Any:
-    """Build the Settings modal hosting Cluster Profiles & Scheduler + environment info."""
-    html = get_dash_modules()["html"]
+    """Build the Settings modal hosting Cluster Profiles & Scheduler + Environment Info."""
+    mods = get_dash_modules()
+    html = mods["html"]
+    dcc = mods["dcc"]
     env = env or get_execution_environment()
     return html.Div(
         id=SETTINGS_MODAL_ID,
@@ -880,18 +951,34 @@ def build_settings_modal(
             html.Div(
                 className="md3-modal",
                 role="dialog",
+                **{"aria-label": "Settings"},
                 children=[
                     html.Div(
                         className="md3-modal-header",
                         children=[
-                            html.H3("Cluster Profiles & Scheduler", id=SETTINGS_TITLE_ID),
-                            html.Button(
-                                "Close",
-                                id=SETTINGS_CLOSE_BTN_ID,
-                                n_clicks=0,
-                                className="md3-btn-secondary",
-                                title="Close settings (Esc)",
-                                **{"data-md3-close": "true"},
+                            html.H3("Settings", id=SETTINGS_TITLE_ID),
+                            html.Div(
+                                style={"display": "flex", "alignItems": "center", "gap": "12px"},
+                                children=[
+                                    dcc.RadioItems(
+                                        id=SETTINGS_TAB_SWITCH_ID,
+                                        className="md3-segmented",
+                                        options=[
+                                            {"label": "Cluster Profiles", "value": "clusters"},
+                                            {"label": "Environment", "value": "env"},
+                                        ],
+                                        value="clusters",
+                                    ),
+                                    icon_button(
+                                        SETTINGS_CLOSE_BTN_ID,
+                                        "close",
+                                        aria_label="Close settings",
+                                        title="Close settings (Esc)",
+                                        className="md3-icon-btn",
+                                        color=ICON_COLOR_HEADING,
+                                        **{"data-md3-close": "true"},
+                                    ),
+                                ],
                             ),
                         ],
                     ),
@@ -915,6 +1002,289 @@ def build_settings_modal(
                                     ),
                                     build_env_info_table(env, hpc_tier=hpc_tier),
                                 ],
+                            ),
+                        ],
+                    ),
+                ],
+            )
+        ],
+    )
+
+
+# -------------------------------- Help & Experimental Data modals (v3 §3.1)
+_CITATION_TEXT = (
+    "@article{jespers2019qligfep,\n"
+    "  title={QligFEP: an automated workflow for small molecule free energy calculations in Q},\n"
+    "  author={Jespers, Willem and Esguerra, Mauricio and Aqvist, Johan and Gutierrez-de-Teran, Hugo},\n"
+    "  journal={Journal of Cheminformatics},\n"
+    "  volume={11},\n"
+    "  number={1},\n"
+    "  pages={26},\n"
+    "  year={2019},\n"
+    "  doi={10.1186/s13321-019-0348-5}\n"
+    "}\n\n"
+    "@article{jespers2019qresfep,\n"
+    "  title={QresFEP: an automated protocol for free energy calculations of protein mutations in Q},\n"
+    "  author={Jespers, Willem and Isaksen, Geir V and Andberg, Tor A H and Vasile, Silvana and "
+    "van Veen, Arie and Aqvist, Johan and Brandsdal, Bjorn O and Gutierrez-de-Teran, Hugo},\n"
+    "  journal={Journal of Chemical Theory and Computation},\n"
+    "  volume={15},\n"
+    "  number={10},\n"
+    "  pages={5461--5473},\n"
+    "  year={2019}\n"
+    "}"
+)
+
+
+def _load_offline_docs_markdown() -> str:
+    """Read ``docs/qfep_gui.md`` offline from repo root if available."""
+    try:
+        docs_path = Path(__file__).resolve().parents[4] / "docs" / "qfep_gui.md"
+        if docs_path.is_file():
+            raw = docs_path.read_text(encoding="utf-8")
+            # Strip GitHub HTML <p align="center"> header block if present
+            if raw.lstrip().startswith("<p "):
+                idx = raw.find("</p>")
+                if idx != -1:
+                    raw = raw[idx + 4 :].lstrip()
+            return raw
+    except Exception:
+        pass
+    return (
+        "# Q-FEP Workbench Guide\n\n"
+        "Use **New Project** to set up QligFEP, QresFEP or Q-ABFE bundles, or **Open Project** "
+        "to inspect finished results, convergence diagnostics and resubmission plans."
+    )
+
+
+def build_help_modals(*, version: str = "") -> List[Any]:
+    """Build offline Help dialogs: Documentation, Tutorials, Cite Q-FEP, and About."""
+    mods = get_dash_modules()
+    html = mods["html"]
+    dcc = mods["dcc"]
+
+    docs_md = _load_offline_docs_markdown()
+    ver_txt = f"v{version}" if version else "Workbench"
+
+    def _dialog(modal_id: str, close_id: str, title: str, body: Sequence[Any], *, narrow: bool = False, footer: Optional[Sequence[Any]] = None) -> Any:
+        card_children = [
+            html.Div(
+                className="md3-modal-header",
+                children=[
+                    html.H3(title),
+                    icon_button(
+                        close_id,
+                        "close",
+                        aria_label=f"Close {title}",
+                        title="Close (Esc)",
+                        className="md3-icon-btn",
+                        color=ICON_COLOR_HEADING,
+                        **{"data-md3-close": "true"},
+                    ),
+                ],
+            ),
+            html.Div(className="md3-modal-body", children=list(body)),
+        ]
+        if footer:
+            card_children.append(html.Div(className="md3-modal-footer", children=list(footer)))
+        return html.Div(
+            id=modal_id,
+            className="md3-modal-backdrop",
+            style=settings_modal_style(False),
+            children=[
+                html.Div(
+                    className="md3-modal is-narrow" if narrow else "md3-modal",
+                    role="dialog",
+                    **{"aria-label": title},
+                    children=card_children,
+                )
+            ],
+        )
+
+    docs_modal = _dialog(
+        DOCS_MODAL_ID,
+        DOCS_CLOSE_BTN_ID,
+        "Q-FEP Documentation",
+        [dcc.Markdown(docs_md, className="md3-docs-markdown")],
+    )
+
+    tutorials_modal = _dialog(
+        TUTORIALS_MODAL_ID,
+        TUTORIALS_CLOSE_BTN_ID,
+        "Tutorials & Example Datasets",
+        [
+            html.P(
+                "Explore prepared tutorials and compact demo datasets offline. "
+                "Open any dataset folder to inspect Setup inputs or finished Results.",
+                className="md3-body-text",
+            ),
+            html.Ul(
+                className="md3-tutorials-list",
+                children=[
+                    html.Li("TYK2 QligFEP windowed — 6 ligands, 7 cycle-closed edges, 3 replicates."),
+                    html.Li("TYK2 QligFEP NEQ — non-equilibrium switching work distributions."),
+                    html.Li("T4L QresFEP — 5 residue mutations with 3D structural heatmap."),
+                    html.Li("Q-ABFE Eq Batch & NEQ — thermodynamic cycle waterfall, MBAR overlap and Boresch anchors."),
+                ],
+            ),
+        ],
+        narrow=True,
+        footer=[
+            html.Button(
+                "Open Tutorials Folder",
+                id=TUTORIALS_BROWSE_BTN_ID,
+                n_clicks=0,
+                type="button",
+                className="md3-btn",
+            )
+        ],
+    )
+
+    cite_modal = _dialog(
+        CITE_MODAL_ID,
+        CITE_CLOSE_BTN_ID,
+        "Cite Q-FEP",
+        [
+            html.P(
+                "If you use QligFEP, QresFEP or Q-ABFE in published work, please cite:",
+                className="md3-caption",
+            ),
+            html.Pre(_CITATION_TEXT, id=CITE_TEXT_ID, className="md3-copy-block"),
+            html.Div(id=CITE_STATUS_ID, className="md3-caption", style={"marginTop": "8px"}),
+        ],
+        narrow=True,
+        footer=[
+            html.Button(
+                [render_icon("copy", size=15, color="#FFFFFF"), html.Span("Copy BibTeX")],
+                id=CITE_COPY_BTN_ID,
+                n_clicks=0,
+                type="button",
+                className="md3-btn",
+            )
+        ],
+    )
+
+    about_modal = _dialog(
+        ABOUT_MODAL_ID,
+        ABOUT_CLOSE_BTN_ID,
+        "About Q-FEP",
+        [
+            html.Div(
+                style={"display": "flex", "alignItems": "center", "gap": "16px", "marginBottom": "12px"},
+                children=[
+                    html.Img(
+                        src=tool_logo_data_uri("qfep", "lockup", "light"),
+                        alt="Q-FEP",
+                        style={"height": "48px", "width": "auto"},
+                    ),
+                    html.Div(
+                        children=[
+                            html.Strong(f"Q-FEP Workbench ({ver_txt})"),
+                            html.Div(
+                                "MD\u00b3 Group \u2014 Mechanistic Drug Design and Discovery",
+                                className="md3-caption",
+                            ),
+                            html.Div(
+                                "Department of Drug Design and Pharmacology, University of Copenhagen",
+                                className="md3-caption",
+                            ),
+                        ]
+                    ),
+                ],
+            ),
+            html.P(
+                "Offline-first workbench for QligFEP, QresFEP and Q-ABFE setup, "
+                "Slurm bundle generation, convergence diagnostics and publication-ready figure export.",
+                className="md3-body-text",
+            ),
+        ],
+        narrow=True,
+    )
+
+    return [docs_modal, tutorials_modal, cite_modal, about_modal]
+
+
+def build_exp_data_modal() -> Any:
+    """Build the compact modal for attaching or replacing experimental CSV/JSON data."""
+    mods = get_dash_modules()
+    html = mods["html"]
+    dcc = mods["dcc"]
+
+    return html.Div(
+        id=EXP_DATA_MODAL_ID,
+        className="md3-modal-backdrop",
+        style=settings_modal_style(False),
+        children=[
+            html.Div(
+                className="md3-modal is-narrow",
+                role="dialog",
+                **{"aria-label": "Experimental Data"},
+                children=[
+                    html.Div(
+                        className="md3-modal-header",
+                        children=[
+                            html.H3("Experimental Data"),
+                            icon_button(
+                                EXP_DATA_CLOSE_BTN_ID,
+                                "close",
+                                aria_label="Close experimental data dialog",
+                                title="Close (Esc)",
+                                className="md3-icon-btn",
+                                color=ICON_COLOR_HEADING,
+                                **{"data-md3-close": "true"},
+                            ),
+                        ],
+                    ),
+                    html.Div(
+                        className="md3-modal-body",
+                        children=[
+                            html.P(
+                                "Attach or replace a CSV or JSON file with experimental affinities to "
+                                "compute correlation statistics.",
+                                className="md3-caption",
+                            ),
+                            build_field(
+                                "CSV or JSON Path",
+                                dcc.Input(
+                                    id=EXP_DATA_PATH_ID,
+                                    type="text",
+                                    value="",
+                                    placeholder="Select or enter CSV or JSON path",
+                                    className="md3-input",
+                                    style={"width": "100%"},
+                                ),
+                            ),
+                            html.Div(
+                                style={"marginTop": "12px"},
+                                children=[
+                                    dcc.Upload(
+                                        id=EXP_DATA_UPLOAD_ID,
+                                        className="md3-upload-drop",
+                                        children=html.Div("Drop or select CSV / JSON file"),
+                                        multiple=False,
+                                    )
+                                ],
+                            ),
+                            html.Div(id=EXP_DATA_STATUS_ID, className="md3-caption", style={"marginTop": "8px"}),
+                        ],
+                    ),
+                    html.Div(
+                        className="md3-modal-footer",
+                        children=[
+                            html.Button(
+                                "Cancel",
+                                id=EXP_DATA_CLOSE_BTN_ID + "-cancel",
+                                n_clicks=0,
+                                type="button",
+                                className="md3-btn-secondary",
+                                **{"data-md3-close": "true"},
+                            ),
+                            html.Button(
+                                "Attach and Reload",
+                                id=EXP_DATA_APPLY_BTN_ID,
+                                n_clicks=0,
+                                type="button",
+                                className="md3-btn",
                             ),
                         ],
                     ),
@@ -976,7 +1346,7 @@ def fmt_unsigned(value: Optional[float], decimals: int = 2) -> str:
         return "\u2014"
 
 
-# ------------------------------------------------------ Analysis shell (Task 8)
+# ----------------------------------------- Legacy Analysis shell (until Phases 3-4)
 SECTION_INDEX_ID = "md3-section-index"
 STICKY_INSPECTOR_ID = "md3-sticky-inspector"
 
@@ -989,13 +1359,7 @@ def build_analysis_shell(
     inspector_title: str = "Inspector",
     shell_id: Optional[str] = None,
 ) -> Any:
-    """Build the analysis-mode shell: sticky section index · main column · sticky inspector.
-
-    ``sections`` is ``[{"id": anchor_id, "label": str, "count": optional}]`` in workflow
-    order; render each main section as ``html.Section(id=anchor_id, className="md3-card")``.
-    Breakpoints (inspector rail / overlay below 1440 px, horizontal index below 1024 px) are
-    pure CSS; the rail button toggles ``.is-open`` through the shell's offline script.
-    """
+    """Build the legacy v2 analysis shell (kept for existing tabs until Phases 3-4)."""
     html = get_dash_modules()["html"]
     links = [html.Div("On This Page", className="md3-section-index-title")]
     for sec in sections:
@@ -1045,7 +1409,7 @@ def build_inspector_rows(rows: Sequence[Any]) -> Any:
     return html.Dl(items, className="md3-inspector-dl")
 
 
-# ------------------------------------------------------ Export Figure (Task 12)
+# ------------------------------------------------------ Export Figure
 EXPORT_FIG_OPEN_TYPE = "md3-export-fig-open"
 EXPORT_FIG_MODAL_ID = "md3-export-fig-modal"
 EXPORT_FIG_WIDTHS_MM = (85, 114, 174)
@@ -1055,9 +1419,10 @@ def build_export_fig_button(graph_id: str, *, label: str = "Export Figure") -> A
     """Ghost header button opening the shared Export Figure dialog for ``graph_id``."""
     html = get_dash_modules()["html"]
     return html.Button(
-        label,
+        [render_icon("export", size=14, color=ICON_COLOR_PRIMARY), html.Span(label)] if label else [render_icon("export", size=14, color=ICON_COLOR_PRIMARY)],
         id={"type": EXPORT_FIG_OPEN_TYPE, "index": graph_id},
         n_clicks=0,
+        type="button",
         className="md3-btn-ghost",
         title="Export this figure as SVG, PDF or PNG",
         **{"aria-label": f"Export figure {graph_id}"},
@@ -1171,6 +1536,7 @@ def build_export_fig_modal() -> Any:
             html.Div(
                 className="md3-modal is-narrow",
                 role="dialog",
+                **{"aria-label": "Export figure"},
                 children=[
                     html.Div(
                         className="md3-modal-header",
@@ -1210,7 +1576,6 @@ def build_export_fig_modal() -> Any:
                         ],
                     ),
                 ],
-                **{"aria-label": "Export figure"},
             )
         ],
     )
@@ -1226,12 +1591,7 @@ def export_figure_file(
     out_path: Union[str, Path],
     aspect: Optional[float] = None,
 ) -> Path:
-    """Write ``figure`` with MD³ publication styling at ``width_mm`` (kaleido backend).
-
-    Vector formats are sized at 96 px/inch so the file is exactly ``width_mm`` wide; PNG is
-    rendered at ``dpi`` (pixel width = width_mm / 25.4 × dpi). Fonts become Arial 7 pt
-    (ticks 6 pt) and the background is white (opaque) or transparent. Data are untouched.
-    """
+    """Write ``figure`` with MD³ publication styling at ``width_mm`` (kaleido backend)."""
     import plotly.graph_objects as go
     import plotly.io as pio
 
@@ -1277,30 +1637,32 @@ def export_figure_file(
 
 
 __all__ = [
+    "ABOUT_CLOSE_BTN_ID",
+    "ABOUT_MODAL_ID",
+    "CITE_CLOSE_BTN_ID",
+    "CITE_COPY_BTN_ID",
+    "CITE_MODAL_ID",
+    "CITE_STATUS_ID",
+    "CITE_TEXT_ID",
+    "DOCS_CLOSE_BTN_ID",
+    "DOCS_MODAL_ID",
     "EXPORT_FIG_MODAL_ID",
     "EXPORT_FIG_OPEN_TYPE",
-    "SECTION_INDEX_ID",
-    "STICKY_INSPECTOR_ID",
-    "TOOL_TAB_IDS",
-    "TOOL_TAB_LABELS",
-    "build_analysis_shell",
-    "build_export_fig_button",
-    "build_export_fig_modal",
-    "build_inspector_rows",
-    "export_dpi_options",
-    "export_figure_file",
-    "fmt_signed",
-    "fmt_unsigned",
-    "status_pill",
-    "status_pill_parts",
-    "tool_tab_class",
-    "tool_tab_id",
+    "EXPORT_FIG_WIDTHS_MM",
+    "EXP_DATA_APPLY_BTN_ID",
+    "EXP_DATA_CLOSE_BTN_ID",
+    "EXP_DATA_MODAL_ID",
+    "EXP_DATA_PATH_ID",
+    "EXP_DATA_STATUS_ID",
+    "EXP_DATA_UPLOAD_ID",
+    "HOME_CITE_BTN_ID",
+    "HOME_DOCS_BTN_ID",
+    "HOME_LOGO_ID",
     "HOME_NEW_BTN_ID",
     "HOME_OPEN_BTN_ID",
     "HOME_VIEW_ID",
     "LOCKUP_HOME_BTN_ID",
-    "MENU_EXPORT_FIG_ID",
-    "MENU_HOME_ID",
+    "METHOD_BACK_BTN_ID",
     "METHOD_IDS",
     "METHOD_SPECS",
     "METHOD_VIEW_ID",
@@ -1308,16 +1670,33 @@ __all__ = [
     "MODE_OPTIONS",
     "MODE_SETUP",
     "QUICKPICK_TYPE",
+    "RECENT_PICK_TYPE",
+    "SECTION_INDEX_ID",
+    "SETTINGS_CLOSE_BTN_ID",
+    "SETTINGS_CLUSTERS_SECTION_ID",
+    "SETTINGS_ENV_SECTION_ID",
+    "SETTINGS_MODAL_ID",
+    "SETTINGS_TAB_SWITCH_ID",
+    "SETTINGS_TITLE_ID",
+    "STICKY_INSPECTOR_ID",
     "TOOL_LABELS",
+    "TUTORIALS_BROWSE_BTN_ID",
+    "TUTORIALS_CLOSE_BTN_ID",
+    "TUTORIALS_MODAL_ID",
     "VIEW_HOME",
     "VIEW_METHOD_SELECT",
     "VIEW_WORKSPACE",
     "WORKSPACE_VIEW_ID",
     "build_advanced_details",
+    "build_analysis_shell",
     "build_env_info_table",
+    "build_exp_data_modal",
+    "build_export_fig_button",
+    "build_export_fig_modal",
     "build_field",
+    "build_help_modals",
     "build_home_view",
-    "build_menubar",
+    "build_inspector_rows",
     "build_method_select_view",
     "build_setting_row",
     "build_settings_modal",
@@ -1325,16 +1704,23 @@ __all__ = [
     "build_toggle_switch",
     "discover_demo_projects",
     "dispatch_submission",
+    "export_dpi_options",
+    "export_figure_file",
+    "fmt_signed",
+    "fmt_unsigned",
+    "format_project_status_summary",
     "get_execution_environment",
+    "load_recent_project_entries",
     "load_recent_projects",
     "manual_submit_commands",
-    "menu_method_id",
     "method_card_id",
     "method_logo_id",
     "normalize_mode",
     "remember_recent_project",
     "render_dispatch_result",
     "settings_modal_style",
+    "status_pill",
+    "status_pill_parts",
     "toggle_is_on",
     "view_style",
     "workflow_to_method",

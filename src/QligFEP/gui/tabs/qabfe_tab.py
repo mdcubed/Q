@@ -1221,7 +1221,6 @@ def register_qabfe_callbacks(
             State("md3-qabfe-center", "value"),
             State("md3-qabfe-temperature", "value"),
             State("md3-qabfe-boresch-store", "data"),
-            State("md3-theme-store", "data"),
         ],
     )
     def _preview_anchors(
@@ -1236,7 +1235,7 @@ def register_qabfe_callbacks(
         center_str: Optional[str],
         temperature: Optional[float],
         boresch_state: Optional[Dict[str, Any]] = None,
-        theme_val: Optional[str] = None,
+        theme_val: Optional[str] = "light",
     ):
         cur_theme = theme_val or "light"
         triggered = getattr(callback_context, "triggered", None) or []
@@ -1543,7 +1542,8 @@ def register_qabfe_callbacks(
             recompute = trig_id == "md3-qabfe-recompute-btn"
             p = Path(target_dir)
             if not recompute:
-                batch_probe = load_qabfe_batch(p, exp_data=exp_path or None)
+                resolved_exp = exp_path or (project_state or {}).get("experimental_path") or None
+                batch_probe = load_qabfe_batch(p, exp_data=resolved_exp)
                 if len(batch_probe.get("targets", [])) > 1 or (
                     len(batch_probe.get("targets", [])) == 1
                     and Path(batch_probe["targets"][0]["project_dir"]) != p

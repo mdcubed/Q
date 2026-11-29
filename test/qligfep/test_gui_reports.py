@@ -326,7 +326,7 @@ class TestWiringAndUserDocs:
         assert hasattr(gui_services, "load_qabfe_batch")
 
         registry = default_tab_registry()
-        assert list(registry.keys()) == ["qligfep", "qresfep", "qabfe", "cluster"]
+        assert list(registry.keys()) == ["qligfep", "qresfep", "qabfe"]
 
     def test_user_docs_cover_install_tunnel_and_controlmaster(self):
         doc_path = _repo_root() / "docs" / "qfep_gui.md"

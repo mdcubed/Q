@@ -1477,7 +1477,6 @@ def register_qresfep_callbacks(
             State("qresfep-prod-steps", "value"),
             State("qresfep-softcore", "value"),
             State("qresfep-setup-workdir", "value"),
-            State("md3-theme-store", "data"),
             State("qresfep-compact-toggle", "value"),
             State("qresfep-scratch-dir", "value"),
             State("qresfep-hmr-toggle", "value"),
@@ -1522,14 +1521,13 @@ def register_qresfep_callbacks(
         prod_steps: Optional[int],
         softcore: Optional[str],
         workdir: Optional[str],
-        theme: Optional[str],
         compact_toggle: Any = None,
         scratch_dir: Optional[str] = None,
         hmr_toggle: Any = None,
         viewer_spec: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Any, ...]:
         no_update = dash_mods["no_update"]
-        cur_theme = theme or "light"
+        cur_theme = "light"
         cur_chain_opts = list(chain_options or [{"label": "Chain A", "value": "A"}])
         cur_chain = chain_val or "A"
         cur_muts = mutations_text or ""
@@ -1738,7 +1736,6 @@ def register_qresfep_callbacks(
             Input("qresfep-mutation-dropdown", "value"),
             Input("qresfep-estimator-select", "value"),
             Input("qresfep-show-reps-check", "value"),
-            Input("md3-theme-store", "data"),
         ],
         [
             State("qresfep-temperature-input", "value"),
@@ -1753,13 +1750,14 @@ def register_qresfep_callbacks(
         selected_mut: Optional[str],
         estimator: Optional[str],
         show_reps_val: Optional[List[str]],
-        theme: Optional[str],
-        temperature: Optional[str],
-        exp_csv: Optional[str],
-        vmax_val: Optional[float],
-        cached_summary: Optional[Mapping[str, Any]],
+        *rest: Any,
     ) -> Tuple[Any, ...]:
-        cur_theme = theme or "light"
+        if len(rest) == 5:
+            theme, temperature, exp_csv, vmax_val, cached_summary = rest
+            cur_theme = theme or "light"
+        else:
+            temperature, exp_csv, vmax_val, cached_summary = rest
+            cur_theme = "light"
         triggered = getattr(callback_context, "triggered", None) or []
         trigger_id = triggered[0].get("prop_id", "").split(".", 1)[0] if triggered else ""
 
@@ -1770,13 +1768,14 @@ def register_qresfep_callbacks(
             "qresfep-estimator-select",
         }
         proj_path = str((project_state or {}).get("path") or (cached_summary or {}).get("project_dir") or "")
+        resolved_exp_csv = exp_csv or (project_state or {}).get("experimental_path") or None
 
         if need_reload:
             summary = load_qresfep_project(
                 proj_path,
                 temperature=str(temperature or "298"),
                 estimator=str(estimator or "dG_bar"),
-                experimental_csv=exp_csv or None,
+                experimental_csv=resolved_exp_csv,
                 use_cache=True,
             )
         else:

@@ -1609,7 +1609,7 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
         Input("qlig-exclude-nodes", "value"),
         Input("qlig-project-data-store", "data"),
     ]
-    map_states = [State("md3-theme-store", "data"), State(ANALYZE_GRAPH_PREFIX + "-layout-select", "value")]
+    map_states = [State(ANALYZE_GRAPH_PREFIX + "-layout-select", "value")]
     if cyto is None:
         map_inputs.append(Input(SELECTED_EDGE_STORE, "data"))
     else:
@@ -1629,9 +1629,10 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
         *rest: Any
     ) -> Tuple[Any, Any]:
         if cyto is None:
-            selected, theme, layout_name = rest[0], rest[1], rest[2]
+            selected, layout_name = rest[0], rest[1]
         else:
-            theme, layout_name, selected = rest[0], rest[1], rest[2]
+            layout_name, selected = rest[0], rest[1]
+        theme = "light"
         recomputed = _recompute(project_payload, excl_edges, excl_nodes)
         cycles = recomputed.get("cycles", [])
         highlighted_cycle = (
@@ -1657,9 +1658,9 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
 
         @app.callback(
             Output(ANALYZE_GRAPH_ID, "stylesheet"),
-            [Input(SELECTED_EDGE_STORE, "data"), Input("md3-theme-store", "data")],
+            [Input(SELECTED_EDGE_STORE, "data")],
         )
-        def _highlight_selected_edge_on_map(selected: Optional[str], theme: Optional[str]) -> List[Dict[str, Any]]:
+        def _highlight_selected_edge_on_map(selected: Optional[str], theme: Optional[str] = "light") -> List[Dict[str, Any]]:
             return build_cytoscape_stylesheet(theme=theme or "light", mode="analyze", selected_edge=selected)
 
     _register_reset_view_callback(app, prefix=ANALYZE_GRAPH_PREFIX, graph_id=ANALYZE_GRAPH_ID, Input=Input, Output=Output, State=State)
@@ -1704,7 +1705,6 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
             Input("qlig-project-data-store", "data"),
             Input(SELECTED_EDGE_STORE, "data"),
         ],
-        [State("md3-theme-store", "data")],
     )
     def _update_mode_b_correlation(
         estimator: Optional[str],
@@ -1713,7 +1713,7 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
         excl_nodes: Optional[List[str]],
         project_payload: Optional[Dict[str, Any]],
         selected: Optional[str],
-        theme: Optional[str],
+        theme: Optional[str] = "light",
     ) -> Tuple[Any, Any, Any, Any]:
         recomputed = _recompute(project_payload, excl_edges, excl_nodes)
         excluded = [e["edge_id"] for e in recomputed.get("edges", []) if e.get("active") is False]
@@ -1859,12 +1859,11 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
     @app.callback(
         Output("qlig-edge-drawer", "children"),
         [Input(SELECTED_EDGE_STORE, "data"), Input("qlig-project-data-store", "data")],
-        [State("md3-theme-store", "data")],
     )
     def _update_edge_drawer(
         edge_id: Optional[str],
         project_payload: Optional[Dict[str, Any]],
-        theme: Optional[str],
+        theme: Optional[str] = "light",
     ) -> Any:
         payload = project_payload or {}
         edge_bundle = payload.get("raw_edges", {}).get(edge_id) if edge_id else None
@@ -1976,12 +1975,12 @@ def register_qligfep_callbacks(app: Any) -> None:
             State("qlig-int-keep-direct", "value"),
             State("qlig-setup-network-store", "data"),
             State(SETUP_GRAPH_PREFIX + "-layout-select", "value"),
-            State("md3-theme-store", "data"),
         ],
     )
     def _update_setup_map(*args: Any) -> Tuple[Any, ...]:
         n_btn = len(map_buttons)
         clicks = args[:n_btn]
+        rest = args[n_btn:]
         (
             lig_input,
             param_dir,
@@ -1995,8 +1994,8 @@ def register_qligfep_callbacks(app: Any) -> None:
             keep_direct,
             current_network,
             layout_name,
-            theme,
-        ) = args[n_btn:]
+        ) = rest[:12]
+        theme = rest[12] if len(rest) > 12 else "light"
         trig_id = _triggered_id(dash_mods["callback_context"])
         action = map_buttons.get(trig_id)
         if action is None:
@@ -2125,9 +2124,9 @@ def register_qligfep_callbacks(app: Any) -> None:
     @app.callback(
         Output("qlig-setup-3d-wrap", "children"),
         [Input("qlig-setup-3d-reset-view-btn", "n_clicks")],
-        [State("qlig-receptor-pdb", "value"), State("qlig-sphere-radius", "value"), State("md3-theme-store", "data")],
+        [State("qlig-receptor-pdb", "value"), State("qlig-sphere-radius", "value")],
     )
-    def _reset_setup_3d(n_clicks: Optional[int], receptor: Optional[str], radius: Optional[float], theme: Optional[str]) -> Any:
+    def _reset_setup_3d(n_clicks: Optional[int], receptor: Optional[str], radius: Optional[float], theme: Optional[str] = "light") -> Any:
         if not n_clicks:
             return no_update
         spec = build_mol_viewer_spec(
@@ -2151,7 +2150,7 @@ def register_qligfep_callbacks(app: Any) -> None:
         [Output("qlig-export-status", "children"), Output("qlig-submit-instructions", "children")],
         [Input("qlig-submit-primary-btn", "n_clicks"), Input("qlig-export-bundle-btn", "n_clicks")],
         [
-            State("md3-project-input", "value"),
+            State("md3-project-store", "data"),
             State("qlig-setup-network-store", "data"),
             State("qlig-ff", "value"),
             State("qlig-protocol", "value"),
@@ -2171,7 +2170,7 @@ def register_qligfep_callbacks(app: Any) -> None:
     def _export_bundle_callback(
         n_primary: Optional[int],
         n_secondary: Optional[int],
-        project_dir: Optional[str],
+        project_state_or_dir: Any,
         network: Optional[Dict[str, Any]],
         ff: Optional[str],
         protocol: Optional[str],
@@ -2190,8 +2189,12 @@ def register_qligfep_callbacks(app: Any) -> None:
         trig_id = _triggered_id(dash_mods["callback_context"])
         if trig_id not in ("qlig-submit-primary-btn", "qlig-export-bundle-btn") or not (n_primary or n_secondary):
             return no_update, no_update
+        if isinstance(project_state_or_dir, dict):
+            project_dir = str(project_state_or_dir.get("resolved_root") or project_state_or_dir.get("path") or "")
+        else:
+            project_dir = str(project_state_or_dir or "")
         if not project_dir:
-            return [html.P("Specify a Project Root path in the project bar first.")], ""
+            return [html.P("Open or create a project workspace first.")], ""
         net = network or dict(EMPTY_NETWORK)
         if not net.get("edges"):
             return [html.P("The perturbation map has no edges yet \u2014 build or edit the map first.")], ""
