@@ -713,6 +713,233 @@ def test_js_audit_script_offline_and_metrics_complete():
     assert find_free_port() > 0
 
 
+def test_splitter_component_and_shell_attrs():
+    """Unit-test splitter, drawer pin, maximize/collapse, and Settings reset attributes."""
+    from dash import html
+    from QligFEP.gui.components.splitter import splitter
+    from QligFEP.gui.components.results_layout import build_split_primary_table, build_correlation_card, build_detail_drawer
+    from QligFEP.gui.components.setup_layout import build_setup_shell
+    from QligFEP.gui.components.home_views import build_settings_modal
+
+    sep = splitter("test-sep", "vertical", min=30, max=70, default=55, storage_key="test_k", label="Test split")
+    assert getattr(sep, "role", None) == "separator"
+    assert getattr(sep, "tabIndex", None) == "0"
+    assert getattr(sep, "data-splitter", None) == "test-sep"
+    assert getattr(sep, "aria-orientation", None) == "vertical"
+    assert getattr(sep, "aria-label", None) == "Test split"
+
+    split_wrap = build_split_primary_table(
+        "qlig",
+        primary_title="Map",
+        primary_content=html.Div("P"),
+        table_title="Table",
+        table_content=html.Div("T"),
+    )
+    corr = build_correlation_card("qlig", plots=[html.Div("C")])
+    drawer = build_detail_drawer("qlig", tabs=[{"id": "t", "label": "T", "content": html.Div("D")}])
+    setup = build_setup_shell([html.Div("S")], html.Div("R"), shell_id="qlig-setup-shell")
+    settings = build_settings_modal()
+
+    def _collect_ids(root):
+        out = []
+        if root is None or isinstance(root, (str, bytes, int, float, bool)):
+            return out
+        if isinstance(root, (list, tuple)):
+            for x in root:
+                out.extend(_collect_ids(x))
+            return out
+        cid = getattr(root, "id", None)
+        if cid is not None:
+            out.append(cid)
+        ch = getattr(root, "children", None)
+        if ch is not None:
+            out.extend(_collect_ids(ch))
+        return out
+
+    ids = _collect_ids([split_wrap, corr, drawer, setup, settings])
+    assert "qlig-split-v" in ids
+    assert "qlig-split-h" in ids
+    assert "qlig-table-max-btn" in ids
+    assert "qlig-corr-collapse-btn" in ids
+    assert "qlig-corr-max-btn" in ids
+    assert "qlig-drawer-splitter" in ids
+    assert {"type": "md3-drawer-pin-btn", "index": "qlig"} in ids
+    assert "qlig-setup-shell-split-v" in ids
+    assert "md3-reset-layout-btn" in ids
+
+
+@pytest.mark.skipif(
+    not _chrome_and_ws_available() or os.environ.get("QFEP_RUN_VISUAL", "0") != "1",
+    reason="Set QFEP_RUN_VISUAL=1 with Chrome + websocket installed to run CDP splitter verification",
+)
+def test_phase5_splitters_pin_maximize_and_narrow_stack():
+    """Verify splitter drag, Plotly reflow, persistence, dblclick reset, keyboard move, pinned drawer, and 1024 px stack."""
+    ds = DEMO_DATA_DIR / "01_qligfep_windowed_tyk2"
+    if not ds.is_dir():
+        pytest.skip("TYK2 demo dataset absent")
+    clean_demo_caches()
+    port = find_free_port()
+    proc, base_url = start_gui_server(ds, port=port)
+    try:
+        with _CDPSession() as cdp:
+            cdp.call("Emulation.setDeviceMetricsOverride", width=1440, height=900, deviceScaleFactor=1, mobile=False)
+            cdp.navigate_and_wait(base_url, settle_s=1.2)
+            deadline = time.time() + 20.0
+            while time.time() < deadline:
+                ready = cdp.js("Boolean(document.querySelector('[data-splitter=\"qlig-split-v\"]'))")
+                if ready:
+                    break
+                time.sleep(0.3)
+
+            metrics_before = cdp.js(
+                """
+                (() => {
+                  const sep = document.querySelector('[data-splitter="qlig-split-v"]');
+                  const prim = document.getElementById('qlig-primary-card');
+                  const corr = document.querySelector('#qlig-corr-ddg-plot .main-svg');
+                  return {
+                    sepRect: sep ? sep.getBoundingClientRect().toJSON() : null,
+                    primWidth: prim ? prim.getBoundingClientRect().width : 0,
+                    corrWidth: corr ? corr.getBoundingClientRect().width : 0,
+                    valNow: sep ? Number(sep.getAttribute('aria-valuenow')) : null
+                  };
+                })()
+                """
+            )
+            assert metrics_before["sepRect"] is not None
+            sx = metrics_before["sepRect"]["left"] + metrics_before["sepRect"]["width"] / 2.0
+            sy = metrics_before["sepRect"]["top"] + 80.0
+            cdp.js(
+                f"""
+                (() => {{
+                  const sep = document.querySelector('[data-splitter="qlig-split-v"]');
+                  sep.dispatchEvent(new PointerEvent('pointerdown', {{bubbles: true, button: 0, clientX: {sx}, clientY: {sy}}}));
+                  window.dispatchEvent(new PointerEvent('pointermove', {{bubbles: true, clientX: {sx + 140}, clientY: {sy}}}));
+                  window.dispatchEvent(new PointerEvent('pointerup', {{bubbles: true, clientX: {sx + 140}, clientY: {sy}}}));
+                }})()
+                """
+            )
+            time.sleep(0.35)
+            after_drag = cdp.js(
+                """
+                (() => ({
+                  primWidth: document.getElementById('qlig-primary-card').getBoundingClientRect().width,
+                  valNow: Number(document.querySelector('[data-splitter="qlig-split-v"]').getAttribute('aria-valuenow')),
+                  saved: JSON.parse(localStorage.getItem('qfep_panel_layout') || '{}')
+                }))()
+                """
+            )
+            assert after_drag["primWidth"] > metrics_before["primWidth"] + 40
+            assert after_drag["saved"].get("qlig_split_v", 0) > metrics_before["valNow"]
+
+            # Reload and verify persistence
+            cdp.navigate_and_wait(base_url, settle_s=1.2)
+            deadline = time.time() + 18.0
+            while time.time() < deadline:
+                ready = cdp.js("Boolean(document.getElementById('qlig-primary-card'))")
+                if ready:
+                    break
+                time.sleep(0.3)
+            time.sleep(0.4)
+            after_reload = cdp.js(
+                "document.getElementById('qlig-primary-card').getBoundingClientRect().width"
+            )
+            assert after_reload > metrics_before["primWidth"] + 40
+
+            # Keyboard arrow nudge + dblclick reset
+            cdp.js(
+                """
+                (() => {
+                  const sep = document.querySelector('[data-splitter="qlig-split-v"]');
+                  sep.focus();
+                  sep.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowLeft', bubbles: true}));
+                  window.__valAfterKey = Number(sep.getAttribute('aria-valuenow'));
+                  sep.dispatchEvent(new MouseEvent('dblclick', {bubbles: true}));
+                  window.__valAfterDbl = Number(sep.getAttribute('aria-valuenow'));
+                })()
+                """
+            )
+            kb = cdp.js("({k: window.__valAfterKey, d: window.__valAfterDbl})")
+            assert kb["k"] < after_drag["valNow"]
+            assert abs(kb["d"] - 55.0) < 0.2
+
+            # Open drawer via first table row & pin it -> verify no overlap with table card
+            cdp.js(
+                """
+                (() => {
+                  const row = document.querySelector('#qlig-table-container .ag-row, #qlig-table-container tbody tr');
+                  if (row) row.click();
+                })()
+                """
+            )
+            time.sleep(0.5)
+            cdp.js(
+                """
+                (() => {
+                  const pin = document.querySelector('[data-md3-pin-drawer]');
+                  if (pin) pin.click();
+                })()
+                """
+            )
+            time.sleep(0.5)
+            dock = cdp.js(
+                """
+                (() => {
+                  const dr = document.getElementById('qlig-detail-drawer');
+                  const tb = document.getElementById('qlig-table-card');
+                  if (!dr || !tb) return null;
+                  const d = dr.getBoundingClientRect().toJSON();
+                  const t = tb.getBoundingClientRect().toJSON();
+                  return {open: dr.classList.contains('is-open'), drawerLeft: d.left, tableRight: t.right};
+                })()
+                """
+            )
+            if dock and dock["open"]:
+                assert dock["drawerLeft"] >= dock["tableRight"] - 1.0
+
+            # Maximize & Escape restore on table card and Dash fullscreen card
+            cdp.js("document.querySelector('[data-md3-maximize=\"qlig-table-card\"]').click()")
+            time.sleep(0.25)
+            assert cdp.js("document.getElementById('qlig-table-card').classList.contains('md3-card--maximized')")
+            cdp.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
+            time.sleep(0.25)
+            assert not cdp.js("document.getElementById('qlig-table-card').classList.contains('md3-card--maximized')")
+
+            # Narrow 1024px stacking
+            cdp.call("Emulation.setDeviceMetricsOverride", width=1024, height=900, deviceScaleFactor=1, mobile=False)
+            time.sleep(0.4)
+            narrow = cdp.js(
+                """
+                (() => {
+                  const p = document.getElementById('qlig-primary-card').getBoundingClientRect();
+                  const t = document.getElementById('qlig-table-card').getBoundingClientRect();
+                  const sp = document.getElementById('qlig-results-split');
+                  const sep = document.querySelector('[data-splitter="qlig-split-v"]');
+                  return {
+                    innerWidth: window.innerWidth,
+                    match1099: window.matchMedia('(max-width: 1099px)').matches,
+                    gridCols: sp ? getComputedStyle(sp).gridTemplateColumns : '',
+                    pRect: p.toJSON(),
+                    tRect: t.toJSON(),
+                    pPos: getComputedStyle(document.getElementById('qlig-primary-card')).position,
+                    tPos: getComputedStyle(document.getElementById('qlig-table-card')).position,
+                    primBottom: p.bottom,
+                    tableTop: t.top,
+                    sepDisplay: getComputedStyle(sep).display,
+                    overflow: Math.max(0, document.documentElement.scrollWidth - window.innerWidth)
+                  };
+                })()
+                """
+            )
+            assert narrow["tableTop"] >= narrow["primBottom"] - 4, f"narrow={narrow}"
+            assert narrow["sepDisplay"] == "none"
+            assert narrow["overflow"] == 0
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+        clean_demo_caches()
+
+
 # ---------------------------------------------------------------------------
 # Full headless Chrome visual capture (run via QFEP_RUN_VISUAL=1 or CLI)
 # ---------------------------------------------------------------------------

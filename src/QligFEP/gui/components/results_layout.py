@@ -12,6 +12,7 @@ from .. import get_dash_modules
 from .hints import with_hint
 from .home_views import EXPORT_FIG_OPEN_TYPE, status_pill
 from .icons import ICON_COLOR_HEADING, ICON_COLOR_PRIMARY, icon_button, render_icon
+from .splitter import splitter
 
 
 def build_empty_state(
@@ -413,6 +414,16 @@ def build_split_primary_table(
                 hint_key="results.maximize",
             )
         )
+    else:
+        toolbar_children.append(
+            icon_button(
+                f"{prefix}-primary-max-btn",
+                "fullscreen",
+                aria_label="Maximize panel",
+                hint_key="card.maximize",
+                **{"data-md3-maximize": f"{prefix}-primary-card"},
+            )
+        )
 
     primary_card = html.Section(
         id=f"{prefix}-primary-card",
@@ -517,7 +528,16 @@ def build_split_primary_table(
         children=[
             html.Div(
                 className="md3-card-title-row",
-                children=[html.H3(table_title)],
+                children=[
+                    html.H3(table_title),
+                    icon_button(
+                        f"{prefix}-table-max-btn",
+                        "fullscreen",
+                        aria_label="Maximize table panel",
+                        hint_key="card.maximize",
+                        **{"data-md3-maximize": f"{prefix}-table-card"},
+                    ),
+                ],
             ),
             html.Div(
                 className="md3-table-controls",
@@ -532,10 +552,42 @@ def build_split_primary_table(
         ],
     )
 
-    return html.Div(
+    split_grid = html.Div(
         id=f"{prefix}-results-split",
         className="md3-results-split",
-        children=[primary_card, table_card],
+        children=[
+            primary_card,
+            splitter(
+                f"{prefix}-split-v",
+                "vertical",
+                min=25,
+                max=75,
+                default=55,
+                storage_key=f"{prefix}_split_v",
+                unit="%",
+                css_var="--split-left",
+                target_selector=f"#{prefix}-results-split",
+                label="Resize primary view and table",
+            ),
+            table_card,
+        ],
+    )
+    h_splitter = splitter(
+        f"{prefix}-split-h",
+        "horizontal",
+        min=320,
+        max=820,
+        default=520,
+        storage_key=f"{prefix}_split_h",
+        unit="px",
+        css_var="--split-top",
+        target_selector=f"#{prefix}-results-split",
+        label="Resize top results row and correlation panel",
+    )
+    return html.Div(
+        id=f"{prefix}-results-split-wrap",
+        className="md3-results-split-wrap",
+        children=[split_grid, h_splitter],
     )
 
 
@@ -602,6 +654,20 @@ def build_correlation_card(
         aria_label="Export correlation figure",
         hint_key="results.export_fig",
     )
+    corr_max_btn = icon_button(
+        f"{prefix}-corr-max-btn",
+        "fullscreen",
+        aria_label="Maximize correlation panel",
+        hint_key="card.maximize",
+        **{"data-md3-maximize": f"{prefix}-correlation-card"},
+    )
+    corr_collapse_btn = icon_button(
+        f"{prefix}-corr-collapse-btn",
+        "chevron_up",
+        aria_label="Collapse correlation panel",
+        hint_key="card.collapse",
+        **{"data-md3-collapse": f"{prefix}-correlation-card", "aria-expanded": "true"},
+    )
 
     if has_experimental:
         body = html.Div(
@@ -628,7 +694,10 @@ def build_correlation_card(
                         style={"display": "flex", "alignItems": "center", "gap": "16px", "flexWrap": "wrap"},
                         children=[with_hint(html.H3(title, id=f"{prefix}-corr-title"), "results.corr_card")] + header_controls,
                     ),
-                    export_btn,
+                    html.Div(
+                        style={"display": "inline-flex", "alignItems": "center", "gap": "4px"},
+                        children=[corr_collapse_btn, corr_max_btn, export_btn],
+                    ),
                 ],
             ),
             body,
@@ -681,6 +750,14 @@ def build_detail_drawer(
             html.Div(
                 style={"display": "inline-flex", "alignItems": "center", "gap": "4px", "flexShrink": "0"},
                 children=[
+                    icon_button(
+                        {"type": "md3-drawer-pin-btn", "index": prefix},
+                        "pin",
+                        aria_label="Pin detail drawer",
+                        hint_key="drawer.pin",
+                        color=ICON_COLOR_HEADING,
+                        **{"data-md3-pin-drawer": "true"},
+                    ),
                     icon_button(
                         f"{prefix}-drawer-prev-btn",
                         "chevron_left",
@@ -789,6 +866,17 @@ def build_detail_drawer(
         role="dialog",
         **{"aria-label": title or "Selection details"},
         children=[
+            splitter(
+                f"{prefix}-drawer-splitter",
+                "vertical",
+                min=360,
+                max=960,
+                default=520,
+                storage_key="drawer_width",
+                unit="px",
+                css_var="--drawer-width",
+                label="Resize detail drawer",
+            ),
             header,
             html.Div(className="md3-drawer-body", children=body_children),
         ],

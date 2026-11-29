@@ -562,6 +562,7 @@ def create_app(
             dcc.Store(id="md3-hover-hints-store", storage_type="local", data=True),
             dcc.Store(id="md3-setup-intent-store", data={}),
             dcc.Store(id="md3-qlig-node-positions-store", data={}),
+            dcc.Store(id="md3-drawer-pinned", storage_type="local", data=False),
             *[
                 dcc.Store(id={"type": htype, "index": pref}, data=0)
                 for htype in (
@@ -1823,6 +1824,57 @@ def _register_shell_callbacks(
             Output("md3-hover-hints-store", "data"),
             [Input(HELP_HINTS_CHECK_ID, "value")],
         )
+
+        app.clientside_callback(
+            """
+            function(pinned) {
+                var isPinned = Boolean(pinned);
+                window.setTimeout(function() {
+                    var ws = document.getElementById("md3-tab-content");
+                    if (ws) {
+                        var hasOpen = Boolean(ws.querySelector(".md3-drawer.is-open"));
+                        ws.classList.toggle("md3-results--docked-open", isPinned && hasOpen);
+                    }
+                    window.dispatchEvent(new Event("resize"));
+                }, 40);
+                return isPinned ? "md3-workspace-panel md3-results--docked" : "md3-workspace-panel";
+            }
+            """,
+            Output("md3-tab-content", "className"),
+            [Input("md3-drawer-pinned", "data")],
+        )
+
+        app.clientside_callback(
+            """
+            function(n_clicks) {
+                if (!n_clicks) { return window.dash_clientside.no_update; }
+                if (typeof window.qfepResetPanelLayout === "function") {
+                    window.qfepResetPanelLayout();
+                }
+                return "Panel layout reset to defaults.";
+            }
+            """,
+            Output("md3-reset-layout-status", "children"),
+            [Input("md3-reset-layout-btn", "n_clicks")],
+        )
+
+    @app.callback(
+        [Output("md3-drawer-pinned", "data")],
+        [
+            Input({"type": "md3-drawer-pin-btn", "index": ALL}, "n_clicks"),
+            Input("md3-reset-layout-btn", "n_clicks"),
+        ],
+        [State("md3-drawer-pinned", "data")],
+    )
+    def _toggle_drawer_pin(pin_clicks: Any, n_reset: Optional[int], cur_pinned: Any) -> Tuple[Any]:
+        trig = _triggered_ids(callback_context)
+        if not trig:
+            return (no_update,)
+        if "md3-reset-layout-btn" in trig and n_reset:
+            return (False,)
+        if "md3-drawer-pin-btn" in repr(trig) and any(pin_clicks or ()):
+            return (not bool(cur_pinned),)
+        return (no_update,)
 
 
 def _run_dash_server(app: Any, *, host: str, port: int, debug: bool) -> None:

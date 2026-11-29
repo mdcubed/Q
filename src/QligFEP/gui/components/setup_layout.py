@@ -12,6 +12,7 @@ from .. import get_dash_modules
 from .hints import with_hint
 from .home_views import get_execution_environment, manual_submit_commands
 from .icons import ICON_COLOR_HEADING, ICON_COLOR_MUTED, icon_button, render_icon
+from .splitter import splitter
 
 
 STEP_CIRCLES = {
@@ -522,11 +523,24 @@ def build_setup_shell(
 ) -> Any:
     """Render the unified Setup layout: vertical stepper left + sticky Review & Write right."""
     html = get_dash_modules()["html"]
+    sid = shell_id or "setup-shell"
     kwargs = {"id": shell_id} if shell_id else {}
     return html.Div(
         className="md3-setup-shell",
         children=[
             html.Div(className="md3-setup-steps", children=list(steps)),
+            splitter(
+                sid + "-split-v",
+                "vertical",
+                min=40,
+                max=78,
+                default=66,
+                storage_key=sid + "_split_v",
+                unit="%",
+                css_var="--setup-left",
+                target_selector=".md3-setup-shell",
+                label="Resize setup steps and summary panel",
+            ),
             html.Aside(className="md3-setup-side", children=[review_card]),
         ],
         **kwargs,

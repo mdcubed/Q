@@ -1006,6 +1006,23 @@ def build_settings_modal(
                             ),
                         ],
                     ),
+                    html.Div(
+                        className="md3-modal-footer",
+                        style={"display": "flex", "justifyContent": "space-between", "alignItems": "center", "gap": "8px"},
+                        children=[
+                            with_hint(
+                                html.Button(
+                                    "Reset panel layout",
+                                    id="md3-reset-layout-btn",
+                                    n_clicks=0,
+                                    type="button",
+                                    className="md3-btn-secondary",
+                                ),
+                                "settings.reset_layout",
+                            ),
+                            html.Span(id="md3-reset-layout-status", className="md3-caption"),
+                        ],
+                    ),
                 ],
             )
         ],
