@@ -537,6 +537,7 @@ def test_aud040_and_aud041_4fs_ramping_hmr_qatoms_and_modules_source(tmp_path: P
 
     for cname in ("ILF", "ILF_SERIAL"):
         mods = CLUSTER_DICT[cname]["MODULES"]
+        assert "source /etc/profile.d/2-modulepath.sh" in mods
         assert "source /etc/profile.d/modules.sh" in mods
         assert mods.index("modules.sh") < mods.index("module purge")
 
