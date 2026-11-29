@@ -93,6 +93,42 @@ def build_mol_viewer_spec(
     return spec.to_dict()
 
 
+def reset_mol_viewer_spec(spec: Optional[Dict[str, Any]], n_clicks: Optional[int]) -> Dict[str, Any]:
+    """Return a copy of ``spec`` with a new ``view_nonce`` so the viewer remounts at default zoom."""
+    updated = dict(spec or build_mol_viewer_spec())
+    updated["view_nonce"] = int(n_clicks or 0)
+    return updated
+
+
+def build_resettable_viewer_header(
+    prefix: str,
+    *,
+    title: str = "3D Molecular Preview",
+    caption: str = "",
+) -> Any:
+    """Viewer header row with a title and an ``↺ Reset View`` button (``{prefix}-reset-view-btn``)."""
+    dash_mods = get_dash_modules()
+    html = dash_mods["html"]
+    left = [html.Span(className="md3-eyebrow-rule"), html.Span(title)]
+    if caption:
+        left.append(html.Span(caption, className="md3-caption", style={"marginLeft": "8px"}))
+    return html.Div(
+        className="md3-viewer-header",
+        style={"display": "flex", "alignItems": "center", "justifyContent": "space-between", "gap": "8px"},
+        children=[
+            html.Div(className="md3-eyebrow", children=left),
+            html.Button(
+                "\u21ba Reset View",
+                id=f"{prefix}-reset-view-btn",
+                n_clicks=0,
+                className="md3-reset-btn",
+                title="Reset zoom and camera to the default centred view",
+                **{"aria-label": "Reset 3D view"},
+            ),
+        ],
+    )
+
+
 def build_mol_viewer_component(
     spec: Optional[Dict[str, Any]] = None,
     *,
@@ -114,9 +150,11 @@ def build_mol_viewer_component(
     if dash_molstar is not None and hasattr(dash_molstar, "MolstarViewer"):
         viewer = dash_molstar.MolstarViewer(
             id=component_id,
-            style={"height": height, "width": "100%", "backgroundColor": palette["background"]},
+            style={"height": height, "width": "100%"},
         )
-        return html.Div([store, viewer], className="md3-card")
+        # A changing React ``key`` on the wrapper remounts the WebGL viewer at its default camera.
+        keyed = html.Div(viewer, key="{0}-view-{1}".format(component_id, resolved_spec.get("view_nonce", 0)))
+        return html.Div([store, keyed], className="md3-viewer-frame")
 
     receptor = resolved_spec.get("receptor_path") or "No receptor loaded"
     n_ligands = len(resolved_spec.get("ligand_paths") or [])
@@ -125,7 +163,7 @@ def build_mol_viewer_component(
 
     return html.Div(
         id=component_id,
-        className="md3-card",
+        className="md3-viewer-frame",
         style={"minHeight": height},
         children=[
             store,
@@ -153,5 +191,7 @@ __all__ = [
     "PALETTE_LIGHT",
     "build_mol_viewer_component",
     "build_mol_viewer_spec",
+    "build_resettable_viewer_header",
     "get_3d_palette",
+    "reset_mol_viewer_spec",
 ]

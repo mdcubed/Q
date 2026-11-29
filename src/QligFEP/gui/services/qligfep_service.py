@@ -4,10 +4,13 @@ import base64
 import json
 import math
 import os
+import re
 import shlex
 import stat
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
@@ -1296,6 +1299,360 @@ def compute_ligand_overview(
         )
     return overview
 
+# ---------------------------------------------------------------------------
+# FEP+-style pair similarity (RDKit MCS + LOMAP-style penalties)
+# ---------------------------------------------------------------------------
+
+SIMILARITY_GRADE_COLORS = {"GOOD": "#028E99", "FAIR": "#EA6302", "BAD": "#C13536", "UNSCORED": "#8C97A9"}
+SIMILARITY_GOOD = 0.65
+SIMILARITY_FAIR = 0.40
+CHARGE_CHANGE_PENALTY = 0.6
+_SMILES_ATOM_RE = re.compile(r"\[([^\]]+)\]|Br|Cl|[BCNOPSFI]|[bcnops]")
+_BRACKET_ELEM_RE = re.compile(r"^\d*([A-Z][a-z]?|[a-z]{1,2})")
+_BRACKET_CHARGE_RE = re.compile(r"([+-]+)(\d*)")
+
+
+def similarity_grade(score: Optional[float]) -> str:
+    """Map a 0-1 similarity score onto ``GOOD`` / ``FAIR`` / ``BAD`` FEP edge quality."""
+    if score is None:
+        return "UNSCORED"
+    if float(score) >= SIMILARITY_GOOD:
+        return "GOOD"
+    if float(score) >= SIMILARITY_FAIR:
+        return "FAIR"
+    return "BAD"
+
+
+def _approx_smiles_atoms(smiles: str) -> Tuple[List[str], int]:
+    """RDKit-free heavy-atom tokens + net formal charge parsed directly from a SMILES string."""
+    tokens = []  # type: List[str]
+    charge = 0
+    for match in _SMILES_ATOM_RE.finditer(smiles or ""):
+        inner = match.group(1)
+        if inner is None:
+            tokens.append(match.group(0).capitalize())
+            continue
+        elem = _BRACKET_ELEM_RE.match(inner)
+        sym = elem.group(1).capitalize() if elem else inner
+        for sign, num in _BRACKET_CHARGE_RE.findall(inner):
+            mag = int(num) if num else len(sign)
+            charge += mag if sign[0] == "+" else -mag
+        if sym != "H":
+            tokens.append(sym)
+    return tokens, charge
+
+
+@lru_cache(maxsize=8192)
+def _pair_similarity_cached(smiles_a: str, smiles_b: str) -> Tuple[float, int, int, bool, int, int, str]:
+    """Return ``(score, mcs_atoms, n_unmatched, same_charge, n_a, n_b, method)`` for a SMILES pair."""
+    try:
+        from rdkit import Chem
+        from rdkit.Chem import rdFMCS
+    except ImportError:
+        Chem = None  # type: ignore
+
+    if Chem is not None:
+        mol_a = Chem.MolFromSmiles(smiles_a)
+        mol_b = Chem.MolFromSmiles(smiles_b)
+        if mol_a is None or mol_b is None:
+            raise ValueError("Unparseable SMILES pair")
+        n_a = int(mol_a.GetNumHeavyAtoms())
+        n_b = int(mol_b.GetNumHeavyAtoms())
+        same_charge = int(Chem.GetFormalCharge(mol_a)) == int(Chem.GetFormalCharge(mol_b))
+        if Chem.MolToSmiles(mol_a) == Chem.MolToSmiles(mol_b):
+            mcs_atoms = min(n_a, n_b)
+        else:
+            res = rdFMCS.FindMCS(
+                [mol_a, mol_b],
+                ringMatchesRingOnly=True,
+                completeRingsOnly=True,
+                timeout=2,
+            )
+            mcs_atoms = int(res.numAtoms) if res is not None else 0
+        method = "rdkit_mcs"
+    else:
+        toks_a, q_a = _approx_smiles_atoms(smiles_a)
+        toks_b, q_b = _approx_smiles_atoms(smiles_b)
+        if not toks_a or not toks_b:
+            raise ValueError("Unparseable SMILES pair")
+        n_a, n_b = len(toks_a), len(toks_b)
+        mcs_atoms = int(sum((Counter(toks_a) & Counter(toks_b)).values()))
+        same_charge = q_a == q_b
+        method = "approx_composition"
+
+    n_unmatched = max(0, n_a + n_b - 2 * mcs_atoms)
+    score = math.exp(-0.1 * float(n_unmatched))
+    if not same_charge:
+        score *= CHARGE_CHANGE_PENALTY
+    return round(float(score), 4), int(mcs_atoms), int(n_unmatched), bool(same_charge), n_a, n_b, method
+
+
+def compute_pair_similarity(smiles_a: str, smiles_b: str) -> Dict[str, Any]:
+    """FEP+/LOMAP-style perturbation similarity between two ligands.
+
+    ``score = exp(-0.1 * max(0, n_a + n_b - 2 * mcs_atoms))`` using an RDKit MCS with
+    ``ringMatchesRingOnly`` + ``completeRingsOnly`` (2 s timeout), multiplied by ``0.6`` when the
+    net formal charges differ.  Falls back to an element-composition estimate without RDKit.
+    """
+    empty = {
+        "score": 0.0,
+        "mcs_atoms": 0,
+        "n_unmatched": 0,
+        "same_charge": True,
+        "grade": "BAD",
+        "color": SIMILARITY_GRADE_COLORS["BAD"],
+        "n_a": 0,
+        "n_b": 0,
+        "method": "none",
+        "valid": False,
+    }  # type: Dict[str, Any]
+    if not smiles_a or not smiles_b:
+        return empty
+    key_a, key_b = sorted((str(smiles_a).strip(), str(smiles_b).strip()))
+    try:
+        score, mcs_atoms, n_unmatched, same_charge, n_a, n_b, method = _pair_similarity_cached(key_a, key_b)
+    except Exception:
+        return empty
+    grade = similarity_grade(score)
+    return {
+        "score": score,
+        "mcs_atoms": mcs_atoms,
+        "n_unmatched": n_unmatched,
+        "same_charge": same_charge,
+        "grade": grade,
+        "color": SIMILARITY_GRADE_COLORS[grade],
+        "n_a": n_a,
+        "n_b": n_b,
+        "method": method,
+        "valid": True,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Network annotation, metrics & cycle-closure suggestions
+# ---------------------------------------------------------------------------
+
+
+def _node_key(node: Mapping[str, Any]) -> str:
+    return str(node.get("id") or node.get("node_id") or node.get("name"))
+
+
+def _edge_pair(edge: Mapping[str, Any]) -> Tuple[str, str]:
+    return str(edge.get("from")), str(edge.get("to"))
+
+
+def _network_adjacency(network: Mapping[str, Any]) -> Tuple[List[str], Dict[str, set]]:
+    ids = [_node_key(n) for n in network.get("nodes", [])]
+    adj = {nid: set() for nid in ids}  # type: Dict[str, set]
+    for edge in network.get("edges", []):
+        a, b = _edge_pair(edge)
+        if a in adj and b in adj and a != b:
+            adj[a].add(b)
+            adj[b].add(a)
+    return ids, adj
+
+
+def _component_labels(ids: Sequence[str], adj: Mapping[str, set]) -> Dict[str, int]:
+    labels = {}  # type: Dict[str, int]
+    comp = 0
+    for start in ids:
+        if start in labels:
+            continue
+        queue = deque([start])
+        labels[start] = comp
+        while queue:
+            cur = queue.popleft()
+            for nb in adj.get(cur, ()):
+                if nb not in labels:
+                    labels[nb] = comp
+                    queue.append(nb)
+        comp += 1
+    return labels
+
+
+def _bridge_edges(ids: Sequence[str], adj: Mapping[str, set]) -> set:
+    """Return undirected bridge edges (``frozenset({a, b})``) of the network graph."""
+    bridges = set()
+    base = _component_labels(ids, adj)
+    n_base = len(set(base.values()))
+    seen = set()
+    for a in ids:
+        for b in adj.get(a, ()):
+            key = frozenset((a, b))
+            if key in seen:
+                continue
+            seen.add(key)
+            trimmed = {k: set(v) for k, v in adj.items()}
+            trimmed[a].discard(b)
+            trimmed[b].discard(a)
+            if len(set(_component_labels(ids, trimmed).values())) > n_base:
+                bridges.add(key)
+    return bridges
+
+
+def _shortest_path(adj: Mapping[str, set], start: str, goal: str) -> List[str]:
+    prev = {start: None}  # type: Dict[str, Optional[str]]
+    queue = deque([start])
+    while queue:
+        cur = queue.popleft()
+        if cur == goal:
+            break
+        for nb in sorted(adj.get(cur, ())):
+            if nb not in prev:
+                prev[nb] = cur
+                queue.append(nb)
+    if goal not in prev:
+        return []
+    path = [goal]
+    while prev[path[-1]] is not None:
+        path.append(prev[path[-1]])  # type: ignore[arg-type]
+    return list(reversed(path))
+
+
+def compute_network_metrics(network: Mapping[str, Any]) -> Dict[str, Any]:
+    """Return ``n_nodes``, ``n_edges``, ``n_cycles`` (cyclomatic), ``n_components``, min/avg similarity."""
+    ids, adj = _network_adjacency(network)
+    labels = _component_labels(ids, adj)
+    n_components = len(set(labels.values())) if ids else 0
+    n_edges = sum(len(v) for v in adj.values()) // 2
+    sims = [
+        float(e["similarity"])
+        for e in network.get("edges", [])
+        if isinstance(e, Mapping) and e.get("similarity") is not None
+    ]
+    bridges = _bridge_edges(ids, adj) if ids else set()
+    cycle_nodes = set()
+    for a in ids:
+        for b in adj[a]:
+            if frozenset((a, b)) not in bridges:
+                cycle_nodes.update((a, b))
+    return {
+        "n_nodes": len(ids),
+        "n_edges": n_edges,
+        "n_cycles": max(0, n_edges - len(ids) + n_components),
+        "n_components": n_components,
+        "min_similarity": round(min(sims), 3) if sims else None,
+        "avg_similarity": round(sum(sims) / len(sims), 3) if sims else None,
+        "n_nodes_in_cycles": len(cycle_nodes),
+        "n_intermediates": sum(1 for n in network.get("nodes", []) if n.get("is_intermediate")),
+        "n_bad_edges": sum(1 for e in network.get("edges", []) if e.get("sim_grade") == "BAD"),
+        "n_charge_changes": sum(1 for e in network.get("edges", []) if e.get("same_charge") is False),
+    }
+
+
+def _annotate_edge(edge: Dict[str, Any], nodes_by_id: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
+    a, b = _edge_pair(edge)
+    na, nb = nodes_by_id.get(a, {}), nodes_by_id.get(b, {})
+    smi_a, smi_b = na.get("smiles"), nb.get("smiles")
+    if smi_a and smi_b:
+        sim = compute_pair_similarity(str(smi_a), str(smi_b))
+        if sim["valid"]:
+            edge["similarity"] = sim["score"]
+            edge["score"] = sim["score"]
+            edge["mcs_atoms"] = sim["mcs_atoms"]
+            edge["n_unmatched"] = sim["n_unmatched"]
+            edge["same_charge"] = sim["same_charge"]
+            edge["sim_color"] = sim["color"]
+            edge["sim_grade"] = sim["grade"]
+            return edge
+    edge["similarity"] = None
+    edge.setdefault("score", 0.5)
+    edge["mcs_atoms"] = None
+    edge["n_unmatched"] = None
+    edge["same_charge"] = int(na.get("formal_charge") or 0) == int(nb.get("formal_charge") or 0)
+    edge["sim_color"] = SIMILARITY_GRADE_COLORS["UNSCORED"]
+    edge["sim_grade"] = "UNSCORED"
+    return edge
+
+
+def refresh_network_annotations(network: Mapping[str, Any], *, depictions: bool = False) -> Dict[str, Any]:
+    """Return a deep copy of ``network`` with live per-edge similarity + ``network_metrics``.
+
+    With ``depictions=True`` every node with SMILES receives an MCS-aligned 2D SVG ``depiction_uri``.
+    """
+    updated = deepcopy(dict(network))
+    nodes = [dict(n) for n in updated.get("nodes", [])]
+    for node in nodes:
+        node.setdefault("id", _node_key(node))
+    nodes_by_id = {_node_key(n): n for n in nodes}
+    if depictions:
+        smi_map = {nid: n["smiles"] for nid, n in nodes_by_id.items() if n.get("smiles")}
+        uris = depict_ligands_svg_uris(smi_map) if smi_map else {}
+        for nid, uri in uris.items():
+            nodes_by_id[nid]["depiction_uri"] = uri
+    updated["nodes"] = nodes
+    updated["edges"] = [_annotate_edge(dict(e), nodes_by_id) for e in updated.get("edges", [])]
+    updated["network_metrics"] = compute_network_metrics(updated)
+    return updated
+
+
+def suggest_cycle_closure_edges(network: Mapping[str, Any], max_suggestions: int = 3) -> List[Dict[str, Any]]:
+    """Suggest high-similarity edges that connect components or close cycles through uncycled ligands.
+
+    Returns dicts with ``from``, ``to``, ``similarity``, ``mcs_atoms``, ``sim_grade``, ``sim_color``,
+    ``reason``.  Suggestions are chosen greedily so they do not duplicate each other.
+    """
+    working = {"nodes": list(network.get("nodes", [])), "edges": [dict(e) for e in network.get("edges", [])]}
+    smiles = {_node_key(n): n.get("smiles") for n in working["nodes"]}
+    suggestions = []  # type: List[Dict[str, Any]]
+
+    for _ in range(max(0, int(max_suggestions))):
+        ids, adj = _network_adjacency(working)
+        if len(ids) < 2:
+            break
+        labels = _component_labels(ids, adj)
+        bridges = _bridge_edges(ids, adj)
+        cycle_nodes = set()
+        for a in ids:
+            for b in adj[a]:
+                if frozenset((a, b)) not in bridges:
+                    cycle_nodes.update((a, b))
+
+        best = None  # type: Optional[Tuple[Tuple[float, ...], Dict[str, Any]]]
+        for i in range(len(ids)):
+            for j in range(i + 1, len(ids)):
+                a, b = ids[i], ids[j]
+                if b in adj[a]:
+                    continue
+                if labels[a] != labels[b]:
+                    connect, benefit, cycle_len = 1.0, 0, 0
+                    reason = "connects separate map components"
+                else:
+                    path = _shortest_path(adj, a, b)
+                    n_bridge = sum(1 for x, y in zip(path[:-1], path[1:]) if frozenset((x, y)) in bridges)
+                    if n_bridge == 0:
+                        continue
+                    new_nodes = sum(1 for n in path if n not in cycle_nodes)
+                    connect, benefit, cycle_len = 0.0, n_bridge + new_nodes, len(path)
+                    reason = "closes a {0}-membered cycle covering {1} uncycled ligand(s)".format(cycle_len, new_nodes)
+                sim = compute_pair_similarity(str(smiles.get(a) or ""), str(smiles.get(b) or ""))
+                score = float(sim["score"]) if sim["valid"] else 0.3
+                utility = score * (1.0 + 0.5 * benefit) / (1.0 + 0.15 * max(0, cycle_len - 3))
+                key = (connect, round(utility, 6), score)
+                if best is None or key > best[0]:
+                    best = (
+                        key,
+                        {
+                            "from": a,
+                            "to": b,
+                            "similarity": sim["score"] if sim["valid"] else None,
+                            "mcs_atoms": sim["mcs_atoms"] if sim["valid"] else None,
+                            "sim_grade": sim["grade"] if sim["valid"] else "UNSCORED",
+                            "sim_color": sim["color"] if sim["valid"] else SIMILARITY_GRADE_COLORS["UNSCORED"],
+                            "reason": reason,
+                        },
+                    )
+        if best is None:
+            break
+        suggestions.append(best[1])
+        working["edges"].append({"from": best[1]["from"], "to": best[1]["to"]})
+    return suggestions
+
+
+# ---------------------------------------------------------------------------
+# Perturbation network construction & live editing (Mode A)
+# ---------------------------------------------------------------------------
+
 
 def build_perturbation_network(
     ligands: Sequence[Mapping[str, Any]],
@@ -1303,44 +1660,54 @@ def build_perturbation_network(
     method: str = "mcs",
     cycle_closure: bool = True,
 ) -> Dict[str, Any]:
-    """Generate an initial RBFE perturbation map (RDKit MCS/Tanimoto or cycle fallback)."""
+    """Generate an RBFE perturbation map: maximum-similarity spanning tree + cycle-closure chords.
+
+    Every edge carries live ``similarity`` / ``mcs_atoms`` / ``sim_grade`` annotations and the map
+    carries ``network_metrics``.
+    """
     names = [str(lig.get("name") or lig.get("id")) for lig in ligands]
-    charges = {str(lig.get("name") or lig.get("id")): int(lig.get("formal_charge", 0)) for lig in ligands}
+    charges = {str(lig.get("name") or lig.get("id")): int(lig.get("formal_charge") or 0) for lig in ligands}
     smiles_map = {str(lig.get("name") or lig.get("id")): lig.get("smiles") for lig in ligands}
+    depictions = {str(lig.get("name") or lig.get("id")): lig.get("depiction_uri") for lig in ligands}
+
+    nodes = []  # type: List[Dict[str, Any]]
+    for n in names:
+        node = {"id": n, "formal_charge": charges[n], "smiles": smiles_map[n]}  # type: Dict[str, Any]
+        if depictions.get(n):
+            node["depiction_uri"] = depictions[n]
+        nodes.append(node)
 
     if len(names) < 2:
-        return {
-            "method": method,
-            "nodes": [{"id": n, "formal_charge": charges[n], "smiles": smiles_map[n]} for n in names],
-            "edges": [],
-        }
+        return refresh_network_annotations({"method": method, "nodes": nodes, "edges": []})
 
-    # Score pairwise similarity cleanly using RDKit Morgan fingerprints when available
     pair_scores = {}  # type: Dict[Tuple[str, str], float]
-    try:
-        from rdkit import Chem, DataStructs
-        from rdkit.Chem import AllChem
+    use_mcs = len(names) <= 40
+    fps = {}  # type: Dict[str, Any]
+    if not use_mcs:
+        try:
+            from rdkit import Chem, DataStructs
+            from rdkit.Chem import AllChem
 
-        fps = {}
-        for n in names:
-            smi = smiles_map.get(n)
-            mol = Chem.MolFromSmiles(smi) if smi else None
-            if mol is not None:
-                fps[n] = AllChem.GetMorganFingerprintAsBitVect(mol, 2, nBits=1024)
-        for i in range(len(names)):
-            for j in range(i + 1, len(names)):
-                a, b = names[i], names[j]
-                if a in fps and b in fps:
-                    pair_scores[(a, b)] = float(DataStructs.TanimotoSimilarity(fps[a], fps[b]))
-                else:
-                    pair_scores[(a, b)] = 0.5
-    except ImportError:
-        for i in range(len(names)):
-            for j in range(i + 1, len(names)):
-                pair_scores[(names[i], names[j])] = 0.5
+            for n in names:
+                mol = Chem.MolFromSmiles(smiles_map[n]) if smiles_map.get(n) else None
+                if mol is not None:
+                    fps[n] = AllChem.GetMorganFingerprintAsBitVect(mol, 2, nBits=1024)
+        except ImportError:
+            fps = {}
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            a, b = names[i], names[j]
+            if use_mcs and smiles_map.get(a) and smiles_map.get(b):
+                sim = compute_pair_similarity(str(smiles_map[a]), str(smiles_map[b]))
+                pair_scores[(a, b)] = float(sim["score"]) if sim["valid"] else 0.5
+            elif a in fps and b in fps:
+                from rdkit import DataStructs
 
-    # Build maximum spanning tree + optional cycle-closure chords (at most n_nodes chords)
-    candidates = sorted(pair_scores.items(), key=lambda kv: -kv[1])
+                pair_scores[(a, b)] = float(DataStructs.TanimotoSimilarity(fps[a], fps[b]))
+            else:
+                pair_scores[(a, b)] = 0.5
+
+    candidates = sorted(pair_scores.items(), key=lambda kv: (-kv[1], kv[0]))
     parent = {n: n for n in names}
 
     def _find(x: str) -> str:
@@ -1350,33 +1717,30 @@ def build_perturbation_network(
         return x
 
     chosen = []  # type: List[Tuple[str, str, float]]
-    unused = []  # type: List[Tuple[str, str, float]]
     for (a, b), sc in candidates:
         ra, rb = _find(a), _find(b)
         if ra != rb:
             parent[rb] = ra
             chosen.append((a, b, sc))
-        else:
-            unused.append((a, b, sc))
-
-    if cycle_closure and len(names) >= 3:
-        extra = min(max(1, len(names) // 2), len(unused))
-        chosen.extend(unused[:extra])
 
     edges = [
-        {
-            "from": a,
-            "to": b,
-            "score": round(sc, 3),
-            "same_charge": charges[a] == charges[b],
-        }
+        {"from": a, "to": b, "score": round(sc, 3), "same_charge": charges[a] == charges[b]}
         for a, b, sc in chosen
     ]
-    return {
-        "method": method,
-        "nodes": [{"id": n, "formal_charge": charges[n], "smiles": smiles_map[n]} for n in names],
-        "edges": edges,
-    }
+    net = {"method": method, "nodes": nodes, "edges": edges}  # type: Dict[str, Any]
+
+    if cycle_closure and len(names) >= 3:
+        extra = max(1, len(names) // 2)
+        for sugg in suggest_cycle_closure_edges(net, max_suggestions=extra):
+            edges.append(
+                {
+                    "from": sugg["from"],
+                    "to": sugg["to"],
+                    "score": sugg["similarity"] if sugg["similarity"] is not None else 0.5,
+                    "same_charge": charges[sugg["from"]] == charges[sugg["to"]],
+                }
+            )
+    return refresh_network_annotations(net)
 
 
 def mutate_network_edge(
@@ -1385,36 +1749,423 @@ def mutate_network_edge(
     source: str,
     target: str,
 ) -> Dict[str, Any]:
-    """Return a copy of ``network`` with an edge added or removed."""
+    """Return a copy of ``network`` with an edge added or removed and similarity/metrics refreshed."""
     updated = deepcopy(dict(network))
     edges = list(updated.get("edges", []))
-    nodes_by_id = {str(n.get("id")): n for n in updated.get("nodes", [])}
+    nodes_by_id = {_node_key(n): n for n in updated.get("nodes", [])}
+    act = str(action or "").lower()
 
-    if action == "delete":
-        updated["edges"] = [
-            e for e in edges if {str(e["from"]), str(e["to"])} != {str(source), str(target)}
-        ]
-        return updated
+    if act in ("delete", "remove"):
+        updated["edges"] = [e for e in edges if {str(e["from"]), str(e["to"])} != {str(source), str(target)}]
+        return refresh_network_annotations(updated)
 
-    if action == "add":
-        if source == target:
+    if act == "add":
+        if str(source) == str(target):
             raise ValueError("Cannot create self-loop edge")
+        if nodes_by_id and (str(source) not in nodes_by_id or str(target) not in nodes_by_id):
+            raise ValueError("Unknown ligand in edge: {0} -> {1}".format(source, target))
         exists = any({str(e["from"]), str(e["to"])} == {str(source), str(target)} for e in edges)
         if not exists:
-            q_src = nodes_by_id.get(source, {}).get("formal_charge", 0)
-            q_dst = nodes_by_id.get(target, {}).get("formal_charge", 0)
-            edges.append(
-                {
-                    "from": str(source),
-                    "to": str(target),
-                    "score": 0.5,
-                    "same_charge": q_src == q_dst,
-                }
-            )
+            q_src = nodes_by_id.get(str(source), {}).get("formal_charge", 0)
+            q_dst = nodes_by_id.get(str(target), {}).get("formal_charge", 0)
+            edges.append({"from": str(source), "to": str(target), "score": 0.5, "same_charge": q_src == q_dst})
             updated["edges"] = edges
-        return updated
+        return refresh_network_annotations(updated)
 
     raise ValueError("Unsupported edge mutation action: " + repr(action))
+
+
+# ---------------------------------------------------------------------------
+# MCS-guided intermediate compound designer
+# ---------------------------------------------------------------------------
+
+
+def _svg_uri_for_smiles(name: str, smiles: str, align_to: Optional[str] = None) -> Optional[str]:
+    mols = {name: smiles}  # type: Dict[str, Any]
+    if align_to:
+        mols["__align_ref__"] = align_to
+    return depict_ligands_svg_uris(mols).get(name)
+
+
+def _non_core_components(mol: Any, core_atoms: Sequence[int]) -> List[Dict[str, Any]]:
+    """Group non-MCS heavy atoms into connected substituents with their core attachment indices."""
+    core_pos = {int(idx): k for k, idx in enumerate(core_atoms)}
+    seen = set()  # type: set
+    comps = []  # type: List[Dict[str, Any]]
+    for atom in mol.GetAtoms():
+        start = atom.GetIdx()
+        if start in core_pos or start in seen:
+            continue
+        stack, atoms, attach = [start], set(), set()
+        seen.add(start)
+        while stack:
+            cur = stack.pop()
+            atoms.add(cur)
+            for nb in mol.GetAtomWithIdx(cur).GetNeighbors():
+                j = nb.GetIdx()
+                if j in core_pos:
+                    attach.add(core_pos[j])
+                elif j not in seen:
+                    seen.add(j)
+                    stack.append(j)
+        comps.append({"atoms": atoms, "attach": attach})
+    return comps
+
+
+def _trim_states(mol: Any, core_atoms: Sequence[int], comp: Mapping[str, Any]) -> List[set]:
+    """Stepwise trimmed atom sets for one substituent (removing terminal acyclic atoms / whole rings)."""
+    core = set(int(i) for i in core_atoms)
+    atoms = set(comp["atoms"])
+    ring_info = mol.GetRingInfo()
+    units = []  # type: List[set]
+    ring_atoms = set()
+    for ring in ring_info.AtomRings():
+        rset = set(ring) & atoms
+        if not rset:
+            continue
+        merged = [u for u in units if u & rset]
+        for u in merged:
+            units.remove(u)
+            rset |= u
+        units.append(rset)
+        ring_atoms |= rset
+    units.extend({a} for a in atoms - ring_atoms)
+
+    dist = {}  # type: Dict[int, int]
+    queue = deque()
+    for c in core:
+        for nb in mol.GetAtomWithIdx(c).GetNeighbors():
+            if nb.GetIdx() in atoms and nb.GetIdx() not in dist:
+                dist[nb.GetIdx()] = 1
+                queue.append(nb.GetIdx())
+    while queue:
+        cur = queue.popleft()
+        for nb in mol.GetAtomWithIdx(cur).GetNeighbors():
+            j = nb.GetIdx()
+            if j in atoms and j not in dist:
+                dist[j] = dist[cur] + 1
+                queue.append(j)
+    order = sorted(units, key=lambda u: -min(dist.get(a, 0) for a in u))
+    states = []  # type: List[set]
+    removed = set()  # type: set
+    for unit in order[:-1]:
+        removed |= unit
+        states.append(set(removed))
+    return states
+
+
+def _assemble_hybrid(
+    base: Any,
+    base_core: Sequence[int],
+    other: Any,
+    other_core: Sequence[int],
+    keep_comps: Sequence[Mapping[str, Any]],
+    graft_comps: Sequence[Mapping[str, Any]],
+    drop_atoms: Optional[set] = None,
+) -> Optional[Tuple[Any, str]]:
+    """Assemble ``base`` MCS core + kept base substituents + grafted ``other`` substituents."""
+    from rdkit import Chem
+
+    keep = set(int(i) for i in base_core)
+    for comp in keep_comps:
+        keep |= set(comp["atoms"])
+    if drop_atoms:
+        keep -= set(drop_atoms)
+
+    rw = Chem.RWMol()
+    base_map = {}  # type: Dict[int, int]
+    for idx in sorted(keep):
+        atom = Chem.Atom(base.GetAtomWithIdx(idx))
+        atom.SetNumExplicitHs(0)
+        atom.SetNoImplicit(False)
+        atom.SetNumRadicalElectrons(0)
+        base_map[idx] = rw.AddAtom(atom)
+    for bond in base.GetBonds():
+        i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+        if i in base_map and j in base_map:
+            rw.AddBond(base_map[i], base_map[j], bond.GetBondType())
+
+    other_to_base = {int(other_core[k]): int(base_core[k]) for k in range(len(base_core))}
+    for comp in graft_comps:
+        local = {}  # type: Dict[int, int]
+        for idx in sorted(comp["atoms"]):
+            atom = Chem.Atom(other.GetAtomWithIdx(idx))
+            atom.SetNumExplicitHs(0)
+            atom.SetNoImplicit(False)
+            atom.SetNumRadicalElectrons(0)
+            local[idx] = rw.AddAtom(atom)
+        for bond in other.GetBonds():
+            i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+            if i in local and j in local:
+                rw.AddBond(local[i], local[j], bond.GetBondType())
+            elif i in local and j in other_to_base and other_to_base[j] in base_map:
+                rw.AddBond(local[i], base_map[other_to_base[j]], bond.GetBondType())
+            elif j in local and i in other_to_base and other_to_base[i] in base_map:
+                rw.AddBond(local[j], base_map[other_to_base[i]], bond.GetBondType())
+
+    try:
+        mol = rw.GetMol()
+        Chem.SanitizeMol(mol)
+        smi = Chem.MolToSmiles(mol)
+        check = Chem.MolFromSmiles(smi)
+    except Exception:
+        return None
+    if check is None or "." in smi or check.GetNumHeavyAtoms() < 3:
+        return None
+    return check, Chem.MolToSmiles(check)
+
+
+def design_intermediate_compounds(
+    smiles_a: str,
+    smiles_b: str,
+    *,
+    name_a: str = "A",
+    name_b: str = "B",
+    max_candidates: int = 4,
+) -> List[Dict[str, Any]]:
+    """Propose sanitized bridge compounds between ``A`` and ``B`` guided by their RDKit MCS.
+
+    Candidates combine (1) the shared MCS scaffold, (2) single-substituent hybrid grafts
+    (A core + one B substituent and vice versa), and (3) stepwise heavy-atom trimmed
+    substituents.  Results are deduplicated by canonical SMILES, exclude ``A``/``B``, and are
+    sorted by the weakest leg similarity ``min_leg_sim`` (higher is better).
+    """
+    try:
+        from rdkit import Chem
+        from rdkit.Chem import rdFMCS
+    except ImportError:
+        return []
+
+    mol_a = Chem.MolFromSmiles(str(smiles_a or ""))
+    mol_b = Chem.MolFromSmiles(str(smiles_b or ""))
+    if mol_a is None or mol_b is None:
+        return []
+    can_a, can_b = Chem.MolToSmiles(mol_a), Chem.MolToSmiles(mol_b)
+    if can_a == can_b:
+        return []
+
+    res = rdFMCS.FindMCS([mol_a, mol_b], ringMatchesRingOnly=True, completeRingsOnly=True, timeout=2)
+    core_q = Chem.MolFromSmarts(res.smartsString) if res is not None and res.smartsString else None
+    if core_q is None or core_q.GetNumAtoms() < 2:
+        return []
+    match_a = mol_a.GetSubstructMatch(core_q)
+    match_b = mol_b.GetSubstructMatch(core_q)
+    if not match_a or not match_b:
+        return []
+
+    kek_a, kek_b = Chem.Mol(mol_a), Chem.Mol(mol_b)
+    try:
+        Chem.Kekulize(kek_a, clearAromaticFlags=True)
+        Chem.Kekulize(kek_b, clearAromaticFlags=True)
+    except Exception:
+        return []
+    comps_a = _non_core_components(kek_a, match_a)
+    comps_b = _non_core_components(kek_b, match_b)
+    n_core = len(match_a)
+
+    raw = []  # type: List[Tuple[Optional[Tuple[Any, str]], str]]
+    side = {"A": (kek_a, match_a, comps_a, kek_b, match_b, comps_b, name_a, name_b)}
+    side["B"] = (kek_b, match_b, comps_b, kek_a, match_a, comps_a, name_b, name_a)
+    raw.append((_assemble_hybrid(kek_a, match_a, kek_b, match_b, [], []), "Shared MCS scaffold ({0} heavy atoms) of {1} and {2}".format(n_core, name_a, name_b)))
+    for key in ("A", "B"):
+        base, bcore, bcomps, other, ocore, ocomps, bname, oname = side[key]
+        for comp in ocomps:
+            kept = [c for c in bcomps if not (c["attach"] & comp["attach"])]
+            dropped = sum(len(c["atoms"]) for c in bcomps if c["attach"] & comp["attach"])
+            raw.append(
+                (
+                    _assemble_hybrid(base, bcore, other, ocore, kept, [comp]),
+                    "{0} core + {1} substituent ({2} heavy atoms) grafted at MCS atom(s) {3}{4}".format(
+                        bname,
+                        oname,
+                        len(comp["atoms"]),
+                        ",".join(str(k + 1) for k in sorted(comp["attach"])),
+                        " replacing {0} atom(s)".format(dropped) if dropped else "",
+                    ),
+                )
+            )
+        for comp in bcomps:
+            others = [c for c in bcomps if c is not comp]
+            raw.append(
+                (
+                    _assemble_hybrid(base, bcore, other, ocore, others, []),
+                    "{0} with one substituent removed (\u2212{1} heavy atoms) toward {2}".format(bname, len(comp["atoms"]), oname),
+                )
+            )
+            for drop in _trim_states(base, bcore, comp):
+                raw.append(
+                    (
+                        _assemble_hybrid(base, bcore, other, ocore, bcomps, [], drop_atoms=drop),
+                        "{0} with substituent trimmed stepwise (\u2212{1} heavy atoms) toward {2}".format(bname, len(drop), oname),
+                    )
+                )
+
+    direct = compute_pair_similarity(can_a, can_b)
+    seen = {can_a, can_b}
+    scored = []  # type: List[Dict[str, Any]]
+    for built, rationale in raw:
+        if built is None:
+            continue
+        mol, smi = built
+        if smi in seen:
+            continue
+        seen.add(smi)
+        sim_a = compute_pair_similarity(can_a, smi)
+        sim_b = compute_pair_similarity(smi, can_b)
+        if not (sim_a["valid"] and sim_b["valid"]):
+            continue
+        min_leg = min(sim_a["score"], sim_b["score"])
+        scored.append(
+            {
+                "smiles": smi,
+                "sim_to_a": sim_a["score"],
+                "sim_to_b": sim_b["score"],
+                "mcs_to_a": sim_a["mcs_atoms"],
+                "mcs_to_b": sim_b["mcs_atoms"],
+                "direct_sim": direct["score"],
+                "min_leg_sim": round(min_leg, 4),
+                "sim_gain": round(min_leg - float(direct["score"]), 4),
+                "formal_charge": int(Chem.GetFormalCharge(mol)),
+                "n_heavy_atoms": int(mol.GetNumHeavyAtoms()),
+                "rationale": rationale,
+            }
+        )
+
+    scored.sort(key=lambda c: (-c["min_leg_sim"], abs(c["sim_to_a"] - c["sim_to_b"]), c["smiles"]))
+    top = scored[: max(0, int(max_candidates))]
+    for idx, cand in enumerate(top):
+        cand["name"] = "int_{0}_{1}_{2}".format(name_a, name_b, idx + 1)
+        cand["grade"] = similarity_grade(cand["min_leg_sim"])
+        cand["depiction_uri"] = _svg_uri_for_smiles(cand["name"], cand["smiles"], align_to=can_a)
+    return [dict([("name", c.pop("name"))] + list(c.items())) for c in top]
+
+
+def validate_custom_intermediate(
+    smiles: str,
+    smiles_a: str,
+    smiles_b: str,
+    *,
+    name: str = "int_custom",
+) -> Dict[str, Any]:
+    """Parse + sanitize a user-entered intermediate SMILES and score both legs against ``A``/``B``."""
+    out = {
+        "valid": False,
+        "error": "",
+        "name": name,
+        "smiles": str(smiles or "").strip(),
+        "canonical_smiles": "",
+        "depiction_uri": None,
+        "formal_charge": 0,
+        "sim_to_a": None,
+        "sim_to_b": None,
+        "direct_sim": None,
+        "min_leg_sim": None,
+        "sim_gain": None,
+    }  # type: Dict[str, Any]
+    text = out["smiles"]
+    if not text:
+        out["error"] = "Enter a SMILES string."
+        return out
+    try:
+        from rdkit import Chem
+    except ImportError:
+        out["error"] = "RDKit is not installed; custom intermediates cannot be validated."
+        return out
+    mol = Chem.MolFromSmiles(text)
+    if mol is None:
+        out["error"] = "Invalid SMILES: could not parse or sanitize {0!r}.".format(text)
+        return out
+    try:
+        Chem.SanitizeMol(mol)
+    except Exception as exc:
+        out["error"] = "Sanitization failed: {0}".format(exc)
+        return out
+    canonical = Chem.MolToSmiles(mol)
+    if "." in canonical:
+        out["error"] = "Multiple disconnected fragments are not allowed."
+        return out
+    out["canonical_smiles"] = canonical
+    out["formal_charge"] = int(Chem.GetFormalCharge(mol))
+    ref_a = Chem.MolFromSmiles(str(smiles_a or ""))
+    ref_b = Chem.MolFromSmiles(str(smiles_b or ""))
+    if ref_a is not None and ref_b is not None:
+        sim_a = compute_pair_similarity(Chem.MolToSmiles(ref_a), canonical)
+        sim_b = compute_pair_similarity(canonical, Chem.MolToSmiles(ref_b))
+        direct = compute_pair_similarity(Chem.MolToSmiles(ref_a), Chem.MolToSmiles(ref_b))
+        min_leg = min(sim_a["score"], sim_b["score"])
+        out.update(
+            {
+                "sim_to_a": sim_a["score"],
+                "sim_to_b": sim_b["score"],
+                "direct_sim": direct["score"],
+                "min_leg_sim": round(min_leg, 4),
+                "sim_gain": round(min_leg - float(direct["score"]), 4),
+                "grade": similarity_grade(min_leg),
+            }
+        )
+    out["depiction_uri"] = _svg_uri_for_smiles(name, canonical, align_to=str(smiles_a or "") or None)
+    out["valid"] = True
+    return out
+
+
+def insert_intermediate_into_network(
+    network: Mapping[str, Any],
+    *,
+    name: str,
+    smiles: str,
+    source_a: str,
+    target_b: str,
+    keep_direct_edge: bool = True,
+) -> Dict[str, Any]:
+    """Insert a virtual intermediate between ``source_a`` and ``target_b`` with live similarity edges.
+
+    Keeping the direct ``A — B`` edge closes a 3-membered thermodynamic cycle; dropping it replaces the
+    hard perturbation by two easier legs.  All edge scores, ``network_metrics`` and depictions are refreshed.
+    """
+    node_ids = [_node_key(n) for n in network.get("nodes", [])]
+    a, b, nm = str(source_a), str(target_b), str(name or "").strip()
+    if a not in node_ids or b not in node_ids:
+        raise ValueError("Both endpoints must exist in the map: {0}, {1}".format(a, b))
+    if a == b:
+        raise ValueError("Intermediate endpoints must differ")
+    if not nm:
+        raise ValueError("Intermediate name must not be empty")
+    if nm in node_ids:
+        raise ValueError("A ligand named {0!r} already exists in the map".format(nm))
+
+    canonical = str(smiles or "").strip()
+    charge = 0
+    try:
+        from rdkit import Chem
+
+        mol = Chem.MolFromSmiles(canonical)
+        if mol is None:
+            raise ValueError("Invalid intermediate SMILES: {0!r}".format(smiles))
+        canonical = Chem.MolToSmiles(mol)
+        charge = int(Chem.GetFormalCharge(mol))
+    except ImportError:
+        charge = _approx_smiles_atoms(canonical)[1]
+    if not canonical:
+        raise ValueError("Intermediate SMILES must not be empty")
+
+    updated = deepcopy(dict(network))
+    updated.setdefault("nodes", [])
+    updated["nodes"].append(
+        {
+            "id": nm,
+            "smiles": canonical,
+            "formal_charge": charge,
+            "is_intermediate": True,
+            "parents": [a, b],
+        }
+    )
+    edges = [dict(e) for e in updated.get("edges", [])]
+    if not keep_direct_edge:
+        edges = [e for e in edges if {str(e.get("from")), str(e.get("to"))} != {a, b}]
+    edges.append({"from": a, "to": nm, "score": 0.5, "is_intermediate_leg": True})
+    edges.append({"from": nm, "to": b, "score": 0.5, "is_intermediate_leg": True})
+    updated["edges"] = edges
+    return refresh_network_annotations(updated, depictions=True)
 
 
 def preview_restraint_mapping_3d(
@@ -1482,8 +2233,14 @@ def build_qligfep_setup_plan(
     nb_precision: str = "double",
     compact_outputs: Optional[bool] = None,
     scratch_dir: Optional[str] = None,
+    minimize: bool = False,
+    production: bool = False,
 ) -> Dict[str, Any]:
-    """Validate and assemble a Mode A QligFEP setup configuration + cluster bundle spec."""
+    """Validate and assemble a Mode A QligFEP setup configuration + cluster bundle spec.
+
+    MD switches map onto ``qligfep`` CLI flags: ``--hmr-mass`` (when ``hmr_mass > 0``),
+    ``--fast-nonbond on|off``, ``--nb-precision mixed``, ``--minimize`` (FIRE) and ``--production``.
+    """
     if cluster not in CLUSTER_DICT and cluster not in {"LOCAL", "LOCALP"}:
         raise ValueError("Unknown cluster profile: " + repr(cluster))
 
@@ -1495,6 +2252,15 @@ def build_qligfep_setup_plan(
     compact_opt = None if compact_outputs is None else bool(compact_outputs)
 
     io_flags = []
+    if hmr_mass and float(hmr_mass) > 0.0:
+        io_flags.append("--hmr-mass {0:g}".format(float(hmr_mass)))
+    io_flags.append("--fast-nonbond " + ("on" if fast_nonbond else "off"))
+    if fast_nonbond and nb_precision == "mixed":
+        io_flags.append("--nb-precision mixed")
+    if minimize:
+        io_flags.append("--minimize")
+    if production:
+        io_flags.append("--production")
     if compact_opt is True:
         io_flags.append("--compact-outputs")
     elif compact_opt is False:
@@ -1547,9 +2313,18 @@ def build_qligfep_setup_plan(
         "nb_precision": nb_precision,
         "compact_outputs": compact_opt,
         "scratch_dir": cleaned_scratch,
+        "minimize": bool(minimize),
+        "production": bool(production),
         "n_edges": len(edges),
         "cli_commands": cli_commands,
     }
+
+
+def _slim_network_for_export(network: Mapping[str, Any]) -> Dict[str, Any]:
+    """Drop heavy base64 depictions from nodes before writing ``mapping.json``."""
+    slim = deepcopy(dict(network))
+    slim["nodes"] = [{k: v for k, v in dict(n).items() if k != "depiction_uri"} for n in slim.get("nodes", [])]
+    return slim
 
 
 def export_qligfep_bundle(
@@ -1559,7 +2334,11 @@ def export_qligfep_bundle(
     *,
     dry_run: bool = False,
 ) -> Dict[str, Any]:
-    """Write ``1.water/``, ``2.protein/``, ``mapping.json``, ``submit_all.sh``, and ``qfep_project.json``."""
+    """Write ``1.water/``, ``2.protein/``, ``mapping.json``, ``setup_qligfep.sh``, ``submit_all.sh``, ``qfep_project.json``.
+
+    Virtual intermediates (``is_intermediate`` nodes) are additionally listed in ``intermediates.smi``
+    so they can be parametrized before running ``setup_qligfep.sh``.
+    """
     from QligFEP.project import save_project_manifest
 
     root = Path(project_dir)
@@ -1572,7 +2351,21 @@ def export_qligfep_bundle(
     protein_dir.mkdir(exist_ok=True)
 
     mapping_path = root / "mapping.json"
-    mapping_path.write_text(json.dumps(dict(network), indent=2) + "\n", encoding="utf-8")
+    mapping_path.write_text(json.dumps(_slim_network_for_export(network), indent=2) + "\n", encoding="utf-8")
+
+    setup_path = root / "setup_qligfep.sh"
+    setup_lines = ["#!/bin/bash", "set -euo pipefail", "# Generated by Q-FEP GUI: per-edge qligfep setup commands"]
+    setup_lines.extend(plan["cli_commands"])
+    setup_path.write_text("\n".join(setup_lines) + "\n", encoding="utf-8")
+    os.chmod(setup_path, os.stat(setup_path).st_mode | stat.S_IEXEC)
+
+    intermediates = [n for n in network.get("nodes", []) if n.get("is_intermediate") and n.get("smiles")]
+    intermediates_path = None
+    if intermediates:
+        intermediates_path = root / "intermediates.smi"
+        intermediates_path.write_text(
+            "".join("{0} {1}\n".format(n["smiles"], _node_key(n)) for n in intermediates), encoding="utf-8"
+        )
 
     submit_lines = ["#!/bin/bash", "set -euo pipefail", "# Generated by Q-FEP GUI (QligFEP setup)"]
     for edge in network.get("edges", []):
@@ -1603,6 +2396,8 @@ def export_qligfep_bundle(
         "project_dir": str(root),
         "mapping_json": str(mapping_path),
         "submit_all": str(submit_path),
+        "setup_script": str(setup_path),
+        "intermediates_smi": str(intermediates_path) if intermediates_path else None,
         "qfep_project_json": str(manifest_path),
         "plan": plan,
     }

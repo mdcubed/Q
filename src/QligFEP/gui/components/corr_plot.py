@@ -2,14 +2,21 @@
 
 import math
 from copy import deepcopy
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 import plotly.graph_objects as go
 from scipy.stats import kendalltau, pearsonr, spearmanr
 
 from .. import get_dash_modules
-from .graph_view import PUBLICATION_PALETTE, apply_md3_figure_theme, get_md3_plot_tokens
+from .graph_view import (
+    PUBLICATION_PALETTE,
+    QFEP_DIVERGING_SCALE,
+    QFEP_FONT_FAMILY,
+    apply_md3_figure_theme,
+    format_signed_kcal,
+    get_md3_plot_tokens,
+)
 
 ESTIMATOR_FIELD_MAP = {
     "BAR": ("ddg_bar", "ddg_bar_sem"),
@@ -170,6 +177,161 @@ def extract_correlation_points(
     return points, kpis
 
 
+MINUS = "\u2212"
+
+# Status tiers always carry a glyph and a word (never colour alone).
+GRADE_LABELS = {
+    "GOOD": "\u25cf Good",
+    "FAIR": "\u25b2 Fair",
+    "BAD": "\u2715 Bad",
+    "MISSING": "\u25cb Missing",
+}
+
+# Reference furniture: tints of ONE neutral grey (MD³ palette slot 8) so colour stays free for data.
+_NEUTRAL_RGB = "140, 151, 169"
+BAND_2_FILL = "rgba(" + _NEUTRAL_RGB + ", 0.12)"
+BAND_1_FILL = "rgba(" + _NEUTRAL_RGB + ", 0.22)"
+IDENTITY_LINE_COLOR = "rgba(" + _NEUTRAL_RGB + ", 0.95)"
+EXCLUDED_MARKER_COLOR = PUBLICATION_PALETTE[7]
+SELECTED_RING_COLOR = PUBLICATION_PALETTE[0]
+POINT_OUTLINE_COLOR = PUBLICATION_PALETTE[0]
+OLS_LINE_COLOR = PUBLICATION_PALETTE[1]
+QUADRANT_LINE_COLOR = PUBLICATION_PALETTE[5]
+RESIDUAL_COLORBAR_TITLE = "Residual (kcal/mol)"
+
+
+def _fmt_plain(value: Optional[float], decimals: int = 2) -> str:
+    """Format a number with a true minus sign (U+2212) and no leading plus."""
+    if value is None:
+        return "\u2014"
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return "\u2014"
+    if not math.isfinite(v):
+        return "\u2014"
+    txt = ("{0:." + str(int(decimals)) + "f}").format(abs(v))
+    if v < 0 and float(txt) != 0.0:
+        return MINUS + txt
+    return txt
+
+
+def _grade_label(grade: Any) -> str:
+    if grade is None:
+        return ""
+    return GRADE_LABELS.get(str(grade).upper(), "")
+
+
+def _replicate_text(edge: Dict[str, Any]) -> str:
+    """``"3/3 replicates"`` from the weakest leg (valid) over the largest expected count."""
+    valid = [edge.get("water_n_valid"), edge.get("protein_n_valid")]
+    expected = [edge.get("water_n_expected"), edge.get("protein_n_expected")]
+    valid = [int(v) for v in valid if v is not None]
+    expected = [int(v) for v in expected if v is not None]
+    if not valid or not expected or max(expected) <= 0:
+        return ""
+    return "{0}/{1} replicates".format(min(valid), max(expected))
+
+
+def _point_hover(point: Dict[str, Any], record: Dict[str, Any], kind: str, excluded: bool = False) -> str:
+    """Rich hover: ``ejm_31 → ejm_42 · ΔΔG +0.49 ± 0.16 kcal/mol · Exp −0.24 · Residual +0.73 · 3/3 replicates · ● Good``."""
+    var = "\u0394G" if kind == "dg" else "\u0394\u0394G"
+    residual = float(point["y_pred"]) - float(point["x_exp"])
+    parts = [
+        str(point.get("label", point.get("id", ""))),
+        "{0} {1} \u00b1 {2} kcal/mol".format(
+            var, format_signed_kcal(point["y_pred"]), _fmt_plain(point.get("sem") or 0.0)
+        ),
+        "Exp " + _fmt_plain(point["x_exp"]),
+        "Residual " + format_signed_kcal(residual),
+    ]
+    if kind != "dg":
+        reps = _replicate_text(record)
+        if reps:
+            parts.append(reps)
+        grade = _grade_label(record.get("grade", point.get("grade")))
+        if grade:
+            parts.append(grade)
+    if excluded:
+        parts.append("Excluded from statistics")
+    return " \u00b7 ".join(parts)
+
+
+def _extract_inactive_points(
+    project_payload: Dict[str, Any],
+    *,
+    kind: str = "ddg",
+    estimator: str = "CCC-BAR",
+) -> List[Dict[str, Any]]:
+    """Plottable points for ``active: False`` nodes/edges (drawn hollow grey; never part of KPIs)."""
+    out = []  # type: List[Dict[str, Any]]
+    if kind == "dg":
+        for node in project_payload.get("nodes", []):
+            if node.get("active", True):
+                continue
+            x = node.get("dg_exp")
+            y = node.get("dg_ccc")
+            try:
+                if x is None or y is None or not (math.isfinite(float(x)) and math.isfinite(float(y))):
+                    continue
+            except (TypeError, ValueError):
+                continue
+            sem = node.get("dg_sem")
+            out.append(
+                {
+                    "id": str(node.get("node_id", "")),
+                    "label": str(node.get("node_id", "")),
+                    "x_exp": float(x),
+                    "y_pred": float(y),
+                    "sem": float(sem) if sem is not None else 0.0,
+                    "abs_residual": abs(float(y) - float(x)),
+                }
+            )
+        return out
+
+    y_key, sem_key = ESTIMATOR_FIELD_MAP.get(estimator, ("ddg_ccc", "ddg_ccc_sem"))
+    for edge in project_payload.get("edges", []):
+        if edge.get("active", True):
+            continue
+        x = edge.get("ddg_exp")
+        y = edge.get(y_key)
+        try:
+            if x is None or y is None or not (math.isfinite(float(x)) and math.isfinite(float(y))):
+                continue
+        except (TypeError, ValueError):
+            continue
+        sem = edge.get(sem_key)
+        out.append(
+            {
+                "id": str(edge.get("edge_id", "")),
+                "label": "{0} \u2192 {1}".format(edge.get("from", ""), edge.get("to", "")),
+                "x_exp": float(x),
+                "y_pred": float(y),
+                "sem": float(sem) if sem is not None and math.isfinite(float(sem)) else 0.0,
+                "abs_residual": abs(float(y) - float(x)),
+                "grade": edge.get("grade"),
+            }
+        )
+    return out
+
+
+def _correlation_layout(tok: Dict[str, str]) -> Dict[str, Any]:
+    """Legend horizontal ABOVE the plot (y > 1); colourbar sits vertically OUTSIDE right (x = 1.02)."""
+    return {
+        "legend": {
+            "orientation": "h",
+            "x": 0.0,
+            "xanchor": "left",
+            "y": 1.02,
+            "yanchor": "bottom",
+            "bgcolor": "rgba(0,0,0,0)",
+            "font": {"family": QFEP_FONT_FAMILY, "size": 12, "color": tok["body"]},
+        },
+        "margin": {"l": 64, "r": 104, "t": 96, "b": 56},
+        "title": {"x": 0.0, "xanchor": "left", "y": 0.98, "yanchor": "top"},
+    }
+
+
 def build_correlation_figure(
     project_payload: Dict[str, Any],
     *,
@@ -180,16 +342,27 @@ def build_correlation_figure(
     cutoff_x: Optional[float] = None,
     cutoff_y: Optional[float] = None,
     theme: str = "light",
+    selected_edge: Optional[str] = None,
+    excluded_ids: Optional[Iterable[str]] = None,
 ) -> Tuple[go.Figure, Dict[str, Any]]:
-    """Build interactive ΔΔG or Node ΔG correlation plot with ±1/±2 kcal/mol bands & KPIs."""
+    """Build interactive ΔΔG or Node ΔG correlation plot with ±1/±2 kcal/mol bands & KPIs.
+
+    ``selected_edge`` rings the matching point (linked selection) and ``excluded_ids`` /
+    ``active: False`` records are drawn hollow grey. Statistics (KPIs, OLS) are computed
+    exactly as before from :func:`extract_correlation_points`.
+    """
     points, kpis = extract_correlation_points(project_payload, kind=kind, estimator=estimator)
+    inactive_points = _extract_inactive_points(project_payload, kind=kind, estimator=estimator)
     tok = get_md3_plot_tokens(theme)
     fig = go.Figure()
 
-    axis_var = "ΔG" if kind == "dg" else "ΔΔG"
-    title_prefix = "Node ΔG" if kind == "dg" else "Pairwise ΔΔG ({0})".format(estimator)
+    axis_var = "\u0394G" if kind == "dg" else "\u0394\u0394G"
+    title_prefix = "Node \u0394G" if kind == "dg" else "Pairwise \u0394\u0394G ({0})".format(estimator)
+    x_title = "{0} exp (kcal/mol)".format(axis_var)
+    y_title = "{0} calc (kcal/mol)".format(axis_var)
+    layout_extra = _correlation_layout(tok)
 
-    if not points:
+    if not points and not inactive_points:
         fig.add_annotation(
             x=0.5,
             y=0.5,
@@ -197,35 +370,49 @@ def build_correlation_figure(
             yref="paper",
             text="No paired experimental & predicted values for " + title_prefix,
             showarrow=False,
-            font={"color": tok["caption"]},
+            font={"color": tok["in_plot_text"]},
         )
         apply_md3_figure_theme(fig, theme=theme)
         fig.update_layout(
-            title=title_prefix + " Correlation",
-            xaxis_title="Experimental {0} (kcal/mol)".format(axis_var),
-            yaxis_title="Calculated {0} (kcal/mol)".format(axis_var),
-            height=430,
+            title=dict(layout_extra["title"], text=title_prefix + " Correlation"),
+            xaxis_title=x_title,
+            yaxis_title=y_title,
+            height=440,
+            legend=layout_extra["legend"],
+            margin=layout_extra["margin"],
         )
         return fig, kpis
 
+    id_key = "node_id" if kind == "dg" else "edge_id"
+    records = project_payload.get("nodes" if kind == "dg" else "edges", []) or []
+    record_by_id = {str(r.get(id_key)): r for r in records if isinstance(r, dict)}
+    excluded_set = set(str(x) for x in (excluded_ids or ()))
+
+    main_points = [p for p in points if p["id"] not in excluded_set]
+    hollow_points = [p for p in points if p["id"] in excluded_set] + list(inactive_points)
+
     x_vals = np.array([p["x_exp"] for p in points], dtype=float)
     y_vals = np.array([p["y_pred"] for p in points], dtype=float)
-    s_vals = np.array([p["sem"] for p in points], dtype=float)
-    r_vals = np.array([p["abs_residual"] for p in points], dtype=float)
 
-    lo = float(min(x_vals.min(), y_vals.min()) - 1.5)
-    hi = float(max(x_vals.max(), y_vals.max()) + 1.5)
+    all_drawn = points + list(inactive_points)
+    inactive_ids = set(p["id"] for p in inactive_points)
+    x_all = np.array([p["x_exp"] for p in all_drawn], dtype=float)
+    y_all = np.array([p["y_pred"] for p in all_drawn], dtype=float)
+    lo = float(min(x_all.min(), y_all.min()) - 1.5)
+    hi = float(max(x_all.max(), y_all.max()) + 1.5)
+    span = hi - lo
     diag = np.array([lo, hi], dtype=float)
 
-    # ±2 and ±1 kcal/mol shaded tolerance bands (using polygons so Plotly 4.9 & 5.9 match cleanly)
+    # ±2 and ±1 kcal/mol tolerance bands + identity: tints of one neutral grey, labelled in-plot.
     fig.add_trace(
         go.Scatter(
             x=list(diag) + list(reversed(diag)),
             y=list(diag + 2.0) + list(reversed(diag - 2.0)),
             fill="toself",
-            fillcolor="rgba(42, 90, 153, 0.08)",
+            fillcolor=BAND_2_FILL,
             line={"width": 0},
-            name="±2 kcal/mol",
+            name="\u00b12 kcal/mol",
+            showlegend=False,
             hoverinfo="skip",
         )
     )
@@ -234,9 +421,10 @@ def build_correlation_figure(
             x=list(diag) + list(reversed(diag)),
             y=list(diag + 1.0) + list(reversed(diag - 1.0)),
             fill="toself",
-            fillcolor="rgba(2, 142, 153, 0.14)",
+            fillcolor=BAND_1_FILL,
             line={"width": 0},
-            name="±1 kcal/mol",
+            name="\u00b11 kcal/mol",
+            showlegend=False,
             hoverinfo="skip",
         )
     )
@@ -245,10 +433,38 @@ def build_correlation_figure(
             x=diag,
             y=diag,
             mode="lines",
-            line={"color": tok["axis"], "width": 1.8},
+            line={"color": IDENTITY_LINE_COLOR, "width": 1.2},
             name="Identity (y = x)",
+            showlegend=False,
             hoverinfo="skip",
         )
+    )
+    label_font = {"family": QFEP_FONT_FAMILY, "size": 12, "color": tok["in_plot_text"]}
+    x_lab = lo + 0.04 * span
+    for offset, text in ((1.0, "\u00b11"), (2.0, "\u00b12 kcal/mol")):
+        fig.add_annotation(
+            x=x_lab,
+            y=x_lab + offset,
+            xref="x",
+            yref="y",
+            text=text,
+            showarrow=False,
+            xanchor="left",
+            yanchor="bottom",
+            font=label_font,
+            opacity=0.85,
+        )
+    fig.add_annotation(
+        x=hi - 0.04 * span,
+        y=hi - 0.04 * span,
+        xref="x",
+        yref="y",
+        text="y = x",
+        showarrow=False,
+        xanchor="left",
+        yanchor="top",
+        font=label_font,
+        opacity=0.85,
     )
 
     if show_ols and len(x_vals) >= 2 and np.std(x_vals) > 1e-12:
@@ -258,13 +474,13 @@ def build_correlation_figure(
                 x=diag,
                 y=slope * diag + intercept,
                 mode="lines",
-                line={"color": "#0167A8", "width": 1.8, "dash": "dash"},
-                name="OLS fit (m={0:.2f})".format(slope),
+                line={"color": OLS_LINE_COLOR, "width": 1.8, "dash": "dash"},
+                name="OLS fit (m = {0})".format(_fmt_plain(slope)),
                 hoverinfo="skip",
             )
         )
 
-    if show_quadrants:
+    if show_quadrants and len(x_vals):
         cx = float(cutoff_x if cutoff_x is not None else np.median(x_vals))
         cy = float(cutoff_y if cutoff_y is not None else np.median(y_vals))
         quad = classify_quadrants(x_vals, y_vals, cx, cy)
@@ -274,7 +490,7 @@ def build_correlation_figure(
             x1=cx,
             y0=lo,
             y1=hi,
-            line={"color": "#9D4489", "width": 1.4, "dash": "dot"},
+            line={"color": QUADRANT_LINE_COLOR, "width": 1.4, "dash": "dot"},
         )
         fig.add_shape(
             type="line",
@@ -282,54 +498,120 @@ def build_correlation_figure(
             x1=hi,
             y0=cy,
             y1=cy,
-            line={"color": "#9D4489", "width": 1.4, "dash": "dot"},
+            line={"color": QUADRANT_LINE_COLOR, "width": 1.4, "dash": "dot"},
         )
         fig.add_annotation(
             x=0.02,
             y=0.98,
             xref="paper",
             yref="paper",
-            text="TP:{TP} FP:{FP} TN:{TN} FN:{FN}".format(**quad),
+            text="TP {TP} \u00b7 FP {FP} \u00b7 TN {TN} \u00b7 FN {FN}".format(**quad),
             showarrow=False,
-            font={"size": 11, "color": tok["text"]},
+            xanchor="left",
+            yanchor="top",
+            font={"family": QFEP_FONT_FAMILY, "size": 12, "color": tok["in_plot_text"]},
         )
 
-    # Colorblind-safe sequential scale (Teal -> Amber -> Crimson, never red-vs-green)
-    colorscale = [[0.0, "#028E99"], [0.5, "#EA6302"], [1.0, "#C13536"]]
-    fig.add_trace(
-        go.Scatter(
-            x=x_vals,
-            y=y_vals,
-            mode="markers",
-            name="Molecules" if kind == "dg" else "Edges",
-            error_y={"type": "data", "array": s_vals, "visible": True, "color": tok["caption"]},
-            marker={
-                "size": 10,
-                "color": r_vals,
-                "colorscale": colorscale,
-                "cmin": 0.0,
-                "cmax": 3.0,
-                "colorbar": {"title": "|Residual|", "len": 0.75},
-                "line": {"width": 1.2, "color": tok["text"]},
-            },
-            customdata=[p["id"] for p in points],
-            hovertext=[
-                "{0}<br>Exp: {1:.2f} | Pred: {2:.2f} ± {3:.2f} | |res|={4:.2f}".format(
-                    p["label"], p["x_exp"], p["y_pred"], p["sem"], p["abs_residual"]
-                )
-                for p in points
-            ],
-            hoverinfo="text",
+    series_name = "Molecules" if kind == "dg" else "Edges"
+    if main_points:
+        fig.add_trace(
+            go.Scatter(
+                x=[p["x_exp"] for p in main_points],
+                y=[p["y_pred"] for p in main_points],
+                mode="markers",
+                name=series_name,
+                error_y={
+                    "type": "data",
+                    "array": [p["sem"] for p in main_points],
+                    "visible": True,
+                    "color": tok["in_plot_text"],
+                    "thickness": 1,
+                },
+                marker={
+                    "size": 10,
+                    "color": [float(p["y_pred"]) - float(p["x_exp"]) for p in main_points],
+                    "colorscale": QFEP_DIVERGING_SCALE,
+                    "cmid": 0.0,
+                    "showscale": True,
+                    "colorbar": {
+                        "title": {
+                            "text": RESIDUAL_COLORBAR_TITLE,
+                            "side": "right",
+                            "font": {"family": QFEP_FONT_FAMILY, "size": 12, "color": tok["caption"]},
+                        },
+                        "x": 1.02,
+                        "xanchor": "left",
+                        "y": 0.5,
+                        "yanchor": "middle",
+                        "len": 0.85,
+                        "thickness": 12,
+                        "outlinewidth": 0,
+                        "tickfont": {"family": QFEP_FONT_FAMILY, "size": 12, "color": tok["caption"]},
+                    },
+                    "line": {"width": 1, "color": POINT_OUTLINE_COLOR},
+                },
+                customdata=[p["id"] for p in main_points],
+                hovertext=[_point_hover(p, record_by_id.get(p["id"], {}), kind) for p in main_points],
+                hoverinfo="text",
+            )
         )
-    )
+
+    if hollow_points:
+        fig.add_trace(
+            go.Scatter(
+                x=[p["x_exp"] for p in hollow_points],
+                y=[p["y_pred"] for p in hollow_points],
+                mode="markers",
+                name="Excluded",
+                marker={
+                    "size": 10,
+                    "symbol": "circle-open",
+                    "color": EXCLUDED_MARKER_COLOR,
+                    "line": {"width": 1.6, "color": EXCLUDED_MARKER_COLOR},
+                },
+                customdata=[p["id"] for p in hollow_points],
+                hovertext=[
+                    _point_hover(p, record_by_id.get(p["id"], {}), kind, excluded=True) for p in hollow_points
+                ],
+                hoverinfo="text",
+            )
+        )
+
+    if selected_edge is not None:
+        sel = [p for p in all_drawn if p["id"] == str(selected_edge)]
+        if sel:
+            p = sel[0]
+            fig.add_trace(
+                go.Scatter(
+                    x=[p["x_exp"]],
+                    y=[p["y_pred"]],
+                    mode="markers",
+                    name="Selected",
+                    marker={
+                        "size": 20,
+                        "symbol": "circle-open",
+                        "color": SELECTED_RING_COLOR,
+                        "line": {"width": 2.5, "color": SELECTED_RING_COLOR},
+                    },
+                    customdata=[p["id"]],
+                    hovertext=[
+                        _point_hover(
+                            p, record_by_id.get(p["id"], {}), kind, excluded=p["id"] in excluded_set or p["id"] in inactive_ids
+                        )
+                    ],
+                    hoverinfo="text",
+                )
+            )
 
     apply_md3_figure_theme(fig, theme=theme)
     fig.update_layout(
-        title=title_prefix + " Correlation",
-        xaxis={"title": "Experimental {0} (kcal/mol)".format(axis_var), "range": [lo, hi]},
-        yaxis={"title": "Calculated {0} (kcal/mol)".format(axis_var), "range": [lo, hi]},
+        title=dict(layout_extra["title"], text=title_prefix + " Correlation"),
+        xaxis={"title": {"text": x_title}, "range": [lo, hi]},
+        yaxis={"title": {"text": y_title}, "range": [lo, hi]},
         hovermode="closest",
         height=440,
+        legend=layout_extra["legend"],
+        margin=layout_extra["margin"],
     )
     return fig, kpis
 
@@ -388,17 +670,18 @@ def build_publication_figure(
 
 
 def format_kpi_cards(kpis: Dict[str, Any], *, html: Any = None) -> List[Any]:
-    """Render MD³ KPI cards (RMSE, MUE, Kendall τ, Spearman ρ, R²) with 95% CIs."""
+    """Render MD³ KPI chips (RMSE, MUE, Kendall τ, Spearman ρ, R²) with 95% CIs (classes only, no inline colour)."""
     if html is None:
         html = get_dash_modules()["html"]
 
     specs = [
         ("RMSE", "RMSE", "kcal/mol"),
         ("MUE", "MUE", "kcal/mol"),
-        ("KTAU", "Kendall τ", ""),
-        ("SPEARMAN", "Spearman ρ", ""),
-        ("R2", "R²", ""),
+        ("KTAU", "Kendall \u03c4", ""),
+        ("SPEARMAN", "Spearman \u03c1", ""),
+        ("R2", "R\u00b2", ""),
     ]
+    n_txt = "N = {0}".format(kpis.get("n", 0))
     cards = []
     for key, label, unit in specs:
         entry = kpis.get(key) or {}
@@ -406,19 +689,22 @@ def format_kpi_cards(kpis: Dict[str, Any], *, html: Any = None) -> List[Any]:
         lo = entry.get("low")
         hi = entry.get("high")
         if mle is None:
-            val_str = "—"
-            ci_str = "N = {0}".format(kpis.get("n", 0))
+            val_str = "\u2014"
+            ci_str = n_txt
         else:
-            val_str = "{0:.2f}{1}".format(mle, (" " + unit) if unit else "")
-            ci_str = "95% CI [{0:.2f}, {1:.2f}] · N={2}".format(lo, hi, kpis.get("n", 0))
+            val_str = _fmt_plain(mle)
+            ci_str = "95% CI [{0}, {1}] \u00b7 {2}".format(_fmt_plain(lo), _fmt_plain(hi), n_txt)
+        value_children = [html.Strong(val_str, className="md3-num")]
+        if unit and mle is not None:
+            value_children.append(html.Small(" " + unit, className="md3-caption md3-unit"))
         cards.append(
             html.Div(
-                className="md3-card",
-                style={"minWidth": "145px", "flex": "1 1 145px", "padding": "10px 14px"},
+                className="md3-stat-chip md3-kpi-chip",
+                title="{0}: maximum-likelihood estimate with bootstrap 95% confidence interval".format(label),
                 children=[
-                    html.Div(label, className="md3-caption md3-greek"),
-                    html.Div(val_str, className="md3-heading", style={"fontSize": "1.2rem"}),
-                    html.Div(ci_str, className="md3-caption", style={"fontSize": "0.75rem"}),
+                    html.Div(label, className="md3-caption md3-greek md3-kpi-label"),
+                    html.Div(value_children, className="md3-kpi-value"),
+                    html.Div(ci_str, className="md3-caption md3-num md3-kpi-ci"),
                 ],
             )
         )

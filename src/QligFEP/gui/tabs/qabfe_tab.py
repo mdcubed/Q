@@ -1,10 +1,31 @@
-"""QABFE Dash tab — Mode A (setup & 3D Boresch preview) and Mode B (cycle diagnostics & batch)."""
+"""QABFE Dash tab — Mode A (setup & 3D Boresch preview) and Mode B (cycle diagnostics & batch).
+
+Q-FEP GUI v2.0: only the active mode is rendered (driven by the global ``md3-mode-switch``).
+Mode A uses labeled setting rows with ON/OFF pill toggles (HMR 3.0 fs / 2.5 amu,
+hmr_qatoms, Fast Nonbonded SIMD, Compact Outputs), an "Advanced Overrides" block,
+``↺ Reset 3D View`` on the Boresch preview, and the Smart HPC-vs-Local submit panel.
+"""
 
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from .. import get_dash_modules
+from ..components.graph_view import QFEP_GRAPH_CONFIG
+from ..components.home_views import (
+    build_advanced_details,
+    build_analysis_shell,
+    build_export_fig_button,
+    build_inspector_rows,
+    build_setting_row,
+    build_submit_panel,
+    build_toggle_switch,
+    dispatch_submission,
+    get_execution_environment,
+    normalize_mode,
+    render_dispatch_result,
+    toggle_is_on,
+)
 from ..components.mol_viewer import build_mol_viewer_component, build_mol_viewer_spec
 from ..services.qabfe_service import (
     GRADE_COLORS,
@@ -39,7 +60,7 @@ def _render_qc_badge(html: Any, text: str, grade: str) -> Any:
 
 def _render_cycle_table(html: Any, rows: Sequence[Mapping[str, Any]]) -> Any:
     if not rows:
-        return html.P("Load a QABFE run to inspect cycle components.", className="md3-caption")
+        return html.P("Load a Q-ABFE run to inspect cycle components.", className="md3-caption")
     header = html.Tr(
         [
             html.Th("Component"),
@@ -242,28 +263,878 @@ def _labeled_dropdown(
     )
 
 
+def _resolve_qabfe_hmr(
+    hmr_on: bool, timestep_override: Optional[str], hmr_mass_override: Any
+) -> Tuple[str, float]:
+    """HMR ON → ``3fs`` / ``2.5 amu`` (overridable); HMR OFF → ``2fs`` / ``0.0`` unless overridden."""
+    ts = str(timestep_override or "auto")
+    if ts == "auto":
+        ts = "3fs" if hmr_on else "2fs"
+    if not hmr_on:
+        return ts, 0.0
+    try:
+        mass = float(hmr_mass_override) if hmr_mass_override not in (None, "") else 2.5
+    except (TypeError, ValueError):
+        mass = 2.5
+    return ts, mass
+
+
+def _qabfe_viewer(spec: Optional[Mapping[str, Any]], *, theme: str, nonce: Any = 0) -> List[Any]:
+    """3D Boresch viewer wrapped in a keyed Div so ``↺ Reset 3D View`` remounts (re-fits) it."""
+    html = get_dash_modules()["html"]
+    resolved = dict(spec) if spec else build_mol_viewer_spec(theme=theme, sphere_radius=25.0)
+    return [
+        html.Div(
+            key=f"md3-qabfe-mol-{nonce or 0}",
+            children=[
+                build_mol_viewer_component(
+                    resolved, theme=theme, component_id="md3-qabfe-mol-viewer", height="340px"
+                )
+            ],
+        )
+    ]
+
+
+def _build_qabfe_setup_children(
+    html: Any,
+    dcc: Any,
+    *,
+    theme: str,
+    user_path: Optional[Union[Path, str]],
+    env: Mapping[str, Any],
+) -> List[Any]:
+    profiles = get_all_profiles(user_path=user_path)
+    cluster_options = [{"label": name, "value": name} for name in sorted(profiles)]
+    default_cluster = "ILF_SERIAL" if "ILF_SERIAL" in profiles else next(iter(profiles), "ILF")
+    default_compact = bool((profiles.get(default_cluster) or {}).get("COMPACT_OUTPUTS", True))
+
+    inputs_card = html.Div(
+        className="md3-card",
+        children=[
+            html.H3("1 \u00b7 Ligand, Protein & Sphere"),
+            html.Div(
+                className="md3-form-grid",
+                children=[
+                    _labeled_input(
+                        html,
+                        dcc,
+                        "Ligand Structure (.sdf / .pdb)",
+                        "md3-qabfe-ligand-path",
+                        placeholder="/path/to/ligand.sdf",
+                    ),
+                    _labeled_input(
+                        html,
+                        dcc,
+                        "Protein Complex PDB (abfe)",
+                        "md3-qabfe-protein-pdb",
+                        placeholder="/path/to/protein.pdb",
+                    ),
+                    _labeled_input(
+                        html, dcc, "Output Bundle Directory", "md3-qabfe-out-dir", value="qabfe_run"
+                    ),
+                    _labeled_input(html, dcc, "Ligand Resname", "md3-qabfe-lig-resname", value="LIG"),
+                    _labeled_input(
+                        html,
+                        dcc,
+                        "Sphere Center X Y Z (optional)",
+                        "md3-qabfe-center",
+                        placeholder="auto from ligand COM",
+                    ),
+                    _labeled_input(
+                        html,
+                        dcc,
+                        "Sphere Radius (\u00c5)",
+                        "md3-qabfe-sphere-radius",
+                        value=25.0,
+                        input_type="number",
+                    ),
+                ],
+            ),
+            build_advanced_details(
+                "Optional input files",
+                [
+                    html.Div(
+                        className="md3-form-grid",
+                        children=[
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "Ligand PDB",
+                                "md3-qabfe-ligand-pdb",
+                                placeholder="auto <ligand>.pdb",
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "Ligand .lib",
+                                "md3-qabfe-ligand-lib",
+                                placeholder="auto <ligand>.lib",
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "Ligand .prm",
+                                "md3-qabfe-ligand-prm",
+                                placeholder="auto <ligand>.prm",
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "Water Sphere PDB",
+                                "md3-qabfe-water-pdb",
+                                placeholder="optional pre-solvated water.pdb",
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "Trajectory (.dcd/.pdb)",
+                                "md3-qabfe-trajectory-path",
+                                placeholder="optional anchor refinement traj",
+                            ),
+                            _labeled_input(html, dcc, "Cysbond Spec", "md3-qabfe-cysbond", value="auto"),
+                        ],
+                    )
+                ],
+            ),
+        ],
+    )
+
+    preview_card = html.Div(
+        className="md3-card",
+        children=[
+            html.Div(
+                className="md3-viewer-header",
+                children=[
+                    html.H4("3D Boresch Anchor Preview"),
+                    html.Div(
+                        style={"display": "flex", "gap": "8px", "alignItems": "center"},
+                        children=[
+                            html.Button(
+                                "Preview Anchors",
+                                id="md3-qabfe-preview-anchors-btn",
+                                n_clicks=0,
+                                className="md3-btn-secondary",
+                            ),
+                            html.Button(
+                                "\u21ba Reset 3D View",
+                                id="md3-qabfe-mol-reset-btn",
+                                n_clicks=0,
+                                className="md3-reset-btn",
+                                title="Re-centre and re-fit the 3D camera",
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+            html.Div(id="md3-qabfe-mol-container", children=_qabfe_viewer(None, theme=theme)),
+            html.Div(
+                id="md3-qabfe-boresch-preview-summary",
+                style={"marginTop": "10px"},
+                children=[
+                    html.P(
+                        "Selected anchors (p1\u2013p3, l1\u2013l3) and the collinearity check appear here.",
+                        className="md3-caption",
+                    )
+                ],
+            ),
+        ],
+    )
+
+    settings_card = html.Div(
+        className="md3-card",
+        children=[
+            html.H3("Simulation Settings"),
+            build_setting_row(
+                "Calculation",
+                "Absolute binding (complex + water) or hydration only.",
+                dcc.Dropdown(
+                    id="md3-qabfe-mode",
+                    options=[
+                        {"label": "ABFE (complex + water)", "value": "abfe"},
+                        {"label": "Hydration (water)", "value": "hydration"},
+                    ],
+                    value="abfe",
+                    clearable=False,
+                ),
+                wide=True,
+            ),
+            build_setting_row(
+                "Protocol",
+                "Equilibrium windows (MBAR/BAR) or NEQ switching (Crooks).",
+                dcc.Dropdown(
+                    id="md3-qabfe-protocol",
+                    options=[
+                        {"label": "EQ \u2014 MBAR/BAR", "value": "eq"},
+                        {"label": "NEQ \u2014 TI Crooks", "value": "neq"},
+                    ],
+                    value="eq",
+                    clearable=False,
+                ),
+                wide=True,
+            ),
+            build_setting_row(
+                "Force Field",
+                "Protein/ligand force field family.",
+                dcc.Dropdown(
+                    id="md3-qabfe-ff",
+                    options=[
+                        {"label": ff, "value": ff}
+                        for ff in ("AMBER14sb", "OPLS2015", "OPLS2005", "OPLSAAM", "CHARMM36")
+                    ],
+                    value="AMBER14sb",
+                    clearable=False,
+                ),
+                wide=True,
+            ),
+            build_setting_row(
+                "Cluster Profile",
+                "Slurm preset (Settings \u2192 Cluster Profiles to edit).",
+                dcc.Dropdown(
+                    id="md3-qabfe-cluster", options=cluster_options, value=default_cluster, clearable=False
+                ),
+                wide=True,
+            ),
+            build_setting_row(
+                "HMR (3.0 fs / 2.5 amu)",
+                "Hydrogen mass repartitioning for a 3 fs timestep.",
+                build_toggle_switch("md3-qabfe-hmr-toggle", value=True),
+            ),
+            build_setting_row(
+                "HMR on Q-atoms (hmr_qatoms)",
+                "Also repartition the perturbed ligand's hydrogens.",
+                build_toggle_switch("md3-qabfe-hmr-qatoms-toggle", value=True),
+            ),
+            build_setting_row(
+                "Fast Nonbonded SIMD",
+                "Q6 vectorised nonbonded kernel for CPU throughput.",
+                build_toggle_switch("md3-qabfe-fast-nonbond-toggle", value=True),
+            ),
+            build_setting_row(
+                "Compact Outputs & Archive Logs",
+                "Prune intermediate files and zip logs after each run.",
+                build_toggle_switch("md3-qabfe-compact-toggle", value=default_compact),
+            ),
+            build_setting_row(
+                "Replicates",
+                "Independent seeds per stage.",
+                dcc.Input(
+                    id="md3-qabfe-replicates",
+                    type="number",
+                    value=5,
+                    min=1,
+                    className="md3-input",
+                    style={"width": "90px"},
+                ),
+            ),
+            build_setting_row(
+                "Temperature (K)",
+                "Simulation temperature.",
+                dcc.Input(
+                    id="md3-qabfe-temperature",
+                    type="number",
+                    value=298.15,
+                    className="md3-input",
+                    style={"width": "90px"},
+                ),
+            ),
+            build_advanced_details(
+                "Advanced Overrides",
+                [
+                    html.Div(
+                        className="md3-form-grid",
+                        style={"gridTemplateColumns": "repeat(auto-fit, minmax(140px, 1fr))"},
+                        children=[
+                            _labeled_dropdown(
+                                html,
+                                dcc,
+                                "Timestep",
+                                "md3-qabfe-timestep",
+                                [{"label": "Auto (from HMR)", "value": "auto"}]
+                                + [{"label": t, "value": t} for t in ("1fs", "2fs", "3fs", "4fs")],
+                                value="auto",
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "HMR Mass (amu)",
+                                "md3-qabfe-hmr-mass",
+                                value="",
+                                input_type="number",
+                                placeholder="2.5",
+                            ),
+                            _labeled_dropdown(
+                                html,
+                                dcc,
+                                "NB Precision",
+                                "md3-qabfe-nb-precision",
+                                [
+                                    {"label": "double", "value": "double"},
+                                    {"label": "mixed", "value": "mixed"},
+                                ],
+                                value="double",
+                            ),
+                            _labeled_dropdown(
+                                html,
+                                dcc,
+                                "Charge Mode",
+                                "md3-qabfe-charge-mode",
+                                [{"label": m, "value": m} for m in ("auto", "coion", "pb", "none")],
+                                value="auto",
+                            ),
+                            _labeled_dropdown(
+                                html,
+                                dcc,
+                                "Softcore",
+                                "md3-qabfe-softcore",
+                                [{"label": m, "value": m} for m in ("beutler", "gapsys")],
+                                value="beutler",
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "Restr Windows",
+                                "md3-qabfe-n-restr",
+                                value="",
+                                input_type="number",
+                                placeholder="7",
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "Elec Windows",
+                                "md3-qabfe-n-elec",
+                                value="",
+                                input_type="number",
+                                placeholder="11",
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "vdW Windows",
+                                "md3-qabfe-n-vdw",
+                                value="",
+                                input_type="number",
+                                placeholder="21",
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "Prod Steps (EQ)",
+                                "md3-qabfe-prod-steps",
+                                value=33333,
+                                input_type="number",
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "NEQ Switches / Rep",
+                                "md3-qabfe-n-switches",
+                                value=100,
+                                input_type="number",
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "NEQ Switch Steps",
+                                "md3-qabfe-switch-steps",
+                                value=250000,
+                                input_type="number",
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "Node-Local Scratch",
+                                "md3-qabfe-scratch-dir",
+                                value="",
+                                placeholder="cluster default",
+                            ),
+                        ],
+                    ),
+                    html.Div(
+                        style={"marginTop": "10px"},
+                        children=[
+                            html.Div("Run options", className="md3-field-label"),
+                            dcc.Checklist(
+                                id="md3-qabfe-setup-flags",
+                                options=[
+                                    {"label": " Dry-run (skip qprep)", "value": "dry_run"},
+                                    {"label": " Skip APBS PB solver", "value": "skip_pb"},
+                                    {"label": " Smoke schedule", "value": "smoke"},
+                                ],
+                                value=[],
+                                labelStyle={
+                                    "display": "inline-block",
+                                    "marginRight": "14px",
+                                    "fontSize": "0.85rem",
+                                },
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+        ],
+    )
+
+    submit_card = html.Div(
+        className="md3-card",
+        children=[
+            html.H3("Generate & Submit"),
+            build_submit_panel(
+                "md3-qabfe",
+                dict(env),
+                primary_id="md3-qabfe-export-btn",
+                write_only_id="md3-qabfe-write-only-btn",
+                guide_id="md3-qabfe-submit-guide",
+                bundle_hint="./qabfe_run",
+            ),
+            html.Div(
+                id="md3-qabfe-setup-status",
+                className="md3-note-rule",
+                children=[html.Span("Ready to configure Q-ABFE.")],
+            ),
+        ],
+    )
+
+    return [
+        html.Div(
+            className="md3-panel-header",
+            children=[
+                html.H2("Q-ABFE \u00b7 Absolute Free Energy Setup"),
+                html.Span(
+                    "Mode A \u2014 inputs, Boresch anchors, protocol & Slurm bundle", className="md3-caption"
+                ),
+            ],
+        ),
+        html.Div(
+            className="md3-two-col",
+            children=[
+                html.Div(className="md3-col-main", children=[inputs_card, preview_card]),
+                html.Div(className="md3-col-side", children=[settings_card, submit_card]),
+            ],
+        ),
+    ]
+
+
+def _build_qabfe_analyze_children(
+    html: Any,
+    dcc: Any,
+    *,
+    theme: str,
+    proj_path: str,
+    initial_run: Mapping[str, Any],
+    initial_batch: Mapping[str, Any],
+) -> List[Any]:
+    stage_opts, first_stage = _stage_options_for_run(initial_run)
+    batch_opts = [
+        {"label": f"{r['name']} ({r['status']})", "value": r["name"]}
+        for r in (initial_batch.get("targets") or [])
+    ]
+    resubmit_opts = _resubmit_stage_choices(initial_run)
+    waterfall_fig = (
+        build_cycle_waterfall_figure(initial_run, theme=theme)
+        if initial_run
+        else build_cycle_waterfall_figure({"mode": "abfe", "protocol": "eq", "status": "empty"}, theme=theme)
+    )
+    overlap_fig = build_mbar_overlap_figure(initial_run, stage_key=first_stage, theme=theme)
+    conv_fig = build_stage_convergence_figure(
+        initial_run, stage_key=first_stage, leg=first_stage or "water", theme=theme
+    )
+    boresch_fig = build_boresch_diagnostics_figure(
+        initial_run.get("boresch_logs", {}),
+        boresch_params=initial_run.get("boresch_params"),
+        theme=theme,
+    )
+    batch_fig = build_batch_correlation_figure(initial_batch, theme=theme)
+    cycle_rows = build_cycle_component_table(initial_run) if initial_run else []
+    two_up = {"display": "grid", "gridTemplateColumns": "repeat(auto-fit, minmax(300px, 1fr))", "gap": "16px"}
+    dg_val = initial_run.get("dg_bind_kcal") if initial_run else None
+    dg_sem = initial_run.get("sem_kcal") if initial_run else None
+    inspector_rows = [
+        ("Run / Batch", Path(proj_path).name if proj_path else "Unloaded"),
+        ("Targets", str(len(batch_opts))),
+        ("Stages", str(len(stage_opts))),
+        (
+            "\u0394G_bind (kcal/mol)",
+            f"{float(dg_val):+.2f} \u00b1 {float(dg_sem or 0.0):.2f}" if dg_val is not None else "\u2014",
+        ),
+    ]
+
+    main_sections = [
+        html.Section(
+            id="md3-qabfe-sec-controls",
+            className="md3-card",
+            children=[
+                html.Div(
+                    style={"display": "flex", "gap": "10px", "flexWrap": "wrap", "alignItems": "flex-end"},
+                    children=[
+                        html.Div(
+                            style={"flex": "2 1 300px"},
+                            children=[
+                                _labeled_input(
+                                    html,
+                                    dcc,
+                                    "Q-ABFE Run or Batch Parent Directory",
+                                    "md3-qabfe-project-dir",
+                                    value=proj_path,
+                                    placeholder="/path/to/qabfe_run_or_batch",
+                                )
+                            ],
+                        ),
+                        html.Div(
+                            style={"flex": "1 1 220px"},
+                            children=[
+                                _labeled_input(
+                                    html,
+                                    dcc,
+                                    "Experimental \u0394G CSV/JSON (optional)",
+                                    "md3-qabfe-exp-path",
+                                    value="",
+                                    placeholder="/path/to/exp_dg.csv",
+                                )
+                            ],
+                        ),
+                        html.Button(
+                            "Load Run / Batch", id="md3-qabfe-load-btn", n_clicks=0, className="md3-btn"
+                        ),
+                        html.Button(
+                            "Recompute MBAR/BAR",
+                            id="md3-qabfe-recompute-btn",
+                            n_clicks=0,
+                            className="md3-btn-secondary",
+                        ),
+                    ],
+                ),
+                html.Div(
+                    style={
+                        "display": "flex",
+                        "gap": "12px",
+                        "flexWrap": "wrap",
+                        "marginTop": "10px",
+                        "alignItems": "center",
+                    },
+                    children=[
+                        html.Div(
+                            style={"minWidth": "230px"},
+                            children=[
+                                _labeled_dropdown(
+                                    html,
+                                    dcc,
+                                    "Batch Target",
+                                    "md3-qabfe-batch-target-select",
+                                    batch_opts,
+                                    value=batch_opts[0]["value"] if batch_opts else None,
+                                    clearable=True,
+                                )
+                            ],
+                        ),
+                        html.Div(
+                            style={"minWidth": "210px"},
+                            children=[
+                                _labeled_dropdown(
+                                    html,
+                                    dcc,
+                                    "Stage / Leg",
+                                    "md3-qabfe-stage-select",
+                                    stage_opts,
+                                    value=first_stage,
+                                    clearable=True,
+                                )
+                            ],
+                        ),
+                        html.Div(
+                            style={"minWidth": "130px"},
+                            children=[
+                                _labeled_input(
+                                    html,
+                                    dcc,
+                                    "Replicate (0-based)",
+                                    "md3-qabfe-rep-select",
+                                    value=0,
+                                    input_type="number",
+                                )
+                            ],
+                        ),
+                        html.Div(
+                            id="md3-qabfe-run-summary-badges",
+                            className="md3-note-rule",
+                            style={"flex": "1 1 240px"},
+                            children=[html.Span("Ready to inspect Q-ABFE results.")],
+                        ),
+                    ],
+                ),
+            ],
+        ),
+        html.Section(
+            id="md3-qabfe-sec-cycle",
+            className="md3-card",
+            children=[
+                html.Div(
+                    className="md3-card-title-row",
+                    children=[
+                        html.H3("Thermodynamic Cycle Waterfall & Components"),
+                        build_export_fig_button("md3-qabfe-waterfall-graph"),
+                    ],
+                ),
+                html.Div(
+                    style=two_up,
+                    children=[
+                        html.Div(
+                            className="md3-card-section",
+                            children=[
+                                dcc.Graph(
+                                    id="md3-qabfe-waterfall-graph",
+                                    figure=waterfall_fig,
+                                    config=QFEP_GRAPH_CONFIG,
+                                )
+                            ],
+                        ),
+                        html.Div(
+                            className="md3-card-section",
+                            children=[
+                                html.H4("Cycle Components"),
+                                html.Div(
+                                    id="md3-qabfe-cycle-table",
+                                    children=_render_cycle_table(html, cycle_rows),
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+            ],
+        ),
+        html.Section(
+            id="md3-qabfe-sec-diagnostics",
+            className="md3-card",
+            children=[
+                html.Div(
+                    className="md3-card-title-row",
+                    children=[
+                        html.H3("MBAR Overlap & Replicate Convergence"),
+                        html.Div(
+                            style={"display": "flex", "gap": "8px"},
+                            children=[
+                                build_export_fig_button("md3-qabfe-overlap-graph", label="Export Overlap"),
+                                build_export_fig_button(
+                                    "md3-qabfe-convergence-graph", label="Export Convergence"
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+                html.Div(
+                    style=two_up,
+                    children=[
+                        html.Div(
+                            className="md3-card-section",
+                            children=[
+                                dcc.Graph(
+                                    id="md3-qabfe-overlap-graph",
+                                    figure=overlap_fig,
+                                    config=QFEP_GRAPH_CONFIG,
+                                )
+                            ],
+                        ),
+                        html.Div(
+                            className="md3-card-section",
+                            children=[
+                                dcc.Graph(
+                                    id="md3-qabfe-convergence-graph",
+                                    figure=conv_fig,
+                                    config=QFEP_GRAPH_CONFIG,
+                                )
+                            ],
+                        ),
+                    ],
+                ),
+            ],
+        ),
+        html.Section(
+            id="md3-qabfe-sec-boresch",
+            className="md3-card",
+            children=[
+                html.Div(
+                    className="md3-card-title-row",
+                    children=[
+                        html.H3("Boresch Restraint Diagnostics"),
+                        build_export_fig_button("md3-qabfe-boresch-graph"),
+                    ],
+                ),
+                dcc.Graph(
+                    id="md3-qabfe-boresch-graph",
+                    figure=boresch_fig,
+                    config=QFEP_GRAPH_CONFIG,
+                ),
+            ],
+        ),
+        html.Section(
+            id="md3-qabfe-sec-batch",
+            className="md3-card",
+            children=[
+                html.Div(
+                    className="md3-card-title-row",
+                    children=[
+                        html.H3("Multi-Ligand Batch Summary & Correlation"),
+                        build_export_fig_button("md3-qabfe-batch-corr-graph"),
+                    ],
+                ),
+                html.Div(
+                    style=two_up,
+                    children=[
+                        html.Div(
+                            className="md3-card-section",
+                            children=[
+                                dcc.Graph(
+                                    id="md3-qabfe-batch-corr-graph",
+                                    figure=batch_fig,
+                                    config=QFEP_GRAPH_CONFIG,
+                                )
+                            ],
+                        ),
+                        html.Div(
+                            className="md3-card-section",
+                            children=[
+                                html.Div(
+                                    id="md3-qabfe-batch-table",
+                                    children=_render_batch_table(html, initial_batch),
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+            ],
+        ),
+        html.Section(
+            id="md3-qabfe-sec-resubmit",
+            className="md3-card",
+            children=[
+                html.H3("Targeted Stage / Replicate Resubmission (resubmit_selected.sh)"),
+                html.Div(
+                    className="md3-form-grid",
+                    style={
+                        "alignItems": "end",
+                        "gridTemplateColumns": "repeat(auto-fit, minmax(170px, 1fr))",
+                    },
+                    children=[
+                        html.Div(
+                            style={"gridColumn": "1 / -1"},
+                            children=[
+                                html.Div("Target Stages / Legs", className="md3-field-label"),
+                                dcc.Checklist(
+                                    id="md3-qabfe-resubmit-stages",
+                                    options=resubmit_opts,
+                                    value=[resubmit_opts[0]["value"]] if resubmit_opts else [],
+                                    labelStyle={
+                                        "display": "inline-block",
+                                        "marginRight": "12px",
+                                        "fontSize": "var(--fs-small)",
+                                    },
+                                ),
+                            ],
+                        ),
+                        _labeled_dropdown(
+                            html,
+                            dcc,
+                            "Strategy",
+                            "md3-qabfe-resubmit-strategy",
+                            [
+                                {"label": "failed (missing/crashed reps)", "value": "failed"},
+                                {"label": "extend_reps (append seeds)", "value": "extend_reps"},
+                                {"label": "extend_md (extend steps)", "value": "extend_md"},
+                            ],
+                            value="failed",
+                        ),
+                        _labeled_dropdown(
+                            html,
+                            dcc,
+                            "Runner Mode",
+                            "md3-qabfe-resubmit-mode",
+                            [
+                                {"label": "slurm (sbatch)", "value": "slurm"},
+                                {"label": "local (bash)", "value": "local"},
+                            ],
+                            value="slurm",
+                        ),
+                        _labeled_input(
+                            html,
+                            dcc,
+                            "Extra Replicates",
+                            "md3-qabfe-resubmit-extra-reps",
+                            value=2,
+                            input_type="number",
+                        ),
+                        _labeled_input(
+                            html,
+                            dcc,
+                            "Step Multiplier",
+                            "md3-qabfe-resubmit-mult",
+                            value=2.0,
+                            input_type="number",
+                        ),
+                        html.Button(
+                            "Generate resubmit_selected.sh",
+                            id="md3-qabfe-resubmit-btn",
+                            n_clicks=0,
+                            className="md3-btn",
+                        ),
+                    ],
+                ),
+                html.Pre(
+                    id="md3-qabfe-resubmit-output",
+                    className="md3-log-pre",
+                    children="Select stages and generate targeted resubmission plan.",
+                ),
+            ],
+        ),
+    ]
+    sections = [
+        {"id": "md3-qabfe-sec-controls", "label": "Run & Batch"},
+        {"id": "md3-qabfe-sec-cycle", "label": "Cycle Waterfall", "count": len(cycle_rows)},
+        {"id": "md3-qabfe-sec-diagnostics", "label": "Overlap & Convergence"},
+        {"id": "md3-qabfe-sec-boresch", "label": "Boresch Anchors"},
+        {"id": "md3-qabfe-sec-batch", "label": "Batch Summary", "count": len(batch_opts)},
+        {"id": "md3-qabfe-sec-resubmit", "label": "Resubmission"},
+    ]
+    return [
+        html.Div(
+            className="md3-panel-header",
+            children=[
+                html.H2("Q-ABFE \u00b7 Cycle Diagnostics & Batch Analysis"),
+                html.Span(
+                    "Mode B \u2014 waterfall, MBAR overlap, Boresch & resubmission", className="md3-caption"
+                ),
+            ],
+        ),
+        build_analysis_shell(
+            sections,
+            main_sections,
+            [build_inspector_rows(inspector_rows)],
+            inspector_title="Cycle Inspector",
+            shell_id="md3-qabfe-analysis-shell",
+        ),
+    ]
+
+
 def build_qabfe_tab(
     *,
     theme: str = "light",
     project_state: Optional[Mapping[str, Any]] = None,
     mode: str = "analyze",
     user_path: Optional[Union[Path, str]] = None,
+    hpc_backend: Any = None,
     **_: Any,
 ) -> Any:
-    """Build the QABFE Dash tab covering Mode A (setup/3D preview) and Mode B (diagnostics)."""
+    """Build the QABFE panel, rendering ONLY Mode A (``mode="setup"``) or Mode B (``"analyze"``)."""
     dash_mods = get_dash_modules()
     dcc = dash_mods["dcc"]
     html = dash_mods["html"]
 
     proj_path = str((project_state or {}).get("resolved_root") or (project_state or {}).get("path") or "")
     wf = str((project_state or {}).get("workflow") or "")
-    profiles = get_all_profiles(user_path=user_path)
-    cluster_options = [{"label": name, "value": name} for name in sorted(profiles)]
-    default_cluster = "ILF_SERIAL" if "ILF_SERIAL" in profiles else next(iter(profiles), "ILF")
+    active_mode = normalize_mode(mode)
 
-    initial_run: Dict[str, Any] = {}
-    initial_batch: Dict[str, Any] = {}
-    if proj_path and Path(proj_path).exists():
+    initial_run = {}  # type: Dict[str, Any]
+    initial_batch = {}  # type: Dict[str, Any]
+    if active_mode == "analyze" and proj_path and Path(proj_path).exists():
         if wf == "qabfe_batch":
             initial_batch = load_qabfe_batch(proj_path)
             first_name = next(iter(initial_batch.get("runs", {})), None)
@@ -272,291 +1143,21 @@ def build_qabfe_tab(
         elif wf == "qabfe":
             initial_run = load_qabfe_run(proj_path)
 
-    initial_view_mode = "setup" if mode == "setup" else "analyze"
-    setup_style = {"display": "block"} if initial_view_mode == "setup" else {"display": "none"}
-    analyze_style = {"display": "block"} if initial_view_mode == "analyze" else {"display": "none"}
-
-    stage_opts, first_stage = _stage_options_for_run(initial_run)
-    batch_opts = [
-        {"label": f"{r['name']} ({r['status']})", "value": r["name"]}
-        for r in (initial_batch.get("targets") or [])
-    ]
-    resubmit_opts = _resubmit_stage_choices(initial_run)
-
-    waterfall_fig = (
-        build_cycle_waterfall_figure(initial_run, theme=theme)
-        if initial_run
-        else build_cycle_waterfall_figure({"mode": "abfe", "protocol": "eq", "status": "empty"}, theme=theme)
-    )
-    overlap_fig = build_mbar_overlap_figure(initial_run, stage_key=first_stage, theme=theme)
-    conv_fig = build_stage_convergence_figure(initial_run, stage_key=first_stage, leg=first_stage or "water", theme=theme)
-    boresch_fig = build_boresch_diagnostics_figure(
-        initial_run.get("boresch_logs", {}),
-        boresch_params=initial_run.get("boresch_params"),
-        theme=theme,
-    )
-    batch_fig = build_batch_correlation_figure(initial_batch, theme=theme)
-    cycle_rows = build_cycle_component_table(initial_run) if initial_run else []
-
-    viewer_spec = build_mol_viewer_spec(theme=theme, sphere_radius=25.0)
-    mol_viewer = build_mol_viewer_component(viewer_spec, theme=theme, component_id="md3-qabfe-mol-viewer", height="340px")
-
-    setup_panel = html.Div(
-        id="md3-qabfe-setup-panel",
-        style=setup_style,
-        children=[
-            html.Div(
-                className="md3-card",
-                children=[
-                    html.H3("Mode A \u2014 ABFE & Hydration Setup"),
-                    html.P(
-                        "Configure equilibrium (MBAR/BAR) or non-equilibrium (NEQ-TI) QABFE jobs, "
-                        "3D Boresch restraint anchors, HMR (3fs/4fs), and CPU-optimized Q6 inputs.",
-                        className="md3-caption",
-                    ),
-                    html.Div(
-                        style={
-                            "display": "grid",
-                            "gridTemplateColumns": "repeat(auto-fit, minmax(220px, 1fr))",
-                            "gap": "10px",
-                        },
-                        children=[
-                            _labeled_input(html, dcc, "Ligand Structure (.sdf / .pdb)", "md3-qabfe-ligand-path", placeholder="/path/to/ligand.sdf"),
-                            _labeled_input(html, dcc, "Ligand PDB (optional)", "md3-qabfe-ligand-pdb", placeholder="auto <ligand>.pdb"),
-                            _labeled_input(html, dcc, "Ligand .lib (optional)", "md3-qabfe-ligand-lib", placeholder="auto <ligand>.lib"),
-                            _labeled_input(html, dcc, "Ligand .prm (optional)", "md3-qabfe-ligand-prm", placeholder="auto <ligand>.prm"),
-                            _labeled_input(html, dcc, "Protein Complex PDB (for abfe)", "md3-qabfe-protein-pdb", placeholder="/path/to/protein.pdb"),
-                            _labeled_input(html, dcc, "Water Sphere PDB (optional)", "md3-qabfe-water-pdb", placeholder="optional pre-solvated water.pdb"),
-                            _labeled_input(html, dcc, "Trajectory (.dcd/.pdb, optional)", "md3-qabfe-trajectory-path", placeholder="optional anchor refinement traj"),
-                            _labeled_input(html, dcc, "Output Bundle Directory", "md3-qabfe-out-dir", value="qabfe_run"),
-                            _labeled_input(html, dcc, "Ligand Resname", "md3-qabfe-lig-resname", value="LIG"),
-                            _labeled_input(html, dcc, "Cysbond Spec", "md3-qabfe-cysbond", value="auto"),
-                            _labeled_input(html, dcc, "Sphere Center X Y Z (optional)", "md3-qabfe-center", placeholder="auto from ligand COM"),
-                            _labeled_input(html, dcc, "Sphere Radius (\u00c5)", "md3-qabfe-sphere-radius", value=25.0, input_type="number"),
-                        ],
-                    ),
-                    html.Hr(style={"borderColor": "var(--md3-hairline)", "margin": "14px 0"}),
-                    html.Div(
-                        style={
-                            "display": "grid",
-                            "gridTemplateColumns": "repeat(auto-fit, minmax(180px, 1fr))",
-                            "gap": "10px",
-                        },
-                        children=[
-                            _labeled_dropdown(
-                                html, dcc, "Mode", "md3-qabfe-mode",
-                                [{"label": "abfe (complex + water)", "value": "abfe"}, {"label": "hydration (water only)", "value": "hydration"}],
-                                value="abfe",
-                            ),
-                            _labeled_dropdown(
-                                html, dcc, "Protocol", "md3-qabfe-protocol",
-                                [{"label": "eq (MBAR/BAR)", "value": "eq"}, {"label": "neq (NEQ-TI Crooks)", "value": "neq"}],
-                                value="eq",
-                            ),
-                            _labeled_dropdown(
-                                html, dcc, "Charge Mode", "md3-qabfe-charge-mode",
-                                [{"label": m, "value": m} for m in ("auto", "coion", "pb", "none")],
-                                value="auto",
-                            ),
-                            _labeled_dropdown(
-                                html, dcc, "Softcore Method", "md3-qabfe-softcore",
-                                [{"label": m, "value": m} for m in ("beutler", "gapsys")],
-                                value="beutler",
-                            ),
-                            _labeled_dropdown(
-                                html, dcc, "Force Field", "md3-qabfe-ff",
-                                [{"label": ff, "value": ff} for ff in ("AMBER14sb", "OPLS2015", "OPLS2005", "OPLSAAM", "CHARMM36")],
-                                value="AMBER14sb",
-                            ),
-                            _labeled_dropdown(
-                                html, dcc, "Timestep", "md3-qabfe-timestep",
-                                [
-                                    {"label": "1fs", "value": "1fs"},
-                                    {"label": "2fs (standard)", "value": "2fs"},
-                                    {"label": "3fs (HMR Arm 2)", "value": "3fs"},
-                                    {"label": "4fs (HMR)", "value": "4fs"},
-                                ],
-                                value="3fs",
-                            ),
-                            _labeled_input(html, dcc, "HMR Target Mass (amu)", "md3-qabfe-hmr-mass", value=2.5, input_type="number"),
-                            _labeled_dropdown(
-                                html, dcc, "Fast Nonbond", "md3-qabfe-fast-nonbond",
-                                [{"label": "on", "value": "on"}, {"label": "off", "value": "off"}, {"label": "engine default", "value": ""}],
-                                value="on",
-                            ),
-                            _labeled_dropdown(
-                                html, dcc, "NB Precision", "md3-qabfe-nb-precision",
-                                [{"label": "double", "value": "double"}, {"label": "mixed", "value": "mixed"}],
-                                value="double",
-                            ),
-                            _labeled_dropdown(
-                                html, dcc, "Cluster Profile", "md3-qabfe-cluster",
-                                cluster_options, value=default_cluster,
-                            ),
-                            _labeled_input(html, dcc, "Replicates", "md3-qabfe-replicates", value=5, input_type="number"),
-                            _labeled_input(html, dcc, "Temperature (K)", "md3-qabfe-temperature", value=298.15, input_type="number"),
-                            _labeled_input(html, dcc, "Restr Windows (opt)", "md3-qabfe-n-restr", value="", input_type="number", placeholder="7 default"),
-                            _labeled_input(html, dcc, "Elec Windows (opt)", "md3-qabfe-n-elec", value="", input_type="number", placeholder="11 default"),
-                            _labeled_input(html, dcc, "vdW Windows (opt)", "md3-qabfe-n-vdw", value="", input_type="number", placeholder="21 tail-dense"),
-                            _labeled_input(html, dcc, "Prod Steps (Eq)", "md3-qabfe-prod-steps", value=33333, input_type="number"),
-                            _labeled_input(html, dcc, "NEQ Switches / Rep", "md3-qabfe-n-switches", value=100, input_type="number"),
-                            _labeled_input(html, dcc, "NEQ Switch Steps", "md3-qabfe-switch-steps", value=250000, input_type="number"),
-                            _labeled_input(
-                                html,
-                                dcc,
-                                "Node-Local Scratch Dir",
-                                "md3-qabfe-scratch-dir",
-                                value="",
-                                placeholder="Cluster default (e.g. /scratch or $TMPDIR)",
-                            ),
-                        ],
-                    ),
-                    html.Div(
-                        style={"marginTop": "12px", "display": "flex", "gap": "18px", "flexWrap": "wrap", "alignItems": "center"},
-                        children=[
-                            dcc.Checklist(
-                                id="md3-qabfe-setup-flags",
-                                options=[
-                                    {"label": " hmr_qatoms (HMR on Q-atoms)", "value": "hmr_qatoms"},
-                                    {"label": " Compact outputs & archive logs (--compact-outputs)", "value": "compact_outputs"},
-                                    {"label": " Dry-run (skip qprep)", "value": "dry_run"},
-                                    {"label": " Skip APBS PB solver", "value": "skip_pb"},
-                                    {"label": " Smoke schedule", "value": "smoke"},
-                                ],
-                                value=["hmr_qatoms", "compact_outputs"],
-                                labelStyle={"display": "inline-block", "marginRight": "14px", "fontSize": "0.86rem"},
-                            ),
-                            html.Button("Preview 3D Boresch Anchors", id="md3-qabfe-preview-anchors-btn", n_clicks=0, className="md3-btn-secondary"),
-                            html.Button("Generate & Export Cluster Bundle", id="md3-qabfe-export-btn", n_clicks=0, className="md3-btn"),
-                        ],
-                    ),
-                    html.Div(id="md3-qabfe-setup-status", className="md3-note-rule", children=[html.Span("Ready to configure QABFE.")]),
-                ],
-            ),
-            html.Div(
-                style={"display": "grid", "gridTemplateColumns": "repeat(auto-fit, minmax(360px, 1fr))", "gap": "16px"},
-                children=[
-                    html.Div(className="md3-card", children=[html.H4("3D Boresch Anchor Selection Preview"), mol_viewer]),
-                    html.Div(
-                        className="md3-card",
-                        children=[
-                            html.H4("Selected Anchors (p1\u2013p3, l1\u2013l3) & Collinearity Check"),
-                            html.Div(id="md3-qabfe-boresch-preview-summary", children=[html.P("Click 'Preview 3D Boresch Anchors' to compute optimal anchors.", className="md3-caption")]),
-                        ],
-                    ),
-                ],
-            ),
-        ],
-    )
-
-    analyze_panel = html.Div(
-        id="md3-qabfe-analyze-panel",
-        style=analyze_style,
-        children=[
-            html.Div(
-                className="md3-card",
-                children=[
-                    html.H3("Mode B \u2014 ABFE Diagnostics, Overlap & Batch Analysis"),
-                    html.Div(
-                        style={"display": "flex", "gap": "10px", "flexWrap": "wrap", "alignItems": "flex-end"},
-                        children=[
-                            html.Div(style={"flex": "2 1 300px"}, children=[_labeled_input(html, dcc, "QABFE Run or Batch Parent Directory", "md3-qabfe-project-dir", value=proj_path, placeholder="/path/to/qabfe_run_or_batch")]),
-                            html.Div(style={"flex": "1 1 220px"}, children=[_labeled_input(html, dcc, "Experimental \u0394G CSV/JSON (optional)", "md3-qabfe-exp-path", value="", placeholder="/path/to/exp_dg.csv")]),
-                            html.Button("Load QABFE Run / Batch", id="md3-qabfe-load-btn", n_clicks=0, className="md3-btn"),
-                            html.Button("Recompute MBAR/BAR", id="md3-qabfe-recompute-btn", n_clicks=0, className="md3-btn-secondary"),
-                        ],
-                    ),
-                    html.Div(
-                        style={"display": "flex", "gap": "12px", "flexWrap": "wrap", "marginTop": "10px", "alignItems": "center"},
-                        children=[
-                            html.Div(style={"minWidth": "240px"}, children=[_labeled_dropdown(html, dcc, "Batch Target Selector", "md3-qabfe-batch-target-select", batch_opts, value=batch_opts[0]["value"] if batch_opts else None, clearable=True)]),
-                            html.Div(style={"minWidth": "220px"}, children=[_labeled_dropdown(html, dcc, "Stage / Leg for Overlap & Curve", "md3-qabfe-stage-select", stage_opts, value=first_stage, clearable=True)]),
-                            html.Div(style={"minWidth": "140px"}, children=[_labeled_input(html, dcc, "Replicate Index (0-based)", "md3-qabfe-rep-select", value=0, input_type="number")]),
-                            html.Div(id="md3-qabfe-run-summary-badges", className="md3-note-rule", style={"flex": "1 1 260px"}, children=[html.Span("Ready to inspect QABFE results.")]),
-                        ],
-                    ),
-                ],
-            ),
-            html.Div(
-                style={"display": "grid", "gridTemplateColumns": "repeat(auto-fit, minmax(460px, 1fr))", "gap": "16px"},
-                children=[
-                    html.Div(className="md3-card", children=[dcc.Graph(id="md3-qabfe-waterfall-graph", figure=waterfall_fig)]),
-                    html.Div(
-                        className="md3-card",
-                        children=[
-                            html.H4("Thermodynamic Cycle Component Table"),
-                            html.Div(id="md3-qabfe-cycle-table", children=_render_cycle_table(html, cycle_rows)),
-                        ],
-                    ),
-                ],
-            ),
-            html.Div(
-                style={"display": "grid", "gridTemplateColumns": "repeat(auto-fit, minmax(460px, 1fr))", "gap": "16px"},
-                children=[
-                    html.Div(className="md3-card", children=[dcc.Graph(id="md3-qabfe-overlap-graph", figure=overlap_fig)]),
-                    html.Div(className="md3-card", children=[dcc.Graph(id="md3-qabfe-convergence-graph", figure=conv_fig)]),
-                ],
-            ),
-            html.Div(
-                className="md3-card",
-                children=[dcc.Graph(id="md3-qabfe-boresch-graph", figure=boresch_fig)],
-            ),
-            html.Div(
-                style={"display": "grid", "gridTemplateColumns": "repeat(auto-fit, minmax(460px, 1fr))", "gap": "16px"},
-                children=[
-                    html.Div(className="md3-card", children=[dcc.Graph(id="md3-qabfe-batch-corr-graph", figure=batch_fig)]),
-                    html.Div(
-                        className="md3-card",
-                        children=[
-                            html.H4("Multi-Ligand Batch Summary"),
-                            html.Div(id="md3-qabfe-batch-table", children=_render_batch_table(html, initial_batch)),
-                        ],
-                    ),
-                ],
-            ),
-            html.Div(
-                className="md3-card",
-                children=[
-                    html.H4("Targeted Stage / Replicate Resubmission (resubmit_selected.sh)"),
-                    html.Div(
-                        style={"display": "grid", "gridTemplateColumns": "repeat(auto-fit, minmax(180px, 1fr))", "gap": "10px", "alignItems": "end"},
-                        children=[
-                            html.Div(
-                                style={"gridColumn": "span 2"},
-                                children=[
-                                    html.Label("Target Stages / Legs", style={"fontSize": "0.82rem", "fontWeight": "700"}),
-                                    dcc.Checklist(
-                                        id="md3-qabfe-resubmit-stages",
-                                        options=resubmit_opts,
-                                        value=[resubmit_opts[0]["value"]] if resubmit_opts else [],
-                                        labelStyle={"display": "inline-block", "marginRight": "12px", "fontSize": "0.85rem"},
-                                    ),
-                                ],
-                            ),
-                            _labeled_dropdown(
-                                html, dcc, "Strategy", "md3-qabfe-resubmit-strategy",
-                                [
-                                    {"label": "failed (missing/crashed reps)", "value": "failed"},
-                                    {"label": "extend_reps (append seeds)", "value": "extend_reps"},
-                                    {"label": "extend_md (extend steps)", "value": "extend_md"},
-                                ],
-                                value="failed",
-                            ),
-                            _labeled_dropdown(
-                                html, dcc, "Runner Mode", "md3-qabfe-resubmit-mode",
-                                [{"label": "slurm (sbatch)", "value": "slurm"}, {"label": "local (bash)", "value": "local"}],
-                                value="slurm",
-                            ),
-                            _labeled_input(html, dcc, "Extra Replicates", "md3-qabfe-resubmit-extra-reps", value=2, input_type="number"),
-                            _labeled_input(html, dcc, "Step Multiplier (extend_md)", "md3-qabfe-resubmit-mult", value=2.0, input_type="number"),
-                            html.Button("Generate resubmit_selected.sh", id="md3-qabfe-resubmit-btn", n_clicks=0, className="md3-btn"),
-                        ],
-                    ),
-                    html.Pre(id="md3-qabfe-resubmit-output", className="md3-log-pre", children="Select stages and generate targeted resubmission plan."),
-                ],
-            ),
-        ],
-    )
+    if active_mode == "setup":
+        setup_children = _build_qabfe_setup_children(
+            html, dcc, theme=theme, user_path=user_path, env=get_execution_environment(hpc_backend)
+        )
+        analyze_children = []  # type: List[Any]
+    else:
+        setup_children = []
+        analyze_children = _build_qabfe_analyze_children(
+            html,
+            dcc,
+            theme=theme,
+            proj_path=proj_path,
+            initial_run=initial_run,
+            initial_batch=initial_batch,
+        )
 
     return html.Div(
         id="md3-qabfe-tab",
@@ -565,29 +1166,15 @@ def build_qabfe_tab(
             dcc.Store(id="md3-qabfe-batch-store", data=initial_batch),
             dcc.Store(id="md3-qabfe-boresch-store", data={}),
             html.Div(
-                className="md3-eyebrow",
-                children=[
-                    html.Span(className="md3-eyebrow-rule"),
-                    html.Span("QABFE \u00b7 Absolute Binding & Hydration Free Energy"),
-                ],
+                id="md3-qabfe-setup-panel",
+                style={"display": "block"} if active_mode == "setup" else {"display": "none"},
+                children=setup_children,
             ),
             html.Div(
-                style={"display": "flex", "justifyContent": "space-between", "alignItems": "center", "marginBottom": "12px", "flexWrap": "wrap", "gap": "10px"},
-                children=[
-                    dcc.RadioItems(
-                        id="md3-qabfe-view-mode",
-                        options=[
-                            {"label": " Mode A: Setup & 3D Boresch Preview", "value": "setup"},
-                            {"label": " Mode B: Load, Cycle Waterfall & Diagnostics", "value": "analyze"},
-                        ],
-                        value=initial_view_mode,
-                        labelStyle={"display": "inline-block", "marginRight": "14px", "fontWeight": "700", "fontSize": "0.9rem"},
-                    ),
-                    html.Span(f"Active MD\u00b3 Theme: {theme}", className="md3-caption"),
-                ],
+                id="md3-qabfe-analyze-panel",
+                style={"display": "block"} if active_mode != "setup" else {"display": "none"},
+                children=analyze_children,
             ),
-            setup_panel,
-            analyze_panel,
         ],
     )
 
@@ -599,7 +1186,7 @@ def register_qabfe_callbacks(
     job_runner: Any = None,
     user_path: Optional[Union[Path, str]] = None,
 ) -> None:
-    """Register interactive Mode A and Mode B Dash callbacks for the QABFE tab."""
+    """Register interactive Mode A and Mode B Dash callbacks for the QABFE tab (6 callbacks)."""
     dash_mods = get_dash_modules()
     html = dash_mods["html"]
     Input = dash_mods["Input"]
@@ -610,7 +1197,7 @@ def register_qabfe_callbacks(
 
     @app.callback(
         [Output("md3-qabfe-setup-panel", "style"), Output("md3-qabfe-analyze-panel", "style")],
-        [Input("md3-qabfe-view-mode", "value")],
+        [Input("md3-mode-switch", "value")],
     )
     def _switch_qabfe_submode(view_mode: Optional[str]):
         if view_mode == "setup":
@@ -620,10 +1207,10 @@ def register_qabfe_callbacks(
     @app.callback(
         [
             Output("md3-qabfe-boresch-store", "data"),
-            Output("md3-qabfe-mol-viewer-spec", "data"),
+            Output("md3-qabfe-mol-container", "children"),
             Output("md3-qabfe-boresch-preview-summary", "children"),
         ],
-        [Input("md3-qabfe-preview-anchors-btn", "n_clicks")],
+        [Input("md3-qabfe-preview-anchors-btn", "n_clicks"), Input("md3-qabfe-mol-reset-btn", "n_clicks")],
         [
             State("md3-qabfe-protein-pdb", "value"),
             State("md3-qabfe-ligand-pdb", "value"),
@@ -633,10 +1220,13 @@ def register_qabfe_callbacks(
             State("md3-qabfe-sphere-radius", "value"),
             State("md3-qabfe-center", "value"),
             State("md3-qabfe-temperature", "value"),
+            State("md3-qabfe-boresch-store", "data"),
+            State("md3-theme-store", "data"),
         ],
     )
     def _preview_anchors(
         n_clicks: Optional[int],
+        reset_clicks: Optional[int],
         protein_pdb: Optional[str],
         ligand_pdb: Optional[str],
         ligand_path: Optional[str],
@@ -645,23 +1235,49 @@ def register_qabfe_callbacks(
         sphere_radius: Optional[float],
         center_str: Optional[str],
         temperature: Optional[float],
+        boresch_state: Optional[Dict[str, Any]] = None,
+        theme_val: Optional[str] = None,
     ):
+        cur_theme = theme_val or "light"
+        triggered = getattr(callback_context, "triggered", None) or []
+        trig_id = triggered[0].get("prop_id", "").split(".", 1)[0] if triggered else ""
+        default_spec = build_mol_viewer_spec(theme=cur_theme, sphere_radius=float(sphere_radius or 25.0))
+
+        if trig_id == "md3-qabfe-mol-reset-btn":
+            if not reset_clicks:
+                return no_update, no_update, no_update
+            spec = (boresch_state or {}).get("viewer_spec") or default_spec
+            return no_update, _qabfe_viewer(spec, theme=cur_theme, nonce=reset_clicks), no_update
+
         if not n_clicks:
-            return {}, build_mol_viewer_spec(sphere_radius=float(sphere_radius or 25.0)), html.P(
-                "Click 'Preview 3D Boresch Anchors' to compute optimal anchors.", className="md3-caption"
+            return (
+                {},
+                _qabfe_viewer(default_spec, theme=cur_theme),
+                html.P(
+                    "Click 'Preview Anchors' to compute optimal Boresch anchors.", className="md3-caption"
+                ),
             )
         if not protein_pdb:
-            return {}, build_mol_viewer_spec(sphere_radius=float(sphere_radius or 25.0)), html.P(
-                "Enter a Protein Complex PDB path first.", style={"color": GRADE_COLORS["fair"]}
+            return (
+                {},
+                _qabfe_viewer(default_spec, theme=cur_theme),
+                html.P("Enter a Protein Complex PDB path first.", style={"color": GRADE_COLORS["fair"]}),
             )
         center = None
         if center_str and str(center_str).strip():
-            parts = [float(x) for x in str(center_str).replace(",", " ").split()]
+            try:
+                parts = [float(x) for x in str(center_str).replace(",", " ").split()]
+            except ValueError:
+                parts = []
             if len(parts) == 3:
                 center = parts
         try:
-            sdf_arg = ligand_path if (ligand_path and str(ligand_path).lower().endswith((".sdf", ".mol"))) else None
-            pdb_arg = ligand_pdb or (ligand_path if (ligand_path and str(ligand_path).lower().endswith(".pdb")) else None)
+            sdf_arg = (
+                ligand_path if (ligand_path and str(ligand_path).lower().endswith((".sdf", ".mol"))) else None
+            )
+            pdb_arg = ligand_pdb or (
+                ligand_path if (ligand_path and str(ligand_path).lower().endswith(".pdb")) else None
+            )
             prev = preview_boresch_anchors(
                 protein_pdb,
                 ligand_pdb=pdb_arg,
@@ -672,15 +1288,21 @@ def register_qabfe_callbacks(
                 center=center,
                 temperature=float(temperature or 298.15),
             )
-            return prev, prev["viewer_spec"], _render_boresch_preview_summary(html, prev)
+            return (
+                prev,
+                _qabfe_viewer(prev["viewer_spec"], theme=cur_theme, nonce=n_clicks),
+                _render_boresch_preview_summary(html, prev),
+            )
         except Exception as exc:
-            return {}, build_mol_viewer_spec(sphere_radius=float(sphere_radius or 25.0)), html.P(
-                f"Anchor preview error: {exc}", style={"color": GRADE_COLORS["bad"]}
+            return (
+                {},
+                _qabfe_viewer(default_spec, theme=cur_theme),
+                html.P(f"Anchor preview error: {exc}", style={"color": GRADE_COLORS["bad"]}),
             )
 
     @app.callback(
-        Output("md3-qabfe-setup-status", "children"),
-        [Input("md3-qabfe-export-btn", "n_clicks")],
+        [Output("md3-qabfe-setup-status", "children"), Output("md3-qabfe-submit-guide", "children")],
+        [Input("md3-qabfe-export-btn", "n_clicks"), Input("md3-qabfe-write-only-btn", "n_clicks")],
         [
             State("md3-qabfe-ligand-path", "value"),
             State("md3-qabfe-ligand-pdb", "value"),
@@ -701,7 +1323,7 @@ def register_qabfe_callbacks(
             State("md3-qabfe-ff", "value"),
             State("md3-qabfe-timestep", "value"),
             State("md3-qabfe-hmr-mass", "value"),
-            State("md3-qabfe-fast-nonbond", "value"),
+            State("md3-qabfe-fast-nonbond-toggle", "value"),
             State("md3-qabfe-nb-precision", "value"),
             State("md3-qabfe-cluster", "value"),
             State("md3-qabfe-replicates", "value"),
@@ -714,10 +1336,14 @@ def register_qabfe_callbacks(
             State("md3-qabfe-switch-steps", "value"),
             State("md3-qabfe-setup-flags", "value"),
             State("md3-qabfe-scratch-dir", "value"),
+            State("md3-qabfe-hmr-toggle", "value"),
+            State("md3-qabfe-hmr-qatoms-toggle", "value"),
+            State("md3-qabfe-compact-toggle", "value"),
         ],
     )
     def _export_setup(
         n_clicks: Optional[int],
+        write_clicks: Optional[int],
         ligand_path,
         ligand_pdb,
         ligand_lib,
@@ -737,7 +1363,7 @@ def register_qabfe_callbacks(
         ff_val,
         timestep,
         hmr_mass,
-        fast_nonbond,
+        fast_nonbond_toggle,
         nb_precision,
         cluster_val,
         replicates,
@@ -750,10 +1376,20 @@ def register_qabfe_callbacks(
         switch_steps,
         setup_flags,
         scratch_dir=None,
+        hmr_toggle=None,
+        hmr_qatoms_toggle=None,
+        compact_toggle=None,
     ):
-        if not n_clicks:
-            return html.Span("Ready to configure QABFE.")
+        triggered = getattr(callback_context, "triggered", None) or []
+        trig_id = triggered[0].get("prop_id", "").split(".", 1)[0] if triggered else ""
+        if not (n_clicks or write_clicks) or trig_id not in (
+            "md3-qabfe-export-btn",
+            "md3-qabfe-write-only-btn",
+        ):
+            return html.Span("Ready to configure Q-ABFE."), no_update
         flags = set(setup_flags or [])
+        hmr_on = toggle_is_on(hmr_toggle)
+        ts_val, mass_val = _resolve_qabfe_hmr(hmr_on, timestep, hmr_mass)
         cleaned_scratch = str(scratch_dir or "").strip() or None
         params = {
             "ligand_path": ligand_path,
@@ -773,12 +1409,12 @@ def register_qabfe_callbacks(
             "charge_mode": charge_mode,
             "softcore_method": softcore,
             "forcefield": ff_val,
-            "timestep": timestep,
-            "hmr_mass": hmr_mass,
-            "hmr_qatoms": ("hmr_qatoms" in flags),
-            "compact_outputs": ("compact_outputs" in flags),
+            "timestep": ts_val,
+            "hmr_mass": mass_val,
+            "hmr_qatoms": bool(hmr_on and toggle_is_on(hmr_qatoms_toggle)),
+            "compact_outputs": toggle_is_on(compact_toggle),
             "scratch_dir": cleaned_scratch,
-            "fast_nonbond": fast_nonbond or None,
+            "fast_nonbond": "on" if toggle_is_on(fast_nonbond_toggle) else "off",
             "nb_precision": nb_precision or None,
             "cluster": cluster_val,
             "replicates": replicates,
@@ -796,18 +1432,25 @@ def register_qabfe_callbacks(
         try:
             res = export_qabfe_cluster_bundle(
                 params,
-                hpc_backend=hpc_backend,
+                hpc_backend=None,
                 user_clusters_path=user_path,
             )
-            if job_runner is not None:
-                job_runner.submit_callable("qabfe_export_log", lambda: res["out_dir"])
-            return html.Span(
-                f"Exported {res['protocol'].upper()} ({res['mode']}) bundle to {res['out_dir']} | "
-                f"timestep={res['timestep']}, hmr_mass={res['hmr_mass']}, non_bond={res['interval_non_bond']}, "
-                f"charge_mode={res['charge_mode']}"
-            )
         except Exception as exc:
-            return html.Span(f"Setup export failed: {exc}", style={"color": GRADE_COLORS["bad"]})
+            return (
+                html.Span(f"Setup export failed: {exc}", style={"color": GRADE_COLORS["bad"]}),
+                no_update,
+            )
+        env = get_execution_environment(hpc_backend)
+        submit_now = trig_id == "md3-qabfe-export-btn" and bool(env.get("can_submit_now"))
+        result = dispatch_submission(
+            res["out_dir"], backend=hpc_backend, runner=job_runner, submit_now=submit_now
+        )
+        status = html.Span(
+            f"Wrote {res['protocol'].upper()} ({res['mode']}) bundle to {res['out_dir']} | "
+            f"timestep={res['timestep']}, hmr_mass={res['hmr_mass']}, non_bond={res['interval_non_bond']}, "
+            f"charge_mode={res['charge_mode']}"
+        )
+        return status, render_dispatch_result(result, bundle_dir=str(res["out_dir"]))
 
     @app.callback(
         [
@@ -847,7 +1490,9 @@ def register_qabfe_callbacks(
         trig_id = triggered[0].get("prop_id", "").split(".", 1)[0] if triggered else ""
         if trig_id == "md3-project-store":
             wf = str((project_state or {}).get("workflow") or "")
-            state_dir = str((project_state or {}).get("resolved_root") or (project_state or {}).get("path") or "")
+            state_dir = str(
+                (project_state or {}).get("resolved_root") or (project_state or {}).get("path") or ""
+            )
             if wf not in ("qabfe", "qabfe_batch") or not state_dir or not Path(state_dir).exists():
                 return (no_update,) * 10
             target_dir = state_dir
@@ -856,10 +1501,26 @@ def register_qabfe_callbacks(
             target_dir = str(project_dir or "")
             sync_dir_val = no_update
         elif load_clicks or recompute_clicks:
-            target_dir = str(project_dir or (project_state or {}).get("resolved_root") or (project_state or {}).get("path") or "")
+            target_dir = str(
+                project_dir
+                or (project_state or {}).get("resolved_root")
+                or (project_state or {}).get("path")
+                or ""
+            )
             sync_dir_val = no_update
         else:
-            return {}, {}, [], None, [], None, [], _render_batch_table(html, {}), build_batch_correlation_figure({}), no_update
+            return (
+                {},
+                {},
+                [],
+                None,
+                [],
+                None,
+                [],
+                _render_batch_table(html, {}),
+                build_batch_correlation_figure({}),
+                no_update,
+            )
 
         if trig_id == "md3-qabfe-batch-target-select" and current_batch and selected_target:
             runs = current_batch.get("runs") or {}
@@ -867,13 +1528,25 @@ def register_qabfe_callbacks(
             batch_data = current_batch
         else:
             if not target_dir:
-                return {}, {}, [], None, [], None, [], _render_batch_table(html, {}), build_batch_correlation_figure({}), no_update
-            recompute = (trig_id == "md3-qabfe-recompute-btn")
+                return (
+                    {},
+                    {},
+                    [],
+                    None,
+                    [],
+                    None,
+                    [],
+                    _render_batch_table(html, {}),
+                    build_batch_correlation_figure({}),
+                    no_update,
+                )
+            recompute = trig_id == "md3-qabfe-recompute-btn"
             p = Path(target_dir)
             if not recompute:
                 batch_probe = load_qabfe_batch(p, exp_data=exp_path or None)
                 if len(batch_probe.get("targets", [])) > 1 or (
-                    len(batch_probe.get("targets", [])) == 1 and Path(batch_probe["targets"][0]["project_dir"]) != p
+                    len(batch_probe.get("targets", [])) == 1
+                    and Path(batch_probe["targets"][0]["project_dir"]) != p
                 ):
                     batch_data = batch_probe
                     first_name = batch_data["targets"][0]["name"]
@@ -936,7 +1609,11 @@ def register_qabfe_callbacks(
             _render_qc_badge(html, flags_txt, grade),
             html.Span(
                 f" | {data.get('name', 'Run')} ({data.get('protocol', 'eq')}/{data.get('mode', 'abfe')}, {data.get('status', 'empty')}) "
-                + (f"| {data.get('result_label', 'dG')} = {float(dg_val):+.3f} \u00b1 {float(sem_val or 0.0):.3f} kcal/mol" if dg_val is not None else ""),
+                + (
+                    f"| {data.get('result_label', 'dG')} = {float(dg_val):+.3f} \u00b1 {float(sem_val or 0.0):.3f} kcal/mol"
+                    if dg_val is not None
+                    else ""
+                ),
                 className="md3-caption",
             ),
         ]
@@ -947,7 +1624,9 @@ def register_qabfe_callbacks(
             _render_cycle_table(html, build_cycle_component_table(data)),
             build_mbar_overlap_figure(data, stage_key=stage_key, replicate_idx=rep_i),
             build_stage_convergence_figure(data, stage_key=stage_key, leg=stage_key or "water"),
-            build_boresch_diagnostics_figure(data.get("boresch_logs", {}), boresch_params=data.get("boresch_params")),
+            build_boresch_diagnostics_figure(
+                data.get("boresch_logs", {}), boresch_params=data.get("boresch_params")
+            ),
         )
 
     @app.callback(
@@ -977,7 +1656,7 @@ def register_qabfe_callbacks(
             return "Select stages and generate targeted resubmission plan."
         target_root = (run_data or {}).get("project_dir") or project_dir
         if not target_root:
-            return "Enter or load a QABFE project directory first."
+            return "Enter or load a Q-ABFE project directory first."
         try:
             plan = build_qabfe_resubmit_plan(
                 target_root,

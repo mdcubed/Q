@@ -1,4 +1,19 @@
-"""Main Dash entrypoint and MD³-themed shell for Q-FEP GUI (``qfep-gui``)."""
+"""Main Dash entrypoint and MD³-themed desktop shell for Q-FEP GUI v2.0 (``qfep-gui``).
+
+Shell layout (everything centred inside a focused 1240 px ``.md3-canvas``):
+
+* **Menu bar** (always visible): clickable ``Q-FEP`` lockup → Home, real
+  ``File`` / ``Method`` / ``View`` / ``Settings`` dropdown menus, HPC status badge,
+  theme toggle and the compact MD³ crest.
+* **Views** driven by ``md3-view-store``:
+
+  - ``home`` — hero logo + two action cards (New Project / Open Project) + quick picks.
+  - ``method_select`` — three iconic method cards opening a workspace in Mode A.
+  - ``workspace`` — Context Bar (method mark, project path, Browse/Load, Mode dropdown)
+    and exactly ONE method panel (Mode A *or* Mode B) rendered via the tab registry.
+
+* **Settings modal** hosting Cluster Profiles & Scheduler + Execution Environment info.
+"""
 
 import argparse
 import json
@@ -18,6 +33,7 @@ from . import (
     logo_data_uri,
     qfep_logo_data_uri,
     require_gui_message,
+    tool_logo_data_uri,
 )
 from .components.dir_browser import (
     DIR_BOOKMARK_TYPE,
@@ -39,6 +55,53 @@ from .components.dir_browser import (
     render_dir_breadcrumbs,
     render_dir_entries,
 )
+from .components.home_views import (
+    EXPORT_FIG_MODAL_ID,
+    EXPORT_FIG_OPEN_TYPE,
+    HOME_NEW_BTN_ID,
+    HOME_OPEN_BTN_ID,
+    HOME_VIEW_ID,
+    LOCKUP_HOME_BTN_ID,
+    MENU_BROWSE_FOLDER_ID,
+    MENU_EXPORT_FIG_ID,
+    MENU_HOME_ID,
+    MENU_MODE_ANALYZE_ID,
+    MENU_MODE_SETUP_ID,
+    MENU_NEW_PROJECT_ID,
+    MENU_OPEN_PROJECT_ID,
+    MENU_RELOAD_ID,
+    MENU_SETTINGS_CLUSTERS_ID,
+    MENU_SETTINGS_ENV_ID,
+    METHOD_BACK_BTN_ID,
+    METHOD_IDS,
+    METHOD_SPECS,
+    METHOD_VIEW_ID,
+    QUICKPICK_TYPE,
+    SETTINGS_CLOSE_BTN_ID,
+    SETTINGS_CLUSTERS_SECTION_ID,
+    SETTINGS_ENV_SECTION_ID,
+    SETTINGS_MODAL_ID,
+    SETTINGS_TITLE_ID,
+    VIEW_HOME,
+    VIEW_METHOD_SELECT,
+    VIEW_WORKSPACE,
+    WORKSPACE_VIEW_ID,
+    build_export_fig_modal,
+    build_home_view,
+    build_menubar,
+    build_method_select_view,
+    build_settings_modal,
+    export_dpi_options,
+    export_figure_file,
+    get_execution_environment,
+    menu_method_id,
+    method_card_id,
+    method_logo_id,
+    normalize_mode,
+    remember_recent_project,
+    settings_modal_style,
+    workflow_to_method,
+)
 from .components.project_bar import (
     build_activity_dock,
     build_progress_banner,
@@ -47,9 +110,10 @@ from .components.project_bar import (
     workflow_pill_text,
 )
 from .hpc import HPCBackend, get_hpc_backend
-from .jobs import JobStatus, JobRunner, format_eta
+from .jobs import JobRunner, JobStatus, format_eta
 from .tabs import (
     TabSpec,
+    build_cluster_tab,
     default_tab_registry,
     register_qabfe_callbacks,
     register_qligfep_callbacks,
@@ -57,13 +121,104 @@ from .tabs import (
 )
 from .tabs.cluster_tab import get_all_profiles, save_user_profile
 
+# Small offline shell helpers: close dropdown menus after item click, sync data-theme
+# onto <html> & #md3-root, toggle the tablet sticky-inspector rail, close modals on Esc,
+# and snapshot live Plotly figures for Export Figure.
+_MENU_CLOSE_SCRIPT = """
+<script>
+(function () {
+  function syncThemeAttr() {
+    var root = document.getElementById("md3-root");
+    if (!root) { return; }
+    var stored = null;
+    try {
+      var raw = window.localStorage ? window.localStorage.getItem("md3-theme-store") : null;
+      if (raw) { stored = JSON.parse(raw); }
+    } catch (e) {}
+    var t = root.getAttribute("data-md3-theme") || "light";
+    if ((stored === "light" || stored === "dark") && !root.dataset.md3SyncedInit) {
+      root.dataset.md3SyncedInit = "1";
+      if (t !== stored) {
+        t = stored;
+        root.setAttribute("data-md3-theme", t);
+      }
+    }
+    if (root.getAttribute("data-theme") !== t) { root.setAttribute("data-theme", t); }
+    if (document.documentElement.getAttribute("data-theme") !== t) {
+      document.documentElement.setAttribute("data-theme", t);
+    }
+  }
+  if (typeof MutationObserver !== "undefined") {
+    var obs = new MutationObserver(syncThemeAttr);
+    obs.observe(document.documentElement, {
+      attributes: true,
+      childList: true,
+      subtree: true,
+      attributeFilter: ["data-md3-theme"],
+    });
+  }
+  syncThemeAttr();
+  document.addEventListener("DOMContentLoaded", syncThemeAttr);
+
+  document.addEventListener("click", function (ev) {
+    var t = ev.target;
+    if (!t || !t.closest) { return; }
+    var toggle = t.closest('[data-md3-toggle="inspector"]');
+    if (toggle) {
+      var aside = toggle.closest(".md3-sticky-inspector");
+      if (aside) { aside.classList.toggle("is-open"); }
+      return;
+    }
+    var item = t.closest(".md3-menu-item");
+    if (!item) { return; }
+    var menu = item.closest(".md3-menu");
+    if (!menu) { return; }
+    menu.classList.add("is-closing");
+    setTimeout(function () {
+      if (document.activeElement && document.activeElement.blur) { document.activeElement.blur(); }
+    }, 0);
+    var reopen = function () { menu.classList.remove("is-closing"); menu.removeEventListener("mouseleave", reopen); };
+    menu.addEventListener("mouseleave", reopen);
+  }, true);
+
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Escape") { return; }
+    var modals = document.querySelectorAll(".md3-modal-backdrop");
+    for (var i = 0; i < modals.length; i++) {
+      var m = modals[i];
+      if (m.style && m.style.display && m.style.display !== "none") {
+        var btn = m.querySelector('[data-md3-close="true"]');
+        if (btn) { btn.click(); }
+      }
+    }
+  });
+
+  window.__qfepGrabFigure = function (graphId) {
+    var host = graphId ? document.getElementById(graphId) : null;
+    var plot = host ? (host.classList.contains("js-plotly-plot") ? host : host.querySelector(".js-plotly-plot")) : null;
+    if (!plot) {
+      var all = document.querySelectorAll(".js-plotly-plot");
+      for (var i = 0; i < all.length; i++) {
+        if (all[i].offsetParent !== null && all[i].data) { plot = all[i]; break; }
+      }
+    }
+    if (!plot || !plot.data) { return null; }
+    return {
+      data: JSON.parse(JSON.stringify(plot.data)),
+      layout: JSON.parse(JSON.stringify(plot.layout || {}))
+    };
+  };
+})();
+</script>
+"""
+
 
 def build_arg_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser for ``qfep-gui`` (works without Dash installed)."""
     parser = argparse.ArgumentParser(
         prog="qfep-gui",
         description=(
-            "Launch the Q-FEP GUI (MD³ Workbench for QligFEP, QresFEP, and QABFE).\n"
+            "Launch the Q-FEP GUI (MD³ Workbench for QligFEP, QresFEP, and Q-ABFE).\n"
             'Requires optional [gui] extras: pip install -e ".[gui]"'
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -71,7 +226,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", default="127.0.0.1", help="Host interface to bind (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8050, help="Port to listen on (default: 8050)")
     parser.add_argument("--debug", action="store_true", help="Enable Dash debug reloader")
-    parser.add_argument("--project", default=None, help="Optional project directory to preload")
+    parser.add_argument(
+        "--project",
+        default=None,
+        help="Optional project directory to preload (opens its workspace in Analysis Mode B)",
+    )
     parser.add_argument(
         "--theme",
         choices=("light", "dark"),
@@ -100,6 +259,7 @@ def _build_index_string(css_text: str, favicon_uri: str, title: str) -> str:
             {{%scripts%}}
             {{%renderer%}}
         </footer>
+        {_MENU_CLOSE_SCRIPT}
     </body>
 </html>"""
 
@@ -109,57 +269,6 @@ def _render_ramp_strip(html: Any) -> Any:
         id="md3-ramp-strip",
         className="md3-ramp-strip",
         children=[html.Div(className=f"md3-ramp-step-{i}") for i in range(1, 11)],
-    )
-
-
-def _render_navbar(html: Any, theme: str) -> Any:
-    mark_variant = "dark" if theme == "dark" else "blue"
-    lockup_variant = "lockup-dark" if theme == "dark" else "lockup-light"
-    return html.Header(
-        id="md3-navbar",
-        className="md3-navbar",
-        children=[
-            html.Div(
-                className="md3-brand-block",
-                children=[
-                    html.Img(
-                        id="md3-qfep-logo",
-                        src=qfep_logo_data_uri(lockup_variant),
-                        alt="Q-FEP \u2014 Free Energy Perturbation Suite",
-                        className="md3-qfep-lockup",
-                    ),
-                    html.Div(
-                        className="md3-brand-meta",
-                        children=[
-                            html.Div(
-                                className="md3-provenance-badge",
-                                children=[
-                                    html.Span("Q6 \u00b7 QligFEP \u00b7 QresFEP \u00b7 QABFE \u2014 "),
-                                    html.Strong("qusers/Q"),
-                                    html.Span(" | MD\u00b3 Group"),
-                                ],
-                            ),
-                        ],
-                    ),
-                ],
-            ),
-            html.Div(
-                className="md3-navbar-right",
-                children=[
-                    html.Div(
-                        className="md3-logo-slot",
-                        children=[
-                            html.Img(
-                                id="md3-brand-logo",
-                                src=logo_data_uri(mark_variant),
-                                alt="MD\u00b3 Group",
-                                className="md3-logo-mark",
-                            )
-                        ],
-                    )
-                ],
-            ),
-        ],
     )
 
 
@@ -182,6 +291,26 @@ def _dir_modal_style(is_open: bool, theme: str = "light") -> Dict[str, str]:
         "justifyContent": "center",
         "padding": "16px",
     }
+
+
+def _view_styles(view: str) -> Tuple[Dict[str, str], Dict[str, str], Dict[str, str]]:
+    """Return (home, method_select, workspace) inline styles for ``view``."""
+    return (
+        {"display": "flex"} if view == VIEW_HOME else {"display": "none"},
+        {"display": "block"} if view == VIEW_METHOD_SELECT else {"display": "none"},
+        {"display": "block"} if view == VIEW_WORKSPACE else {"display": "none"},
+    )
+
+
+def _triggered_ids(callback_context: Any) -> List[str]:
+    """Return component-id strings for every triggered input (ignores the initial ``"."``)."""
+    out = []  # type: List[str]
+    for trig in getattr(callback_context, "triggered", None) or []:
+        prop_id = str(trig.get("prop_id") or "")
+        if not prop_id or prop_id == ".":
+            continue
+        out.append(prop_id.rsplit(".", 1)[0])
+    return out
 
 
 def _preload_project_dataset(project_info: Dict[str, Any], progress_cb: Any) -> Dict[str, Any]:
@@ -227,20 +356,16 @@ def _preload_project_dataset(project_info: Dict[str, Any], progress_cb: Any) -> 
     return dict(project_info)
 
 
-def _render_tab_bar(html: Any, registry: Dict[str, TabSpec], active_tab: str) -> Any:
-    buttons = []
-    for tab_id, spec in registry.items():
-        cls = "md3-tab-btn is-active" if tab_id == active_tab else "md3-tab-btn"
-        buttons.append(
-            html.Button(
-                spec.label,
-                id=f"md3-tab-btn-{tab_id}",
-                n_clicks=0,
-                className=cls,
-                title=spec.description,
-            )
-        )
-    return html.Nav(id="md3-tab-bar", className="md3-tab-bar", children=buttons)
+def _render_signature(tab: str, mode: str, project_state: Optional[Dict[str, Any]]) -> str:
+    """Identity of the rendered workspace panel (method | mode | project path | workflow)."""
+    state = project_state or {}
+    return "|".join([str(tab), str(mode), str(state.get("path") or ""), str(state.get("workflow") or "")])
+
+
+def _workspace_tab_ids(registry: Dict[str, TabSpec]) -> List[str]:
+    """Primary workspace methods = every registry entry except the Cluster Profiles tab."""
+    ids = [tid for tid in registry if tid != "cluster"]
+    return ids or list(registry)
 
 
 def create_app(
@@ -273,13 +398,16 @@ def create_app(
     registry = tab_registry or default_tab_registry()
     if not registry:
         raise ValueError("tab_registry must contain at least one TabSpec")
+    workspace_tabs = _workspace_tab_ids(registry)
+    env = get_execution_environment(backend)
+    hpc_tier = str(getattr(backend, "tier", "offline") or "offline")
 
     initial_project = str(project_dir) if project_dir is not None else ""
     project_info = detect_project_layout(initial_project)
-    detected_wf = project_info.get("workflow")
-    if detected_wf == "qabfe_batch":
-        detected_wf = "qabfe"
-    initial_tab = detected_wf if detected_wf in registry else next(iter(registry))
+    detected_method = workflow_to_method(project_info.get("workflow"))
+    initial_tab = detected_method if detected_method in workspace_tabs else workspace_tabs[0]
+    initial_view = VIEW_WORKSPACE if project_dir is not None else VIEW_HOME
+    initial_mode = "analyze" if project_dir is not None else "setup"
 
     app = dash.Dash(
         __name__,
@@ -294,23 +422,43 @@ def create_app(
     app.qfep_job_runner = runner
     app.qfep_hpc_backend = backend
     app.qfep_tab_registry = registry
+    app.qfep_execution_env = env
 
-    initial_tab_content = registry[initial_tab].builder(
-        theme=theme,
-        project_state=project_info,
-        user_path=user_clusters_path,
-    )
+    if initial_view == VIEW_WORKSPACE:
+        initial_tab_content = registry[initial_tab].builder(
+            theme=theme,
+            project_state=project_info,
+            mode=initial_mode,
+            user_path=user_clusters_path,
+        )
+    else:
+        initial_tab_content = []
     dir_init = list_directory_entries(initial_project or None)
     initial_browse_path = str(dir_init.get("current_path") or initial_project)
+    workspace_style = _view_styles(initial_view)[2]
+    initial_sig = (
+        _render_signature(initial_tab, initial_mode, project_info) if initial_view == VIEW_WORKSPACE else None
+    )
 
     app.layout = html.Div(
         id="md3-root",
         className="md3-app-shell",
-        **{"data-md3-theme": theme},
+        **{"data-md3-theme": theme, "data-theme": theme},
         children=[
-            dcc.Store(id="md3-theme-store", data=theme),
+            dcc.Store(id="md3-theme-store", data=theme, storage_type="local"),
+            dcc.Store(id="md3-export-fig-store", data={"open": False, "target": None}),
+            dcc.Store(
+                id="md3-export-fig-prefs",
+                storage_type="local",
+                data={"fmt": "svg", "width": "85", "custom_width": 120, "dpi": 300, "bg": "opaque"},
+            ),
+            dcc.Store(id="md3-export-fig-snapshot", data=None),
+            dcc.Store(id="md3-view-store", data=initial_view),
             dcc.Store(id="md3-active-tab-store", data=initial_tab),
+            dcc.Store(id="md3-mode-store", data=initial_mode),
+            dcc.Store(id="md3-render-sig-store", data=initial_sig),
             dcc.Store(id="md3-logs-open-store", data=False),
+            dcc.Store(id="md3-settings-open-store", data={"open": False, "section": "clusters"}),
             dcc.Store(id="md3-project-store", data=project_info),
             dcc.Store(
                 id="md3-dir-state-store",
@@ -319,29 +467,50 @@ def create_app(
             dcc.Store(id="md3-load-job-store", data=None),
             dcc.Interval(id="md3-progress-interval", interval=300, n_intervals=0, disabled=True),
             _render_ramp_strip(html),
-            _render_navbar(html, theme),
-            build_project_bar(
-                theme=theme,
-                project_path=initial_project,
-                mode="analyze",
-                hpc_tier=backend.tier,
-                log_count=len(runner.get_logs()),
-            ),
-            build_progress_banner(is_active=False),
-            _render_tab_bar(html, registry, initial_tab),
+            build_menubar(theme=theme, env=env),
             html.Main(
-                id="md3-tab-content",
-                className="md3-main-content",
-                children=initial_tab_content,
+                id="md3-main",
+                className="md3-canvas md3-main-content",
+                children=[
+                    build_progress_banner(is_active=False),
+                    build_home_view(theme=theme, visible=(initial_view == VIEW_HOME)),
+                    build_method_select_view(theme=theme, visible=(initial_view == VIEW_METHOD_SELECT)),
+                    html.Div(
+                        id=WORKSPACE_VIEW_ID,
+                        className="md3-view md3-workspace-view",
+                        style=workspace_style,
+                        children=[
+                            build_project_bar(
+                                theme=theme,
+                                project_path=initial_project,
+                                mode=initial_mode,
+                                hpc_tier=hpc_tier,
+                                log_count=len(runner.get_logs()),
+                                method=initial_tab,
+                            ),
+                            html.Div(
+                                id="md3-tab-content",
+                                className="md3-workspace-panel",
+                                style={"marginTop": "18px"},
+                                children=initial_tab_content,
+                            ),
+                        ],
+                    ),
+                ],
             ),
             html.Footer(
                 className="md3-footer",
                 children=[
-                    html.Span(
-                        "MD\u00b3 Group \u2014 Mechanistic Drug Design and Discovery \u00b7 "
-                        "Department of Drug Design and Pharmacology, University of Copenhagen"
-                    ),
-                    html.Span(f"Q-FEP Workbench v{__version__} \u00b7 Offline-First Architecture"),
+                    html.Div(
+                        className="md3-canvas md3-footer-inner",
+                        children=[
+                            html.Span(
+                                "MD\u00b3 Group \u2014 Mechanistic Drug Design and Discovery \u00b7 "
+                                "Department of Drug Design and Pharmacology, University of Copenhagen"
+                            ),
+                            html.Span(f"Q-FEP Workbench v{__version__} \u00b7 Offline-First Architecture"),
+                        ],
+                    )
                 ],
             ),
             build_dir_browser_modal(
@@ -349,6 +518,13 @@ def create_app(
                 is_open=False,
                 theme=theme,
             ),
+            build_settings_modal(
+                theme=theme,
+                cluster_panel=build_cluster_tab(theme=theme, user_path=user_clusters_path),
+                env=env,
+                hpc_tier=hpc_tier,
+            ),
+            build_export_fig_modal(),
             build_activity_dock(
                 logs=runner.get_logs(limit=200),
                 jobs=[j.to_dict() for j in runner.list_jobs()],
@@ -356,7 +532,6 @@ def create_app(
             ),
         ],
     )
-
     _register_shell_callbacks(
         app=app,
         ALL=ALL,
@@ -370,7 +545,12 @@ def create_app(
         user_clusters_path=user_clusters_path,
     )
     register_qligfep_callbacks(app)
-    register_qresfep_callbacks(app, user_clusters_path=user_clusters_path)
+    register_qresfep_callbacks(
+        app,
+        user_clusters_path=user_clusters_path,
+        hpc_backend=backend,
+        job_runner=runner,
+    )
     register_qabfe_callbacks(
         app,
         hpc_backend=backend,
@@ -393,14 +573,14 @@ def _register_shell_callbacks(
     runner: JobRunner,
     user_clusters_path: Optional[Union[Path, str]],
 ) -> None:
-    """Register core shell callbacks (theme, Q-FEP lockup, tabs, dir browser, async load, logs, clusters)."""
+    """Register core shell callbacks (theme, logos, navigation, dir browser, async load, logs, settings)."""
 
     @app.callback(
         [
             Output("md3-theme-store", "data"),
             Output("md3-root", "data-md3-theme"),
             Output("md3-brand-logo", "src"),
-            Output("md3-theme-toggle-btn", "children"),
+            Output("md3-theme-toggle-btn", "aria-label"),
         ],
         [Input("md3-theme-toggle-btn", "n_clicks")],
         [State("md3-theme-store", "data")],
@@ -421,53 +601,151 @@ def _register_shell_callbacks(
         [Input("md3-theme-store", "data")],
     )
     def _sync_qfep_logo(theme_val: Optional[str]) -> str:
-        variant = "lockup-dark" if (theme_val or "light") == "dark" else "lockup-light"
-        return qfep_logo_data_uri(variant)
+        tone = "dark" if (theme_val or "light") == "dark" else "light"
+        return tool_logo_data_uri("qfep", "lockup", tone)
 
-    tab_ids = list(registry.keys())
-    tab_inputs = [Input(f"md3-tab-btn-{tid}", "n_clicks") for tid in tab_ids] + [
-        Input("md3-project-store", "data")
-    ]
-    tab_btn_outputs = [Output(f"md3-tab-btn-{tid}", "className") for tid in tab_ids]
+    workspace_tabs = _workspace_tab_ids(registry)
+    method_specs = [spec for spec in METHOD_SPECS if spec["id"] in registry]
+    method_ids = [spec["id"] for spec in method_specs]
 
     @app.callback(
-        [Output("md3-active-tab-store", "data"), Output("md3-tab-content", "children")] + tab_btn_outputs,
-        tab_inputs,
+        [Output("md3-home-logo", "src")]
+        + [Output(method_logo_id(mid), "src") for mid in method_ids]
+        + [Output("md3-context-logo", "src"), Output("md3-context-method", "children")],
+        [Input("md3-theme-store", "data"), Input("md3-active-tab-store", "data")],
+    )
+    def _sync_secondary_logos(theme_val: Optional[str], active_tab: Optional[str]) -> List[Any]:
+        tone = "dark" if (theme_val or "light") == "dark" else "light"
+        tab = active_tab if active_tab in METHOD_IDS else "qligfep"
+        label = registry[active_tab].label if active_tab in registry else "QligFEP"
+        return (
+            [tool_logo_data_uri("qfep", "lockup", tone)]
+            + [tool_logo_data_uri(mid, "mark", tone) for mid in method_ids]
+            + [tool_logo_data_uri(tab, "mark", tone), label]
+        )
+
+    card_ids = [method_card_id(mid) for mid in method_ids]
+    menu_method_ids = [menu_method_id(mid) for mid in method_ids]
+
+    @app.callback(
+        Output("md3-mode-switch", "value"),
+        [Input(MENU_MODE_SETUP_ID, "n_clicks"), Input(MENU_MODE_ANALYZE_ID, "n_clicks")]
+        + [Input(cid, "n_clicks") for cid in card_ids]
+        + [Input("md3-project-store", "data")],
+        [State("md3-mode-switch", "value")],
+    )
+    def _set_mode_switch(*args: Any) -> Any:
+        project_state = args[-2] or {}
+        trig = _triggered_ids(callback_context)
+        if not trig:
+            return no_update
+        if MENU_MODE_SETUP_ID in trig or any(cid in trig for cid in card_ids):
+            return "setup"
+        if MENU_MODE_ANALYZE_ID in trig:
+            return "analyze"
+        if "md3-project-store" in trig and workflow_to_method(project_state.get("workflow")):
+            return "analyze"
+        return no_update
+
+    nav_inputs = (
         [
+            Input(LOCKUP_HOME_BTN_ID, "n_clicks"),
+            Input(MENU_HOME_ID, "n_clicks"),
+            Input(METHOD_BACK_BTN_ID, "n_clicks"),
+            Input(HOME_NEW_BTN_ID, "n_clicks"),
+            Input(MENU_NEW_PROJECT_ID, "n_clicks"),
+        ]
+        + [Input(cid, "n_clicks") for cid in card_ids]
+        + [Input(mid, "n_clicks") for mid in menu_method_ids]
+        + [Input("md3-mode-switch", "value"), Input("md3-project-store", "data")]
+    )
+
+    @app.callback(
+        [
+            Output("md3-view-store", "data"),
+            Output(HOME_VIEW_ID, "style"),
+            Output(METHOD_VIEW_ID, "style"),
+            Output(WORKSPACE_VIEW_ID, "style"),
+            Output("md3-active-tab-store", "data"),
+            Output("md3-mode-store", "data"),
+        ],
+        nav_inputs,
+        [
+            State("md3-view-store", "data"),
             State("md3-active-tab-store", "data"),
-            State("md3-theme-store", "data"),
         ],
     )
-    def _switch_tab(*args: Any) -> List[Any]:
-        n_tabs = len(tab_ids)
-        project_state = args[n_tabs] or {}
-        active_tab = args[n_tabs + 1] or tab_ids[0]
-        theme = args[n_tabs + 2] or "light"
+    def _navigate(*args: Any) -> Tuple[Any, ...]:
+        cur_view = args[-2] or VIEW_HOME
+        cur_tab = args[-1] if args[-1] in registry else workspace_tabs[0]
+        project_state = args[-3] or {}
+        mode_val = normalize_mode(args[-4])
+        trig = _triggered_ids(callback_context)
+        if not trig:
+            return (no_update,) * 6
 
-        triggered = getattr(callback_context, "triggered", None) or []
-        if triggered:
-            prop_id = triggered[0].get("prop_id", "")
-            prefix = "md3-tab-btn-"
-            if prop_id.startswith(prefix):
-                candidate = prop_id.split(".", 1)[0][len(prefix) :]
-                if candidate in registry:
-                    active_tab = candidate
-            elif prop_id.startswith("md3-project-store"):
-                wf = str((project_state or {}).get("workflow") or "")
-                mapped = "qabfe" if wf == "qabfe_batch" else wf
-                if mapped in registry:
-                    active_tab = mapped
+        view = cur_view
+        tab = cur_tab
+        if any(t in trig for t in (LOCKUP_HOME_BTN_ID, MENU_HOME_ID, METHOD_BACK_BTN_ID)):
+            view = VIEW_HOME
+        elif any(t in trig for t in (HOME_NEW_BTN_ID, MENU_NEW_PROJECT_ID)):
+            view = VIEW_METHOD_SELECT
+        else:
+            picked = None
+            for mid, cid, menu_id in zip(method_ids, card_ids, menu_method_ids):
+                if cid in trig or menu_id in trig:
+                    picked = mid
+                    break
+            if picked is not None:
+                view = VIEW_WORKSPACE
+                tab = picked
+            elif "md3-project-store" in trig:
+                detected = workflow_to_method(project_state.get("workflow"))
+                if detected and detected in registry:
+                    view = VIEW_WORKSPACE
+                    tab = detected
+                elif project_state.get("exists"):
+                    view = VIEW_WORKSPACE
+            elif "md3-mode-switch" in trig and cur_view != VIEW_WORKSPACE:
+                view = VIEW_WORKSPACE
 
-        content = registry[active_tab].builder(
-            theme=theme,
-            project_state=project_state,
+        home_s, method_s, ws_s = _view_styles(view)
+        return view, home_s, method_s, ws_s, tab, mode_val
+
+    @app.callback(
+        [Output("md3-tab-content", "children"), Output("md3-render-sig-store", "data")],
+        [
+            Input("md3-active-tab-store", "data"),
+            Input("md3-mode-store", "data"),
+            Input("md3-project-store", "data"),
+            Input("md3-view-store", "data"),
+        ],
+        [State("md3-theme-store", "data"), State("md3-render-sig-store", "data")],
+    )
+    def _render_workspace(
+        active_tab: Optional[str],
+        mode_val: Optional[str],
+        project_state: Optional[Dict[str, Any]],
+        view: Optional[str],
+        theme_val: Optional[str],
+        last_sig: Optional[str],
+    ) -> Tuple[Any, Any]:
+        if (view or VIEW_HOME) != VIEW_WORKSPACE:
+            return no_update, no_update
+        tab = active_tab if active_tab in registry else workspace_tabs[0]
+        mode = normalize_mode(mode_val)
+        cur_theme = theme_val or "light"
+        state = project_state or {}
+        sig = _render_signature(tab, mode, state)
+        if sig == last_sig:
+            return no_update, no_update
+        content = registry[tab].builder(
+            theme=cur_theme,
+            project_state=state,
+            mode=mode,
             user_path=user_clusters_path,
         )
-        classes = [
-            "md3-tab-btn is-active" if tid == active_tab else "md3-tab-btn"
-            for tid in tab_ids
-        ]
-        return [active_tab, content] + classes
+        return content, sig
 
     @app.callback(
         [
@@ -488,6 +766,9 @@ def _register_shell_callbacks(
             Input({"type": DIR_BOOKMARK_TYPE, "index": ALL}, "n_clicks"),
             Input({"type": DIR_CRUMB_TYPE, "index": ALL}, "n_clicks"),
             Input({"type": DIR_ITEM_TYPE, "index": ALL}, "n_clicks"),
+            Input(HOME_OPEN_BTN_ID, "n_clicks"),
+            Input(MENU_OPEN_PROJECT_ID, "n_clicks"),
+            Input(MENU_BROWSE_FOLDER_ID, "n_clicks"),
         ],
         [
             State("md3-dir-state-store", "data"),
@@ -504,9 +785,12 @@ def _register_shell_callbacks(
         _bookmark_clicks: Any,
         _crumb_clicks: Any,
         _item_clicks: Any,
-        dir_state: Optional[Dict[str, Any]],
-        project_input_val: Optional[str],
-        theme_val: Optional[str],
+        _home_open_clicks: Optional[int] = None,
+        _menu_open_clicks: Optional[int] = None,
+        _menu_browse_clicks: Optional[int] = None,
+        dir_state: Optional[Dict[str, Any]] = None,
+        project_input_val: Optional[str] = None,
+        theme_val: Optional[str] = None,
     ) -> Tuple[Any, ...]:
         cur_theme = theme_val or "light"
         state = dict(dir_state or {})
@@ -527,7 +811,12 @@ def _register_shell_callbacks(
             new_state = {"current_path": cur_path, "is_open": False}
             return (_dir_modal_style(False, cur_theme), new_state) + (no_update,) * 5
 
-        if comp_id == "md3-browse-project-btn":
+        if comp_id in (
+            "md3-browse-project-btn",
+            HOME_OPEN_BTN_ID,
+            MENU_OPEN_PROJECT_ID,
+            MENU_BROWSE_FOLDER_ID,
+        ):
             if not trig_val:
                 return (no_update,) * 7
             target = str(project_input_val or cur_path or "").strip() or None
@@ -581,24 +870,46 @@ def _register_shell_callbacks(
 
     @app.callback(
         [Output("md3-project-input", "value"), Output("md3-load-job-store", "data")],
-        [Input("md3-load-project-btn", "n_clicks"), Input(DIR_SELECT_BTN_ID, "n_clicks")],
+        [
+            Input("md3-load-project-btn", "n_clicks"),
+            Input(DIR_SELECT_BTN_ID, "n_clicks"),
+            Input(MENU_RELOAD_ID, "n_clicks"),
+            Input({"type": QUICKPICK_TYPE, "index": ALL}, "n_clicks"),
+        ],
         [State("md3-project-input", "value"), State("md3-dir-state-store", "data")],
     )
     def _start_project_load(
         load_clicks: Optional[int],
         select_clicks: Optional[int],
-        project_input: Optional[str],
-        dir_state: Optional[Dict[str, Any]],
+        reload_clicks: Optional[int] = None,
+        quick_clicks: Any = None,
+        project_input: Optional[str] = None,
+        dir_state: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Any, Any]:
         triggered = getattr(callback_context, "triggered", None) or []
-        if not triggered or not (load_clicks or select_clicks):
+        if not triggered:
             return no_update, no_update
-
         prop_id = str(triggered[0].get("prop_id") or "")
-        if prop_id.startswith(DIR_SELECT_BTN_ID):
+        trig_val = triggered[0].get("value")
+        comp_id = prop_id.rsplit(".", 1)[0]
+
+        if comp_id.startswith("{"):
+            if not trig_val:
+                return no_update, no_update
+            try:
+                target_path = str(json.loads(comp_id).get("index") or "").strip()
+            except (TypeError, ValueError):
+                return no_update, no_update
+        elif comp_id == DIR_SELECT_BTN_ID:
+            if not select_clicks:
+                return no_update, no_update
             target_path = str((dir_state or {}).get("current_path") or project_input or "").strip()
-        else:
+        elif comp_id in ("md3-load-project-btn", MENU_RELOAD_ID):
+            if not (load_clicks or reload_clicks):
+                return no_update, no_update
             target_path = str(project_input or "").strip()
+        else:
+            return no_update, no_update
 
         info = detect_project_layout(target_path)
         wf_label = workflow_pill_text(info)
@@ -645,36 +956,15 @@ def _register_shell_callbacks(
         _n_intervals: Optional[int],
         _cur_project: Optional[Dict[str, Any]],
     ) -> Tuple[Any, ...]:
+        idle = (True, {"display": "none"}) + (no_update,) * 8
         if not load_job or not load_job.get("job_id"):
-            return (
-                True,
-                {"display": "none"},
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-            )
+            return idle
 
         job_id = str(load_job["job_id"])
         fallback_info = dict(load_job.get("info") or {})
         rec = runner.get_job(job_id)
         if rec is None:
-            return (
-                True,
-                {"display": "none"},
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-            )
+            return idle
 
         pct = max(0, min(100, int(round(rec.progress_pct))))
         eta_txt = format_eta(rec.eta_s)
@@ -702,6 +992,8 @@ def _register_shell_callbacks(
             pill = workflow_pill_text(final_info)
             summary_txt = str(final_info.get("summary") or "Workspace loaded")
             folder_name = Path(str(final_info.get("path") or "")).name or str(final_info.get("path") or "")
+            if final_info.get("exists"):
+                remember_recent_project(str(final_info.get("path") or ""))
             return (
                 True,
                 {"display": "none"},
@@ -755,11 +1047,50 @@ def _register_shell_callbacks(
         style = {"display": "block"} if open_state else {"display": "none"}
         pre_text = "\n".join(logs) if logs else "[Q-FEP GUI] Waiting for job output..."
         summary = (
-            f"Active/Recent Jobs: {len(jobs)}"
-            if jobs
-            else "No background jobs submitted in this session."
+            f"Active/Recent Jobs: {len(jobs)}" if jobs else "No background jobs submitted in this session."
         )
         return open_state, style, pre_text, summary, f"Job Logs ({len(logs)})"
+
+    @app.callback(
+        [
+            Output("md3-settings-open-store", "data"),
+            Output(SETTINGS_MODAL_ID, "style"),
+            Output(SETTINGS_TITLE_ID, "children"),
+            Output(SETTINGS_CLUSTERS_SECTION_ID, "style"),
+            Output(SETTINGS_ENV_SECTION_ID, "style"),
+        ],
+        [
+            Input(MENU_SETTINGS_CLUSTERS_ID, "n_clicks"),
+            Input(MENU_SETTINGS_ENV_ID, "n_clicks"),
+            Input(SETTINGS_CLOSE_BTN_ID, "n_clicks"),
+        ],
+        [State("md3-settings-open-store", "data")],
+    )
+    def _toggle_settings(
+        _clusters_clicks: Optional[int],
+        _env_clicks: Optional[int],
+        _close_clicks: Optional[int],
+        settings_state: Optional[Dict[str, Any]],
+    ) -> Tuple[Any, ...]:
+        trig = _triggered_ids(callback_context)
+        state = dict(settings_state or {"open": False, "section": "clusters"})
+        if MENU_SETTINGS_CLUSTERS_ID in trig:
+            state = {"open": True, "section": "clusters"}
+        elif MENU_SETTINGS_ENV_ID in trig:
+            state = {"open": True, "section": "env"}
+        elif SETTINGS_CLOSE_BTN_ID in trig:
+            state = {"open": False, "section": state.get("section", "clusters")}
+        else:
+            state["open"] = False
+        section = state.get("section", "clusters")
+        title = "Execution Environment Info" if section == "env" else "Cluster Profiles & Scheduler"
+        return (
+            state,
+            settings_modal_style(bool(state.get("open"))),
+            title,
+            {"display": "block"} if section == "clusters" else {"display": "none"},
+            {"display": "block"} if section == "env" else {"display": "none"},
+        )
 
     @app.callback(
         [
@@ -856,6 +1187,184 @@ def _register_shell_callbacks(
             str(prof.get("SCRATCH_DIR", "") or ""),
             load_flags,
             f"Loaded profile '{prof_name}' (USE_MPI={prof.get('USE_MPI', True)}).",
+        )
+
+    _EXPORT_TARGETS = {
+        "qligfep": [
+            {"label": "Perturbation Correlation (ddG)", "value": "qlig-corr-ddg-plot"},
+            {"label": "Estimated Absolute dG", "value": "qlig-corr-dg-plot"},
+            {"label": "Window Free-Energy Profiles", "value": "qlig-drawer-profile-graph"},
+            {"label": "Replicate Convergence Strip", "value": "qlig-drawer-rep-graph"},
+            {"label": "NEQ Work Distributions", "value": "qlig-drawer-work-graph"},
+            {"label": "Window Overlap Matrix", "value": "qlig-drawer-overlap-graph"},
+        ],
+        "qresfep": [
+            {"label": "Mutation Heatmap Strip", "value": "qresfep-heatmap-strip-graph"},
+            {"label": "Stage Convergence (dG vs lambda)", "value": "qresfep-stage-conv-graph"},
+            {"label": "Mutation ddG Bar Chart", "value": "qresfep-ddg-bar-graph"},
+            {"label": "Experimental Correlation", "value": "qresfep-exp-scatter-graph"},
+        ],
+        "qabfe": [
+            {"label": "Cycle Waterfall", "value": "md3-qabfe-waterfall-graph"},
+            {"label": "MBAR Overlap Matrix", "value": "md3-qabfe-overlap-graph"},
+            {"label": "Replicate Convergence", "value": "md3-qabfe-convergence-graph"},
+            {"label": "Boresch Restraint Trace", "value": "md3-qabfe-boresch-graph"},
+            {"label": "Batch Correlation", "value": "md3-qabfe-batch-corr-graph"},
+        ],
+    }
+
+    @app.callback(
+        [
+            Output("md3-export-fig-store", "data"),
+            Output(EXPORT_FIG_MODAL_ID, "style"),
+            Output("md3-export-fig-target", "options"),
+            Output("md3-export-fig-target", "value"),
+        ],
+        [
+            Input({"type": EXPORT_FIG_OPEN_TYPE, "index": ALL}, "n_clicks"),
+            Input(MENU_EXPORT_FIG_ID, "n_clicks"),
+            Input("md3-export-fig-cancel", "n_clicks"),
+        ],
+        [
+            State("md3-export-fig-store", "data"),
+            State("md3-active-tab-store", "data"),
+        ],
+    )
+    def _toggle_export_modal(
+        open_btn_clicks: Optional[List[Any]],
+        menu_clicks: Optional[int],
+        cancel_clicks: Optional[int],
+        export_state: Optional[Dict[str, Any]],
+        active_tab: Optional[str],
+    ) -> Tuple[Any, ...]:
+        trig = _triggered_ids(callback_context)
+        state = dict(export_state or {"open": False, "target": None})
+        tab = active_tab if active_tab in _EXPORT_TARGETS else "qligfep"
+        opts = list(_EXPORT_TARGETS[tab])
+        if "md3-export-fig-cancel" in trig:
+            state["open"] = False
+            return state, settings_modal_style(False), opts, state.get("target") or (opts[0]["value"] if opts else None)
+        opened_target = None
+        for tid in trig:
+            if tid == MENU_EXPORT_FIG_ID and menu_clicks:
+                opened_target = opts[0]["value"] if opts else None
+                break
+            if tid.startswith("{"):
+                try:
+                    parsed = json.loads(tid)
+                    if parsed.get("type") == EXPORT_FIG_OPEN_TYPE and any(bool(c) for c in (open_btn_clicks or [])):
+                        opened_target = parsed.get("index")
+                        if opened_target and all(o["value"] != opened_target for o in opts):
+                            opts.insert(0, {"label": str(opened_target), "value": str(opened_target)})
+                        break
+                except Exception:
+                    pass
+        if opened_target is not None:
+            state = {"open": True, "target": opened_target}
+            return state, settings_modal_style(True), opts, opened_target
+        state["open"] = False
+        return state, settings_modal_style(False), opts, state.get("target") or (opts[0]["value"] if opts else None)
+
+    @app.callback(
+        Output("md3-export-fig-dpi", "options"),
+        [Input("md3-export-fig-format", "value")],
+    )
+    def _sync_export_dpi(fmt: Optional[str]) -> List[Dict[str, Any]]:
+        return export_dpi_options(fmt)
+
+    @app.callback(
+        [
+            Output("md3-export-fig-prefs", "data"),
+            Output("md3-export-fig-status", "children"),
+        ],
+        [
+            Input("md3-export-fig-apply", "n_clicks"),
+            Input("md3-export-fig-snapshot", "data"),
+        ],
+        [
+            State("md3-export-fig-format", "value"),
+            State("md3-export-fig-width", "value"),
+            State("md3-export-fig-custom-width", "value"),
+            State("md3-export-fig-dpi", "value"),
+            State("md3-export-fig-bg", "value"),
+            State("md3-export-fig-filename", "value"),
+            State("md3-project-store", "data"),
+        ],
+    )
+    def _handle_export_actions(
+        _apply_clicks: Optional[int],
+        snapshot: Optional[Dict[str, Any]],
+        fmt: Optional[str],
+        width_choice: Optional[str],
+        custom_width: Optional[float],
+        dpi_val: Optional[int],
+        bg_val: Optional[str],
+        filename: Optional[str],
+        project_state: Optional[Dict[str, Any]],
+    ) -> Tuple[Any, Any]:
+        trig = _triggered_ids(callback_context)
+        prefs = {
+            "fmt": fmt or "svg",
+            "width": width_choice or "85",
+            "custom_width": float(custom_width or 120),
+            "dpi": int(dpi_val or 300),
+            "bg": bg_val or "opaque",
+        }
+        if not trig:
+            return no_update, ""
+        if "md3-export-fig-apply" in trig:
+            return (
+                prefs,
+                html_span_msg(
+                    f"Saved export defaults: {(fmt or 'svg').upper()}, "
+                    f"{custom_width if width_choice == 'custom' else width_choice} mm, "
+                    f"{bg_val or 'opaque'}."
+                ),
+            )
+        if "md3-export-fig-snapshot" in trig:
+            if not snapshot or not isinstance(snapshot, dict) or not snapshot.get("data"):
+                return (
+                    prefs,
+                    "No rendered plot data captured yet for that figure (open Analysis view first).",
+                )
+            width_mm = float(custom_width or 120) if width_choice == "custom" else float(width_choice or 85)
+            fmt_clean = str(fmt or "svg").lower()
+            stem = Path(str(filename or "qfep_figure").strip() or "qfep_figure").stem
+            proj_dir = (project_state or {}).get("resolved_root") or (project_state or {}).get("path")
+            out_dir = (Path(str(proj_dir)) / "exports") if proj_dir else (Path.cwd() / "qfep_exports")
+            out_path = out_dir / f"{stem}.{fmt_clean}"
+            try:
+                written = export_figure_file(
+                    snapshot,
+                    fmt=fmt_clean,
+                    width_mm=width_mm,
+                    dpi=int(dpi_val or 300),
+                    background=str(bg_val or "opaque"),
+                    out_path=out_path,
+                )
+                return prefs, f"Saved {fmt_clean.upper()} ({width_mm:g} mm) to {written}"
+            except Exception as exc:
+                return prefs, f"Export failed: {exc}"
+        return no_update, no_update
+
+    def html_span_msg(text: str) -> Any:
+        return get_dash_modules()["html"].Span(text, className="md3-caption")
+
+    if hasattr(app, "clientside_callback"):
+        app.clientside_callback(
+            """
+            function(n_clicks, target_id) {
+                if (!n_clicks) { return window.dash_clientside.no_update; }
+                if (typeof window.__qfepGrabFigure === "function") {
+                    var fig = window.__qfepGrabFigure(target_id);
+                    if (fig) { fig.__ts = Date.now(); return fig; }
+                }
+                return {"__ts": Date.now(), "data": null};
+            }
+            """,
+            Output("md3-export-fig-snapshot", "data"),
+            [Input("md3-export-fig-export", "n_clicks")],
+            [State("md3-export-fig-target", "value")],
         )
 
 

@@ -38,7 +38,7 @@ def require_gui_message(missing: str = "dash") -> str:
     return (
         f"Optional Q-FEP GUI dependency '{missing}' is not installed.\n"
         'Install the GUI extras with:\n    pip install -e ".[gui]"\n'
-        "Base QligFEP/QresFEP/QABFE CLI tools work without [gui]."
+        "Base QligFEP/QresFEP/Q-ABFE CLI tools work without [gui]."
     )
 
 
@@ -159,18 +159,85 @@ def qfep_logo_data_uri(variant: str = "lockup-light") -> str:
     return f"data:image/svg+xml;base64,{encoded}"
 
 
+TOOL_LOGO_TOOLS = ("qfep", "qligfep", "qresfep", "qabfe")
+TOOL_LOGO_STYLES = ("mark", "lockup")
+TOOL_LOGO_THEMES = ("light", "dark")
+TOOL_LABELS = {
+    "qfep": "Q-FEP",
+    "qligfep": "QligFEP",
+    "qresfep": "QresFEP",
+    "qabfe": "Q-ABFE",
+}
+
+
+def tool_logo_filename(tool: str, style: str = "mark", theme: str = "light") -> str:
+    """Return the vendored SVG filename for a Q-FEP suite ``tool`` logo.
+
+    Light theme uses the transparent-background ``*-blue.svg`` artwork, dark theme
+    uses the navy-filled ``*-dark.svg`` artwork. ``qfep`` maps onto the
+    ``qfep-overlap-*`` family (``qfep-overlap-blue.svg`` / ``qfep-overlap-lockup-blue.svg``).
+    """
+    tool_key = str(tool or "").strip().lower()
+    style_key = str(style or "").strip().lower()
+    theme_key = str(theme or "").strip().lower()
+    if tool_key not in TOOL_LOGO_TOOLS:
+        raise ValueError(f"Invalid tool {tool!r}; expected one of {TOOL_LOGO_TOOLS}")
+    if style_key not in TOOL_LOGO_STYLES:
+        raise ValueError(f"Invalid logo style {style!r}; expected one of {TOOL_LOGO_STYLES}")
+    if theme_key not in TOOL_LOGO_THEMES:
+        raise ValueError(f"Invalid logo theme {theme!r}; expected one of {TOOL_LOGO_THEMES}")
+    tone = "dark" if theme_key == "dark" else "blue"
+    if tool_key == "qfep":
+        if style_key == "lockup":
+            return f"qfep-overlap-lockup-{tone}.svg"
+        return f"qfep-overlap-{tone}.svg"
+    return f"{tool_key}-{style_key}-{tone}.svg"
+
+
+def load_tool_logo_svg(tool: str, style: str = "mark", theme: str = "light") -> str:
+    """Load the raw SVG text for a suite tool logo (see :func:`tool_logo_filename`)."""
+    return read_asset_text("logos", tool_logo_filename(tool, style, theme))
+
+
+_TOOL_URI_CACHE = {}  # type: Dict[str, str]
+
+
+def tool_logo_data_uri(tool: str, style: str = "mark", theme: str = "light") -> str:
+    """Return an offline base64 SVG data URI for ``tool`` in {qfep, qligfep, qresfep, qabfe}.
+
+    ``style`` is ``"mark"`` (square glyph) or ``"lockup"`` (glyph + wordmark);
+    ``theme`` is ``"light"`` (transparent ``*-blue.svg``) or ``"dark"`` (``*-dark.svg``).
+    """
+    fname = tool_logo_filename(tool, style, theme)
+    cached = _TOOL_URI_CACHE.get(fname)
+    if cached is not None:
+        return cached
+    svg_bytes = read_asset_text("logos", fname).encode("utf-8")
+    encoded = base64.b64encode(svg_bytes).decode("ascii")
+    uri = f"data:image/svg+xml;base64,{encoded}"
+    _TOOL_URI_CACHE[fname] = uri
+    return uri
+
+
 __all__ = [
     "GuiDependencyError",
     "LOGO_VARIANTS",
     "QFEP_LOGO_VARIANTS",
+    "TOOL_LABELS",
+    "TOOL_LOGO_STYLES",
+    "TOOL_LOGO_THEMES",
+    "TOOL_LOGO_TOOLS",
     "get_asset_path",
     "get_dash_modules",
     "has_dash",
     "load_logo_svg",
     "load_qfep_logo_svg",
     "load_theme_css",
+    "load_tool_logo_svg",
     "logo_data_uri",
     "qfep_logo_data_uri",
     "read_asset_text",
     "require_gui_message",
+    "tool_logo_data_uri",
+    "tool_logo_filename",
 ]

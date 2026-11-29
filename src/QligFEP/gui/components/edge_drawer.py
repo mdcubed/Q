@@ -10,7 +10,14 @@ from scipy.stats import gaussian_kde
 
 from .. import get_dash_modules
 from ..services.qligfep_service import preview_restraint_mapping_3d
-from .graph_view import apply_md3_figure_theme, get_md3_plot_tokens
+from .graph_view import (
+    PUBLICATION_PALETTE,
+    QFEP_FONT_FAMILY,
+    QFEP_GRAPH_CONFIG,
+    apply_md3_figure_theme,
+    format_signed_kcal,
+    get_md3_plot_tokens,
+)
 from .mol_viewer import build_mol_viewer_component
 
 STATUS_SYMBOLS = {
@@ -25,17 +32,63 @@ STATUS_SYMBOLS = {
     "UNKNOWN": "circle-open",
 }
 
+# Chart colours live only in these palette dicts (MD³ publication palette slots).
+FORWARD_COLOR = PUBLICATION_PALETTE[2]
+REVERSE_COLOR = PUBLICATION_PALETTE[4]
+HYSTERESIS_COLOR = PUBLICATION_PALETTE[3]
+WINDOW_BAR_COLOR = PUBLICATION_PALETTE[1]
+OVERLAP_COLOR = PUBLICATION_PALETTE[1]
+OUTLINE_COLOR = PUBLICATION_PALETTE[0]
+NEUTRAL_COLOR = PUBLICATION_PALETTE[7]
+
 STATUS_COLORS = {
-    "SUCCESS": "#028E99",
-    "CRASHED": "#C13536",
-    "FAILED": "#C13536",
-    "TIMEOUT": "#EA6302",
-    "OOM": "#C13536",
-    "CANCELLED": "#9D4489",
-    "MPI_LAUNCH_FAILED": "#C13536",
-    "MISSING": "#8C97A9",
-    "UNKNOWN": "#8C97A9",
+    "SUCCESS": PUBLICATION_PALETTE[2],
+    "CRASHED": PUBLICATION_PALETTE[3],
+    "FAILED": PUBLICATION_PALETTE[3],
+    "TIMEOUT": PUBLICATION_PALETTE[4],
+    "OOM": PUBLICATION_PALETTE[3],
+    "CANCELLED": PUBLICATION_PALETTE[5],
+    "MPI_LAUNCH_FAILED": PUBLICATION_PALETTE[3],
+    "MISSING": PUBLICATION_PALETTE[7],
+    "UNKNOWN": PUBLICATION_PALETTE[7],
 }
+
+ENERGY_TERM_COLORS = {
+    "EQel": PUBLICATION_PALETTE[1],
+    "EQvdW": PUBLICATION_PALETTE[2],
+    "EQbond": PUBLICATION_PALETTE[4],
+    "Eqrstr": PUBLICATION_PALETTE[5],
+}
+
+# Status pills: glyph + word, never colour alone.
+STATUS_PILLS = {
+    "GOOD": ("is-good", "\u25cf Good"),
+    "FAIR": ("is-fair", "\u25b2 Fair"),
+    "BAD": ("is-bad", "\u2715 Bad"),
+    "MISSING": ("is-missing", "\u25cb Missing"),
+}
+
+LAMBDA_AXIS_TITLE = "\u03bb (state 1)"
+DG_AXIS_TITLE = "\u0394G (kcal/mol)"
+
+
+def _rgba(hex_color: str, alpha: float) -> str:
+    """``#RRGGBB`` palette colour → ``rgba(r, g, b, a)`` tint."""
+    h = hex_color.lstrip("#")
+    return "rgba({0}, {1}, {2}, {3})".format(int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), alpha)
+
+
+def _legend_outside_right(tok: Dict[str, str]) -> Dict[str, Any]:
+    """Vertical legend outside the plot area on the right (never overlaps data)."""
+    return {
+        "orientation": "v",
+        "x": 1.02,
+        "xanchor": "left",
+        "y": 1.0,
+        "yanchor": "top",
+        "bgcolor": "rgba(0,0,0,0)",
+        "font": {"family": QFEP_FONT_FAMILY, "size": 12, "color": tok["body"]},
+    }
 
 
 def _add_leg_profile_traces(
@@ -61,7 +114,7 @@ def _add_leg_profile_traces(
             showarrow=False,
             row=row,
             col=col,
-            font={"color": tok["caption"]},
+            font={"color": tok["in_plot_text"]},
         )
         return
 
@@ -79,7 +132,7 @@ def _add_leg_profile_traces(
                     x=rp["lambda_val"],
                     y=rp["fwd_dG"],
                     mode="lines",
-                    line={"color": "rgba(2, 142, 153, 0.25)", "width": 1},
+                    line={"color": _rgba(FORWARD_COLOR, 0.25), "width": 1},
                     name="Fwd rep" if (show_legend and idx == 0) else None,
                     showlegend=False,
                     hoverinfo="skip",
@@ -92,7 +145,7 @@ def _add_leg_profile_traces(
                     x=rp["lambda_val"],
                     y=rp["rev_dG"],
                     mode="lines",
-                    line={"color": "rgba(234, 99, 2, 0.25)", "width": 1, "dash": "dash"},
+                    line={"color": _rgba(REVERSE_COLOR, 0.25), "width": 1, "dash": "dash"},
                     showlegend=False,
                     hoverinfo="skip",
                 ),
@@ -112,7 +165,7 @@ def _add_leg_profile_traces(
                 x=x_poly,
                 y=y_poly,
                 fill="toself",
-                fillcolor="rgba(193, 53, 54, 0.14)",
+                fillcolor=_rgba(HYSTERESIS_COLOR, 0.14),
                 line={"width": 0},
                 name="Hysteresis gap |ΔG_f − ΔG_r|" if show_legend else None,
                 showlegend=show_legend,
@@ -131,7 +184,7 @@ def _add_leg_profile_traces(
                 x=[lam[i] for i in valid_idx] + [lam[i] for i in reversed(valid_idx)],
                 y=upper + list(reversed(lower)),
                 fill="toself",
-                fillcolor="rgba(2, 142, 153, 0.14)",
+                fillcolor=_rgba(FORWARD_COLOR, 0.14),
                 line={"width": 0},
                 name="Mean ± SD" if show_legend else None,
                 showlegend=show_legend,
@@ -146,7 +199,7 @@ def _add_leg_profile_traces(
             x=lam,
             y=fwd_mean,
             mode="lines+markers",
-            line={"color": "#028E99", "width": 2.5},
+            line={"color": FORWARD_COLOR, "width": 2.5},
             marker={"size": 5, "symbol": "triangle-up"},
             name="Forward Σ dG_f" if show_legend else None,
             showlegend=show_legend,
@@ -159,7 +212,7 @@ def _add_leg_profile_traces(
             x=lam,
             y=rev_mean,
             mode="lines+markers",
-            line={"color": "#EA6302", "width": 2.5, "dash": "dash"},
+            line={"color": REVERSE_COLOR, "width": 2.5, "dash": "dash"},
             marker={"size": 5, "symbol": "triangle-down"},
             name="Reverse Σ dG_r (aligned)" if show_legend else None,
             showlegend=show_legend,
@@ -222,10 +275,11 @@ def build_side_by_side_profiles_figure(
     fig.update_layout(
         title="{0} — Cumulative Forward / Reverse ΔG(λ)".format(edge_id),
         height=390,
-        legend={"orientation": "h", "y": -0.20, "x": 0.0},
+        legend=_legend_outside_right(get_md3_plot_tokens(theme)),
+        margin={"l": 64, "r": 24, "t": 72, "b": 56},
     )
-    fig.update_xaxes(title_text="λ (state 1)", autorange="reversed")
-    fig.update_yaxes(title_text="ΔG(λ) (kcal/mol)", col=1, row=1)
+    fig.update_xaxes(title_text=LAMBDA_AXIS_TITLE, autorange="reversed")
+    fig.update_yaxes(title_text=DG_AXIS_TITLE)
     return fig
 
 
@@ -256,7 +310,7 @@ def build_window_energy_breakdown_figure(
             go.Bar(
                 x=[round(x, 3) for x in profiles["lambda_val"]],
                 y=profiles["window_dG"],
-                marker_color="#0167A8",
+                marker_color=WINDOW_BAR_COLOR,
                 name="δΔG(λ_i)",
             ),
             row=1,
@@ -264,16 +318,16 @@ def build_window_energy_breakdown_figure(
         )
     else:
         fig.add_annotation(
-            x=0.5, y=0.0, text="No per-window ΔG data", showarrow=False, row=1, col=1, font={"color": tok["caption"]}
+            x=0.5, y=0.0, text="No per-window ΔG data", showarrow=False, row=1, col=1, font={"color": tok["in_plot_text"]}
         )
 
     if part0_rows:
         x_lam = [r.get("lambda_val") for r in part0_rows]
         term_specs = [
-            ("EQel", "E_el", "#0167A8", "solid"),
-            ("EQvdW", "E_vdW", "#028E99", "solid"),
-            ("EQbond", "E_bonded", "#EA6302", "dash"),
-            ("Eqrstr", "E_restr", "#9D4489", "dot"),
+            ("EQel", "E_el", ENERGY_TERM_COLORS["EQel"], "solid"),
+            ("EQvdW", "E_vdW", ENERGY_TERM_COLORS["EQvdW"], "solid"),
+            ("EQbond", "E_bonded", ENERGY_TERM_COLORS["EQbond"], "dash"),
+            ("Eqrstr", "E_restr", ENERGY_TERM_COLORS["Eqrstr"], "dot"),
         ]
         for key, label, color, dash in term_specs:
             y_vals = [r.get(key) for r in part0_rows]
@@ -292,13 +346,18 @@ def build_window_energy_breakdown_figure(
                 )
     else:
         fig.add_annotation(
-            x=0.5, y=0.0, text="No Part 0 energy table", showarrow=False, row=2, col=1, font={"color": tok["caption"]}
+            x=0.5, y=0.0, text="No Part 0 energy table", showarrow=False, row=2, col=1, font={"color": tok["in_plot_text"]}
         )
 
     apply_md3_figure_theme(fig, theme=theme)
-    fig.update_layout(height=470, title="{0} — Window & Energy Term Diagnostics".format(edge_bundle.get("edge_id", "Edge")))
-    fig.update_xaxes(title_text="λ (state 1)", row=2, col=1, autorange="reversed")
-    fig.update_xaxes(autorange="reversed", row=1, col=1)
+    fig.update_layout(
+        height=470,
+        title="{0} — Window & Energy Term Diagnostics".format(edge_bundle.get("edge_id", "Edge")),
+        legend=_legend_outside_right(tok),
+        margin={"l": 64, "r": 24, "t": 72, "b": 56},
+    )
+    fig.update_xaxes(title_text=LAMBDA_AXIS_TITLE, row=2, col=1, autorange="reversed")
+    fig.update_xaxes(title_text=LAMBDA_AXIS_TITLE, autorange="reversed", row=1, col=1)
     fig.update_yaxes(title_text="δΔG (kcal/mol)", row=1, col=1)
     fig.update_yaxes(title_text="⟨E⟩ (kcal/mol)", row=2, col=1)
     return fig
@@ -318,7 +377,7 @@ def build_replicate_strip_figure(
         leg_data = edge_bundle.get(leg_name, {})
         for rep in leg_data.get("replicates", []):
             status = str(rep.get("status") or "UNKNOWN")
-            color = STATUS_COLORS.get(status, "#8C97A9")
+            color = STATUS_COLORS.get(status, NEUTRAL_COLOR)
             symbol = STATUS_SYMBOLS.get(status, "circle")
             show_leg = status not in legend_statuses
             legend_statuses.add(status)
@@ -333,12 +392,12 @@ def build_replicate_strip_figure(
                 xs.append(idx + x_offset)
                 ys.append(-float(val) if m_key == "dGr" else float(val))
                 hovers.append(
-                    "{0} | Rep {1} ({2}) | {3}: {4:.2f} kcal/mol | runtime={5} | seed={6}".format(
+                    "{0} · Replicate {1} ({2}) · {3} {4} kcal/mol · Runtime {5} · Seed {6}".format(
                         leg_name,
                         rep.get("replicate"),
                         status,
                         m_label,
-                        float(val),
+                        format_signed_kcal(float(val)),
                         rep.get("runtime") or "—",
                         rep.get("seed") or "—",
                     )
@@ -356,7 +415,7 @@ def build_replicate_strip_figure(
                             "color": color,
                             "symbol": symbol,
                             "size": 10 if leg_name == "2.protein" else 8,
-                            "line": {"width": 1.2, "color": "#202B3E" if leg_name == "2.protein" else color},
+                            "line": {"width": 1.2, "color": OUTLINE_COLOR if leg_name == "2.protein" else color},
                         },
                         hovertext=hovers,
                         hoverinfo="text",
@@ -369,10 +428,12 @@ def build_replicate_strip_figure(
         xaxis={
             "tickvals": list(range(len(estimators))),
             "ticktext": [lbl for _, lbl in estimators],
-            "title": "Estimator (left = 1.water, right = 2.protein)",
+            "title": {"text": "Estimator (left: 1.water, right: 2.protein)"},
         },
-        yaxis={"title": "ΔG_leg (kcal/mol)"},
+        yaxis={"title": {"text": "\u0394G leg (kcal/mol)"}},
         height=360,
+        legend=_legend_outside_right(get_md3_plot_tokens(theme)),
+        margin={"l": 64, "r": 24, "t": 56, "b": 56},
     )
     return fig
 
@@ -399,7 +460,7 @@ def build_neq_work_kde_figure(
             yref="paper",
             text="No NEQ switching work logs (neq_1_*.log / neq_0_*.log) in " + leg,
             showarrow=False,
-            font={"color": tok["caption"]},
+            font={"color": tok["in_plot_text"]},
         )
         apply_md3_figure_theme(fig, theme=theme)
         fig.update_layout(height=340, title="NEQ Switching Work Overlap (" + leg + ")")
@@ -411,7 +472,7 @@ def build_neq_work_kde_figure(
                 x=fwd,
                 histnorm="probability density",
                 name="Forward W (1→0)",
-                marker_color="#028E99",
+                marker_color=FORWARD_COLOR,
                 opacity=0.45,
                 nbinsx=25,
             )
@@ -422,7 +483,7 @@ def build_neq_work_kde_figure(
                 x=rev_neg,
                 histnorm="probability density",
                 name="Reverse −W (0→1)",
-                marker_color="#EA6302",
+                marker_color=REVERSE_COLOR,
                 opacity=0.45,
                 nbinsx=25,
             )
@@ -436,7 +497,7 @@ def build_neq_work_kde_figure(
         y_kde_f = gaussian_kde(fwd)(x_grid)
         fig.add_trace(
             go.Scatter(
-                x=x_grid, y=y_kde_f, mode="lines", line={"color": "#028E99", "width": 2.5}, name="KDE P_f(W)"
+                x=x_grid, y=y_kde_f, mode="lines", line={"color": FORWARD_COLOR, "width": 2.5}, name="KDE P_f(W)"
             )
         )
     if rev_neg.size >= 3 and np.std(rev_neg) > 1e-8:
@@ -446,7 +507,7 @@ def build_neq_work_kde_figure(
                 x=x_grid,
                 y=y_kde_r,
                 mode="lines",
-                line={"color": "#EA6302", "width": 2.5, "dash": "dash"},
+                line={"color": REVERSE_COLOR, "width": 2.5, "dash": "dash"},
                 name="KDE P_r(−W)",
             )
         )
@@ -457,9 +518,9 @@ def build_neq_work_kde_figure(
                 x=x_grid,
                 y=overlap,
                 fill="tozeroy",
-                fillcolor="rgba(1, 103, 168, 0.22)",
+                fillcolor=_rgba(OVERLAP_COLOR, 0.22),
                 line={"width": 0},
-                name="Work Overlap",
+                name="Work overlap",
             )
         )
 
@@ -470,8 +531,10 @@ def build_neq_work_kde_figure(
         ),
         barmode="overlay",
         xaxis_title="Work W / −W (kcal/mol)",
-        yaxis_title="Probability Density",
+        yaxis_title="Probability density",
         height=350,
+        legend=_legend_outside_right(tok),
+        margin={"l": 64, "r": 24, "t": 56, "b": 56},
     )
     return fig
 
@@ -496,6 +559,106 @@ def build_edge_3d_payload(
     )
 
 
+def leg_replicate_grade(leg_data: Optional[Dict[str, Any]]) -> str:
+    """Replicate-completion tier of one leg: all succeeded → GOOD, some → FAIR, none → BAD, no runs → MISSING."""
+    reps = (leg_data or {}).get("replicates") or []
+    if not reps:
+        return "MISSING"
+    n_ok = sum(1 for r in reps if str(r.get("status") or "").upper() == "SUCCESS")
+    if n_ok == len(reps):
+        return "GOOD"
+    if n_ok > 0:
+        return "FAIR"
+    return "BAD"
+
+
+def build_status_pill(grade: Any, *, html: Any = None) -> Any:
+    """``html.Span(className="md3-status-pill is-good")`` carrying glyph + word (● Good / ▲ Fair / ✕ Bad / ○ Missing)."""
+    if html is None:
+        html = get_dash_modules()["html"]
+    key = str(grade or "MISSING").upper()
+    cls, text = STATUS_PILLS.get(key, STATUS_PILLS["MISSING"])
+    return html.Span(text, className="md3-status-pill " + cls)
+
+
+def _export_button(graph_id: str, *, html: Any) -> Any:
+    return html.Button(
+        "Export Figure",
+        id={"type": "md3-export-fig-open", "index": graph_id},
+        className="md3-ghost-btn",
+        title="Export figure as SVG, PDF or PNG",
+        n_clicks=0,
+        **{"aria-label": "Export figure"}
+    )
+
+
+def _plot_section(title: str, graph_id: str, fig: go.Figure, *, html: Any, dcc: Any) -> Any:
+    """One ``.md3-card-section``: bold heading + ghost Export Figure button, then the plot (title lives in HTML)."""
+    fig.update_layout(title={"text": ""})
+    return html.Div(
+        className="md3-card-section md3-plot-section",
+        children=[
+            html.Div(
+                className="md3-section-header",
+                children=[
+                    html.H4(title, className="md3-section-title md3-greek"),
+                    _export_button(graph_id, html=html),
+                ],
+            ),
+            dcc.Graph(id=graph_id, figure=fig, config=dict(QFEP_GRAPH_CONFIG)),
+        ],
+    )
+
+
+def _edge_summary_section(edge_bundle: Dict[str, Any], *, html: Any) -> Any:
+    """Header group: edge label, overall grade (if known), per-leg replicate pills and ΔΔG exp readout."""
+    src = edge_bundle.get("from")
+    dst = edge_bundle.get("to")
+    label = "{0} \u2192 {1}".format(src, dst) if src and dst else str(edge_bundle.get("edge_id", "Edge"))
+    items = []  # type: List[Any]
+    if edge_bundle.get("grade"):
+        items.append(
+            html.Div(
+                className="md3-summary-item",
+                children=[html.Span("Edge", className="md3-caption"), build_status_pill(edge_bundle.get("grade"), html=html)],
+            )
+        )
+    for leg in ("1.water", "2.protein"):
+        leg_data = edge_bundle.get(leg) or {}
+        reps = leg_data.get("replicates") or []
+        n_ok = sum(1 for r in reps if str(r.get("status") or "").upper() == "SUCCESS")
+        items.append(
+            html.Div(
+                className="md3-summary-item",
+                children=[
+                    html.Span(leg, className="md3-caption"),
+                    build_status_pill(leg_replicate_grade(leg_data), html=html),
+                    html.Span("{0}/{1}".format(n_ok, len(reps)), className="md3-num"),
+                    html.Span(" replicates", className="md3-caption"),
+                ],
+            )
+        )
+    ddg_exp = edge_bundle.get("ddg_exp")
+    if ddg_exp is not None:
+        items.append(
+            html.Div(
+                className="md3-summary-item",
+                children=[
+                    html.Span("\u0394\u0394G exp", className="md3-caption md3-greek"),
+                    html.Span(format_signed_kcal(ddg_exp), className="md3-num"),
+                    html.Span(" kcal/mol", className="md3-caption"),
+                ],
+            )
+        )
+    return html.Div(
+        className="md3-card-section md3-edge-summary",
+        children=[
+            html.H4(label, className="md3-section-title"),
+            html.Div(className="md3-summary-row", children=items),
+        ],
+    )
+
+
 def build_edge_drawer_component(
     edge_bundle: Optional[Dict[str, Any]] = None,
     nodes_lookup: Optional[Dict[str, Dict[str, Any]]] = None,
@@ -504,7 +667,7 @@ def build_edge_drawer_component(
     theme: str = "light",
     drawer_id: str = "qlig-edge-drawer",
 ) -> Any:
-    """Build Dash Edge Deep-Dive drawer component (profiles, energy breakdown, strip, NEQ, 3D)."""
+    """Build Dash Edge Deep-Dive drawer: exactly one ``.md3-card`` root with flat ``.md3-card-section`` groups."""
     dash_mods = get_dash_modules()
     dcc = dash_mods["dcc"]
     html = dash_mods["html"]
@@ -519,7 +682,7 @@ def build_edge_drawer_component(
                     children=[html.Span(className="md3-eyebrow-rule"), html.Span("Edge Deep-Dive")],
                 ),
                 html.P(
-                    "Click an edge on the perturbation map, an outlier point, or `Inspect` in the table.",
+                    "Select an edge on the perturbation map, a point in a correlation plot or a row in the triage table.",
                     className="md3-caption",
                 ),
             ],
@@ -535,26 +698,40 @@ def build_edge_drawer_component(
             className="md3-eyebrow",
             children=[
                 html.Span(className="md3-eyebrow-rule"),
-                html.Span("Edge Deep-Dive · " + str(edge_bundle.get("edge_id"))),
+                html.Span("Edge Deep-Dive \u00b7 " + str(edge_bundle.get("edge_id"))),
             ],
         ),
-        dcc.Graph(id=drawer_id + "-profiles", figure=fig_profiles),
-        dcc.Graph(id=drawer_id + "-energy", figure=fig_energy),
-        dcc.Graph(id=drawer_id + "-strip", figure=fig_strip),
+        _edge_summary_section(edge_bundle, html=html),
+        _plot_section(
+            "Cumulative Forward / Reverse \u0394G(\u03bb)", drawer_id + "-profiles", fig_profiles, html=html, dcc=dcc
+        ),
+        _plot_section("Window & Energy Term Diagnostics", drawer_id + "-energy", fig_energy, html=html, dcc=dcc),
+        _plot_section("Replicate Estimators & SLURM Status", drawer_id + "-strip", fig_strip, html=html, dcc=dcc),
     ]
 
     if edge_bundle.get("protocol") == "neq":
         fig_neq = build_neq_work_kde_figure(edge_bundle, leg="2.protein", theme=theme)
-        children.append(dcc.Graph(id=drawer_id + "-neq-kde", figure=fig_neq))
+        children.append(
+            _plot_section("NEQ Switching Work Distributions", drawer_id + "-neq-kde", fig_neq, html=html, dcc=dcc)
+        )
 
     if nodes_lookup is not None:
         scene = build_edge_3d_payload(edge_bundle, nodes_lookup, theme=theme)
         children.append(
-            build_mol_viewer_component(
-                scene["viewer_spec"],
-                theme=theme,
-                component_id=drawer_id + "-3d",
-                height="280px",
+            html.Div(
+                className="md3-card-section md3-plot-section",
+                children=[
+                    html.Div(
+                        className="md3-section-header",
+                        children=[html.H4("Ligand Pair & Restraint Mapping", className="md3-section-title")],
+                    ),
+                    build_mol_viewer_component(
+                        scene["viewer_spec"],
+                        theme=theme,
+                        component_id=drawer_id + "-3d",
+                        height="280px",
+                    ),
+                ],
             )
         )
 

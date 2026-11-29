@@ -1,15 +1,15 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/qfep-overlap-lockup-dark.svg">
-    <img src="assets/qfep-overlap-lockup-light.svg" alt="Q-FEP GUI — Interactive MD³ Workbench" width="320">
+    <img src="assets/qfep-overlap-lockup-blue.svg" alt="Q-FEP GUI — Interactive MD³ Workbench" width="320">
   </picture>
 </p>
 
-# Q-FEP GUI — Interactive Workbench User Guide
+# Q-FEP GUI v2.0 — Interactive Workbench User Guide
 
-**Q-FEP GUI** is an offline-first, Plotly Dash + MD³-themed workbench uniting **QligFEP** (ligand RBFE), **QresFEP** (protein residue mutation FEP), and **QABFE** (absolute binding & hydration free energy), plus **Cluster Profiles** management.
+**Q-FEP GUI** is an offline-first, Plotly Dash + MD³-themed workbench uniting **`QligFEP`** (ligand RBFE), **`QresFEP`** (protein residue mutation FEP), and **`Q-ABFE`** (absolute binding & hydration free energy), plus **Settings → Cluster Profiles**.
 
-Base **Q** / **QligFEP** / **QresFEP** / **QABFE** CLI workflows remain completely lightweight and usable without GUI dependencies installed.
+Base **Q** / **QligFEP** / **QresFEP** / **Q-ABFE** CLI workflows remain completely lightweight and usable without GUI dependencies installed.
 
 ---
 
@@ -47,15 +47,17 @@ Optional startup flags:
 qfep-gui --project /path/to/fep_project --theme light --host 127.0.0.1 --port 8050
 ```
 
-- `--theme {light,dark}`: Light theme (Navy & Blue on Cream `#FBF9F3`, default for tables & maps) or Dark theme (Cream & Navy `#0B1A33` with Gold accents).
-- `--project <dir>`: Auto-loads `qfep_project.json` or auto-detects `QligFEP` (`1.water` + `2.protein` / `4_fep/`), `QresFEP` (`protein` + `tripeptide` / `legs/`), and `QABFE` (`run_manifest.json` / `water` + `complex` / batch parent directories).
+- `--theme {light,dark}`: Light theme (`#FBF9F3` cream + `#2A5A99` blue accent, zero gold) or Dark theme (`#0B1A33` navy + cream/`#D4AF5A` gold accents), persisted in browser `localStorage`.
+- `--project <dir>`: Auto-loads `qfep_project.json` or auto-detects `QligFEP` (`1.water` + `2.protein` / `4_fep/`), `QresFEP` (`protein` + `tripeptide` / `legs/`), and `Q-ABFE` (`run_manifest.json` / `water` + `complex` / batch parent directories).
 
-### Interactive Workspace Browser, Progress/ETA Dock & Demo Pack
+### Starting Page, Menus, Workspace Browser & Demo Pack
 
-- **Header & Workspace Bar:** Displays the theme-synchronized `Q-FEP` lockup alongside the **Workspace** input, **`Browse…`** modal trigger, **`Load Project`** button, live workflow status pill, and segmented **Setup & Export | Load & Analyze** switcher.
-- **Directory Browser (`Browse…`):** Browse server/local folders with breadcrumbs, quick filter, parent navigation, workflow badges, and one-click bookmarks (**Demo Data**, **Tutorials**, **Current Workspace**, **Home**). Clicking **Select & Load Folder** updates the workspace bar and closes the modal.
-- **Non-Blocking Load & Activity Dock:** Dataset parsing executes asynchronously in `JobRunner` while an animated progress banner shows `%`, step label, elapsed wall time, and ETA (`md3-progress-banner`). Completion automatically syncs `md3-project-store` and activates the matching workflow tab (`QligFEP`, `QresFEP`, or `QABFE`), while the bottom **Activity Dock** (`md3-activity-dock`) provides instant access to streaming Job Logs.
-- **Lightweight Demo Data Pack (`gui_demo_data/`):** Pick **`Demo Data`** inside `Browse…` (or pass `--project ../gui_demo_data/<folder>`) to explore all 6 pre-completed datasets (`~34 MB` total): `01_qligfep_windowed_tyk2`, `02_qligfep_windowed_5ht2a_2cb_2ch`, `03_qligfep_neq_tyk2`, `04_qresfep_t4l`, `05_qabfe_eq_batch`, and `06_qabfe_neq`.
+- **Starting Page & Big Method Chooser:** Opens with **New Project**, **Open Project**, and **Quick Open** recents/demos, plus desktop dropdown menus (**File · Method · View · Settings**). **New Project** presents large `QligFEP`, `QresFEP`, and `Q-ABFE` method cards; clicking a card opens its Mode A Setup workspace.
+- **Sticky Header, Context Bar & 6-Region Analysis Shell:** Inside the workspace, a single segmented **Setup / Analyze** switch toggles Mode A vs Mode B. Mode B uses a responsive 6-region shell (`200 px` sticky On-This-Page section index, `>= 640 px` main column, `320 px` sticky Inspector collapsing to a `40 px` drawer rail below `1440 px`, and a `32 px` activity footer).
+- **Directory Browser (`Browse`):** Browse server/local folders with breadcrumbs, quick filter, parent navigation, workflow badges, and one-click bookmarks (**Demo Data**, **Tutorials**, **Current Workspace**, **Home**). Clicking **Select & Load Folder** updates the workspace bar and closes the modal.
+- **Non-Blocking Load & Activity Dock:** Dataset parsing executes asynchronously in `JobRunner` while an animated progress banner shows `%`, step label, elapsed wall time, and ETA (`md3-progress-banner`). Completion automatically syncs `md3-project-store` and activates the matching workflow tab (`QligFEP`, `QresFEP`, or `Q-ABFE`), while the bottom **Activity Dock** (`md3-activity-dock`) provides instant access to streaming Job Logs.
+- **Export Figure (`SVG`, `PDF`, `PNG`):** Open from **File → Export Figure** or any plot card's **Export Figure** ghost button to export at journal widths (`85 mm`, `114 mm`, `174 mm`, or `Custom`), `300 / 600 DPI` (PNG), and opaque/transparent background.
+- **Lightweight Demo Data Pack (`gui_demo_data/`):** Pick **`Demo Data`** inside `Browse` (or pass `--project ../gui_demo_data/<folder>`) to explore all 6 pre-completed datasets (`~34 MB` total): `01_qligfep_windowed_tyk2`, `02_qligfep_windowed_5ht2a_2cb_2ch`, `03_qligfep_neq_tyk2`, `04_qresfep_t4l`, `05_qabfe_eq_batch`, and `06_qabfe_neq`.
 
 ---
 
@@ -122,9 +124,9 @@ If no `ControlMaster` socket is open, `qfep-gui` silently falls back to Tier 1 O
 
 ## 5. Tabs, Visual Accessibility & Offline Reports
 
-- **QligFEP:** Protein/sphere setup, aligned 2D ligand overview, interactive perturbation map (`dash-cytoscape`), **Output Compaction & Scratch Dir** Mode A controls (`--compact-outputs` / `--no-compact-outputs`, `--scratch-dir`), basis cycle closure & WLS/MLE `ΔG`, side-by-side forward/reverse `ΔG(λ)`, replicate strip & NEQ work KDE plots, and interactive `ΔΔG`/`ΔG` correlation plots.
-- **QresFEP:** PDB residue parser, Alanine Scan generator, `-cog` vs per-mutation sphere boundary check, Mode A **Output Compaction & Node-Local Scratch Dir** overrides, 3D mutation `ΔΔG` heatmap, and 4-panel Protein/Tripeptide `FEP1`/`FEP2` stage convergence curves.
-- **QABFE:** `abfe`/`hydration` and `eq`/`neq` setup (`3fs` HMR, **`--compact-outputs`** checklist toggle & **Node-Local Scratch Dir** override), 3D Boresch anchor preview + collinearity warnings (`< 20°` / `> 160°`), thermodynamic cycle waterfall, MBAR overlap matrix `O_ij` (`< 0.03` highlighting), and multi-ligand batch analysis.
-- **Cluster Profiles:** Inspect built-in `CLUSTER_DICT` profiles (`CSB`, `SNELLIUS`, `ILF`, `ILF_SERIAL`, `LOCAL`, etc.) and edit/persist `NODES`, `NTASKS`, `ACCOUNT`, `TIME`, `MODULES`, `SCRATCH_DIR`, `COMPACT_OUTPUTS`, and `ARCHIVE_LOGS` to `~/.qgui/clusters.json`.
-- **Colorblind-Safe Encoding:** Convergence grades pair hue, symbol, and line style (`✓ Good` `#028E99` teal solid, `▲ Fair` `#EA6302` amber dashed, `✕ Bad` `#C13536` crimson dotted, `○ Missing` `#8C97A9` slate thin-dashed) — never red-vs-green.
+- **QligFEP:** Protein/sphere setup (`↺ Reset View`), aligned 2D ligand overview, interactive perturbation map editor (`Add Edge` / `Remove Edge` with immediate RDKit MCS/LOMAP similarity scores + **Intermediate Compound Designer**), ON/OFF toggles & labeled settings (`3fs` HMR, Fast Nonbonded, **Output Compaction & Scratch Dir**), **`DirectSlurmBackend`** auto-submission on HPC vs offline Slurm bundles locally, linked selection across map / AG Grid triage (`● Good`, `▲ Fair`, `✕ Bad` filter chips) / `qfep`-templated correlation plots / Sticky Edge Inspector / Edge Deep-Dive, and reversible exclusions with bottom restore banner.
+- **QresFEP:** PDB residue parser, Alanine Scan generator, `-cog` vs per-mutation sphere boundary check, ON/OFF switches for HMR / **Output Compaction & Node-Local Scratch Dir**, sticky **Mutation Inspector**, 3D mutation `ΔΔG` heatmap (`↺ Reset View`), and 4-panel Protein/Tripeptide `FEP1`/`FEP2` stage convergence curves.
+- **Q-ABFE:** `abfe`/`hydration` and `eq`/`neq` setup (ON/OFF toggles for `3fs` HMR, Fast Nonbonded, and **`--compact-outputs`** + **Node-Local Scratch Dir** override), 3D Boresch anchor preview + collinearity warnings (`< 20°` / `> 160°`) + `↺ Reset View`, sticky **Cycle Inspector**, thermodynamic cycle waterfall, MBAR overlap matrix `O_ij` (`< 0.03` highlighting), and multi-ligand batch analysis.
+- **Cluster Profiles (Settings Modal / Tab):** Inspect built-in `CLUSTER_DICT` profiles (`CSB`, `SNELLIUS`, `ILF`, `ILF_SERIAL`, `LOCAL`, etc.) and edit or persist `NODES`, `NTASKS`, `ACCOUNT`, `TIME`, `MODULES`, `SCRATCH_DIR`, `COMPACT_OUTPUTS`, and `ARCHIVE_LOGS` to `~/.qgui/clusters.json`.
+- **Colorblind-Safe Encoding:** Convergence grades pair hue, symbol, and line style (`● Good` `#028E99` teal solid, `▲ Fair` `#EA6302` amber dashed, `✕ Bad` `#C13536` crimson dotted, `○ Missing` `#8C97A9` slate thin-dashed) — never red-vs-green.
 - **Offline Reports & Publication Figures (`QligFEP.gui.reports`):** Export standalone zero-CDN HTML convergence reports (`generate_convergence_report`) or MD³ Publication Figure bundles (`export_workflow_publication_bundle`) with `#FFFFFF` backgrounds, `Arial` typography, and the MD³ working palette.

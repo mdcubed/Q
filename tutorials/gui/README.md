@@ -1,15 +1,20 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../../docs/assets/qfep-overlap-lockup-dark.svg">
-    <img src="../../docs/assets/qfep-overlap-lockup-light.svg" alt="Q-FEP GUI — Interactive MD³ Workbench" width="320">
+    <img src="../../docs/assets/qfep-overlap-lockup-blue.svg" alt="Q-FEP GUI — Interactive MD³ Workbench" width="320">
   </picture>
 </p>
 
-# Q-FEP GUI Tutorial — Interactive MD³ Workbench
+# Q-FEP GUI v2.0 Tutorial — Interactive MD³ Workbench
 
-[Q](../../README.md) · [All Tutorials](../README.md) · [QABFE Walkthrough](../qabfe/README.md) · [GUI Reference](../../docs/qfep_gui.md)
+[Q](../../README.md) · [All Tutorials](../README.md) · [Q-ABFE Walkthrough](../qabfe/README.md) · [GUI Reference](../../docs/qfep_gui.md)
 
-**Q-FEP GUI** (`qfep-gui`) is an offline-first Plotly Dash + MD³ visual identity workbench uniting **QligFEP**, **QresFEP**, **QABFE**, and **Cluster Profiles** (`CLUSTER_DICT` + `~/.qgui/clusters.json`). It works locally, over firewalled HPC SSH tunnels, and in zero-network offline bundle mode.
+**Q-FEP GUI** (`qfep-gui`) is an offline-first Plotly Dash + MD³ visual identity workbench uniting **`QligFEP`**, **`QresFEP`**, **`Q-ABFE`**, and **Settings → Cluster Profiles** (`CLUSTER_DICT` + `~/.qgui/clusters.json`). It works locally, directly on HPC login/compute nodes via `DirectSlurmBackend`, over firewalled SSH tunnels (`SSHSlurmBackend`), and in zero-network offline bundle mode (`OfflineBundleBackend`).
+
+### GUI v2.0 Workflow Highlights
+- **Focused Starting Page & Desktop Menus:** Opens cleanly with **New Project** (Mode A setup), **Open Project** (Mode B analysis), **Quick Open** recents/demos, and **File · Method · View · Settings** dropdown menus.
+- **Big Method Icon Chooser:** Select **QligFEP**, **QresFEP**, or **Q-ABFE** (custom transparent SVG icons bundled offline) to enter that tool cleanly, then switch between **Setup** and **Analyze** via a single segmented header control.
+- **6-Region Sticky Analysis Shell:** Responsive layout (`200 px` sticky On-This-Page index · flexible main column · `320 px` sticky Inspector collapsing cleanly below `1440 px`, plus `32 px` fixed activity readout), persistent Light (`#2A5A99` on `#FBF9F3`) / Dark (`#D4AF5A` on `#0B1A33`) localStorage theme toggle, and a unified **Export Figure** dialog (`SVG` / `PDF` / `PNG`, `85 / 114 / 174 mm`, `300 / 600 DPI`).
 
 ---
 
@@ -39,14 +44,14 @@ Start the Dash server on `http://127.0.0.1:8050`:
 qfep-gui --project /path/to/fep_project --theme light --host 127.0.0.1 --port 8050
 ```
 
-- `--theme {light,dark}`: **Light** (`#FBF9F3` cream + navy/blue, default for tables & maps) or **Dark** (`#0B1A33` navy + cream/gold accents).
-- `--project <dir>`: Auto-loads `qfep_project.json` or auto-detects `QligFEP` (`1.water` + `2.protein` / `4_fep/`), `QresFEP` (`protein` + `tripeptide` / `legs/`), and `QABFE` (`run_manifest.json`, `water` + `complex`, or batch parent directories).
+- `--theme {light,dark}`: **Light** (`#FBF9F3` cream + `#2A5A99` blue accent, zero gold) or **Dark** (`#0B1A33` navy + cream/`#D4AF5A` gold accents), persisted across sessions via `localStorage`.
+- `--project <dir>`: Auto-loads `qfep_project.json` or auto-detects `QligFEP` (`1.water` + `2.protein` / `4_fep/`), `QresFEP` (`protein` + `tripeptide` / `legs/`), and `Q-ABFE` (`run_manifest.json`, `water` + `complex`, or batch parent directories).
 
 ### Interactive Workspace Browser, Progress/ETA Dock & Curated Demo Pack
 
-Instead of copying long cluster paths manually, click **`Browse…`** in the workspace bar:
+Instead of copying long cluster paths manually, click **`Browse`** in the workspace bar:
 - **Bookmarks & Workflow Badges:** Jump straight to **Demo Data**, **Tutorials**, **Current Workspace**, or **Home**, filter folders live, walk breadcrumbs, and preview detected workflows before loading.
-- **Non-Blocking Load with Progress & ETA:** Clicking **Select & Load Folder** (or **Load Project**) runs analysis asynchronously inside `JobRunner`, displaying an animated `#md3-progress-banner` (`%`, active step, elapsed wall time, and ETA) above a sticky bottom **Activity Dock** (`md3-activity-dock`) with expandable **Job Logs**. Once finished, the matching tab (`QligFEP`, `QresFEP`, or `QABFE`) activates automatically.
+- **Non-Blocking Load with Progress & ETA:** Clicking **Select & Load Folder** (or **Load Project**) runs analysis asynchronously inside `JobRunner`, displaying an animated `#md3-progress-banner` (`%`, active step, elapsed wall time, and ETA) above a sticky bottom **Activity Dock** (`md3-activity-dock`) with expandable **Job Logs**. Once finished, the matching tab (`QligFEP`, `QresFEP`, or `Q-ABFE`) activates automatically.
 - **6-Dataset Demo Pack (`gui_demo_data/`, `~34 MB`):** Click the **Demo Data** bookmark to inspect lightweight real ILF Grid benchmarks (`01_qligfep_windowed_tyk2`, `02_qligfep_windowed_5ht2a_2cb_2ch`, `03_qligfep_neq_tyk2`, `04_qresfep_t4l`, `05_qabfe_eq_batch`, and `06_qabfe_neq`).
 
 ### HPC Cluster Launch via SSH Tunnel
@@ -100,30 +105,30 @@ When you run `qfep-gui` locally and want direct push / `sbatch` / `squeue` / lig
 
 ### Tab 1 — `QligFEP` (Ligand RBFE)
 
-- **Mode A (Setup & Export):** Configure protein/sphere 3D preview (`build_mol_viewer_component`), inspect ligand readiness (`Overview` table), build or edit edges (`qlomap`, `qkonnektor`, `qmapfep` add/delete edge), pick `2fs` vs `3fs` HMR (`hmr_mass=2.5`) + `ILF_SERIAL`, choose **Output Compaction** (`--compact-outputs` / `--no-compact-outputs`) & **Node-Local Scratch Dir** (`--scratch-dir`), and export a `setupFEP` cluster bundle.
+- **Mode A (Setup & Interactive FEP+ Map Editor):** Configure protein/sphere 3D preview (`build_mol_viewer_component` with **`↺ Reset View`**), inspect ligand readiness (`Overview` table), interactively **Add/Remove Edges** with live **RDKit MCS/LOMAP similarity scores** on edges & cycle-closure suggestions, use the **Intermediate Compound Designer** (auto-suggested MCS bridges or custom SMILES preview) to strengthen weak edges or close cycles, toggle **HMR 3.0 fs**, **Fast Nonbonded**, and **Compact Outputs** via ON/OFF switches + labeled settings, and auto-dispatch (`sbatch` via `DirectSlurmBackend`/`SSHSlurmBackend` on HPC, or local bundle locally).
 - **Mode B (Triage & Analysis):**
-  - **Interactive Perturbation Map (`dash-cytoscape`):** 2D aligned RDKit ligand nodes, colorblind-safe edge grades, basis cycle highlighting, and label toggles (`BAR`, `CCC`, `Exp`, `Hysteresis`, `Replicates`).
-  - **Non-destructive exclusions:** Toggle suspect edges/nodes off to recompute cycle-closure MLE/WLS $\Delta G$ (`solve_cycle_closure_mle`) live without altering disk files.
-  - **Edge Deep-Dive Drawer:** Inspect Water vs. Protein forward/reverse $\Delta G(\lambda)$, per-window $\delta\Delta G(\lambda_i)$, Part 0 energy breakdown, replicate estimator strip plot, or NEQ² $P_f(W)$ vs. $P_r(-W)$ KDE overlap.
-  - **Correlation & Triage:** Switch between `BAR`, `CCC-BAR`, `OS`, `Zwanzig`, and `NEQ-BAR` with $\pm 1$/$\pm 2$ kcal/mol bands and bootstrapped `RMSE`, `MUE`, `Kendall τ`, and `Spearman ρ`.
+  - **Linked Selection Across 4 Views:** Click an edge on the perturbation map (`↺ Reset View` included), a row in the AG Grid triage table, or a point in either `ΔΔG` / `ΔG` correlation plot (`qfep` Plotly template with non-overlapping legend & signed residual colourbar) to synchronize the **Sticky Right Edge Inspector** and **Edge Deep-Dive** card simultaneously.
+  - **Filter Chips & Non-Destructive Exclusions:** One-click filter chips with counts (`All`, `● Good`, `▲ Fair`, `✕ Bad`, `Cycle Error > 1 kcal/mol`, `Excluded`) plus per-edge Exclude/Restore with a bottom warning banner (`▲ N edges excluded... · Restore`).
+  - **Edge Deep-Dive & Export Figure:** Inspect Water vs. Protein forward/reverse `ΔG(λ)`, per-window `δΔG(λ_i)`, Part 0 energy breakdown, replicate strip plot, or NEQ² work KDE overlap, and export publication-grade `SVG`/`PDF`/`PNG` figures directly from plot card headers or `File → Export Figure`.
 
 ### Tab 2 — `QresFEP` (Protein Residue Mutation FEP)
 
-- **Mode A (Setup & Validation):** Parse protein chains/residues, generate an **Alanine Scan** within cutoff Å of a bound ligand or site, choose per-mutation spheres vs. shared `-cog` sphere (`boundary = radius − neutralization_offset` check), pick `OPLSAAM` or `AMBER14sb` + `3fs` HMR, override **Output Compaction & Logs** or **Node-Local Scratch Dir**, and export.
-- **Mode B (3D Heatmap & 4-Panel Convergence):** View the diverging 3D mutation $\Delta\Delta G$ color map on the receptor, inspect the 4-panel stage-split $\Delta G(\lambda)$ curves (`Protein FEP1`, `Protein FEP2`, `Tripeptide FEP1`, `Tripeptide FEP2`, automatically handling `GLY` reverse and `start="0.5"` split directions), residue-ordered $\Delta\Delta G \pm \text{SEM}$ bars, and `ΔΔG_calc` vs. `ΔΔG_exp` scatter.
+- **Mode A (Setup & Validation):** Parse protein chains/residues, generate an **Alanine Scan** within cutoff Å of a bound ligand or site, choose per-mutation spheres vs. shared `-cog` sphere (`boundary = radius − neutralization_offset` check), pick `OPLSAAM` or `AMBER14sb` with ON/OFF toggles for `3fs` HMR & **Output Compaction**, and export or submit.
+- **Mode B (3D Heatmap & 4-Panel Convergence):** Runs inside the 6-region sticky analysis shell with **Mutation Inspector**, diverging 3D receptor `ΔΔG` heatmap (`↺ Reset View`), 4-panel stage-split `ΔG(λ)` curves (`Protein FEP1/2`, `Tripeptide FEP1/2`), residue-ordered `ΔΔG ± SEM` bars, and `ΔΔG_calc` vs. `ΔΔG_exp` scatter.
 
-### Tab 3 — `QABFE` (Absolute Binding & Hydration Free Energy)
+### Tab 3 — `Q-ABFE` (Absolute Binding & Hydration Free Energy)
 
-- **Mode A (Setup & 3D Boresch Anchor Preview):** Configure `abfe` or `hydration`, `eq` or `neq`, `charge_mode` (`coion` / `pb` / `auto` / `none`), `softcore_method` (`beutler` / `gapsys`), `--timestep 3fs --hmr-mass 2.5 --fast-nonbond on --nb-precision double`, **`--compact-outputs`** toggle + **Node-Local Scratch Dir**, and `ILF_SERIAL`. Click **Preview 3D Boresch Anchors** to inspect the 6 selected atoms (`p1–p3`, `l1–l3`), equilibrium $(r, \theta_A, \theta_B, \phi_A, \phi_B, \phi_C)$, analytical vs. quadrature $\Delta G_{\text{restr,bulk}}$, and collinearity margin.
+- **Mode A (Setup & 3D Boresch Anchor Preview):** Configure `abfe` or `hydration`, `eq` or `neq`, `charge_mode` (`coion` / `pb` / `auto` / `none`), `softcore_method` (`beutler` / `gapsys`), ON/OFF switches for **`HMR 3.0 fs`**, **`Fast Nonbonded`**, and **`Compact Outputs`**, and `ILF_SERIAL`. Click **Preview 3D Boresch Anchors** to inspect the 6 selected atoms (`p1–p3`, `l1–l3`), collinearity margins, and `↺ Reset View`.
 - **Mode B (Cycle Waterfall, Overlap & Batch Correlation):**
+  - Runs inside the 6-region sticky analysis shell with **Cycle Inspector** and Export Figure buttons on all plots:
   - **Thermodynamic Cycle Waterfall & Component Table:** Breaks down `water/{1.elec,2.vdw}`, `complex/{1.restr,2.elec,3.vdw}`, $\Delta G_{\text{restr,bulk}}$, $\Delta G_{\text{sym}}$, and $\Delta G_{\text{charge}}$ into $\Delta G^\circ_{\text{bind}}$ or $\Delta G_{\text{hyd}}$.
   - **MBAR Overlap Matrix ($O_{ij}$):** Flags any adjacent state pair with $O_{i,i+1} < 0.03$ (`LOW_OVERLAP`).
   - **Stage / NEQ Curves & Boresch Diagnostics:** Inspect cumulative Eq $\Delta G(\lambda)$ or NEQ $P_f(W)$ vs. $P_r(-W)$ distributions, and view `*.boresch` time-series + histograms with shaded `< 20°` and `> 160°` collinear danger zones.
   - **Multi-Ligand Batch View:** Load a batch parent directory cleanly (safe on partial/running ligands) and inspect $\Delta G_{\text{calc}}$ vs. $\Delta G_{\text{exp}}$ statistics.
 
-### Tab 4 — `Cluster Profiles`
+### Settings → Cluster Profiles
 
-Inspect all built-in `CLUSTER_DICT` profiles (`ILF`, `ILF_SERIAL`, `SNELLIUS`, `CSB`, `LOCAL`, etc.) and edit or save custom presets—including `SCRATCH_DIR`, `COMPACT_OUTPUTS`, and `ARCHIVE_LOGS`—to `~/.qgui/clusters.json`.
+Accessible from **Settings → Cluster Profiles & Scheduler** (as well as the `Cluster Profiles` tab) to inspect built-in `CLUSTER_DICT` profiles (`ILF`, `ILF_SERIAL`, `SNELLIUS`, `CSB`, `LOCAL`, etc.) and edit or save custom presets—including `SCRATCH_DIR`, `COMPACT_OUTPUTS`, and `ARCHIVE_LOGS`—to `~/.qgui/clusters.json`.
 
 ---
 
@@ -135,10 +140,10 @@ Across all tables, maps, and badges, convergence quality pairs **hue + symbol + 
 
 | Grade | Symbol & Border | Hex Color | Meaning |
 | --- | --- | --- | --- |
-| **Good** | `✓` / `●` solid | `#028E99` (Teal) | Converged (`O_adj >= 0.03`, hysteresis and SEM within thresholds) |
-| **Fair** | `▲` dashed | `#EA6302` (Amber) | Moderate hysteresis, low overlap warning, or `EXTEND_SWITCHING_TIME` |
-| **Bad** | `✕` / `◆` dotted | `#C13536` (Crimson) | Failed/missing replicates, incomplete windows, or `COLLINEAR_RISK` |
-| **Missing** | `○` thin-dashed | `#8C97A9` (Slate) | Not yet finished or empty directory |
+| **● Good** | `●` solid | `#028E99` (Teal) | Converged (`O_adj >= 0.03`, hysteresis and SEM within thresholds) |
+| **▲ Fair** | `▲` dashed | `#EA6302` (Amber) | Moderate hysteresis, low overlap warning, or `EXTEND_SWITCHING_TIME` |
+| **✕ Bad** | `✕` dotted | `#C13536` (Crimson) | Failed/missing replicates, incomplete windows, or `COLLINEAR_RISK` |
+| **○ Missing** | `○` thin-dashed | `#8C97A9` (Slate) | Not yet finished or empty directory |
 
 ### Targeted Resubmission (`resubmit_selected.sh`)
 

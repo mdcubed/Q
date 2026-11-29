@@ -1,4 +1,4 @@
-"""Top-level tab registry for Q-FEP GUI (QligFEP, QresFEP, QABFE, Cluster Profiles).
+"""Top-level tab registry for Q-FEP GUI (QligFEP, QresFEP, Q-ABFE, Cluster Profiles).
 
 Tab submodules are imported inside the registry/registration functions rather than
 at package import time so importing ``QligFEP.gui.tabs.cluster_tab`` from service
@@ -43,7 +43,7 @@ def build_qresfep_tab(*args: Any, **kwargs: Any) -> Any:
 
 
 def build_qabfe_tab(*args: Any, **kwargs: Any) -> Any:
-    """Build the QABFE workbench tab."""
+    """Build the Q-ABFE workbench tab."""
     from .qabfe_tab import build_qabfe_tab as _impl
 
     return _impl(*args, **kwargs)
@@ -64,14 +64,14 @@ def register_qresfep_callbacks(app: Any, *args: Any, **kwargs: Any) -> None:
 
 
 def register_qabfe_callbacks(app: Any, *args: Any, **kwargs: Any) -> None:
-    """Register QABFE callbacks on ``app``."""
+    """Register Q-ABFE callbacks on ``app``."""
     from .qabfe_tab import register_qabfe_callbacks as _impl
 
     _impl(app, *args, **kwargs)
 
 
 def default_tab_registry() -> Dict[str, TabSpec]:
-    """Return ordered default tabs: QligFEP, QresFEP, QABFE, and Cluster Profiles."""
+    """Return ordered default tabs: QligFEP, QresFEP, Q-ABFE, and Cluster Profiles."""
     tabs = [
         TabSpec(
             tab_id="qligfep",
@@ -98,7 +98,7 @@ def default_tab_registry() -> Dict[str, TabSpec]:
         ),
         TabSpec(
             tab_id="qabfe",
-            label="QABFE",
+            label="Q-ABFE",
             builder=lambda *, theme="light", project_state=None, mode="analyze", user_path=None, **_: build_qabfe_tab(
                 theme=theme,
                 project_state=project_state,

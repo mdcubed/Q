@@ -1,21 +1,27 @@
-"""Persistent workspace bar, workflow status pill, progress banner, and bottom activity dock."""
+"""Workspace Context Bar, workflow status pill, progress/ETA banner, and bottom activity dock."""
 
 import json
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Union
 
-from .. import get_dash_modules
+from .. import get_dash_modules, tool_logo_data_uri
+
+_METHOD_TITLES = {
+    "qligfep": "QligFEP",
+    "qresfep": "QresFEP",
+    "qabfe": "Q-ABFE",
+}
 
 _WORKFLOW_LABELS = {
     "qligfep": "QligFEP",
     "qresfep": "QresFEP",
-    "qabfe": "QABFE",
-    "qabfe_batch": "QABFE Batch",
+    "qabfe": "Q-ABFE",
+    "qabfe_batch": "Q-ABFE Batch",
 }
 
 
 def detect_project_layout(project_dir: Optional[Union[str, Path]]) -> Dict[str, Any]:
-    """Safely inspect ``project_dir`` for QligFEP, QresFEP, or QABFE layouts.
+    """Safely inspect ``project_dir`` for QligFEP, QresFEP, or Q-ABFE layouts.
 
     Delegates to :func:`QligFEP.project.discover_project` when available (preserving
     ``resolved_root`` auto-descent into ``4_fep/``, ``legs/``, or batch parents), with
@@ -98,7 +104,9 @@ def detect_project_layout(project_dir: Optional[Union[str, Path]]) -> Dict[str, 
             "summary": "Detected QligFEP directory (1.water + 2.protein)",
         }
 
-    if (root / "4_fep").is_dir() and ((root / "4_fep" / "1.water").is_dir() or (root / "4_fep" / "2.protein").is_dir()):
+    if (root / "4_fep").is_dir() and (
+        (root / "4_fep" / "1.water").is_dir() or (root / "4_fep" / "2.protein").is_dir()
+    ):
         return {
             "exists": True,
             "path": str(root),
@@ -125,7 +133,7 @@ def detect_project_layout(project_dir: Optional[Union[str, Path]]) -> Dict[str, 
             "resolved_root": str(root),
             "workflow": "qabfe",
             "has_manifest": False,
-            "summary": "Detected QABFE run directory",
+            "summary": "Detected Q-ABFE run directory",
         }
 
     if (root / "water").is_dir() and (root / "complex").is_dir():
@@ -135,7 +143,7 @@ def detect_project_layout(project_dir: Optional[Union[str, Path]]) -> Dict[str, 
             "resolved_root": str(root),
             "workflow": "qabfe",
             "has_manifest": False,
-            "summary": "Detected QABFE legs (water + complex)",
+            "summary": "Detected Q-ABFE legs (water + complex)",
         }
 
     return {
@@ -165,49 +173,81 @@ def build_project_bar(
     mode: str = "analyze",
     hpc_tier: str = "offline",
     log_count: int = 0,
+    method: str = "qligfep",
 ) -> Any:
-    """Build the persistent MD³ workspace loader bar with directory browser & mode switch."""
+    """Build the 48 px sticky workspace bar.
+
+    Left → right: active method mark (40 px), underline tool tabs (QligFEP · QresFEP ·
+    Q-ABFE · Cluster Profiles), project path input, ``Browse``, ``Load Project`` (the only
+    primary button here), the detected-project chip (summary on hover) and the single
+    ``Setup / Analyze`` segmented switch (``md3-mode-switch``). The Light / Dark switch and
+    HPC badge live in the header; ``hpc_tier`` and ``log_count`` are kept for API stability.
+    """
     dash_mods = get_dash_modules()
     dcc = dash_mods["dcc"]
     html = dash_mods["html"]
 
+    method_key = method if method in _METHOD_TITLES else "qligfep"
     layout_info = detect_project_layout(project_path)
-    next_theme_label = "Dark Theme" if theme == "light" else "Light Theme"
-    tier_label = "Tier 2: SSH/Slurm" if hpc_tier == "ssh_slurm" else "Tier 1: Offline Bundle"
+    mode_val = "setup" if str(mode or "").strip().lower() == "setup" else "analyze"
+    tone = "dark" if theme == "dark" else "light"
+
+    tabs = []
+    for tab in ("qligfep", "qresfep", "qabfe", "cluster"):
+        label = _METHOD_TITLES.get(tab, "Cluster Profiles")
+        tabs.append(
+            html.Button(
+                label,
+                id=f"md3-tool-tab-{tab}",
+                n_clicks=0,
+                className="md3-tool-tab is-active" if tab == method_key else "md3-tool-tab",
+                title=(
+                    "Open Cluster Profiles & Scheduler settings"
+                    if tab == "cluster"
+                    else f"Switch the workspace to {label}"
+                ),
+            )
+        )
 
     return html.Div(
         id="md3-project-bar",
-        className="md3-project-bar md3-workspace-bar",
+        className="md3-workspace-bar md3-project-bar",
         children=[
+            html.Img(
+                id="md3-context-logo",
+                src=tool_logo_data_uri(method_key, "mark", tone),
+                alt="",
+                className="md3-context-logo",
+                style={"width": "40px", "height": "40px", "flexShrink": "0"},
+            ),
+            html.Span(_METHOD_TITLES[method_key], id="md3-context-method", className="md3-sr-only"),
+            html.Nav(tabs, className="md3-tool-tabs", **{"aria-label": "Tools"}),
+            html.Div(className="md3-bar-sep"),
+            dcc.Input(
+                id="md3-project-input",
+                type="text",
+                value=project_path,
+                placeholder="Project folder path",
+                className="md3-input md3-context-path",
+            ),
+            html.Button(
+                "Browse",
+                id="md3-browse-project-btn",
+                n_clicks=0,
+                className="md3-btn-secondary",
+                title="Open the folder browser with Demo Data and Tutorial bookmarks",
+            ),
+            html.Button(
+                "Load Project",
+                id="md3-load-project-btn",
+                n_clicks=0,
+                className="md3-btn",
+                title="Load or reload the project folder and auto-detect its method",
+            ),
             html.Div(
-                className="md3-workspace-left",
+                className="md3-chip-wrap",
+                tabIndex="0",
                 children=[
-                    html.Label(
-                        "Workspace:",
-                        htmlFor="md3-project-input",
-                        style={"fontWeight": "700", "fontSize": "0.875rem"},
-                    ),
-                    dcc.Input(
-                        id="md3-project-input",
-                        type="text",
-                        value=project_path,
-                        placeholder="/path/to/fep_project",
-                        className="md3-input",
-                        style={"minWidth": "280px"},
-                    ),
-                    html.Button(
-                        "Browse\u2026",
-                        id="md3-browse-project-btn",
-                        n_clicks=0,
-                        className="md3-btn-secondary",
-                        title="Open interactive folder browser with Demo Data & Tutorial bookmarks",
-                    ),
-                    html.Button(
-                        "Load Project",
-                        id="md3-load-project-btn",
-                        n_clicks=0,
-                        className="md3-btn",
-                    ),
                     html.Span(
                         workflow_pill_text(layout_info),
                         id="md3-workflow-pill",
@@ -216,44 +256,19 @@ def build_project_bar(
                     html.Span(
                         layout_info["summary"],
                         id="md3-project-summary",
-                        className="md3-caption",
+                        className="md3-project-summary",
                     ),
                 ],
             ),
-            html.Div(
-                className="md3-workspace-right",
-                children=[
-                    html.Div(
-                        className="md3-segmented-control",
-                        children=[
-                            dcc.RadioItems(
-                                id="md3-mode-switch",
-                                options=[
-                                    {"label": " Setup & Export", "value": "setup"},
-                                    {"label": " Load & Analyze", "value": "analyze"},
-                                ],
-                                value=mode,
-                                labelStyle={
-                                    "display": "inline-block",
-                                    "marginRight": "10px",
-                                    "fontSize": "0.84rem",
-                                    "fontWeight": "700",
-                                },
-                            )
-                        ],
-                    ),
-                    html.Span(
-                        tier_label,
-                        id="md3-hpc-tier-badge",
-                        className="md3-provenance-badge",
-                    ),
-                    html.Button(
-                        next_theme_label,
-                        id="md3-theme-toggle-btn",
-                        n_clicks=0,
-                        className="md3-btn-secondary",
-                    ),
+            html.Div(className="md3-bar-sep"),
+            dcc.RadioItems(
+                id="md3-mode-switch",
+                className="md3-segmented",
+                options=[
+                    {"label": "Setup", "value": "setup"},
+                    {"label": "Analyze", "value": "analyze"},
                 ],
+                value=mode_val,
             ),
         ],
     )
@@ -273,7 +288,11 @@ def build_progress_banner(*, is_active: bool = False) -> Any:
                 className="md3-progress-header",
                 children=[
                     html.Strong("Loading workspace\u2026", id="md3-progress-label"),
-                    html.Span("0% \u00b7 Elapsed 0.0s \u00b7 ETA \u2014", id="md3-progress-stats", className="md3-caption"),
+                    html.Span(
+                        "0% \u00b7 Elapsed 0.0s \u00b7 ETA \u2014",
+                        id="md3-progress-stats",
+                        className="md3-caption",
+                    ),
                 ],
             ),
             html.Div(
@@ -352,24 +371,38 @@ def build_activity_dock(
         className="md3-activity-dock",
         children=[
             html.Div(
-                className="md3-activity-dock-bar",
+                className="md3-canvas",
                 children=[
                     html.Div(
-                        style={"display": "flex", "alignItems": "center", "gap": "10px", "flexWrap": "wrap"},
+                        className="md3-activity-dock-bar",
                         children=[
-                            html.Span(pill_text, id="md3-activity-pill", className="md3-provenance-badge"),
-                            html.Span(latest_summary, id="md3-activity-summary", className="md3-caption"),
+                            html.Div(
+                                style={
+                                    "display": "flex",
+                                    "alignItems": "center",
+                                    "gap": "10px",
+                                    "flexWrap": "wrap",
+                                },
+                                children=[
+                                    html.Span(
+                                        pill_text, id="md3-activity-pill", className="md3-provenance-badge"
+                                    ),
+                                    html.Span(
+                                        latest_summary, id="md3-activity-summary", className="md3-caption"
+                                    ),
+                                ],
+                            ),
+                            html.Button(
+                                f"Job Logs ({len(log_lines)})",
+                                id="md3-toggle-logs-btn",
+                                n_clicks=0,
+                                className="md3-btn-secondary",
+                            ),
                         ],
                     ),
-                    html.Button(
-                        f"Job Logs ({len(log_lines)})",
-                        id="md3-toggle-logs-btn",
-                        n_clicks=0,
-                        className="md3-btn-secondary",
-                    ),
+                    build_job_log_drawer(logs=log_lines, jobs=job_list, is_open=is_open),
                 ],
-            ),
-            build_job_log_drawer(logs=log_lines, jobs=job_list, is_open=is_open),
+            )
         ],
     )
 

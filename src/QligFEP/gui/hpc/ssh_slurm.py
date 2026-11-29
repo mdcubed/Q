@@ -268,17 +268,33 @@ def _parse_submitted_job_ids(stdout: str) -> List[str]:
 def get_hpc_backend(
     config: Optional[Union[SSHSlurmConfig, Dict[str, Any]]] = None,
     runner: Optional[Callable[..., subprocess.CompletedProcess]] = None,
+    *,
+    auto_detect: bool = False,
 ) -> HPCBackend:
-    """Return Tier 2 ``SSHSlurmBackend`` if configured and connected, else Tier 1 offline."""
-    if config is None:
+    """Return Tier 2 ``SSHSlurmBackend`` if configured and connected, else Tier 1 offline.
+
+    An explicit ``config`` always takes precedence. With ``auto_detect=True`` and no usable
+    SSH config, a ``DirectSlurmBackend`` is returned when ``sbatch`` is on ``PATH`` (i.e. the
+    GUI runs on an HPC login node).
+    """
+
+    def _fallback() -> HPCBackend:
+        if auto_detect:
+            from .direct_slurm import DirectSlurmBackend
+
+            if DirectSlurmBackend.is_available():
+                return DirectSlurmBackend(runner=runner)
         return OfflineBundleBackend()
+
+    if config is None:
+        return _fallback()
     cfg = config if isinstance(config, SSHSlurmConfig) else SSHSlurmConfig(**config)
     if not cfg.host:
-        return OfflineBundleBackend()
+        return _fallback()
     backend = SSHSlurmBackend(cfg, runner=runner)
     if backend.check_connection():
         return backend
-    return OfflineBundleBackend()
+    return _fallback()
 
 
 __all__ = ["SSHSlurmBackend", "SSHSlurmConfig", "get_hpc_backend"]

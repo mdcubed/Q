@@ -1,0 +1,191 @@
+"""Automated compliance checks for Q-FEP GUI rules (tokens, typography, writing, layout shell, Export Figure)."""
+
+import re
+from pathlib import Path
+
+import plotly.graph_objects as go
+import pytest
+
+from QligFEP.gui.app import create_app
+from QligFEP.gui.components.home_views import (
+    EXPORT_FIG_MODAL_ID,
+    SECTION_INDEX_ID,
+    STICKY_INSPECTOR_ID,
+    export_dpi_options,
+    export_figure_file,
+)
+from QligFEP.gui.tabs.qabfe_tab import build_qabfe_tab
+from QligFEP.gui.tabs.qligfep_tab import build_qligfep_tab
+from QligFEP.gui.tabs.qresfep_tab import build_qresfep_tab
+
+GUI_ROOT = Path(__file__).resolve().parents[2] / "src" / "QligFEP" / "gui"
+CSS_PATH = GUI_ROOT / "assets" / "md3-theme.css"
+
+
+def _walk_components(node):
+    """Yield every component and sub-dict/list recursively inside a Dash tree."""
+    if node is None or isinstance(node, (str, int, float, bool)):
+        return
+    yield node
+    children = getattr(node, "children", None)
+    if isinstance(children, (list, tuple)):
+        for ch in children:
+            for sub in _walk_components(ch):
+                yield sub
+    elif children is not None:
+        for sub in _walk_components(children):
+            yield sub
+
+
+def _find_by_id(root, comp_id):
+    for comp in _walk_components(root):
+        if getattr(comp, "id", None) == comp_id:
+            return comp
+    return None
+
+
+def _assert_no_nested_cards(root):
+    def _recurse(node, inside_card):
+        if node is None or isinstance(node, (str, int, float, bool)):
+            return
+        cls = str(getattr(node, "className", "") or "")
+        tokens = set(cls.split())
+        is_card = "md3-card" in tokens
+        if inside_card and is_card:
+            raise AssertionError(
+                f"Nested .md3-card detected inside another .md3-card: id={getattr(node, 'id', None)!r}"
+            )
+        next_inside = inside_card or is_card
+        children = getattr(node, "children", None)
+        if isinstance(children, (list, tuple)):
+            for ch in children:
+                _recurse(ch, next_inside)
+        elif children is not None:
+            _recurse(children, next_inside)
+
+    _recurse(root, False)
+
+
+def test_css_tokens_typography_and_no_hardcoded_hex():
+    css = CSS_PATH.read_text()
+    css_nc = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    blocks = re.findall(r"([^{}]+)\{([^{}]*)\}", css_nc)
+    bad_hex = []
+    font_families = set()
+    font_sizes = set()
+    for sel, body in blocks:
+        sel_s = " ".join(sel.split())
+        is_token_block = any(k in sel_s for k in (":root", "[data-theme", "[data-md3-theme")) and "--" in body
+        for line in body.splitlines():
+            ls = line.strip()
+            if not ls:
+                continue
+            if not is_token_block and re.search(r"#[0-9A-Fa-f]{3,8}\b", ls):
+                bad_hex.append((sel_s, ls))
+            m_ff = re.match(r"font-family\s*:\s*([^;]+)", ls)
+            if m_ff:
+                font_families.add(m_ff.group(1).strip())
+            m_fs = re.match(r"font-size\s*:\s*([^;]+)", ls)
+            if m_fs:
+                font_sizes.add(m_fs.group(1).strip())
+
+    assert bad_hex == [], f"Unexpected non-token hex colors in CSS: {bad_hex}"
+    assert "IBM Plex Sans" not in css
+    assert "Helvetica Neue" not in css
+    assert font_families.issubset(
+        {"var(--font-title)", "var(--font-body)", "var(--font-body) !important", "var(--font-code)"}
+    ), f"Disallowed CSS font families: {font_families}"
+    assert font_sizes.issubset(
+        {"var(--fs-display)", "var(--fs-title)", "var(--fs-body)", "var(--fs-small)", "var(--fs-code)"}
+    ), f"Disallowed CSS font sizes: {font_sizes}"
+
+
+def test_no_ellipsis_or_unhyphenated_qabfe_in_ui_components(tmp_path):
+    app = create_app(project_dir=tmp_path, theme="light")
+    roots = [
+        app.layout,
+        *build_qligfep_tab(theme="light", mode="setup"),
+        *build_qligfep_tab(theme="light", mode="analyze"),
+        *build_qresfep_tab(theme="light", mode="setup"),
+        *build_qresfep_tab(theme="light", mode="analyze"),
+        *build_qabfe_tab(theme="light", mode="setup"),
+        *build_qabfe_tab(theme="light", mode="analyze"),
+    ]
+    bad_placeholders = []
+    bad_qabfe = []
+    for root in roots:
+        for comp in _walk_components(root):
+            ph = getattr(comp, "placeholder", None)
+            if isinstance(ph, str) and ("..." in ph or "\u2026" in ph):
+                bad_placeholders.append((getattr(comp, "id", None), ph))
+            children = getattr(comp, "children", None)
+            if isinstance(children, str) and "Waiting for job output" not in children:
+                if re.search(r"\bQABFE\b", children):
+                    bad_qabfe.append((getattr(comp, "id", None), children))
+                if type(comp).__name__ == "Button" and ("..." in children or "\u2026" in children):
+                    bad_placeholders.append((getattr(comp, "id", None), children))
+
+    assert bad_placeholders == [], f"Ellipses found on buttons/placeholders: {bad_placeholders}"
+    assert bad_qabfe == [], f"Visible strings using 'QABFE' instead of 'Q-ABFE': {bad_qabfe}"
+
+
+def test_theme_store_persistence_and_export_figure_dialog(tmp_path):
+    app = create_app(project_dir=tmp_path, theme="light")
+    assert getattr(app.layout, "data-theme") == "light"
+    assert getattr(app.layout, "data-md3-theme") == "light"
+
+    theme_store = _find_by_id(app.layout, "md3-theme-store")
+    assert theme_store is not None
+    assert getattr(theme_store, "storage_type", None) == "local"
+
+    toggle_btn = _find_by_id(app.layout, "md3-theme-toggle-btn")
+    assert toggle_btn is not None
+    assert len(list(getattr(toggle_btn, "children", []))) == 2
+    assert getattr(toggle_btn, "aria-label", None)
+
+    modal = _find_by_id(app.layout, EXPORT_FIG_MODAL_ID)
+    assert modal is not None
+    assert all(o["disabled"] for o in export_dpi_options("svg"))
+    assert all(o["disabled"] for o in export_dpi_options("pdf"))
+    assert not any(o["disabled"] for o in export_dpi_options("png"))
+
+    fig = go.Figure(data=[go.Scatter(x=[0, 1], y=[0, 1])])
+    svg_out = export_figure_file(fig.to_dict(), fmt="svg", width_mm=85, out_path=tmp_path / "test.svg")
+    png_out = export_figure_file(fig.to_dict(), fmt="png", width_mm=114, dpi=300, out_path=tmp_path / "test.png")
+    assert svg_out.is_file() and "<svg" in svg_out.read_text(errors="ignore")
+    assert png_out.is_file() and png_out.read_bytes().startswith(b"\x89PNG")
+
+
+@pytest.mark.parametrize(
+    "builder",
+    [
+        lambda: build_qligfep_tab(theme="light", mode="analyze"),
+        lambda: build_qresfep_tab(theme="light", mode="analyze"),
+        lambda: build_qabfe_tab(theme="light", mode="analyze"),
+    ],
+)
+def test_mode_b_tabs_use_sticky_shell_and_no_nested_cards(builder):
+    children = builder()
+    root_wrapper = type("_Wrap", (), {"children": children, "className": "", "id": "root"})()
+    assert _find_by_id(root_wrapper, SECTION_INDEX_ID) is not None
+    assert _find_by_id(root_wrapper, STICKY_INSPECTOR_ID) is not None
+    _assert_no_nested_cards(root_wrapper)
+
+
+def test_home_view_deduplicates_recent_and_demo_quickpick_ids(tmp_path):
+    from QligFEP.gui.components.home_views import QUICKPICK_TYPE, build_home_view
+
+    demo_dir = tmp_path / "demo_run"
+    demo_dir.mkdir()
+    home = build_home_view(
+        theme="light",
+        recent_projects=[str(demo_dir)],
+        demo_projects=[{"label": "demo_run", "path": str(demo_dir)}],
+    )
+    quickpick_indices = []
+    for comp in _walk_components(home):
+        cid = getattr(comp, "id", None)
+        if isinstance(cid, dict) and cid.get("type") == QUICKPICK_TYPE:
+            quickpick_indices.append(cid.get("index"))
+    assert len(quickpick_indices) == 1
+    assert len(set(quickpick_indices)) == len(quickpick_indices)

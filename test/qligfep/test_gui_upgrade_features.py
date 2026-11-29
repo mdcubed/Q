@@ -214,15 +214,20 @@ def test_qfep_overlap_logo_assets_and_app_theme_switching():
         assert "<svg" in svg
         assert qfep_logo_data_uri(variant).startswith("data:image/svg+xml;base64,")
 
+    from QligFEP.gui import tool_logo_data_uri
     from QligFEP.gui.app import create_app
+
+    # Light theme uses the transparent-background lockup (zero gold, no cream rect)
+    assert qfep_logo_data_uri("lockup-blue") == tool_logo_data_uri("qfep", "lockup", "light")
+    assert qfep_logo_data_uri("lockup-dark") == tool_logo_data_uri("qfep", "lockup", "dark")
 
     app = create_app(theme="light")
     layout_json = app.server.test_client().get("/_dash-layout").data.decode("utf-8")
-    assert '"lockup-light"' not in layout_json and qfep_logo_data_uri("lockup-light") in layout_json.replace("\\u002f", "/").replace("\\/", "/")
+    assert '"lockup-blue"' not in layout_json and qfep_logo_data_uri("lockup-blue") in layout_json.replace("\\u002f", "/").replace("\\/", "/")
 
     # Find registered _sync_qfep_logo callback by output id
     sync_cb = app.callback_map["md3-qfep-logo.src"]["callback"].__wrapped__
-    assert sync_cb("light") == qfep_logo_data_uri("lockup-light")
+    assert sync_cb("light") == qfep_logo_data_uri("lockup-blue")
     assert sync_cb("dark") == qfep_logo_data_uri("lockup-dark")
 
 

@@ -31,8 +31,8 @@ DIR_ITEM_TYPE = "md3-dir-item"
 _WORKFLOW_BADGES = {
     "qligfep": "QligFEP",
     "qresfep": "QresFEP",
-    "qabfe": "QABFE",
-    "qabfe_batch": "QABFE Batch",
+    "qabfe": "Q-ABFE",
+    "qabfe_batch": "Q-ABFE Batch",
 }
 
 
@@ -71,11 +71,7 @@ def _read_manifest_workflow(manifest_path: Path) -> str:
 
 def _looks_like_qabfe_subdir(subpath: Path) -> bool:
     subdirs, files = _fast_dir_names(subpath)
-    if (
-        "run_manifest.json" in files
-        or "abfe_results.json" in files
-        or "neq_abfe_results.json" in files
-    ):
+    if "run_manifest.json" in files or "abfe_results.json" in files or "neq_abfe_results.json" in files:
         return True
     if "water" in subdirs and "complex" in subdirs:
         return True
@@ -103,9 +99,9 @@ def _annotate_directory(path: Path) -> Tuple[str, str, str]:
         return "qresfep", "QresFEP", "holo + apo"
 
     if "run_manifest.json" in files or "abfe_results.json" in files or "neq_abfe_results.json" in files:
-        return "qabfe", "QABFE", "QABFE run directory"
+        return "qabfe", "Q-ABFE", "Q-ABFE run directory"
     if "water" in subdirs and "complex" in subdirs:
-        return "qabfe", "QABFE", "water + complex"
+        return "qabfe", "Q-ABFE", "water + complex"
 
     if "4_fep" in subdirs:
         sub4, _ = _fast_dir_names(path / "4_fep")
@@ -124,9 +120,9 @@ def _annotate_directory(path: Path) -> Tuple[str, str, str]:
         if _looks_like_qabfe_subdir(path / sname):
             qabfe_hits += 1
             if qabfe_hits >= 2:
-                return "qabfe_batch", "QABFE Batch", "Contains multiple QABFE targets"
+                return "qabfe_batch", "Q-ABFE Batch", "Contains multiple Q-ABFE targets"
     if qabfe_hits == 1:
-        return "qabfe", "QABFE", "Auto-descends to QABFE target"
+        return "qabfe", "Q-ABFE", "Auto-descends to Q-ABFE target"
 
     return "unknown", "", ""
 
@@ -314,60 +310,17 @@ def get_quick_bookmarks(start_dir: Optional[Union[str, Path]] = None) -> List[Di
     return bookmarks
 
 
-def _theme_palette(theme: str) -> Dict[str, str]:
-    is_dark = str(theme or "light").strip().lower() == "dark"
-    if is_dark:
-        return {
-            "backdrop": "rgba(2, 6, 23, 0.72)",
-            "surface": "#0F172A",
-            "sidebar": "#111C33",
-            "card_hover": "#1E293B",
-            "border": "#334155",
-            "text": "#F1F5F9",
-            "muted": "#94A3B8",
-            "accent": "#38BDF8",
-            "accent_fg": "#082F49",
-            "badge_bg": "#1E3A5F",
-            "badge_fg": "#BAE6FD",
-            "input_bg": "#1E293B",
-            "danger": "#FCA5A5",
-        }
-    return {
-        "backdrop": "rgba(15, 23, 42, 0.45)",
-        "surface": "#FFFFFF",
-        "sidebar": "#F8FAFC",
-        "card_hover": "#F1F5F9",
-        "border": "#CBD5E1",
-        "text": "#0F172A",
-        "muted": "#64748B",
-        "accent": "#0369A1",
-        "accent_fg": "#FFFFFF",
-        "badge_bg": "#E0F2FE",
-        "badge_fg": "#0369A1",
-        "input_bg": "#FFFFFF",
-        "danger": "#B91C1C",
-    }
+_WORKFLOW_BADGE_LABELS = {
+    "qligfep": "QligFEP",
+    "qresfep": "QresFEP",
+    "qabfe": "Q-ABFE",
+    "qabfe_batch": "Q-ABFE Batch",
+}
 
 
-def _workflow_badge_style(workflow: str, pal: Dict[str, str]) -> Dict[str, str]:
-    styles = {
-        "qligfep": ("#DBEAFE", "#1D4ED8"),
-        "qresfep": ("#EDE9FE", "#6D28D9"),
-        "qabfe": ("#DCFCE7", "#15803D"),
-        "qabfe_batch": ("#E0F2FE", "#0369A1"),
-    }
-    bg, fg = styles.get(workflow, (pal["badge_bg"], pal["badge_fg"]))
-    return {
-        "display": "inline-block",
-        "padding": "2px 8px",
-        "borderRadius": "999px",
-        "fontSize": "11px",
-        "fontWeight": "600",
-        "backgroundColor": bg,
-        "color": fg,
-        "marginLeft": "8px",
-        "whiteSpace": "nowrap",
-    }
+def _badge_text(badge: str) -> str:
+    """Normalise visible product names inside workflow badges (QABFE -> Q-ABFE)."""
+    return str(badge or "").replace("Q-ABFE", "Q-ABFE")
 
 
 def render_dir_breadcrumbs(
@@ -375,20 +328,15 @@ def render_dir_breadcrumbs(
     *,
     theme: str = "light",
 ) -> List[Any]:
-    """Render clickable breadcrumb buttons for ``md3-dir-breadcrumbs``."""
+    """Render clickable breadcrumb buttons for ``md3-dir-breadcrumbs`` (token-styled via CSS)."""
     mods = get_dash_modules()
     html = mods["html"]
-    pal = _theme_palette(theme)
 
     crumb_nodes = []  # type: List[Any]
     for idx, crumb in enumerate(breadcrumbs):
         if idx > 0:
-            crumb_nodes.append(
-                html.Span(
-                    "/",
-                    style={"color": pal["muted"], "margin": "0 2px", "fontSize": "12px"},
-                )
-            )
+            crumb_nodes.append(html.Span("/", className="md3-dir-crumb-sep"))
+        is_last = idx == len(breadcrumbs) - 1
         crumb_nodes.append(
             html.Button(
                 crumb["label"],
@@ -396,16 +344,8 @@ def render_dir_breadcrumbs(
                 n_clicks=0,
                 type="button",
                 className="md3-dir-crumb-btn",
-                style={
-                    "background": "transparent",
-                    "border": "none",
-                    "padding": "2px 6px",
-                    "borderRadius": "4px",
-                    "cursor": "pointer",
-                    "fontSize": "12px",
-                    "fontWeight": "600" if idx == len(breadcrumbs) - 1 else "500",
-                    "color": pal["accent"] if idx == len(breadcrumbs) - 1 else pal["text"],
-                },
+                title=crumb["path"],
+                style={"fontWeight": "700"} if is_last else {},
             )
         )
     return crumb_nodes
@@ -419,44 +359,26 @@ def render_dir_bookmarks(
     """Render Quick Bookmarks sidebar buttons for ``md3-dir-bookmarks``."""
     mods = get_dash_modules()
     html = mods["html"]
-    pal = _theme_palette(theme)
 
     bookmark_nodes = []  # type: List[Any]
     for bm in bookmarks:
         bookmark_nodes.append(
             html.Button(
                 [
-                    html.Div(
-                        bm["label"],
-                        style={"fontWeight": "600", "fontSize": "13px", "color": pal["text"]},
-                    ),
-                    html.Div(
-                        bm["subtitle"],
-                        style={
-                            "fontSize": "11px",
-                            "color": pal["muted"],
-                            "overflow": "hidden",
-                            "textOverflow": "ellipsis",
-                            "whiteSpace": "nowrap",
-                        },
-                    ),
+                    html.Span(
+                        [
+                            html.Span(bm["label"], style={"fontWeight": "700"}),
+                            html.Span(bm["subtitle"], className="md3-dir-bookmark-sub"),
+                        ],
+                        className="md3-dir-name",
+                    )
                 ],
                 id={"type": DIR_BOOKMARK_TYPE, "index": bm["path"]},
                 n_clicks=0,
                 type="button",
                 title=bm["path"],
                 className="md3-dir-bookmark-btn",
-                style={
-                    "display": "block",
-                    "width": "100%",
-                    "textAlign": "left",
-                    "padding": "8px 10px",
-                    "marginBottom": "6px",
-                    "border": "1px solid " + pal["border"],
-                    "borderRadius": "6px",
-                    "backgroundColor": pal["surface"],
-                    "cursor": "pointer",
-                },
+                style={"minHeight": "40px"},
             )
         )
     return bookmark_nodes
@@ -471,56 +393,32 @@ def render_dir_entries(
     """Render clickable directory rows for ``md3-dir-entries``."""
     mods = get_dash_modules()
     html = mods["html"]
-    pal = _theme_palette(theme)
 
     entry_nodes = []  # type: List[Any]
     for entry in entries:
-        row_children = [
-            html.Div(
+        name = entry["name"] + ("/" if not entry["name"].endswith("/") else "")
+        label = [
+            html.Span("\U0001F4C1", className="md3-dir-icon", **{"aria-hidden": "true"}),
+            html.Span(
                 [
-                    html.Span(
-                        entry["name"] + ("/" if not entry["name"].endswith("/") else ""),
-                        style={"fontWeight": "600", "fontSize": "13px", "color": pal["text"]},
-                    ),
-                    (
-                        html.Span(
-                            entry["badge"],
-                            style=_workflow_badge_style(entry["workflow"], pal),
-                        )
-                        if entry["badge"]
-                        else None
-                    ),
+                    html.Span(name, style={"fontWeight": "700"}),
+                    html.Span(entry["subtitle"], className="md3-dir-bookmark-sub")
+                    if entry.get("subtitle")
+                    else None,
                 ],
-                style={"display": "flex", "alignItems": "center", "flexWrap": "wrap"},
-            ),
-            (
-                html.Div(
-                    entry["subtitle"],
-                    style={"fontSize": "11px", "color": pal["muted"], "marginTop": "2px"},
-                )
-                if entry["subtitle"]
-                else None
+                className="md3-dir-name",
             ),
         ]
+        if entry.get("badge"):
+            label.append(html.Span(_badge_text(entry["badge"]), className="md3-dir-badge is-workflow"))
         entry_nodes.append(
             html.Button(
-                [c for c in row_children if c is not None],
+                [c for c in label if c is not None],
                 id={"type": DIR_ITEM_TYPE, "index": entry["path"]},
                 n_clicks=0,
                 type="button",
                 title=entry["path"],
                 className="md3-dir-item-btn",
-                style={
-                    "display": "block",
-                    "width": "100%",
-                    "textAlign": "left",
-                    "padding": "8px 12px",
-                    "marginBottom": "4px",
-                    "border": "1px solid " + pal["border"],
-                    "borderRadius": "6px",
-                    "backgroundColor": pal["surface"],
-                    "cursor": "pointer",
-                },
             )
         )
 
@@ -529,12 +427,8 @@ def render_dir_entries(
         entry_nodes.append(
             html.Div(
                 empty_text,
-                style={
-                    "padding": "24px",
-                    "textAlign": "center",
-                    "fontSize": "13px",
-                    "color": pal["danger"] if error else pal["muted"],
-                },
+                className="md3-dir-error" if error else "md3-caption",
+                style={"padding": "24px", "textAlign": "center"},
             )
         )
     return entry_nodes
@@ -548,12 +442,11 @@ def build_dir_browser_contents(
     theme: str = "light",
     start_dir: Optional[Union[str, Path]] = None,
 ) -> List[Any]:
-    """Build inner modal card contents for ``md3-dir-modal`` (Dash 1.14 & 4.x compatible)."""
+    """Build inner dialog contents for ``md3-dir-modal`` (Dash 1.14 & 4.x compatible)."""
     mods = get_dash_modules()
     html = mods["html"]
     dcc = mods["dcc"]
 
-    pal = _theme_palette(theme)
     listing = list_directory_entries(
         current_path,
         filter_text=filter_text,
@@ -566,10 +459,7 @@ def build_dir_browser_contents(
     entry_nodes = render_dir_entries(listing["entries"], error=listing["error"], theme=theme)
 
     cur_badge_node = (
-        html.Span(
-            listing["current_badge"],
-            style=_workflow_badge_style(listing["current_workflow"], pal),
-        )
+        html.Span(_badge_text(listing["current_badge"]), className="md3-dir-badge is-workflow")
         if listing["current_badge"]
         else None
     )
@@ -577,40 +467,20 @@ def build_dir_browser_contents(
     header = html.Div(
         [
             html.Div(
-                [
-                    html.Span(
-                        "Browse Q-FEP Project Directory",
-                        style={"fontSize": "15px", "fontWeight": "700", "color": pal["text"]},
-                    ),
-                    cur_badge_node,
-                ],
-                style={"display": "flex", "alignItems": "center"},
+                [h for h in (html.H3("Open Project Folder"), cur_badge_node) if h is not None],
+                style={"display": "flex", "alignItems": "center", "gap": "12px"},
             ),
             html.Button(
                 "Close",
                 id=DIR_CLOSE_BTN_ID,
                 n_clicks=0,
                 type="button",
-                className="md3-dir-close-btn",
-                style={
-                    "padding": "4px 10px",
-                    "borderRadius": "6px",
-                    "border": "1px solid " + pal["border"],
-                    "backgroundColor": "transparent",
-                    "color": pal["text"],
-                    "cursor": "pointer",
-                    "fontSize": "12px",
-                    "fontWeight": "600",
-                },
+                className="md3-btn-ghost md3-dir-close-btn",
+                title="Close the folder browser (Esc)",
+                **{"data-md3-close": "true"},
             ),
         ],
-        style={
-            "display": "flex",
-            "justifyContent": "space-between",
-            "alignItems": "center",
-            "padding": "12px 16px",
-            "borderBottom": "1px solid " + pal["border"],
-        },
+        className="md3-modal-header",
     )
 
     toolbar = html.Div(
@@ -621,56 +491,25 @@ def build_dir_browser_contents(
                 n_clicks=0,
                 type="button",
                 disabled=(not bool(listing["parent_path"])),
-                className="md3-dir-up-btn",
-                style={
-                    "padding": "6px 10px",
-                    "borderRadius": "6px",
-                    "border": "1px solid " + pal["border"],
-                    "backgroundColor": pal["sidebar"],
-                    "color": pal["text"] if listing["parent_path"] else pal["muted"],
-                    "cursor": "pointer" if listing["parent_path"] else "not-allowed",
-                    "fontSize": "12px",
-                    "fontWeight": "600",
-                    "marginRight": "8px",
-                },
+                className="md3-btn-secondary md3-dir-up-btn",
+                title="Go to the parent folder",
             ),
-            html.Div(
-                crumb_nodes,
-                id=DIR_CRUMBS_ID,
-                style={
-                    "flex": "1",
-                    "display": "flex",
-                    "alignItems": "center",
-                    "flexWrap": "wrap",
-                    "padding": "4px 8px",
-                    "borderRadius": "6px",
-                    "border": "1px solid " + pal["border"],
-                    "backgroundColor": pal["sidebar"],
-                    "minHeight": "30px",
-                },
-            ),
+            html.Div(crumb_nodes, id=DIR_CRUMBS_ID, className="md3-dir-crumbs", style={"flex": "1"}),
             dcc.Input(
                 id=DIR_FILTER_INPUT_ID,
                 type="text",
                 value=filter_text,
-                placeholder="Filter folders...",
-                style={
-                    "marginLeft": "8px",
-                    "width": "180px",
-                    "padding": "6px 10px",
-                    "borderRadius": "6px",
-                    "border": "1px solid " + pal["border"],
-                    "backgroundColor": pal["input_bg"],
-                    "color": pal["text"],
-                    "fontSize": "12px",
-                },
+                placeholder="Filter folders",
+                className="md3-input",
+                style={"width": "200px"},
             ),
         ],
         style={
             "display": "flex",
             "alignItems": "center",
-            "padding": "10px 16px",
-            "borderBottom": "1px solid " + pal["border"],
+            "gap": "8px",
+            "padding": "8px 16px",
+            "borderBottom": "1px solid var(--divider)",
         },
     )
 
@@ -678,41 +517,14 @@ def build_dir_browser_contents(
         [
             html.Div(
                 [
-                    html.Div(
-                        "Quick Bookmarks",
-                        style={
-                            "fontSize": "11px",
-                            "fontWeight": "700",
-                            "textTransform": "uppercase",
-                            "letterSpacing": "0.04em",
-                            "color": pal["muted"],
-                            "marginBottom": "8px",
-                        },
-                    ),
+                    html.Div("Quick Bookmarks", className="md3-section-index-title"),
                     html.Div(bookmark_nodes, id=DIR_BOOKMARKS_ID),
                 ],
-                style={
-                    "width": "210px",
-                    "flexShrink": "0",
-                    "padding": "12px",
-                    "borderRight": "1px solid " + pal["border"],
-                    "backgroundColor": pal["sidebar"],
-                    "overflowY": "auto",
-                },
+                className="md3-dir-sidebar",
             ),
-            html.Div(
-                entry_nodes,
-                id=DIR_ENTRIES_ID,
-                style={
-                    "flex": "1",
-                    "padding": "12px",
-                    "overflowY": "auto",
-                    "minHeight": "260px",
-                    "maxHeight": "380px",
-                },
-            ),
+            html.Div(entry_nodes, id=DIR_ENTRIES_ID, className="md3-dir-main md3-dir-list"),
         ],
-        style={"display": "flex", "flex": "1", "overflow": "hidden"},
+        className="md3-dir-modal-body",
     )
 
     footer_path = listing["current_path"]
@@ -730,43 +542,18 @@ def build_dir_browser_contents(
                 footer_note,
                 id=DIR_CURRENT_PATH_ID,
                 title=footer_path,
-                style={
-                    "flex": "1",
-                    "fontSize": "12px",
-                    "color": pal["muted"],
-                    "fontFamily": "monospace",
-                    "overflow": "hidden",
-                    "textOverflow": "ellipsis",
-                    "whiteSpace": "nowrap",
-                    "marginRight": "12px",
-                },
+                className="md3-dir-path",
+                style={"flex": "1", "overflow": "hidden", "textOverflow": "ellipsis", "whiteSpace": "nowrap"},
             ),
             html.Button(
                 "Select This Folder",
                 id=DIR_SELECT_BTN_ID,
                 n_clicks=0,
                 type="button",
-                className="md3-dir-select-btn",
-                style={
-                    "padding": "7px 14px",
-                    "borderRadius": "6px",
-                    "border": "none",
-                    "backgroundColor": pal["accent"],
-                    "color": pal["accent_fg"],
-                    "cursor": "pointer",
-                    "fontSize": "12px",
-                    "fontWeight": "600",
-                },
+                className="md3-btn md3-dir-select-btn",
             ),
         ],
-        style={
-            "display": "flex",
-            "alignItems": "center",
-            "justifyContent": "space-between",
-            "padding": "10px 16px",
-            "borderTop": "1px solid " + pal["border"],
-            "backgroundColor": pal["sidebar"],
-        },
+        className="md3-dir-modal-footer",
     )
 
     return [header, toolbar, body, footer]
@@ -781,10 +568,9 @@ def build_dir_browser_modal(
     theme: str = "light",
     start_dir: Optional[Union[str, Path]] = None,
 ) -> Any:
-    """Build the pure Dash HTML/CSS directory browser modal (``id='md3-dir-modal'``)."""
+    """Build the pure Dash HTML/CSS directory browser dialog (``id='md3-dir-modal'``)."""
     mods = get_dash_modules()
     html = mods["html"]
-    pal = _theme_palette(theme)
 
     card = html.Div(
         build_dir_browser_contents(
@@ -795,38 +581,16 @@ def build_dir_browser_modal(
             start_dir=start_dir,
         ),
         id=DIR_CARD_ID,
-        className="md3-dir-card",
-        style={
-            "width": "92vw",
-            "maxWidth": "820px",
-            "maxHeight": "80vh",
-            "backgroundColor": pal["surface"],
-            "border": "1px solid " + pal["border"],
-            "borderRadius": "10px",
-            "boxShadow": "0 20px 50px rgba(0, 0, 0, 0.35)",
-            "display": "flex",
-            "flexDirection": "column",
-            "overflow": "hidden",
-        },
+        className="md3-modal md3-dir-card",
+        role="dialog",
+        **{"aria-label": "Open project folder"},
     )
 
     return html.Div(
         [card],
         id=DIR_MODAL_ID,
-        className="md3-dir-modal",
-        style={
-            "display": "flex" if is_open else "none",
-            "position": "fixed",
-            "top": "0",
-            "left": "0",
-            "right": "0",
-            "bottom": "0",
-            "zIndex": "1050",
-            "backgroundColor": pal["backdrop"],
-            "alignItems": "center",
-            "justifyContent": "center",
-            "padding": "16px",
-        },
+        className="md3-modal-backdrop md3-dir-backdrop",
+        style={"display": "flex" if is_open else "none"},
     )
 
 
