@@ -119,7 +119,11 @@ def parse_qprep_total_charge(qprep_out_path: Path) -> int:
     raise ValueError(f"Could not find 'total charge of not excluded' in {qprep_out_path}")
 
 
-def qprep_error_check(qprep_out_path: Path, ff_name: str) -> None:
+def qprep_error_check(
+    qprep_out_path: Path,
+    ff_name: str,
+    allow_fractional_charge: bool = False,
+) -> None:
     """Check for errors in the qprep.out file and raise an exception if any are found.
 
     Args:
@@ -145,7 +149,7 @@ def qprep_error_check(qprep_out_path: Path, ff_name: str) -> None:
             missing_atomlib_lines.append(line)
 
     charge_lines = [line for line in outfile_lines if "total charge of not excluded:" in line]
-    if charge_lines:
+    if charge_lines and not allow_fractional_charge:
         try:
             parse_qprep_total_charge(qprep_out_path)
         except ValueError as error:
@@ -172,6 +176,7 @@ def run_qprep(
     input_file: str = "qprep.inp",
     output_file: str = "qprep.out",
     ff_name: str = "AMBER14sb",
+    allow_fractional_charge: bool = False,
 ) -> subprocess.CompletedProcess:
     """Run qprep and check for errors.
 
@@ -192,7 +197,7 @@ def run_qprep(
     result = subprocess.run(cmd, shell=True, text=True)
 
     # Always check for errors in output file
-    qprep_error_check(Path(output_file), ff_name)
+    qprep_error_check(Path(output_file), ff_name, allow_fractional_charge=allow_fractional_charge)
 
     return result
 

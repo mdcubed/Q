@@ -1672,8 +1672,6 @@ class QligFEP:
                     replacements["TEMP_VAR"] = " ".join(temps)
                 if line.strip() == "seeds=(RANDOM_SEEDS)":
                     replacements["RANDOM_SEEDS"] = " ".join([str(s) for s in self.seeds])
-                if line.startswith("workdir="):
-                    line = f'workdir="{Path(writedir).resolve().parent}"\n'
                 if line.strip() == "#SBATCH -A ACCOUNT":
                     try:  # Try to take account info - not for all clusters!
                         replacements["ACCOUNT"]
@@ -1831,8 +1829,6 @@ class QligFEP:
                     replacements["TEMP_VAR"] = " ".join(temps)
                 if line.strip() == "seeds=(RANDOM_SEEDS)":
                     replacements["RANDOM_SEEDS"] = " ".join([str(s) for s in self.seeds])
-                if line.startswith("workdir="):
-                    line = f'workdir="{Path(writedir).resolve().parent}"\n'
                 if line.strip() == "#SBATCH -A ACCOUNT":
                     try:  # Try to take account info - not for all clusters!
                         replacements["ACCOUNT"]

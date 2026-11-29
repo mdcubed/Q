@@ -15,7 +15,11 @@ temperatures=(TEMP_VAR)
 seeds=(RANDOM_SEEDS)
 runs=${#seeds[@]}
 restartfile=RESTARTFILE
-workdir="${SLURM_SUBMIT_DIR:-$( cd -P "$( dirname "${BASH_SOURCE[0]}" )/.." && pwd )}"
+if [ -n "${SLURM_SUBMIT_DIR:-}" ]; then
+  workdir="${SLURM_SUBMIT_DIR%/inputfiles}"
+else
+  workdir="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+fi
 inputfiles=$workdir/inputfiles
 fepfiles=(FEPS)
 

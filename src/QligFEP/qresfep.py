@@ -967,7 +967,9 @@ class QresFEP:
 
     def run_qprep(self) -> None:
         """Build the topology and read back the atom numbering Q assigned."""
-        self._run_qprep("qprep.inp", "qprep.out")
+        # Dual-topology hybrid .lib entries carry nonzero mutant-dummy partial charges
+        # (zeroed at MD runtime via FEP1.fep), making qprep's raw sum non-integral.
+        self._run_qprep("qprep.inp", "qprep.out", allow_fractional_charge=True)
         self._read_topology_atom_ids()
         self._read_topology_size()
 
@@ -998,13 +1000,25 @@ class QresFEP:
             )
         self.system_size = size
 
-    def _run_qprep(self, input_file: str, output_file: str, check: bool = True) -> None:
+    def _run_qprep(
+        self,
+        input_file: str,
+        output_file: str,
+        check: bool = True,
+        allow_fractional_charge: bool = False,
+    ) -> None:
         qprep_path = CLUSTER_DICT[self.cluster]["QPREP"]
         cwd = Path.cwd()
         try:
             os.chdir(self.inputfiles)
             if check:
-                run_qprep(qprep_path, input_file, output_file, self.force_field)
+                run_qprep(
+                    qprep_path,
+                    input_file,
+                    output_file,
+                    self.force_field,
+                    allow_fractional_charge=allow_fractional_charge,
+                )
             else:
                 # The probe run is *expected* to report missing parameters, so
                 # run_qprep's error check would reject it. qprep reads its
@@ -1469,9 +1483,6 @@ class QresFEP:
         in_qfep_block = False
         with open(template) as source, open(target, "w") as out:
             for line in source:
-                if line.startswith("workdir="):
-                    out.write(f'workdir="{self.directory.resolve()}"\n')
-                    continue
                 if line.strip() == "#SBATCH -A ACCOUNT" and "ACCOUNT" not in substitutions:
                     continue
                 # Nonlinear soft-core is not linear in lambda, so qfep's

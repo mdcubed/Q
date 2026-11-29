@@ -358,7 +358,22 @@ def test_slurm_scripts_multi_t_ilf_serial_and_no_stale_globs(tmp_path, monkeypat
     script = script_path.read_text()
     subprocess.run(["bash", "-n", str(script_path)], check=True)
     assert "$SOURCE" not in script
-    assert f'workdir="{Path(run.write_dir).resolve()}"' in script
+    assert 'workdir="${SLURM_SUBMIT_DIR%/inputfiles}"' in script
+    # Verify runtime resolution stays accurate even if FEP_* is moved after generation (AUD-038)
+    probe_dir = tmp_path / 'moved_leg' / 'FEP_a_b'
+    (probe_dir / 'inputfiles').mkdir(parents=True)
+    snippet = '\n'.join(l for l in script.splitlines()[:28] if not l.startswith('#SBATCH'))
+    probe_hdr = probe_dir / 'inputfiles' / 'header.sh'
+    probe_hdr.write_text(snippet + '\necho "$workdir"\n')
+    for submit_dir in (str(probe_dir), str(probe_dir / 'inputfiles'), ''):
+        env_sub = {'PATH': '/usr/bin:/bin', 'SLURM_SUBMIT_DIR': submit_dir}
+        res = subprocess.run(
+            ['bash', str(probe_hdr)],
+            cwd=tmp_path,
+            env=env_sub,
+            check=True, capture_output=True, text=True,
+        )
+        assert Path(res.stdout.strip().splitlines()[-1]).resolve() == probe_dir.resolve()
     assert "export OMP_NUM_THREADS=1" in script
     assert "#SBATCH --array=1-6" in script
     assert "temperatures=(298 310)" in script
@@ -514,3 +529,31 @@ def test_analyze_fhe_reports_bar_sem_and_skip_fraction(tmp_path):
     assert res["adjacent"][0]["frames"] == 30
     assert res["total_delta_g_sem_kcal"] > 0.0
     assert res["adjacent"][0]["delta_g_sem_kcal"] == pytest.approx(res["total_delta_g_sem_kcal"])
+
+
+def test_aud037_qresfep_allows_hybrid_dualtop_charge_while_io_strict_by_default(tmp_path, monkeypatch):
+    import pytest
+    from QligFEP.IO import QprepError, qprep_error_check
+    from QligFEP.qresfep import QresFEP
+
+    qprep_out = tmp_path / "qprep.out"
+    qprep_out.write_text("total charge of not excluded:   2.14\n")
+    with pytest.raises(QprepError, match="Non-integral included-system charge"):
+        qprep_error_check(qprep_out, "AMBER14sb")
+    qprep_error_check(qprep_out, "AMBER14sb", allow_fractional_charge=True)
+
+    qres = QresFEP(
+        mutation="ASN55GLY", chain="A", system="protein", force_field="AMBER14sb",
+        cluster="ILF_SERIAL", replicates=1, workdir=tmp_path / "t4l",
+    )
+    qres.inputfiles.mkdir(parents=True)
+    calls = []
+    monkeypatch.setattr("QligFEP.qresfep.QresFEP._read_topology_atom_ids", lambda self: None)
+    monkeypatch.setattr("QligFEP.qresfep.QresFEP._read_topology_size", lambda self: None)
+    monkeypatch.setattr(
+        "QligFEP.qresfep.run_qprep",
+        lambda *a, **kw: calls.append(kw.get("allow_fractional_charge", False)),
+    )
+    qres._run_qprep("probe.inp", "probe.out")
+    qres.run_qprep()
+    assert calls == [False, True]
