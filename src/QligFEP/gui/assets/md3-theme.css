@@ -2828,6 +2828,98 @@ body {
   min-height: 24px !important;
 }
 
+/* ---- v3.1 Portal Hover / Focus Hints & AG Grid Tooltips ---- */
+.md3-hint-wrap {
+  display: contents;
+}
+
+.tooltip {
+  position: absolute;
+  z-index: 2200;
+  display: block;
+  margin: 0;
+  font-family: var(--font-body);
+  font-style: normal;
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: left;
+  font-size: var(--fs-small);
+  word-wrap: break-word;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.tooltip.show {
+  opacity: 1;
+}
+
+.tooltip .tooltip-arrow {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+}
+
+.tooltip .tooltip-arrow::before {
+  content: "";
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  background: var(--text-heading);
+  transform: rotate(45deg);
+}
+
+.tooltip[data-popper-placement^="top"] .tooltip-arrow,
+.bs-tooltip-top .tooltip-arrow {
+  bottom: -4px;
+}
+
+.tooltip[data-popper-placement^="bottom"] .tooltip-arrow,
+.bs-tooltip-bottom .tooltip-arrow {
+  top: -4px;
+}
+
+.tooltip[data-popper-placement^="right"] .tooltip-arrow,
+.bs-tooltip-end .tooltip-arrow {
+  left: -4px;
+}
+
+.tooltip[data-popper-placement^="left"] .tooltip-arrow,
+.bs-tooltip-start .tooltip-arrow {
+  right: -4px;
+}
+
+.tooltip-inner {
+  max-width: 280px;
+  padding: 8px 12px;
+  color: var(--on-accent);
+  text-align: left;
+  background-color: var(--text-heading);
+  border-radius: var(--r-menu);
+  box-shadow: 0 4px 12px var(--shadow-color);
+  font-family: var(--font-body);
+  font-size: var(--fs-small);
+}
+
+.ag-tooltip {
+  background-color: var(--text-heading) !important;
+  color: var(--on-accent) !important;
+  font-family: var(--font-body) !important;
+  font-size: var(--fs-small);
+  line-height: 1.4 !important;
+  padding: 8px 12px !important;
+  border-radius: var(--r-menu) !important;
+  border: none !important;
+  max-width: 280px !important;
+  white-space: normal !important;
+  box-shadow: 0 4px 12px var(--shadow-color) !important;
+}
+
+.md3-tooltip-dismissed,
+body.md3-hints-off .tooltip,
+body.md3-hints-off .ag-tooltip {
+  display: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .md3-app-shell *,
   .md3-app-shell *::before,

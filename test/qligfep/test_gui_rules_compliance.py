@@ -166,11 +166,12 @@ def test_light_only_v3_shell_and_export_figure_dialog(tmp_path):
     assert [o["label"] for o in mode_switch.options] == ["Setup", "Results"]
     assert [o["value"] for o in mode_switch.options] == ["setup", "analyze"]
 
-    # Every icon button must have aria-label and title
+    # Every icon button must have aria-label + accessible hint (no native browser title=)
     for comp in _walk_components(app.layout):
         if type(comp).__name__ == "Button" and "md3-icon-btn" in str(getattr(comp, "className", "")):
             assert getattr(comp, "aria-label", None), f"Icon button {getattr(comp, 'id', None)} missing aria-label"
-            assert getattr(comp, "title", None), f"Icon button {getattr(comp, 'id', None)} missing title"
+            assert not getattr(comp, "title", None), f"Icon button {getattr(comp, 'id', None)} should not keep native title="
+            assert getattr(comp, "aria-describedby", None), f"Icon button {getattr(comp, 'id', None)} missing aria-describedby"
 
     modal = _find_by_id(app.layout, EXPORT_FIG_MODAL_ID)
     assert modal is not None
@@ -239,5 +240,8 @@ def test_icons_module_renders_offline_svgs_with_aria_labels():
         assert "<svg " in svg and "http" not in stripped.lower()
         assert icon_data_uri(name).startswith("data:image/svg+xml;base64,")
     btn = icon_button("btn-id", "settings", aria_label="Open Settings")
-    assert getattr(btn, "aria-label") == "Open Settings"
-    assert getattr(btn, "title") == "Open Settings"
+    raw_btn = _find_by_id(btn, "btn-id")
+    assert raw_btn is not None
+    assert getattr(raw_btn, "aria-label") == "Open Settings"
+    assert not getattr(raw_btn, "title", None)
+    assert getattr(raw_btn, "aria-describedby", None) == "md3-sr-btn-id"

@@ -9,6 +9,7 @@ import plotly.graph_objects as go
 from scipy.stats import kendalltau, pearsonr, spearmanr
 
 from .. import get_dash_modules
+from .hints import with_hint
 from .graph_view import (
     PUBLICATION_PALETTE,
     QFEP_DIVERGING_SCALE,
@@ -707,14 +708,17 @@ def format_kpi_cards(kpis: Dict[str, Any], *, html: Any = None) -> List[Any]:
         if unit and mle is not None:
             value_children.append(html.Small(" " + unit, className="md3-caption md3-unit"))
         cards.append(
-            html.Div(
-                className="md3-stat-chip md3-kpi-chip",
-                title="{0}: maximum-likelihood estimate with bootstrap 95% confidence interval".format(label),
-                children=[
-                    html.Div(label, className="md3-caption md3-greek md3-kpi-label"),
-                    html.Div(value_children, className="md3-kpi-value"),
-                    html.Div(ci_str, className="md3-caption md3-num md3-kpi-ci"),
-                ],
+            with_hint(
+                html.Div(
+                    id="md3-kpi-" + "".join(c if c.isalnum() else "-" for c in label.lower()).strip("-"),
+                    className="md3-stat-chip md3-kpi-chip",
+                    children=[
+                        html.Div(label, className="md3-caption md3-greek md3-kpi-label"),
+                        html.Div(value_children, className="md3-kpi-value"),
+                        html.Div(ci_str, className="md3-caption md3-num md3-kpi-ci"),
+                    ],
+                ),
+                text="{0}: maximum-likelihood estimate with bootstrap 95% confidence interval".format(label),
             )
         )
     return cards

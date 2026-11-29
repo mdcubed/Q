@@ -119,11 +119,12 @@ def test_build_split_primary_table_hides_zero_chips_zero_flags_and_shows_bulk_ba
     assert [o["value"] for o in flags_dd.options] == ["high_hyst"]
     assert _find_id(split_idle, "m-bulk-bar").style["display"] == "none"
 
-    # Icon buttons all carry aria-label & title
+    # Icon buttons all carry aria-label & hint aria-describedby (no native title=)
     for comp in _walk(split_idle):
         if type(comp).__name__ == "Button" and "md3-icon-btn" in str(getattr(comp, "className", "")):
             assert getattr(comp, "aria-label", None)
-            assert getattr(comp, "title", None)
+            assert not getattr(comp, "title", None)
+            assert getattr(comp, "aria-describedby", None)
 
     # Zero nonzero flags -> Flags dropdown omitted; selected_count > 0 -> Bulk bar visible
     split_sel = rl.build_split_primary_table(

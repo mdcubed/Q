@@ -116,6 +116,7 @@ from .components.project_bar import (
     HELP_ABOUT_BTN_ID,
     HELP_CITE_BTN_ID,
     HELP_DOCS_BTN_ID,
+    HELP_HINTS_CHECK_ID,
     HELP_TUTORIALS_BTN_ID,
     JOB_LOG_PRE_ID,
     JOB_STATUS_SUMMARY_ID,
@@ -190,6 +191,7 @@ _SHELL_CLIENT_SCRIPT = """
     }
     var item = t.closest(".md3-menu-item");
     if (!item) { return; }
+    if (item.closest(".md3-menu-check-row")) { return; }
     var menu = item.closest(".md3-menu");
     if (!menu) { return; }
     menu.classList.add("is-closing");
@@ -547,6 +549,7 @@ def create_app(
             dcc.Store(id="md3-settings-open-store", data={"open": False, "section": "clusters"}),
             dcc.Store(id="md3-help-modal-store", data=None),
             dcc.Store(id="md3-exp-modal-store", data={"open": False}),
+            dcc.Store(id="md3-hover-hints-store", storage_type="local", data=True),
             *[
                 dcc.Store(id={"type": htype, "index": pref}, data=0)
                 for htype in (
@@ -1738,6 +1741,23 @@ def _register_shell_callbacks(
             Output("md3-export-fig-snapshot", "data"),
             [Input("md3-export-fig-export", "n_clicks")],
             [State("md3-export-fig-target", "value")],
+        )
+
+        app.clientside_callback(
+            """
+            function(vals) {
+                var enabled = Array.isArray(vals) && vals.indexOf("on") !== -1;
+                if (window.__qfepHints && typeof window.__qfepHints.setEnabled === "function") {
+                    window.__qfepHints.setEnabled(enabled);
+                } else {
+                    try { window.localStorage.setItem("qfep_hover_hints", enabled ? "true" : "false"); } catch (e) {}
+                    if (document.body) { document.body.classList.toggle("md3-hints-off", !enabled); }
+                }
+                return enabled;
+            }
+            """,
+            Output("md3-hover-hints-store", "data"),
+            [Input(HELP_HINTS_CHECK_ID, "value")],
         )
 
 

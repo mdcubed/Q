@@ -159,7 +159,9 @@ def icon_button(
     icon_name: str,
     *,
     aria_label: str,
+    hint_key: Optional[str] = None,
     title: Optional[str] = None,
+    placement: str = "auto",
     label: Optional[str] = None,
     className: str = "md3-icon-btn",
     size: int = 16,
@@ -168,9 +170,11 @@ def icon_button(
     n_clicks: int = 0,
     **extra_props: Any,
 ) -> Any:
-    """Build an accessible icon button (always sets ``aria-label`` and ``title``)."""
+    """Build an accessible icon button (always sets ``aria-label`` + delayed MD³ hover/focus hint)."""
     if not str(aria_label or "").strip():
         raise ValueError("icon_button requires a non-empty aria_label")
+    from QligFEP.gui.components.hints import with_hint
+
     html = get_dash_modules()["html"]
     tip = str(title if title is not None else aria_label)
     children = [render_icon(icon_name, size=size, color=color)]
@@ -181,13 +185,13 @@ def icon_button(
         "n_clicks": n_clicks,
         "type": "button",
         "className": className,
-        "title": tip,
         "aria-label": aria_label,
     }
     if disabled:
         props["disabled"] = True
     props.update(extra_props)
-    return html.Button(children, **props)
+    btn = html.Button(children, **props)
+    return with_hint(btn, hint_key, placement=placement, text=(None if hint_key else tip))
 
 
 __all__ = [

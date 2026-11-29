@@ -25,7 +25,9 @@ from ..components.edge_drawer import (
     QLIG_DRAWER_TABS,
     build_qlig_drawer_tab_body,
 )
+from ..components.hints import with_hint
 from ..components.icons import icon_button
+from ..help_text import hint_text
 from ..components.graph_view import (
     QFEP_GRAPH_CONFIG,
     build_cytoscape_stylesheet,
@@ -407,6 +409,7 @@ def build_ag_grid_column_defs() -> List[Dict[str, Any]]:
         {
             "field": "edge_label",
             "headerName": "Edge",
+            "headerTooltip": hint_text("table.col.id"),
             "checkboxSelection": True,
             "headerCheckboxSelection": True,
             "sortable": True,
@@ -418,7 +421,7 @@ def build_ag_grid_column_defs() -> List[Dict[str, Any]]:
             num,
             field="ddg_calc",
             headerName="\u0394\u0394G calc (kcal/mol)",
-            headerTooltip="\u0394\u0394G calc \u00b1 SEM (kcal/mol)",
+            headerTooltip=hint_text("table.col.ddg"),
             minWidth=104,
             flex=1.05,
         ),
@@ -426,7 +429,7 @@ def build_ag_grid_column_defs() -> List[Dict[str, Any]]:
             num,
             field="ddg_exp",
             headerName="Exp",
-            headerTooltip="\u0394\u0394G exp (kcal/mol)",
+            headerTooltip=hint_text("table.col.exp"),
             minWidth=56,
             flex=0.62,
         ),
@@ -434,16 +437,17 @@ def build_ag_grid_column_defs() -> List[Dict[str, Any]]:
             num,
             field="error",
             headerName="Error",
-            headerTooltip="Error (\u0394\u0394G calc \u2212 \u0394\u0394G exp, kcal/mol)",
+            headerTooltip=hint_text("table.col.error"),
             minWidth=56,
             flex=0.62,
         ),
-        dict(num, field="hysteresis", headerName="Hyst. (kcal/mol)", minWidth=76, hide=True),
+        dict(num, field="hysteresis", headerName="Hyst. (kcal/mol)", headerTooltip=hint_text("table.col.hyst"), minWidth=76, hide=True),
         dict(num, field="cycle_error", headerName="Cycle err. (kcal/mol)", minWidth=76, hide=True),
         {"field": "replicates", "headerName": "Reps (W \u00b7 P)", "sortable": True, "minWidth": 84, "hide": True},
         {
             "field": "status_table",
             "headerName": "Status",
+            "headerTooltip": hint_text("table.col.status"),
             "sortable": True,
             "cellClass": "md3-status-cell",
             "tooltipField": "status_display",
@@ -479,7 +483,8 @@ def _render_triage_table(
                 "headerHeight": 42,
                 "wrapHeaderText": True,
                 "autoHeaderHeight": True,
-                "tooltipShowDelay": 200,
+                "tooltipShowDelay": 600,
+                "tooltipHideDelay": 100,
             },
             style={"height": "420px", "width": "100%"},
         )  # type: Dict[str, Any]
@@ -520,25 +525,29 @@ def _render_triage_table(
                 className=" ".join(cls),
                 children=[
                     html.Td(
-                        html.Button(
-                            "\u2611" if checked else "\u2610",
-                            id={"type": "qlig-row-check", "index": eid},
-                            n_clicks=0,
-                            type="button",
-                            className="md3-btn-ghost",
-                            title="Toggle row selection for bulk actions",
-                            **{"aria-label": "Select row {0}".format(r["edge_label"])},
+                        with_hint(
+                            html.Button(
+                                "\u2611" if checked else "\u2610",
+                                id={"type": "qlig-row-check", "index": eid},
+                                n_clicks=0,
+                                type="button",
+                                className="md3-btn-ghost",
+                                **{"aria-label": "Select row {0}".format(r["edge_label"])},
+                            ),
+                            text="Toggle row selection for bulk actions",
                         )
                     ),
                     html.Td(
-                        html.Button(
-                            r["edge_label"],
-                            id={"type": "qlig-triage-row", "index": eid},
-                            n_clicks=0,
-                            type="button",
-                            className="md3-btn-ghost md3-row-select",
-                            title="Open detail drawer for this edge",
-                            **{"aria-label": "Inspect edge {0}".format(r["edge_label"])},
+                        with_hint(
+                            html.Button(
+                                r["edge_label"],
+                                id={"type": "qlig-triage-row", "index": eid},
+                                n_clicks=0,
+                                type="button",
+                                className="md3-btn-ghost md3-row-select",
+                                **{"aria-label": "Inspect edge {0}".format(r["edge_label"])},
+                            ),
+                            text="Open detail drawer for this edge",
                         )
                     ),
                     html.Td(r["ddg_calc"], className="md3-num"),
@@ -1279,19 +1288,17 @@ def _render_mode_a(
                     className="md3-input",
                     style={"flex": "1 1 170px"},
                 ),
-                html.Span(
-                    title="Solvation sphere radius in Angstrom",
-                    children=[
-                        dcc.Input(
-                            id="qlig-sphere-radius",
-                            type="number",
-                            value=25.0,
-                            min=10,
-                            step=1,
-                            className="md3-input",
-                            style={"width": "90px"},
-                        )
-                    ],
+                with_hint(
+                    dcc.Input(
+                        id="qlig-sphere-radius",
+                        type="number",
+                        value=25.0,
+                        min=10,
+                        step=1,
+                        className="md3-input",
+                        style={"width": "90px"},
+                    ),
+                    "qlig.setup.radius",
                 ),
                 dcc.Input(
                     id="qlig-cysbonds",
@@ -1300,18 +1307,16 @@ def _render_mode_a(
                     className="md3-input",
                     style={"width": "130px"},
                 ),
-                html.Span(
-                    title="Water exclusion shell radius (Angstrom)",
-                    children=[
-                        dcc.Input(
-                            id="qlig-wath",
-                            type="number",
-                            value=1.4,
-                            step=0.1,
-                            className="md3-input",
-                            style={"width": "85px"},
-                        )
-                    ],
+                with_hint(
+                    dcc.Input(
+                        id="qlig-wath",
+                        type="number",
+                        value=1.4,
+                        step=0.1,
+                        className="md3-input",
+                        style={"width": "85px"},
+                    ),
+                    "qlig.setup.wath",
                 ),
                 html.Span(
                     id="qlig-setup-3d-reset-wrap",
@@ -1321,7 +1326,7 @@ def _render_mode_a(
                             "qlig-setup-3d-reset-view-btn",
                             "reset",
                             aria_label="Reset 3D sphere view",
-                            title="Reset 3D sphere camera",
+                            hint_key="qlig.setup.reset_3d",
                         )
                     ],
                 ),
@@ -1348,7 +1353,7 @@ def _render_mode_a(
                 "qlig-edge-popover-btn",
                 "more",
                 aria_label="Pick source and target ligands",
-                title="Pick source and target ligands for edge edits",
+                hint_key="qlig.map.edge_popover",
             ),
             html.Div(
                 className="md3-popover-panel",
@@ -1386,41 +1391,49 @@ def _render_mode_a(
         className="md3-graph-toolbar",
         style={"display": "flex", "alignItems": "center", "gap": "8px", "flexWrap": "wrap", "marginBottom": "8px"},
         children=[
-            html.Button(
-                "Add Edge",
-                id="qlig-add-edge-btn",
-                n_clicks=0,
-                type="button",
-                disabled=True,
-                className="md3-btn-secondary",
-                title="Select 2 ligands on the map (or via picker) to add an edge",
+            with_hint(
+                html.Button(
+                    "Add Edge",
+                    id="qlig-add-edge-btn",
+                    n_clicks=0,
+                    type="button",
+                    disabled=True,
+                    className="md3-btn-secondary",
+                ),
+                "qlig.map.add_edge",
             ),
             add_edge_popover,
-            html.Button(
-                "Remove",
-                id="qlig-del-edge-btn",
-                n_clicks=0,
-                type="button",
-                disabled=True,
-                className="md3-btn-secondary",
-                title="Click an edge on the map to enable removal",
+            with_hint(
+                html.Button(
+                    "Remove",
+                    id="qlig-del-edge-btn",
+                    n_clicks=0,
+                    type="button",
+                    disabled=True,
+                    className="md3-btn-secondary",
+                ),
+                "qlig.map.remove",
             ),
-            html.Button(
-                "Close Cycles",
-                id="qlig-close-cycles-btn",
-                n_clicks=0,
-                type="button",
-                className="md3-btn-secondary",
-                title="Add high-similarity edges closing open cycles",
+            with_hint(
+                html.Button(
+                    "Close Cycles",
+                    id="qlig-close-cycles-btn",
+                    n_clicks=0,
+                    type="button",
+                    className="md3-btn-secondary",
+                ),
+                "qlig.map.close_cycles",
             ),
-            html.Button(
-                "Suggest Intermediate",
-                id="qlig-suggest-int-btn",
-                n_clicks=0,
-                type="button",
-                disabled=True,
-                className="md3-btn-secondary",
-                title="Click an edge (or select 2 ligands) to design an intermediate",
+            with_hint(
+                html.Button(
+                    "Suggest Intermediate",
+                    id="qlig-suggest-int-btn",
+                    n_clicks=0,
+                    type="button",
+                    disabled=True,
+                    className="md3-btn-secondary",
+                ),
+                "qlig.map.suggest_int",
             ),
             dcc.Dropdown(
                 id=SETUP_GRAPH_PREFIX + "-layout-select",
@@ -1432,14 +1445,16 @@ def _render_mode_a(
                 className="md3-layout-select",
                 style={"width": "135px"},
             ),
-            html.Button(
-                "\u21ba Reset",
-                id=SETUP_GRAPH_PREFIX + "-reset-view-btn",
-                n_clicks=0,
-                type="button",
-                className="md3-reset-btn",
-                title="Re-run layout and fit perturbation map",
-                **{"aria-label": "Reset perturbation map view"},
+            with_hint(
+                html.Button(
+                    "\u21ba Reset",
+                    id=SETUP_GRAPH_PREFIX + "-reset-view-btn",
+                    n_clicks=0,
+                    type="button",
+                    className="md3-reset-btn",
+                    **{"aria-label": "Reset perturbation map view"},
+                ),
+                "qlig.map.reset",
             ),
             html.Div(
                 id=SETUP_GRAPH_PREFIX + "-metrics-badge",
@@ -1682,7 +1697,7 @@ def _render_mode_a(
                                 "qlig-int-modal-close-btn",
                                 "close",
                                 aria_label="Close intermediate designer",
-                                title="Close (Esc)",
+                                hint_key="modal.close",
                                 **{"data-md3-close": "true"},
                             ),
                         ],

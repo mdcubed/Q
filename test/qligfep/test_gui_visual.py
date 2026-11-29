@@ -52,6 +52,8 @@ CACHE_DIR_NAME = ".qfep_gui_cache"
 REQUIRED_METRIC_KEYS = (
     "page_height",
     "visible_controls_count",
+    "visible_text_chars",
+    "double_tooltip_elements",
     "horizontal_overflow",
     "overlapping_clickables",
     "unnamed_controls",
@@ -275,6 +277,16 @@ JS_AUDIT_SCRIPT = """(() => {
   const fontFamiliesSet = new Set();
   const fontSizesSet = new Set();
   const contrastViolations = [];
+  const doubleTooltipElements = [];
+  let visibleTextChars = 0;
+
+  for (const el of document.querySelectorAll("[title]")) {
+    const tv = (el.getAttribute("title") || "").trim();
+    if (!tv) continue;
+    if (el.getAttribute("data-hint-key") || (el.getAttribute("aria-describedby") || "").indexOf("md3-sr-") !== -1) {
+      doubleTooltipElements.push(describeEl(el));
+    }
+  }
 
   const allDom = document.querySelectorAll("body *");
   for (const el of allDom) {
@@ -291,6 +303,9 @@ JS_AUDIT_SCRIPT = """(() => {
     if (!hasDirectText) continue;
     const cs = window.getComputedStyle(el);
     if (parseFloat(cs.opacity || "1") === 0) continue;
+    if (!el.closest("td, th, .ag-cell, .ag-header-cell, code, pre, svg")) {
+      visibleTextChars += directText.trim().length;
+    }
 
     const primaryFont = (cs.fontFamily || "").split(",")[0].replace(/["']/g, "").trim();
     if (primaryFont) fontFamiliesSet.add(primaryFont);
@@ -330,6 +345,8 @@ JS_AUDIT_SCRIPT = """(() => {
     document_scroll_width: Math.round(docScrollWidth),
     horizontal_overflow: Math.round(horizontalOverflow),
     visible_controls_count: visibleControls.length,
+    visible_text_chars: visibleTextChars,
+    double_tooltip_elements: doubleTooltipElements,
     overlapping_clickables: overlappingClickables,
     unnamed_controls: unnamedControls,
     small_targets_lt24: smallTargetsLt24,
@@ -721,6 +738,7 @@ def test_capture_gui_suite_all_demos(tmp_path):
             assert entry["page_height"] >= h
             assert (tmp_path / entry["screenshot"]).is_file()
             assert entry["horizontal_overflow"] == 0, f"{key}: horizontal overflow {entry['horizontal_overflow']}"
+            assert entry["double_tooltip_elements"] == [], f"{key}: double tooltips {entry['double_tooltip_elements']}"
             assert entry["overlapping_clickables"] == [], f"{key}: overlapping {entry['overlapping_clickables']}"
             assert entry["unnamed_controls"] == [], f"{key}: unnamed {entry['unnamed_controls']}"
             assert entry["small_targets_lt24"] == [], f"{key}: small targets {entry['small_targets_lt24']}"

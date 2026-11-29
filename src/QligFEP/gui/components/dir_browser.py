@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from .. import get_dash_modules
+from .hints import with_hint
+from .icons import icon_button
 
 DIR_MODAL_ID = "md3-dir-modal"
 DIR_CARD_ID = "md3-dir-card"
@@ -338,14 +340,17 @@ def render_dir_breadcrumbs(
             crumb_nodes.append(html.Span("/", className="md3-dir-crumb-sep"))
         is_last = idx == len(breadcrumbs) - 1
         crumb_nodes.append(
-            html.Button(
-                crumb["label"],
-                id={"type": DIR_CRUMB_TYPE, "index": crumb["path"]},
-                n_clicks=0,
-                type="button",
-                className="md3-dir-crumb-btn",
-                title=crumb["path"],
-                style={"fontWeight": "700"} if is_last else {},
+            with_hint(
+                html.Button(
+                    crumb["label"],
+                    id={"type": DIR_CRUMB_TYPE, "index": crumb["path"]},
+                    n_clicks=0,
+                    type="button",
+                    className="md3-dir-crumb-btn",
+                    style={"fontWeight": "700"} if is_last else {},
+                ),
+                "browser.crumb",
+                text=crumb["path"],
             )
         )
     return crumb_nodes
@@ -363,22 +368,25 @@ def render_dir_bookmarks(
     bookmark_nodes = []  # type: List[Any]
     for bm in bookmarks:
         bookmark_nodes.append(
-            html.Button(
-                [
-                    html.Span(
-                        [
-                            html.Span(bm["label"], style={"fontWeight": "700"}),
-                            html.Span(bm["subtitle"], className="md3-dir-bookmark-sub"),
-                        ],
-                        className="md3-dir-name",
-                    )
-                ],
-                id={"type": DIR_BOOKMARK_TYPE, "index": bm["path"]},
-                n_clicks=0,
-                type="button",
-                title=bm["path"],
-                className="md3-dir-bookmark-btn",
-                style={"minHeight": "40px"},
+            with_hint(
+                html.Button(
+                    [
+                        html.Span(
+                            [
+                                html.Span(bm["label"], style={"fontWeight": "700"}),
+                                html.Span(bm["subtitle"], className="md3-dir-bookmark-sub"),
+                            ],
+                            className="md3-dir-name",
+                        )
+                    ],
+                    id={"type": DIR_BOOKMARK_TYPE, "index": bm["path"]},
+                    n_clicks=0,
+                    type="button",
+                    className="md3-dir-bookmark-btn",
+                    style={"minHeight": "40px"},
+                ),
+                "browser.bookmark",
+                text=bm["path"],
             )
         )
     return bookmark_nodes
@@ -412,13 +420,15 @@ def render_dir_entries(
         if entry.get("badge"):
             label.append(html.Span(_badge_text(entry["badge"]), className="md3-dir-badge is-workflow"))
         entry_nodes.append(
-            html.Button(
-                [c for c in label if c is not None],
-                id={"type": DIR_ITEM_TYPE, "index": entry["path"]},
-                n_clicks=0,
-                type="button",
-                title=entry["path"],
-                className="md3-dir-item-btn",
+            with_hint(
+                html.Button(
+                    [c for c in label if c is not None],
+                    id={"type": DIR_ITEM_TYPE, "index": entry["path"]},
+                    n_clicks=0,
+                    type="button",
+                    className="md3-dir-item-btn",
+                ),
+                text=entry["path"],
             )
         )
 
@@ -470,14 +480,16 @@ def build_dir_browser_contents(
                 [h for h in (html.H3("Open Project Folder"), cur_badge_node) if h is not None],
                 style={"display": "flex", "alignItems": "center", "gap": "12px"},
             ),
-            html.Button(
-                "Close",
-                id=DIR_CLOSE_BTN_ID,
-                n_clicks=0,
-                type="button",
-                className="md3-btn-ghost md3-dir-close-btn",
-                title="Close the folder browser (Esc)",
-                **{"data-md3-close": "true"},
+            with_hint(
+                html.Button(
+                    "Close",
+                    id=DIR_CLOSE_BTN_ID,
+                    n_clicks=0,
+                    type="button",
+                    className="md3-btn-ghost md3-dir-close-btn",
+                    **{"data-md3-close": "true"},
+                ),
+                "browser.close",
             ),
         ],
         className="md3-modal-header",
@@ -485,14 +497,16 @@ def build_dir_browser_contents(
 
     toolbar = html.Div(
         [
-            html.Button(
-                "Up",
-                id=DIR_UP_BTN_ID,
-                n_clicks=0,
-                type="button",
-                disabled=(not bool(listing["parent_path"])),
-                className="md3-btn-secondary md3-dir-up-btn",
-                title="Go to the parent folder",
+            with_hint(
+                html.Button(
+                    "Up",
+                    id=DIR_UP_BTN_ID,
+                    n_clicks=0,
+                    type="button",
+                    disabled=(not bool(listing["parent_path"])),
+                    className="md3-btn-secondary md3-dir-up-btn",
+                ),
+                "browser.parent",
             ),
             html.Div(crumb_nodes, id=DIR_CRUMBS_ID, className="md3-dir-crumbs", style={"flex": "1"}),
             dcc.Input(
@@ -538,12 +552,14 @@ def build_dir_browser_contents(
 
     footer = html.Div(
         [
-            html.Div(
-                footer_note,
-                id=DIR_CURRENT_PATH_ID,
-                title=footer_path,
-                className="md3-dir-path",
-                style={"flex": "1", "overflow": "hidden", "textOverflow": "ellipsis", "whiteSpace": "nowrap"},
+            with_hint(
+                html.Div(
+                    footer_note,
+                    id=DIR_CURRENT_PATH_ID,
+                    className="md3-dir-path",
+                    style={"flex": "1", "overflow": "hidden", "textOverflow": "ellipsis", "whiteSpace": "nowrap"},
+                ),
+                text=footer_path,
             ),
             html.Button(
                 "Select This Folder",

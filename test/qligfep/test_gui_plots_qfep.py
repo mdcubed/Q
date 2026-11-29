@@ -240,7 +240,7 @@ def test_kpi_cards_classes_only_with_units():
     assert len(cards) == 5
     nums = []
     for card in cards:
-        assert "md3-stat-chip" in _classes(card)
+        assert any("md3-stat-chip" in _classes(n) for n in _walk(card))
         for node in _walk(card):
             assert not HEX_RE.search(json.dumps(_props(node).get("style") or {}))
             assert "style" not in _props(node)

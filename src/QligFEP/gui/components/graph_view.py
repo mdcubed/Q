@@ -92,7 +92,11 @@ def build_qfep_template() -> go.layout.Template:
                 "font": {"family": QFEP_FONT_FAMILY, "size": 12},
             },
             "colorscale": {"sequential": QFEP_SEQUENTIAL_SCALE, "diverging": QFEP_DIVERGING_SCALE},
-            "hoverlabel": {"font": {"family": QFEP_FONT_FAMILY, "size": 12}},
+            "hoverlabel": {
+                "bgcolor": "#0B1A33",
+                "bordercolor": "#0B1A33",
+                "font": {"family": QFEP_FONT_FAMILY, "size": 12, "color": "#FFFFFF"},
+            },
             "title": {"font": {"family": QFEP_FONT_FAMILY, "size": 14}},
             "margin": {"l": 56, "r": 24, "t": 56, "b": 48},
         }
@@ -640,6 +644,8 @@ def build_graph_toolbar(
 ) -> Any:
     """Toolbar with ``↺ Reset View`` (``{prefix}-reset-view-btn``), layout dropdown (``{prefix}-layout-select``)
     and live network metrics badge (``{prefix}-metrics-badge``)."""
+    from .hints import with_hint
+
     dash_mods = get_dash_modules()
     html = dash_mods["html"]
     dcc = dash_mods["dcc"]
@@ -647,13 +653,15 @@ def build_graph_toolbar(
         className="md3-graph-toolbar",
         style={"display": "flex", "alignItems": "center", "gap": "10px", "flexWrap": "wrap", "marginBottom": "8px"},
         children=[
-            html.Button(
-                "\u21ba Reset View",
-                id=f"{prefix}-reset-view-btn",
-                n_clicks=0,
-                className="md3-reset-btn",
-                title="Re-run the layout and fit the whole map in view",
-                **{"aria-label": "Reset map view"},
+            with_hint(
+                html.Button(
+                    "\u21ba Reset View",
+                    id=f"{prefix}-reset-view-btn",
+                    n_clicks=0,
+                    className="md3-reset-btn",
+                    **{"aria-label": "Reset map view"},
+                ),
+                "qlig.map.reset",
             ),
             dcc.Dropdown(
                 id=f"{prefix}-layout-select",

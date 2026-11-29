@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Union
 
 from .. import TOOL_LABELS, get_dash_modules, tool_logo_data_uri
+from .hints import with_hint
 from .icons import ICON_COLOR_HEADING, ICON_COLOR_PRIMARY, icon_button, render_icon
 from .project_bar import detect_project_layout, project_has_results
 
@@ -662,29 +663,32 @@ def build_home_view(
             continue
         seen_recent.add(r_key)
         recent_rows.append(
-            html.Button(
-                id={"type": RECENT_PICK_TYPE, "index": p_str},
-                n_clicks=0,
-                type="button",
-                className="md3-recent-row",
-                title=p_str,
-                children=[
-                    html.Span(str(rec.get("method_badge") or "Folder"), className="md3-recent-badge"),
-                    html.Div(
-                        className="md3-recent-main",
-                        children=[
-                            html.Span(str(rec.get("name") or Path(p_str).name), className="md3-recent-name"),
-                            html.Span(p_str, className="md3-caption md3-recent-path"),
-                        ],
-                    ),
-                    html.Div(
-                        className="md3-recent-meta",
-                        children=[
-                            html.Span(str(rec.get("status_summary") or ""), className="md3-recent-status"),
-                            html.Span(str(rec.get("last_opened_label") or ""), className="md3-caption"),
-                        ],
-                    ),
-                ],
+            with_hint(
+                html.Button(
+                    id={"type": RECENT_PICK_TYPE, "index": p_str},
+                    n_clicks=0,
+                    type="button",
+                    className="md3-recent-row",
+                    children=[
+                        html.Span(str(rec.get("method_badge") or "Folder"), className="md3-recent-badge"),
+                        html.Div(
+                            className="md3-recent-main",
+                            children=[
+                                html.Span(str(rec.get("name") or Path(p_str).name), className="md3-recent-name"),
+                                html.Span(p_str, className="md3-caption md3-recent-path"),
+                            ],
+                        ),
+                        html.Div(
+                            className="md3-recent-meta",
+                            children=[
+                                html.Span(str(rec.get("status_summary") or ""), className="md3-recent-status"),
+                                html.Span(str(rec.get("last_opened_label") or ""), className="md3-caption"),
+                            ],
+                        ),
+                    ],
+                ),
+                "topbar.recent_item",
+                text=p_str,
             )
         )
 
@@ -702,13 +706,16 @@ def build_home_view(
             continue
         seen_demos.add(d_key)
         demo_chips.append(
-            html.Button(
-                demo["label"],
-                id={"type": QUICKPICK_TYPE, "index": d_path},
-                n_clicks=0,
-                type="button",
-                className="md3-chip-btn",
-                title=d_path,
+            with_hint(
+                html.Button(
+                    demo["label"],
+                    id={"type": QUICKPICK_TYPE, "index": d_path},
+                    n_clicks=0,
+                    type="button",
+                    className="md3-chip-btn",
+                ),
+                "home.demo.open",
+                text=d_path,
             )
         )
 
@@ -846,25 +853,27 @@ def build_method_select_view(*, theme: str = "light", visible: bool = False) -> 
     cards = []
     for spec in METHOD_SPECS:
         cards.append(
-            html.Button(
-                id=method_card_id(spec["id"]),
-                n_clicks=0,
-                type="button",
-                className="md3-method-card",
-                title=f"Start a new {spec['title']} project in Setup",
-                children=[
-                    html.Img(
-                        id=method_logo_id(spec["id"]),
-                        src=tool_logo_data_uri(spec["id"], "mark", "light"),
-                        alt=spec["title"],
-                        className="md3-method-logo",
-                    ),
-                    html.Span(spec["title"], className="md3-method-title"),
-                    html.Span(spec["tagline"], className="md3-eyebrow", style={"marginBottom": "0"}),
-                    html.Span(spec["description"], className="md3-method-desc"),
-                    html.Span(spec["typical_inputs"], className="md3-caption md3-method-inputs"),
-                    html.Span("Start setup \u2192", className="md3-method-cta"),
-                ],
+            with_hint(
+                html.Button(
+                    id=method_card_id(spec["id"]),
+                    n_clicks=0,
+                    type="button",
+                    className="md3-method-card",
+                    children=[
+                        html.Img(
+                            id=method_logo_id(spec["id"]),
+                            src=tool_logo_data_uri(spec["id"], "mark", "light"),
+                            alt=spec["title"],
+                            className="md3-method-logo",
+                        ),
+                        html.Span(spec["title"], className="md3-method-title"),
+                        html.Span(spec["tagline"], className="md3-eyebrow", style={"marginBottom": "0"}),
+                        html.Span(spec["description"], className="md3-method-desc"),
+                        html.Span(spec["typical_inputs"], className="md3-caption md3-method-inputs"),
+                        html.Span("Start setup \u2192", className="md3-method-cta"),
+                    ],
+                ),
+                "home.method." + spec["id"],
             )
         )
     return html.Div(
@@ -973,7 +982,7 @@ def build_settings_modal(
                                         SETTINGS_CLOSE_BTN_ID,
                                         "close",
                                         aria_label="Close settings",
-                                        title="Close settings (Esc)",
+                                        hint_key="modal.close",
                                         className="md3-icon-btn",
                                         color=ICON_COLOR_HEADING,
                                         **{"data-md3-close": "true"},
@@ -1076,7 +1085,7 @@ def build_help_modals(*, version: str = "") -> List[Any]:
                         close_id,
                         "close",
                         aria_label=f"Close {title}",
-                        title="Close (Esc)",
+                        hint_key="modal.close",
                         className="md3-icon-btn",
                         color=ICON_COLOR_HEADING,
                         **{"data-md3-close": "true"},
@@ -1228,7 +1237,7 @@ def build_exp_data_modal() -> Any:
                                 EXP_DATA_CLOSE_BTN_ID,
                                 "close",
                                 aria_label="Close experimental data dialog",
-                                title="Close (Esc)",
+                                hint_key="modal.close",
                                 className="md3-icon-btn",
                                 color=ICON_COLOR_HEADING,
                                 **{"data-md3-close": "true"},
@@ -1316,10 +1325,11 @@ def status_pill(status: Optional[str], *, title: Optional[str] = None, suffix: s
     """Render a QC status badge: glyph + word in the status colour (``● Good``, ``▲ Fair``, ``✕ Bad``)."""
     html = get_dash_modules()["html"]
     parts = status_pill_parts(status)
-    kwargs = {"title": title} if title else {}
-    return html.Span(
-        parts["text"] + (f" \u00b7 {suffix}" if suffix else ""), className=parts["className"], **kwargs
+    badge = html.Span(
+        parts["text"] + (f" \u00b7 {suffix}" if suffix else ""),
+        className=parts["className"],
     )
+    return with_hint(badge, text=title) if title else badge
 
 
 def fmt_signed(value: Optional[float], decimals: int = 2) -> str:
@@ -1376,12 +1386,14 @@ def build_analysis_shell(
                 id=STICKY_INSPECTOR_ID,
                 className="md3-sticky-inspector",
                 children=[
-                    html.Button(
-                        "\u25c2",
-                        className="md3-inspector-toggle",
-                        n_clicks=0,
-                        title=f"Show or hide the {inspector_title.lower()}",
-                        **{"data-md3-toggle": "inspector", "aria-label": f"Toggle {inspector_title}"},
+                    with_hint(
+                        html.Button(
+                            "\u25c2",
+                            className="md3-inspector-toggle",
+                            n_clicks=0,
+                            **{"data-md3-toggle": "inspector", "aria-label": f"Toggle {inspector_title}"},
+                        ),
+                        text=f"Show or hide the {inspector_title.lower()}",
                     ),
                     html.Div(inspector_title, className="md3-inspector-title"),
                     html.Div(list(inspector_children)),
@@ -1415,10 +1427,10 @@ EXPORT_FIG_MODAL_ID = "md3-export-fig-modal"
 EXPORT_FIG_WIDTHS_MM = (85, 114, 174)
 
 
-def build_export_fig_button(graph_id: str, *, label: Optional[str] = None) -> Any:
+def build_export_fig_button(graph_id: str, *, label: Optional[str] = None, hint_key: str = "results.export_fig") -> Any:
     """Icon header button opening the shared Export Figure dialog for ``graph_id``."""
     html = get_dash_modules()["html"]
-    return html.Button(
+    btn = html.Button(
         [render_icon("export", size=14, color=ICON_COLOR_PRIMARY), html.Span(label)]
         if label
         else [render_icon("export", size=14, color=ICON_COLOR_PRIMARY)],
@@ -1426,9 +1438,9 @@ def build_export_fig_button(graph_id: str, *, label: Optional[str] = None) -> An
         n_clicks=0,
         type="button",
         className="md3-icon-btn",
-        title="Export this figure as SVG, PDF or PNG",
         **{"aria-label": f"Export figure {graph_id}"},
     )
+    return with_hint(btn, hint_key)
 
 
 def export_dpi_options(fmt: Optional[str]) -> List[Dict[str, Any]]:
@@ -1557,20 +1569,24 @@ def build_export_fig_modal() -> Any:
                     html.Div(
                         className="md3-modal-footer",
                         children=[
-                            html.Button(
-                                "Cancel",
-                                id="md3-export-fig-cancel",
-                                n_clicks=0,
-                                className="md3-btn-secondary",
-                                title="Close without exporting (Esc)",
-                                **{"data-md3-close": "true"},
+                            with_hint(
+                                html.Button(
+                                    "Cancel",
+                                    id="md3-export-fig-cancel",
+                                    n_clicks=0,
+                                    className="md3-btn-secondary",
+                                    **{"data-md3-close": "true"},
+                                ),
+                                "modal.export.cancel",
                             ),
-                            html.Button(
-                                "Apply",
-                                id="md3-export-fig-apply",
-                                n_clicks=0,
-                                className="md3-btn-secondary",
-                                title="Remember these settings for the next export",
+                            with_hint(
+                                html.Button(
+                                    "Apply",
+                                    id="md3-export-fig-apply",
+                                    n_clicks=0,
+                                    className="md3-btn-secondary",
+                                ),
+                                "modal.export.apply",
                             ),
                             html.Button(
                                 "Export", id="md3-export-fig-export", n_clicks=0, className="md3-btn"

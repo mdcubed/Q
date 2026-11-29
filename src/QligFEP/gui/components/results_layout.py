@@ -9,6 +9,7 @@ Dash 1.14.0 compatibility.
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from .. import get_dash_modules
+from .hints import with_hint
 from .home_views import EXPORT_FIG_OPEN_TYPE, status_pill
 from .icons import ICON_COLOR_HEADING, ICON_COLOR_PRIMARY, icon_button, render_icon
 
@@ -78,14 +79,19 @@ def build_summary_stat_nodes(
         if not val or val in ("\u2014", "-", "—"):
             continue
         tip = str(st.get("tooltip") or f"{lbl}: {val}")
+        span_kwargs = {"className": "md3-stat-readout"}  # type: Dict[str, Any]
+        if st.get("id"):
+            span_kwargs["id"] = st["id"]
         stat_nodes.append(
-            html.Span(
-                className="md3-stat-readout",
-                title=tip,
-                children=[
-                    html.Span(lbl, className="md3-caption"),
-                    html.Strong(val),
-                ],
+            with_hint(
+                html.Span(
+                    children=[
+                        html.Span(lbl, className="md3-caption"),
+                        html.Strong(val),
+                    ],
+                    **span_kwargs,
+                ),
+                text=tip,
             )
         )
     if not stat_nodes and raw_stats and empty_stats_text:
@@ -212,7 +218,7 @@ def build_summary_strip(
                 f"{prefix}-strip-actions-btn",
                 "export",
                 aria_label="Export and summary actions",
-                title="Export figure, export report or run actions",
+                hint_key="results.actions_menu",
                 className="md3-icon-btn",
                 color=ICON_COLOR_PRIMARY,
             ),
@@ -325,7 +331,7 @@ def build_split_primary_table(
                         f"{prefix}-cycles-btn",
                         "layers",
                         aria_label="Highlight cycles",
-                        title="Highlight cycles",
+                        hint_key="qlig.map.cycles",
                     ),
                     html.Div(
                         id=f"{prefix}-cycles-popover",
@@ -346,7 +352,7 @@ def build_split_primary_table(
                         f"{prefix}-layout-btn",
                         "filter",
                         aria_label="Layout",
-                        title="Choose graph layout",
+                        hint_key="qlig.map.layout",
                     ),
                     html.Div(
                         id=f"{prefix}-layout-popover",
@@ -372,7 +378,7 @@ def build_split_primary_table(
                 f"{prefix}-reset-view-btn",
                 "reset",
                 aria_label="Reset view",
-                title="Reset view",
+                hint_key="qlig.map.reset",
             )
         )
 
@@ -382,7 +388,7 @@ def build_split_primary_table(
                 f"{prefix}-fullscreen-btn",
                 "fullscreen",
                 aria_label="Fullscreen",
-                title="Toggle fullscreen",
+                hint_key="results.maximize",
             )
         )
 
@@ -572,7 +578,7 @@ def build_correlation_card(
         {"type": EXPORT_FIG_OPEN_TYPE, "index": target_graph},
         "export",
         aria_label="Export correlation figure",
-        title="Export correlation figure",
+        hint_key="results.export_fig",
     )
 
     if has_experimental:
@@ -656,21 +662,21 @@ def build_detail_drawer(
                         f"{prefix}-drawer-prev-btn",
                         "chevron_left",
                         aria_label="Previous item",
-                        title="Previous item",
+                        hint_key="drawer.prev",
                         color=ICON_COLOR_HEADING,
                     ),
                     icon_button(
                         f"{prefix}-drawer-next-btn",
                         "chevron_right",
                         aria_label="Next item",
-                        title="Next item",
+                        hint_key="drawer.next",
                         color=ICON_COLOR_HEADING,
                     ),
                     icon_button(
                         f"{prefix}-drawer-close-btn",
                         "close",
                         aria_label="Close detail drawer",
-                        title="Close (Esc)",
+                        hint_key="drawer.close",
                         color=ICON_COLOR_HEADING,
                         **{"data-md3-close": "true"},
                     ),
@@ -712,7 +718,7 @@ def build_detail_drawer(
                 f"{prefix}-drawer-export-btn",
                 "export",
                 aria_label="Export selection diagnostics",
-                title="Export figure or diagnostics",
+                hint_key="drawer.export",
             ),
         ],
     )
@@ -947,7 +953,7 @@ def build_resubmission_dialog(
                                 f"{prefix}-resub-close-btn",
                                 "close",
                                 aria_label="Close resubmission dialog",
-                                title="Close (Esc)",
+                                hint_key="modal.close",
                                 color=ICON_COLOR_HEADING,
                                 **{"data-md3-close": "true"},
                             ),

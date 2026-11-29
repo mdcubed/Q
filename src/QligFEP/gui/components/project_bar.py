@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Union
 
 from .. import get_dash_modules, tool_logo_data_uri
+from .hints import with_hint
 from .icons import ICON_COLOR_HEADING, ICON_COLOR_PRIMARY, icon_button, render_icon
 
 _METHOD_TITLES = {
@@ -51,6 +52,7 @@ SETTINGS_BTN_ID = "md3-settings-btn"
 
 HELP_MENU_ID = "md3-help-menu"
 HELP_BTN_ID = "md3-help-btn"
+HELP_HINTS_CHECK_ID = "md3-hover-hints-toggle"
 HELP_DOCS_BTN_ID = "md3-help-docs-btn"
 HELP_TUTORIALS_BTN_ID = "md3-help-tutorials-btn"
 HELP_CITE_BTN_ID = "md3-help-cite-btn"
@@ -285,16 +287,18 @@ def render_switcher_recents(
         name = str(entry.get("name") or Path(p).name or p)
         badge = str(entry.get("method_badge") or "Project")
         items.append(
-            html.Button(
-                [
-                    html.Span(name, className="md3-switcher-recent-name"),
-                    html.Span(badge, className="md3-menu-badge"),
-                ],
-                id={"type": SWITCHER_RECENT_TYPE, "index": p},
-                n_clicks=0,
-                type="button",
-                className="md3-menu-item",
-                title=p,
+            with_hint(
+                html.Button(
+                    [
+                        html.Span(name, className="md3-switcher-recent-name"),
+                        html.Span(badge, className="md3-menu-badge"),
+                    ],
+                    id={"type": SWITCHER_RECENT_TYPE, "index": p},
+                    n_clicks=0,
+                    type="button",
+                    className="md3-menu-item",
+                ),
+                text=p,
             )
         )
     return items
@@ -330,23 +334,26 @@ def build_topbar(
         className="md3-menu md3-switcher",
         style={"display": "inline-block" if in_workspace else "none"},
         children=[
-            html.Button(
-                id=PROJECT_SWITCHER_BTN_ID,
-                n_clicks=0,
-                type="button",
-                className="md3-switcher-trigger",
-                title=resolved_path or "Select or manage project",
-                **{"aria-label": "Project menu"},
-                children=[
-                    render_icon("folder", size=15, color=ICON_COLOR_PRIMARY),
-                    html.Span(proj_name, id=PROJECT_NAME_ID, className="md3-switcher-name"),
-                    html.Span(
-                        workflow_pill_text(layout_info),
-                        id=WORKFLOW_PILL_ID,
-                        className="md3-workflow-pill",
-                    ),
-                    render_icon("chevron_down", size=14, color=ICON_COLOR_PRIMARY),
-                ],
+            with_hint(
+                html.Button(
+                    id=PROJECT_SWITCHER_BTN_ID,
+                    n_clicks=0,
+                    type="button",
+                    className="md3-switcher-trigger",
+                    **{"aria-label": "Project menu"},
+                    children=[
+                        render_icon("folder", size=15, color=ICON_COLOR_PRIMARY),
+                        html.Span(proj_name, id=PROJECT_NAME_ID, className="md3-switcher-name"),
+                        html.Span(
+                            workflow_pill_text(layout_info),
+                            id=WORKFLOW_PILL_ID,
+                            className="md3-workflow-pill",
+                        ),
+                        render_icon("chevron_down", size=14, color=ICON_COLOR_PRIMARY),
+                    ],
+                ),
+                "topbar.switcher",
+                text=(resolved_path if resolved_path else None),
             ),
             html.Div(
                 className="md3-menu-panel md3-switcher-panel",
@@ -421,31 +428,33 @@ def build_topbar(
         ],
     )
 
-    jobs_btn = html.Button(
-        id=JOBS_BTN_ID,
-        n_clicks=0,
-        type="button",
-        className="md3-btn-ghost md3-jobs-btn" + (" is-active" if active_count else ""),
-        title="Open background jobs and logs",
-        **{"aria-label": "Jobs and Logs"},
-        children=[
-            html.Span(
-                id=JOBS_SPINNER_ID,
-                className="md3-spinner",
-                style={"display": "inline-block" if active_count else "none"},
-                **{"aria-hidden": "true"},
-            ),
-            render_icon("jobs", size=16, color=ICON_COLOR_PRIMARY),
-            html.Span("Jobs"),
-            html.Span(str(badge_count), id=JOBS_COUNT_ID, className="md3-jobs-count"),
-        ],
+    jobs_btn = with_hint(
+        html.Button(
+            id=JOBS_BTN_ID,
+            n_clicks=0,
+            type="button",
+            className="md3-btn-ghost md3-jobs-btn" + (" is-active" if active_count else ""),
+            **{"aria-label": "Jobs and Logs"},
+            children=[
+                html.Span(
+                    id=JOBS_SPINNER_ID,
+                    className="md3-spinner",
+                    style={"display": "inline-block" if active_count else "none"},
+                    **{"aria-hidden": "true"},
+                ),
+                render_icon("jobs", size=16, color=ICON_COLOR_PRIMARY),
+                html.Span("Jobs"),
+                html.Span(str(badge_count), id=JOBS_COUNT_ID, className="md3-jobs-count"),
+            ],
+        ),
+        "topbar.jobs",
     )
 
     settings_btn = icon_button(
         SETTINGS_BTN_ID,
         "settings",
         aria_label="Settings",
-        title="Cluster profiles and environment info",
+        hint_key="topbar.settings",
         className="md3-icon-btn",
         size=18,
         color=ICON_COLOR_HEADING,
@@ -459,7 +468,7 @@ def build_topbar(
                 HELP_BTN_ID,
                 "help",
                 aria_label="Help",
-                title="Documentation, tutorials, citation and about",
+                hint_key="topbar.help",
                 className="md3-icon-btn",
                 size=18,
                 color=ICON_COLOR_HEADING,
@@ -467,6 +476,21 @@ def build_topbar(
             html.Div(
                 className="md3-menu-panel md3-menu-panel-right",
                 children=[
+                    with_hint(
+                        html.Div(
+                            className="md3-menu-check-row",
+                            children=[
+                                dcc.Checklist(
+                                    id=HELP_HINTS_CHECK_ID,
+                                    className="md3-checklist",
+                                    options=[{"label": "Hover hints", "value": "on"}],
+                                    value=["on"],
+                                )
+                            ],
+                        ),
+                        "topbar.hover_hints",
+                    ),
+                    html.Div(className="md3-menu-sep"),
                     html.Button(
                         "Documentation",
                         id=HELP_DOCS_BTN_ID,
@@ -510,27 +534,29 @@ def build_topbar(
                     html.Div(
                         className="md3-topbar-left",
                         children=[
-                            html.Button(
-                                id="md3-lockup-home-btn",
-                                n_clicks=0,
-                                type="button",
-                                className="md3-lockup-btn",
-                                title="Q-FEP Home",
-                                **{"aria-label": "Q-FEP Home"},
-                                children=[
-                                    html.Img(
-                                        id="md3-qfep-logo",
-                                        src=tool_logo_data_uri("qfep", "lockup", "light"),
-                                        alt="Q-FEP",
-                                        className="md3-qfep-lockup",
-                                    ),
-                                    html.Img(
-                                        id="md3-qfep-mark-logo",
-                                        src=tool_logo_data_uri("qfep", "mark", "light"),
-                                        alt="Q-FEP",
-                                        className="md3-qfep-mark",
-                                    ),
-                                ],
+                            with_hint(
+                                html.Button(
+                                    id="md3-lockup-home-btn",
+                                    n_clicks=0,
+                                    type="button",
+                                    className="md3-lockup-btn",
+                                    **{"aria-label": "Q-FEP Home"},
+                                    children=[
+                                        html.Img(
+                                            id="md3-qfep-logo",
+                                            src=tool_logo_data_uri("qfep", "lockup", "light"),
+                                            alt="Q-FEP",
+                                            className="md3-qfep-lockup",
+                                        ),
+                                        html.Img(
+                                            id="md3-qfep-mark-logo",
+                                            src=tool_logo_data_uri("qfep", "mark", "light"),
+                                            alt="Q-FEP",
+                                            className="md3-qfep-mark",
+                                        ),
+                                    ],
+                                ),
+                                "topbar.home",
                             ),
                             project_switcher,
                         ],
@@ -657,7 +683,7 @@ def build_jobs_drawer(
                         JOBS_CLOSE_BTN_ID,
                         "close",
                         aria_label="Close jobs drawer",
-                        title="Close (Esc)",
+                        hint_key="modal.close",
                         className="md3-icon-btn",
                         color=ICON_COLOR_HEADING,
                         **{"data-md3-close": "true"},
@@ -682,6 +708,7 @@ __all__ = [
     "HELP_BTN_ID",
     "HELP_CITE_BTN_ID",
     "HELP_DOCS_BTN_ID",
+    "HELP_HINTS_CHECK_ID",
     "HELP_MENU_ID",
     "HELP_TUTORIALS_BTN_ID",
     "JOBS_BTN_ID",

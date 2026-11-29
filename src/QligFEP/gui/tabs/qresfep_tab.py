@@ -30,7 +30,9 @@ from ..components.home_views import (
     status_pill,
     toggle_is_on,
 )
+from ..components.hints import with_hint
 from ..components.icons import ICON_COLOR_HEADING, icon_button
+from ..help_text import hint_text
 from ..components.mol_viewer import build_mol_viewer_component, build_mol_viewer_spec
 from ..components.results_layout import (
     build_correlation_card,
@@ -275,6 +277,7 @@ def build_qresfep_ag_grid_columns() -> List[Dict[str, Any]]:
         {
             "field": "mutation",
             "headerName": "Mutation",
+            "headerTooltip": hint_text("table.col.id"),
             "checkboxSelection": True,
             "headerCheckboxSelection": True,
             "sortable": True,
@@ -286,7 +289,7 @@ def build_qresfep_ag_grid_columns() -> List[Dict[str, Any]]:
             num,
             field="ddg_calc_sem",
             headerName="\u0394\u0394G calc (kcal/mol)",
-            headerTooltip="\u0394\u0394G calc \u00b1 SEM (kcal/mol)",
+            headerTooltip=hint_text("table.col.ddg"),
             minWidth=96,
             flex=1.15,
             wrapHeaderText=True,
@@ -295,17 +298,17 @@ def build_qresfep_ag_grid_columns() -> List[Dict[str, Any]]:
             num,
             field="ddg_exp",
             headerName="Exp",
-            headerTooltip="\u0394\u0394G exp (kcal/mol)",
+            headerTooltip=hint_text("table.col.exp"),
             minWidth=56,
             flex=0.70,
             wrapHeaderText=True,
         ),
-        dict(num, field="error", headerName="Error", minWidth=56, flex=0.65),
+        dict(num, field="error", headerName="Error", headerTooltip=hint_text("table.col.error"), minWidth=56, flex=0.65),
         dict(
             num,
             field="max_hyst",
             headerName="Max hyst.",
-            headerTooltip="Max hysteresis (kcal/mol)",
+            headerTooltip=hint_text("table.col.hyst"),
             minWidth=68,
             flex=0.80,
             wrapHeaderText=True,
@@ -314,7 +317,7 @@ def build_qresfep_ag_grid_columns() -> List[Dict[str, Any]]:
             num,
             field="replicates",
             headerName="Reps (P \u00b7 T)",
-            headerTooltip="Replicates (protein \u00b7 tripeptide)",
+            headerTooltip=hint_text("table.col.reps_pt"),
             minWidth=78,
             flex=0.95,
             wrapHeaderText=True,
@@ -322,6 +325,7 @@ def build_qresfep_ag_grid_columns() -> List[Dict[str, Any]]:
         {
             "field": "status_display",
             "headerName": "Status",
+            "headerTooltip": hint_text("table.col.status"),
             "tooltipField": "status_reason_full",
             "sortable": True,
             "minWidth": 88,
@@ -385,6 +389,8 @@ def _render_triage_table(
                 "headerHeight": 42,
                 "wrapHeaderText": True,
                 "autoHeaderHeight": True,
+                "tooltipShowDelay": 600,
+                "tooltipHideDelay": 100,
             },
             style={"height": "440px", "width": "100%"},
         )  # type: Dict[str, Any]
@@ -416,14 +422,16 @@ def _render_triage_table(
                 className=" ".join(cls),
                 children=[
                     html.Td(
-                        html.Button(
-                            row["mutation"],
-                            id={"type": "qresfep-row-btn", "index": row["mutation"]},
-                            n_clicks=0,
-                            type="button",
-                            className="md3-btn-ghost",
-                            title="Inspect mutation diagnostics",
-                            **{"aria-label": f"Inspect mutation {row['mutation']}"},
+                        with_hint(
+                            html.Button(
+                                row["mutation"],
+                                id={"type": "qresfep-row-btn", "index": row["mutation"]},
+                                n_clicks=0,
+                                type="button",
+                                className="md3-btn-ghost",
+                                **{"aria-label": f"Inspect mutation {row['mutation']}"},
+                            ),
+                            text="Inspect mutation diagnostics",
                         )
                     ),
                     html.Td(row["ddg_calc_sem"], className="md3-num md3-greek"),
@@ -432,10 +440,12 @@ def _render_triage_table(
                     html.Td(row["max_hyst"], className="md3-num"),
                     html.Td(row["replicates"], className="md3-num"),
                     html.Td(
-                        html.Span(
-                            row["status_display"],
-                            className=f"md3-status-pill {row['status_class']}",
-                            title=row["status_reason_full"],
+                        with_hint(
+                            html.Span(
+                                row["status_display"],
+                                className=f"md3-status-pill {row['status_class']}",
+                            ),
+                            text=row["status_reason_full"],
                         )
                     ),
                 ],
@@ -573,7 +583,7 @@ def _render_structure_tab_body(
                 "qresfep-vmax-btn",
                 "settings",
                 aria_label="Heatmap scale settings",
-                title="Adjust \u00b1Vmax heatmap cap",
+                hint_key="qresfep.results.vmax",
                 color=ICON_COLOR_HEADING,
             ),
             html.Div(
@@ -988,12 +998,14 @@ def _build_qresfep_mode_a(
                         className="md3-viewer-header",
                         children=[
                             html.Span("3D Sphere Preview", className="md3-field-label"),
-                            html.Button(
-                                "\u21ba Reset 3D View",
-                                id="qresfep-setup-mol-reset-btn",
-                                n_clicks=0,
-                                className="md3-reset-btn",
-                                title="Re-centre and re-fit the 3D camera",
+                            with_hint(
+                                html.Button(
+                                    "\u21ba Reset 3D View",
+                                    id="qresfep-setup-mol-reset-btn",
+                                    n_clicks=0,
+                                    className="md3-reset-btn",
+                                ),
+                                "qlig.setup.reset_3d",
                             ),
                         ],
                     ),
@@ -1535,20 +1547,23 @@ def _build_qresfep_mode_b(
     status_counts, flag_opts = qresfep_status_and_flag_counts(initial_rows)
     has_exp = int((stats_payload.get("metrics") or {}).get("n_exp") or 0) > 0
 
-    temp_ctrl = html.Div(
-        style={"display": "inline-flex", "alignItems": "center", "gap": "6px"},
-        title="Temperature subdirectory (recomputes on change)",
-        children=[
-            html.Label("T (K)", htmlFor="qresfep-temperature-input", className="md3-caption"),
-            dcc.Input(
-                id="qresfep-temperature-input",
-                type="text",
-                value=str(initial_summary.get("temperature") or "298"),
-                debounce=True,
-                className="md3-input",
-                style={"width": "68px"},
-            ),
-        ],
+    temp_ctrl = with_hint(
+        html.Div(
+            id="qresfep-temp-ctrl-wrap",
+            style={"display": "inline-flex", "alignItems": "center", "gap": "6px"},
+            children=[
+                html.Label("T (K)", htmlFor="qresfep-temperature-input", className="md3-caption"),
+                dcc.Input(
+                    id="qresfep-temperature-input",
+                    type="text",
+                    value=str(initial_summary.get("temperature") or "298"),
+                    debounce=True,
+                    className="md3-input",
+                    style={"width": "68px"},
+                ),
+            ],
+        ),
+        "qres.results.temp",
     )
 
     summary_strip = build_summary_strip(
@@ -1575,7 +1590,7 @@ def _build_qresfep_mode_b(
         {"type": EXPORT_FIG_OPEN_TYPE, "index": "qresfep-ddg-bar-graph"},
         "export",
         aria_label="Export bar figure",
-        title="Export \u0394\u0394G bar chart",
+        hint_key="results.export_fig",
     )
 
     split_view = build_split_primary_table(

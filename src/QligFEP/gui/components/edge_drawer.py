@@ -10,6 +10,7 @@ from scipy.stats import gaussian_kde
 
 from .. import get_dash_modules
 from ..services.qligfep_service import preview_restraint_mapping_3d
+from .hints import with_hint
 from .graph_view import (
     PUBLICATION_PALETTE,
     QFEP_FONT_FAMILY,
@@ -605,13 +606,15 @@ def build_status_pill(grade: Any, *, html: Any = None) -> Any:
 
 
 def _export_button(graph_id: str, *, html: Any) -> Any:
-    return html.Button(
-        "Export Figure",
-        id={"type": "md3-export-fig-open", "index": graph_id},
-        className="md3-ghost-btn",
-        title="Export figure as SVG, PDF or PNG",
-        n_clicks=0,
-        **{"aria-label": "Export figure"}
+    return with_hint(
+        html.Button(
+            "Export Figure",
+            id={"type": "md3-export-fig-open", "index": graph_id},
+            className="md3-ghost-btn",
+            n_clicks=0,
+            **{"aria-label": "Export figure"},
+        ),
+        "results.export_fig",
     )
 
 

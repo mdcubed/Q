@@ -28,7 +28,9 @@ from ..components.home_views import (
     status_pill,
     toggle_is_on,
 )
+from ..components.hints import with_hint
 from ..components.icons import icon_button
+from ..help_text import hint_text
 from ..components.mol_viewer import build_mol_viewer_component, build_mol_viewer_spec
 from ..components.results_layout import (
     build_correlation_card,
@@ -313,6 +315,7 @@ def build_qabfe_ag_grid_columns() -> List[Dict[str, Any]]:
         {
             "field": "name",
             "headerName": "Target",
+            "headerTooltip": hint_text("table.col.id"),
             "checkboxSelection": True,
             "headerCheckboxSelection": True,
             "sortable": True,
@@ -324,7 +327,7 @@ def build_qabfe_ag_grid_columns() -> List[Dict[str, Any]]:
             num,
             field="dg_calc_sem",
             headerName="\u0394G_bind (kcal/mol)",
-            headerTooltip="\u0394G_bind \u00b1 SEM (kcal/mol)",
+            headerTooltip=hint_text("table.col.dg_bind"),
             minWidth=96,
             flex=1.15,
             wrapHeaderText=True,
@@ -333,17 +336,17 @@ def build_qabfe_ag_grid_columns() -> List[Dict[str, Any]]:
             num,
             field="dg_exp",
             headerName="Exp",
-            headerTooltip="\u0394G exp (kcal/mol)",
+            headerTooltip=hint_text("table.col.exp"),
             minWidth=56,
             flex=0.70,
             wrapHeaderText=True,
         ),
-        dict(num, field="error", headerName="Error", minWidth=56, flex=0.65),
+        dict(num, field="error", headerName="Error", headerTooltip=hint_text("table.col.error"), minWidth=56, flex=0.65),
         dict(
             num,
             field="stages",
             headerName="Stages",
-            headerTooltip="Stages complete",
+            headerTooltip=hint_text("table.col.stages"),
             minWidth=62,
             flex=0.75,
             wrapHeaderText=True,
@@ -352,7 +355,7 @@ def build_qabfe_ag_grid_columns() -> List[Dict[str, Any]]:
             num,
             field="min_overlap",
             headerName="Min ovlp.",
-            headerTooltip="Minimum adjacent MBAR overlap",
+            headerTooltip=hint_text("table.col.min_overlap"),
             minWidth=74,
             flex=0.85,
             wrapHeaderText=True,
@@ -360,6 +363,7 @@ def build_qabfe_ag_grid_columns() -> List[Dict[str, Any]]:
         {
             "field": "status_display",
             "headerName": "Status",
+            "headerTooltip": hint_text("table.col.status"),
             "tooltipField": "status_reason_full",
             "sortable": True,
             "minWidth": 88,
@@ -425,6 +429,8 @@ def _render_batch_table(
                 "headerHeight": 42,
                 "wrapHeaderText": True,
                 "autoHeaderHeight": True,
+                "tooltipShowDelay": 600,
+                "tooltipHideDelay": 100,
             },
             style={"height": "440px", "width": "100%"},
         )  # type: Dict[str, Any]
@@ -456,14 +462,16 @@ def _render_batch_table(
                 className=" ".join(cls),
                 children=[
                     html.Td(
-                        html.Button(
-                            row["name"],
-                            id={"type": "qabfe-row-btn", "index": row["name"]},
-                            n_clicks=0,
-                            type="button",
-                            className="md3-btn-ghost",
-                            title="Inspect target diagnostics",
-                            **{"aria-label": f"Inspect target {row['name']}"},
+                        with_hint(
+                            html.Button(
+                                row["name"],
+                                id={"type": "qabfe-row-btn", "index": row["name"]},
+                                n_clicks=0,
+                                type="button",
+                                className="md3-btn-ghost",
+                                **{"aria-label": f"Inspect target {row['name']}"},
+                            ),
+                            text="Inspect target diagnostics",
                         )
                     ),
                     html.Td(row["dg_calc_sem"], className="md3-num md3-greek"),
@@ -472,10 +480,12 @@ def _render_batch_table(
                     html.Td(row["stages"], className="md3-num"),
                     html.Td(row["min_overlap"], className="md3-num"),
                     html.Td(
-                        html.Span(
-                            row["status_display"],
-                            className=f"md3-status-pill {row['status_class']}",
-                            title=row["status_reason_full"],
+                        with_hint(
+                            html.Span(
+                                row["status_display"],
+                                className=f"md3-status-pill {row['status_class']}",
+                            ),
+                            text=row["status_reason_full"],
                         )
                     ),
                 ],
@@ -1018,12 +1028,14 @@ def _build_qabfe_setup_children(
                                 n_clicks=0,
                                 className="md3-btn-secondary",
                             ),
-                            html.Button(
-                                "\u21ba Reset 3D View",
-                                id="md3-qabfe-mol-reset-btn",
-                                n_clicks=0,
-                                className="md3-reset-btn",
-                                title="Re-centre and re-fit the 3D camera",
+                            with_hint(
+                                html.Button(
+                                    "\u21ba Reset 3D View",
+                                    id="md3-qabfe-mol-reset-btn",
+                                    n_clicks=0,
+                                    className="md3-reset-btn",
+                                ),
+                                "qabfe.setup.reset_3d",
                             ),
                         ],
                     ),
@@ -1624,7 +1636,7 @@ def _build_qabfe_analyze_children(
             {"type": EXPORT_FIG_OPEN_TYPE, "index": "md3-qabfe-batch-bar-graph"},
             "export",
             aria_label="Export bar figure",
-            title="Export \u0394G bar chart",
+            hint_key="results.export_fig",
         )
 
         split_view = build_split_primary_table(
@@ -1796,7 +1808,7 @@ def _build_qabfe_analyze_children(
                         {"type": EXPORT_FIG_OPEN_TYPE, "index": "md3-qabfe-waterfall-graph"},
                         "export",
                         aria_label="Export figure",
-                        title="Export figure",
+                        hint_key="results.export_fig",
                     ),
                 ],
             ),

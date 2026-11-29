@@ -9,6 +9,7 @@ outputs. Maintains full Python 3.6.15 / Dash 1.14.0 compatibility.
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from .. import get_dash_modules
+from .hints import with_hint
 from .home_views import get_execution_environment, manual_submit_commands
 from .icons import ICON_COLOR_HEADING, ICON_COLOR_MUTED, icon_button, render_icon
 
@@ -242,7 +243,7 @@ def build_review_write_card(
                                 f"{prefix}-copy-cli-btn",
                                 "copy",
                                 aria_label="Copy CLI command",
-                                title="Copy CLI command to clipboard",
+                                hint_key="review.copy_cli",
                                 color=ICON_COLOR_HEADING,
                                 **{"data-md3-copy-target": f"{prefix}-review-cli"},
                             ),
@@ -251,13 +252,17 @@ def build_review_write_card(
                     html.Pre(cli_txt, id=f"{prefix}-review-cli", className="md3-copy-block md3-cli-preview"),
                 ],
             ),
-            html.Div(
-                className="md3-review-env",
-                title=str(env_info.get("label") or env_text),
-                children=[
-                    html.Span(f"Runs as: {env_text}", className="md3-caption"),
-                    render_icon("info", size=14, color=ICON_COLOR_MUTED),
-                ],
+            with_hint(
+                html.Div(
+                    id=f"{prefix}-review-env-chip",
+                    className="md3-review-env",
+                    children=[
+                        html.Span(f"Runs as: {env_text}", className="md3-caption"),
+                        render_icon("info", size=14, color=ICON_COLOR_MUTED),
+                    ],
+                ),
+                "review.env",
+                text=str(env_info.get("label") or env_text),
             ),
             html.Div(id=st_id, className="md3-review-status", children=status_children or []),
             html.Div(className="md3-review-actions", children=btn_row),

@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Union
 
 from .. import get_dash_modules
+from .hints import with_hint
 
 # Theme palettes derived from MD³ visual identity style-guide §5 (Imagery)
 PALETTE_LIGHT = {
@@ -117,13 +118,15 @@ def build_resettable_viewer_header(
         style={"display": "flex", "alignItems": "center", "justifyContent": "space-between", "gap": "8px"},
         children=[
             html.Div(className="md3-eyebrow", children=left),
-            html.Button(
-                "\u21ba Reset View",
-                id=f"{prefix}-reset-view-btn",
-                n_clicks=0,
-                className="md3-reset-btn",
-                title="Reset zoom and camera to the default centred view",
-                **{"aria-label": "Reset 3D view"},
+            with_hint(
+                html.Button(
+                    "\u21ba Reset View",
+                    id=f"{prefix}-reset-view-btn",
+                    n_clicks=0,
+                    className="md3-reset-btn",
+                    **{"aria-label": "Reset 3D view"},
+                ),
+                "qlig.setup.reset_3d",
             ),
         ],
     )
