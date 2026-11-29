@@ -123,3 +123,33 @@ Read-only `git merge-tree --write-tree perf/q6-cpu-opt feat/qabfe` confirms zero
    - MD loop `pot_energy` call (~L6680): ensure `do_calc_energy` stays `.true.` whenever `.fhe` or NEQ `.work` outputs are evaluated (verified by Gate A1).
    - `VDW_GEOMETRIC` nonbond dispatch (~L16561): keep both `fast_nonbond` and `qvdw_flag`/softcore branches.
    - SPC/water nonbond dispatch (~L16585): keep both `fast_nonbond` and softcore/ABFE branches.
+
+
+## 8. Integration Branch (`integration/qabfe-cpu-opt` / `ucph`) & Audit Fixes (`AUD-001`–`AUD-041`)
+
+1. **Integration & Unified `ucph` Branch:**
+   - Merged `perf/q6-cpu-opt` (`667d6ff1`) and `feat/qabfe` (`a52a105b`) into `integration/qabfe-cpu-opt` (`895a3688`), then wired `--timestep`, `--hmr-mass`, `--hmr-qatoms`, `--fast-nonbond`, and `--nb-precision` flags (`b2fa28fa`, `0ca216ab`).
+   - Created/updated the unified `ucph` branch pointing to `integration/qabfe-cpu-opt` HEAD on both ILFGrid and `origin` (`github.com/mdcubed/Q`).
+
+2. **Phase 3–5 Audit Summary (`AUD-001`–`AUD-041`: 36 Fixed, 5 Verified/Deferred):**
+   - **Q6 Engine (`ccc18fe3`, `495657a2`, `8083d350`, `41c39b9b`):**
+     - `AUD-006` (`VDW_ARITHMETIC`): Preserved/documented — `ifort` arithmetic combining-rule path kept intact; `nb_fast` keeps exact bitwise/double parity on standard geometric rules.
+     - `AUD-007`–`AUD-034` (`ccc18fe3`, `src/q6/md.f90`, `qatom.f90`, `makefile`): Fixed paired-interaction / HMR / nonbond / Boresch edge cases and added regression coverage in `test/q6/test_audit_interactions.py`.
+     - `AUD-039` (`41c39b9b`): Switched portable ILF build target to `-march=x86-64-v3` (`0` AVX-512 `zmm` instructions per `objdump`) so one binary runs reliably across heterogeneous SLURM nodes (AVX2 and AVX-512) without `SIGILL`.
+     - `AUD-040` (`41c39b9b`): Added opt-in `[MD] hmr_qatoms` so HMR can optionally repartition Q-atom hydrogens alongside solvent/protein hydrogens.
+   - **QABFE (`592911ce`, `e20c5e34`, `20614ca3`, `0ca216ab`):**
+     - `AUD-002`–`AUD-005`, `AUD-019`–`AUD-022`, `AUD-032` (`592911ce`): Resolved setup, anchor, APBS charge correction, NEQ work/reversal, and analysis issues (`test/qabfe/test_audit_qabfe_fixes.py`).
+     - `AUD-036` (`e20c5e34`): Respected `USE_MPI=False` for `ILF_SERIAL` in both `setup` and `neq`.
+     - `AUD-040` (`20614ca3`, `0ca216ab`): Added `eq1..eq4` dt ramping (`0.1 / 1.0 / 2.0 / 2.0 fs`), `hmr_qatoms=on`, and `--timestep 3fs` (`hmr_mass=2.5`, `non_bond=16`, `eq5` `3.0 fs`).
+   - **QligFEP / QresFEP & Cluster Profiles (`364f34af`, `e2612147`, `20614ca3`, `b79e3355`, `f4595e4e`, `bc2e39f2`):**
+     - `364f34af`: Resolved Part C HMR/CPU-opt, softcore, SLURM template, `analyze_FEP.py`, and `analyze_fhe.py` audit issues (`test/qligfep/test_audit_rfep_fixes.py`).
+     - `AUD-037` / `AUD-038` (`e2612147`): Allowed hybrid dualtop charges in `QresFEP` and resolved `workdir` at runtime.
+     - `AUD-041` (`20614ca3`, `b79e3355`): Sourced `/etc/profile.d/2-modulepath.sh` before `/etc/profile.d/modules.sh` in ILF batch profiles.
+     - `f4595e4e` & `bc2e39f2`: Added `--timestep 3fs` HMR + `hmr_qatoms` + `eq1..eq4` ramping across `QligFEP`/`QresFEP`, matching `QresFEP` `3fs`/`4fs` default `eq5` to `0.1 ns` (`33333`/`25000` steps).
+
+3. **Batch 4 Regression & Gate Verification (`41c39b9b`):**
+   - Fortran regression suite: 6/6 targets + `test/q6/test_audit_interactions.py` (17/17 passing); `test/qabfe/` (55 passing).
+   - Gate A1 Eq: `fhe_row1_max=0.0`, `fhe_all_max=9.30e-11`, `en_frame1_max=0.0`, `en_all_max=1.51e-10`, `boresch_max=1.00e-10`.
+   - Gate A1 NEQ: `step50_abs_dw=8.34e-12`, `final_abs_dw=6.35e-09`.
+   - Gate A4 (5-HT2A/POPC membrane LRF `fast_off` vs `fast_on_double`): `LRF=[59.38, 57.82]`, `SUM=[23535.78, 25355.46]`, `|dE_LRF|=0.00`.
+   - Cluster `srun` smoke verified across heterogeneous AVX2/AVX-512 `<hpc-node>` targets (`zmm_count=0`).
