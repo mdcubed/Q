@@ -587,18 +587,20 @@ class QNEQABFESetup:
 
     def _q_binaries(self) -> dict[str, str]:
         cluster_cfg = dict(CLUSTER_DICT[self.cfg.cluster])
+        use_mpi = bool(cluster_cfg.get("USE_MPI", self.cfg.cluster != "LOCAL"))
         if self.cfg.q_bin is not None:
             qb = Path(self.cfg.q_bin)
+            qdyn_eq_name = "qdynp" if use_mpi else "qdyn"
             return {
                 "QDYN": str(qb / "qdyn"),
-                "QDYNP": str(qb / ("qdyn" if self.cfg.cluster == "LOCAL" else "qdynp")),
+                "QDYNP": str(qb / qdyn_eq_name),
                 "QPREP": str(qb / "qprep"),
                 "QFEP": str(qb / "qfep"),
             }
         qdyn_serial = cluster_cfg.get("QDYN_NEQ", cluster_cfg["QDYN"])
         if "=" in qdyn_serial:
             qdyn_serial = qdyn_serial.split("=", 1)[1]
-        qdynp = cluster_cfg.get("QDYNP", cluster_cfg["QDYN"])
+        qdynp = cluster_cfg.get("QDYNP" if use_mpi else "QDYN", cluster_cfg["QDYN"])
         if "=" in qdynp:
             qdynp = qdynp.split("=", 1)[1]
         return {
@@ -893,7 +895,12 @@ class QNEQABFESetup:
         seeds_str = " ".join(str(s) for s in seeds)
         temp_str = f"{self.cfg.temperature:.2f}"
         is_local = self.cfg.cluster in {"LOCAL", "LOCALP"}
-        runner = "$qdynp" if is_local else "time mpirun -n $SLURM_NTASKS --map-by core --bind-to core $qdynp"
+        use_mpi = bool(cluster_cfg.get("USE_MPI", not is_local))
+        runner = (
+            "$qdynp"
+            if is_local
+            else ("time mpirun -n $SLURM_NTASKS --map-by core --bind-to core $qdynp" if use_mpi else "time $qdynp")
+        )
 
         lines = ["#!/bin/bash"]
         if not is_local:

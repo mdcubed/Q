@@ -308,9 +308,10 @@ class QABFESetup:
 
     def _q_binaries(self) -> dict[str, str]:
         cluster_cfg = dict(CLUSTER_DICT[self.cfg.cluster])
+        use_mpi = bool(cluster_cfg.get("USE_MPI", self.cfg.cluster != "LOCAL"))
         if self.cfg.q_bin is not None:
             qb = Path(self.cfg.q_bin)
-            qdyn_name = "qdyn" if self.cfg.cluster == "LOCAL" else "qdynp"
+            qdyn_name = "qdynp" if use_mpi else "qdyn"
             return {
                 "QDYN": f"qdyn={qb / qdyn_name}" if self.cfg.cluster not in {"LOCAL", "LOCALP"} else str(qb / qdyn_name),
                 "QPREP": str(qb / "qprep"),
@@ -796,7 +797,12 @@ class QABFESetup:
         seeds_str = " ".join(str(s) for s in seeds)
         temp_str = f"{self.cfg.temperature:.2f}"
         is_local = self.cfg.cluster in {"LOCAL", "LOCALP"}
-        mpirun = "$qdyn" if is_local else "time mpirun -n $SLURM_NTASKS --map-by core --bind-to core $qdyn"
+        use_mpi = bool(cluster_cfg.get("USE_MPI", not is_local))
+        mpirun = (
+            "$qdyn"
+            if is_local
+            else ("time mpirun -n $SLURM_NTASKS --map-by core --bind-to core $qdyn" if use_mpi else "time $qdyn")
+        )
 
         lines = [
             "#!/bin/bash",

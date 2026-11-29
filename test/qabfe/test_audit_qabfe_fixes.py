@@ -481,3 +481,52 @@ def test_aud032_boresch_temperature_and_half_split_hysteresis(tmp_path: Path, qa
     st = analyze_stage(stage_dir)
     assert st["replicates"][0]["max_half_split_hysteresis_kcal"] > HIGH_HYSTERESIS_KCAL
     assert "HIGH_HYSTERESIS" in st["qc_flags"]
+def test_aud036_ilf_serial_uses_serial_qdyn_without_mpirun(tmp_path: Path, qabfe_pkg):
+    from QligFEP.CLI import qabfe_cli
+    from QligFEP.qabfe.neq import QNEQABFEConfig, QNEQABFESetup
+
+    lig, _ = _require_tyk2()
+    q_bin_dir = tmp_path / "qbin"
+    q_bin_dir.mkdir()
+    for b in ("qdyn", "qdynp", "qprep", "qfep"):
+        (q_bin_dir / b).write_text("#!/bin/sh\n")
+
+    out_eq = tmp_path / "eq_ilf_serial"
+    qabfe_cli.main_setup(
+        [
+            "--protocol", "eq",
+            "--mode", "hydration",
+            "--ligand", str(lig),
+            "--cluster", "ILF_SERIAL",
+            "--q-bin", str(q_bin_dir),
+            "--smoke",
+            "--dry-run",
+            "--skip-pb",
+            "-o", str(out_eq),
+        ]
+    )
+    eq_sh = (out_eq / "water" / "1.elec" / "runILF_SERIAL.sh").read_text()
+    assert f"qdyn={q_bin_dir / 'qdyn'}" in eq_sh
+    assert "qdynp" not in eq_sh
+    assert "mpirun" not in eq_sh
+    assert "time $qdyn " in eq_sh
+
+    out_neq = tmp_path / "neq_ilf_serial"
+    neq_manifest = QNEQABFESetup(
+        QNEQABFEConfig(
+            ligand_sdf=lig,
+            out_dir=out_neq,
+            mode="hydration",
+            cluster="ILF_SERIAL",
+            q_bin=q_bin_dir,
+            smoke=True,
+            dry_run=True,
+            run_pb=False,
+        )
+    ).run()
+    eq_dir = Path(neq_manifest["legs"]["water"]["water_coupled_eq"]["dir"])
+    neq_eq_sh = (eq_dir / "runILF_SERIAL.sh").read_text()
+    assert f"qdynp={q_bin_dir / 'qdyn'}" in neq_eq_sh
+    assert not str(q_bin_dir / "qdynp") in neq_eq_sh
+    assert "mpirun" not in neq_eq_sh
+    assert "time $qdynp " in neq_eq_sh
