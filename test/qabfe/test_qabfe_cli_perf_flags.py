@@ -185,3 +185,62 @@ def test_qabfe_cli_rejects_negative_hmr_mass(tmp_path: Path, cli_mod):
                 "-o", str(tmp_path / "bad"),
             ]
         )
+
+
+@pytest.mark.parametrize("protocol", ["eq", "neq"])
+def test_qabfe_cli_rejects_4fs_without_hmr(tmp_path: Path, cli_mod, protocol: str):
+    lig = _require_tyk2()
+    with pytest.raises(ValueError, match="HMR"):
+        cli_mod.main_setup(
+            [
+                "--protocol", protocol,
+                "--mode", "hydration",
+                "--ligand", str(lig),
+                "--timestep", "4fs",
+                "--dry-run",
+                "--skip-pb",
+                "-o", str(tmp_path / f"bad_4fs_{protocol}"),
+            ]
+        )
+
+
+def test_qabfe_cli_fast_nonbond_defaults_nb_precision_double_and_4fs_nonbond_12(tmp_path: Path, cli_mod):
+    lig = _require_tyk2()
+    out_eq = tmp_path / "eq_auto"
+    cli_mod.main_setup(
+        [
+            "--protocol", "eq",
+            "--mode", "hydration",
+            "--ligand", str(lig),
+            "--timestep", "4fs",
+            "--hmr-mass", "3.024",
+            "--fast-nonbond", "on",
+            "--smoke",
+            "--dry-run",
+            "--skip-pb",
+            "-o", str(out_eq),
+        ]
+    )
+    kv_eq = _kv_map(sorted((out_eq / "water" / "1.elec" / "inputfiles").glob("md_*.inp"))[0].read_text())
+    assert kv_eq["nb_precision"] == "double"
+    assert kv_eq["non_bond"] == "12"
+
+    out_neq = tmp_path / "neq_auto"
+    cli_mod.main_setup(
+        [
+            "--protocol", "neq",
+            "--mode", "hydration",
+            "--ligand", str(lig),
+            "--timestep", "4fs",
+            "--hmr-mass", "3.024",
+            "--fast-nonbond", "on",
+            "--smoke",
+            "--dry-run",
+            "--skip-pb",
+            "-o", str(out_neq),
+        ]
+    )
+    kv_neq = _kv_map((out_neq / "water" / "forward" / "inputfiles" / "switch.inp").read_text())
+    assert kv_neq["nb_precision"] == "double"
+    assert kv_neq["non_bond"] == "12"
+

@@ -36,10 +36,13 @@ from .analysis import solve_bar
 from .anchors import select_boresch_anchors
 from .charge_correction import (
     APBS_BIN,
+    WATER_RESNAMES,
     analytical_born_sphere,
     build_coion_water_leg_position,
     compute_pb_outer_sphere_correction,
+    detect_cysbonds,
     detect_membrane_slab,
+    is_heavy_atom_record,
     select_coion_water,
     write_cwt_parameters,
 )
@@ -487,7 +490,7 @@ class QNEQABFEConfig:
     interval_output: int = 50
     interval_energy: int = 50
     interval_trajectory: int = 2500
-    interval_non_bond: int = 25
+    interval_non_bond: int | None = None
 
     # NEQ switching parameters (default: 100 switches x 0.5 ns at 2 fs)
     n_switches: int = 100
@@ -522,10 +525,18 @@ class QNEQABFEConfig:
             raise ValueError(f"Unsupported timestep: {self.timestep!r}")
         if self.hmr_mass < 0.0:
             raise ValueError(f"hmr_mass must be >= 0.0, got {self.hmr_mass}")
+        if self.timestep == "4fs" and self.hmr_mass <= 0.0:
+            raise ValueError("timestep='4fs' requires HMR (hmr_mass > 0.0, e.g. 3.024)")
         if self.fast_nonbond is not None and self.fast_nonbond not in {"on", "off"}:
             raise ValueError(f"Unsupported fast_nonbond: {self.fast_nonbond!r}")
         if self.nb_precision is not None and self.nb_precision not in {"double", "mixed"}:
             raise ValueError(f"Unsupported nb_precision: {self.nb_precision!r}")
+        if self.fast_nonbond == "on" and self.nb_precision is None:
+            self.nb_precision = "double"
+        if self.interval_non_bond is None:
+            self.interval_non_bond = 12 if self.timestep == "4fs" else 25
+        elif self.interval_non_bond < 1:
+            raise ValueError(f"interval_non_bond must be >= 1, got {self.interval_non_bond}")
         if self.cluster not in CLUSTER_DICT:
             raise ValueError(f"Unknown cluster {self.cluster!r}; expected one of {sorted(CLUSTER_DICT)}")
         if self.n_switches < 1:
@@ -905,6 +916,7 @@ class QNEQABFESetup:
                 "",
                 cluster_cfg.get("MODULES", "").rstrip(),
                 f"qdynp={bins['QDYNP']}",
+                "export OMP_NUM_THREADS=1",
                 "set -eo pipefail",
                 "",
                 f"seeds=({seeds_str})",
@@ -989,6 +1001,7 @@ class QNEQABFESetup:
                 "",
                 cluster_cfg.get("MODULES", "").rstrip(),
                 f"qdyn={bins['QDYN']}",
+                "export OMP_NUM_THREADS=1",
                 "set -eo pipefail",
                 "",
                 f"temperature={temp_str}",
@@ -1002,7 +1015,7 @@ class QNEQABFESetup:
                 'rundir="$workdir/$temperature/$rep/$sw"',
                 'mkdir -p "$rundir" && cd "$rundir"',
                 'cp "$inputfiles/switch.inp" "$inputfiles/dualtop.top" "$inputfiles/FEP1.fep" .',
-                'if [ -f "$snapdir/snap_${sw}.re" ]; then cp "$snapdir/snap_${sw}.re" start.re; fi',
+                'if [ -f "$snapdir/snap_${sw}.re" ]; then cp "$snapdir/snap_${sw}.re" start.re; else echo "ERROR: Missing snapshot $snapdir/snap_${sw}.re" >&2; exit 1; fi',
                 f"seed=$(( ({int(self.cfg.random_seed)} + task_id * 17) % 32000 + 1 ))",
                 'sed -i "s/T_VAR/$temperature/g" switch.inp',
                 'sed -i "s/FEP_VAR/FEP1.fep/g" switch.inp',
@@ -1502,9 +1515,8 @@ if __name__ == "__main__":
             membrane_slab = detect_membrane_slab(self.cfg.protein_pdb)
             manifest["membrane_slab_A"] = list(membrane_slab) if membrane_slab else None
 
-            _water_resnames = {"HOH", "WAT", "TIP", "TIP3", "SPC", "SOL"}
-            prot_solute_records = [r for r in prot_records if str(r[4]).strip() not in _water_resnames]
-            prot_water_records = [r for r in prot_records if str(r[4]).strip() in _water_resnames]
+            prot_solute_records = [r for r in prot_records if str(r[4]).strip() not in WATER_RESNAMES]
+            prot_water_records = [r for r in prot_records if str(r[4]).strip() in WATER_RESNAMES]
 
             water_pdb_for_stages = self.cfg.water_pdb
             cwt_from_water_pdb: list[list[Any]] = []
@@ -1638,6 +1650,7 @@ if __name__ == "__main__":
                 default_kr=self.cfg.kr,
                 default_kangle=self.cfg.kangle,
                 default_kdihedral=self.cfg.kdihedral,
+                temperature=self.cfg.temperature,
             )
             dg_restr_bulk = analytical_dg_restr(boresch_params, temperature=self.cfg.temperature)
             manifest["dg_restr_on_bulk_kcal"] = float(dg_restr_bulk)
@@ -1652,31 +1665,7 @@ if __name__ == "__main__":
             )
             solute_density = 0.045 if membrane_slab is not None else 0.05794
 
-            cysbond_cmds: list[str] = []
-            if self.cfg.cysbond and self.cfg.cysbond.lower() not in {"none", "off"}:
-                if self.cfg.cysbond.lower() == "auto":
-                    sg_atoms = [
-                        (int(r[6]), np.array([float(r[8]), float(r[9]), float(r[10])], dtype=float))
-                        for r in prot_records
-                        if str(r[4]).strip() == "CYX" and str(r[2]).strip() == "SG"
-                    ]
-                    used_sg: set[int] = set()
-                    for i_sg in range(len(sg_atoms)):
-                        if i_sg in used_sg:
-                            continue
-                        for j_sg in range(i_sg + 1, len(sg_atoms)):
-                            if j_sg in used_sg:
-                                continue
-                            if float(np.linalg.norm(sg_atoms[i_sg][1] - sg_atoms[j_sg][1])) < 2.5:
-                                cysbond_cmds.append(f"addbond {sg_atoms[i_sg][0]}:SG {sg_atoms[j_sg][0]}:SG y")
-                                used_sg.update({i_sg, j_sg})
-                                break
-                else:
-                    for pair_tok in self.cfg.cysbond.split(","):
-                        pair_tok = pair_tok.strip()
-                        if "_" in pair_tok:
-                            r1, r2 = pair_tok.split("_", 1)
-                            cysbond_cmds.append(f"addbond {r1}:SG {r2}:SG y")
+            cysbond_cmds = detect_cysbonds(prot_records, self.cfg.cysbond)
             cysbond_str = "\n".join(cysbond_cmds)
 
             holo_restr_on = bool(self.cfg.restr_schedule_fwd[0] > 0.5)
@@ -1887,7 +1876,7 @@ if __name__ == "__main__":
 
         # Charge correction (analytical Born / APBS PB, Q_prot & perstate_born aware)
         complex_env_charge = 0.0
-        if self.cfg.mode == "abfe":
+        if self.cfg.mode == "abfe" and not self.cfg.dry_run:
             qprep_out_p = out_dir / "complex" / "holo_eq" / "inputfiles" / "qprep.out"
             if qprep_out_p.exists():
                 import re as _re
@@ -1898,7 +1887,17 @@ if __name__ == "__main__":
         manifest["complex_env_net_charge"] = float(complex_env_charge)
 
         if abs(lig_charge) > 0.01:
-            if effective_charge_mode == "pb":
+            if self.cfg.dry_run:
+                if effective_charge_mode in {"pb", "coion"} and self.cfg.run_pb:
+                    logger.warning(
+                        "Deferring APBS outer-sphere charge correction in --dry-run mode "
+                        "(complex_env_net_charge requires qprep.out from a live setup)."
+                    )
+                    manifest["apbs_deferred_dry_run"] = True
+                manifest["dg_charge_water_kcal"] = 0.0
+                manifest["dg_charge_complex_kcal"] = 0.0
+                manifest["dg_charge_kcal"] = 0.0
+            elif effective_charge_mode == "pb":
                 pqr_rows = [
                     [float(c[0]), float(c[1]), float(c[2]), float(a["charge"]), 2.0]
                     for c, a in zip(lig_coords, lig_atoms)
@@ -1918,7 +1917,7 @@ if __name__ == "__main__":
                     if self.cfg.mode == "abfe":
                         prot_recs, prot_xyz = _parse_pdb_coords(self.cfg.protein_pdb)
                         prot_heavy = np.array(
-                            [xyz for r, xyz in zip(prot_recs, prot_xyz) if not r[2].strip().startswith("H")],
+                            [xyz for r, xyz in zip(prot_recs, prot_xyz) if is_heavy_atom_record(r)],
                             dtype=float,
                         )
                         pb_cpx = compute_pb_outer_sphere_correction(
@@ -1967,7 +1966,7 @@ if __name__ == "__main__":
                         pqr_cpx = [*pqr_lig, [float(cpx_ion_xyz[0]), float(cpx_ion_xyz[1]), float(cpx_ion_xyz[2]), 0.0, 2.0]]
                         prot_recs, prot_xyz = _parse_pdb_coords(self.cfg.protein_pdb)
                         prot_heavy = np.array(
-                            [xyz for r, xyz in zip(prot_recs, prot_xyz) if not r[2].strip().startswith("H")],
+                            [xyz for r, xyz in zip(prot_recs, prot_xyz) if is_heavy_atom_record(r)],
                             dtype=float,
                         )
                         pb_cpx = compute_pb_outer_sphere_correction(
@@ -2116,23 +2115,53 @@ def _analyze_neq_leg(
     # Per-replicate BAR if replicates exist and both forward/reverse have samples
     rep_dgs: list[float] = []
     per_rep: dict[str, dict[str, Any]] = {}
+    all_rep_keys = (set(fwd_by_rep) | set(rev_by_rep)) - {"pooled"}
+    unmatched_reps = (set(fwd_by_rep) ^ set(rev_by_rep)) - {"pooled"}
+    incomplete_replicates = bool(unmatched_reps)
+    unreliable_per_rep = False
+
     shared_reps = sorted(set(fwd_by_rep) & set(rev_by_rep), key=lambda r: int(r) if r.isdigit() else r)
     if len(shared_reps) > 1 or (len(shared_reps) == 1 and shared_reps[0] != "pooled"):
         for rep in shared_reps:
             wf_r = np.asarray(fwd_by_rep[rep], dtype=float)
             wr_r = np.asarray(rev_by_rep[rep], dtype=float)
             if wf_r.size == 0 or wr_r.size == 0:
+                incomplete_replicates = True
                 continue
-            dg_r, err_r = solve_bar(wf_r, wr_r, temperature=temperature)
+            try:
+                dg_r, err_r = solve_bar(wf_r, wr_r, temperature=temperature)
+                ov_r = hahn_then_overlap(wf_r, wr_r, temperature=temperature)
+                rep_unreliable = (
+                    not np.isfinite(dg_r)
+                    or not np.isfinite(err_r)
+                    or err_r > 10.0
+                    or wf_r.size < 3
+                    or wr_r.size < 3
+                    or bool(ov_r["extend_switching_time"])
+                )
+            except (ValueError, RuntimeError):
+                dg_r, err_r = float("nan"), float("nan")
+                rep_unreliable = True
+            if rep_unreliable:
+                unreliable_per_rep = True
             per_rep[rep] = {
                 "dg_bar_kcal": float(dg_r),
                 "err_bar_kcal": float(err_r),
                 "n_fwd": int(wf_r.size),
                 "n_rev": int(wr_r.size),
+                "reliable": not rep_unreliable,
             }
-            rep_dgs.append(float(dg_r))
+            if not rep_unreliable:
+                rep_dgs.append(float(dg_r))
 
-    if len(rep_dgs) > 1 and decorr_info is None:
+    if all_rep_keys:
+        max_fwd = max((len(fwd_by_rep.get(r, ())) for r in all_rep_keys), default=0)
+        max_rev = max((len(rev_by_rep.get(r, ())) for r in all_rep_keys), default=0)
+        for rep in all_rep_keys:
+            if len(fwd_by_rep.get(rep, ())) < max(1, max_fwd // 2) or len(rev_by_rep.get(rep, ())) < max(1, max_rev // 2):
+                incomplete_replicates = True
+
+    if len(rep_dgs) > 1 and decorr_info is None and not incomplete_replicates and not unreliable_per_rep:
         dg_mean = float(np.mean(rep_dgs))
         sem = float(np.std(rep_dgs, ddof=1) / np.sqrt(len(rep_dgs)))
     else:
@@ -2144,6 +2173,8 @@ def _analyze_neq_leg(
         qc_flags.append("EXTEND_SWITCHING_TIME")
     if n_failed_fwd > 0 or n_failed_rev > 0:
         qc_flags.append("FAILED_SWITCHES")
+    if incomplete_replicates:
+        qc_flags.append("INCOMPLETE_REPLICATES")
     slope_ratio = pooled["crooks_slope_over_beta"]
     if np.isfinite(slope_ratio) and abs(slope_ratio - 1.0) > 0.25:
         qc_flags.append("CROOKS_SLOPE_DEVIATION")

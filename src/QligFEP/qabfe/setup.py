@@ -20,10 +20,13 @@ from ..settings.settings import CLUSTER_DICT
 from .anchors import select_boresch_anchors
 from .charge_correction import (
     APBS_BIN,
+    WATER_RESNAMES,
     analytical_born_sphere,
     build_coion_water_leg_position,
     compute_pb_outer_sphere_correction,
+    detect_cysbonds,
     detect_membrane_slab,
+    is_heavy_atom_record,
     select_coion_water,
     write_cwt_parameters,
 )
@@ -93,7 +96,7 @@ class QABFEConfig:
     interval_output: int = 25
     interval_energy: int = 10
     interval_trajectory: int = 500
-    interval_non_bond: int = 25
+    interval_non_bond: int | None = None
 
     # Boresch parameters
     kr: float = 10.0
@@ -116,10 +119,18 @@ class QABFEConfig:
             raise ValueError(f"Unsupported timestep: {self.timestep!r}")
         if self.hmr_mass < 0.0:
             raise ValueError(f"hmr_mass must be >= 0.0, got {self.hmr_mass}")
+        if self.timestep == "4fs" and self.hmr_mass <= 0.0:
+            raise ValueError("timestep='4fs' requires HMR (hmr_mass > 0.0, e.g. 3.024)")
         if self.fast_nonbond is not None and self.fast_nonbond not in {"on", "off"}:
             raise ValueError(f"Unsupported fast_nonbond: {self.fast_nonbond!r}")
         if self.nb_precision is not None and self.nb_precision not in {"double", "mixed"}:
             raise ValueError(f"Unsupported nb_precision: {self.nb_precision!r}")
+        if self.fast_nonbond == "on" and self.nb_precision is None:
+            self.nb_precision = "double"
+        if self.interval_non_bond is None:
+            self.interval_non_bond = 12 if self.timestep == "4fs" else 25
+        elif self.interval_non_bond < 1:
+            raise ValueError(f"interval_non_bond must be >= 1, got {self.interval_non_bond}")
         if self.cluster not in CLUSTER_DICT:
             raise ValueError(f"Unknown cluster {self.cluster!r}; expected one of {sorted(CLUSTER_DICT)}")
         if self.smoke:
@@ -543,6 +554,7 @@ class QABFESetup:
         cysbonds: str = "",
         water_pdb_src: Path | None = None,
         prev_stage_dir: Path | None = None,
+        prev_final_re: str | None = None,
     ) -> dict[str, Any]:
         inputdir = stage_dir / "inputfiles"
         inputdir.mkdir(parents=True, exist_ok=True)
@@ -747,7 +759,16 @@ class QABFESetup:
             prev_re = f"{stem}.re"
 
         # Write SLURM run script (ILFGrid --cpus-per-task=2 aware via CLUSTER_DICT)
-        self._write_run_script(stage_dir, leg_name, stage_kind, eq_files, md_files, bins, prev_stage_dir)
+        self._write_run_script(
+            stage_dir,
+            leg_name,
+            stage_kind,
+            eq_files,
+            md_files,
+            bins,
+            prev_stage_dir,
+            prev_final_re=prev_final_re,
+        )
 
         return {
             "stage_dir": str(stage_dir),
@@ -755,6 +776,7 @@ class QABFESetup:
             "n_windows": len(lambdas),
             "lambdas": lambdas,
             "md_files": md_files,
+            "final_re": f"{md_files[-1]}.re" if md_files else "eq5.re",
         }
 
     def _write_run_script(
@@ -766,6 +788,7 @@ class QABFESetup:
         md_files: list[str],
         bins: dict[str, str],
         prev_stage_dir: Path | None,
+        prev_final_re: str | None = None,
     ) -> None:
         cluster_cfg = dict(CLUSTER_DICT[self.cfg.cluster])
         rng = np.random.default_rng(self.cfg.random_seed)
@@ -797,6 +820,7 @@ class QABFESetup:
                 "",
                 cluster_cfg.get("MODULES", "").rstrip(),
                 bins["QDYN"] if "=" in bins["QDYN"] else f"qdyn={bins['QDYN']}",
+                "export OMP_NUM_THREADS=1",
                 "set -eo pipefail",
                 "",
                 f"seeds=({seeds_str})",
@@ -815,13 +839,11 @@ class QABFESetup:
             ]
         )
         if prev_stage_dir is not None:
+            prev_re_name = prev_final_re or "eq5.re"
             lines.append(
-                f'prev_re="{prev_stage_dir.resolve()}/FEP1/$temperature/$run_num/eq5.re"'
+                f'prev_re="{prev_stage_dir.resolve()}/FEP1/$temperature/$run_num/{prev_re_name}"'
             )
-            lines.append(
-                f'prev_done="{prev_stage_dir.resolve()}/FEP1/$temperature/$run_num/eq5.done"'
-            )
-            lines.append('if [ -f "$prev_done" ] && [ -f "$prev_re" ]; then cp "$prev_re" eq5.re && touch eq5.done; fi')
+            lines.append('if [ -s "$prev_re" ]; then cp "$prev_re" eq5.re && touch eq5.done; fi')
         lines.append('if [ ! -f eq5.done ]; then')
         for eqf in eq_files:
             lines.append(f"  {mpirun} {eqf}.inp > {eqf}.log")
@@ -921,9 +943,8 @@ class QABFESetup:
             # Separate solute vs embedded water records so waters are NEVER placed before LIG
             # (Q6 qprep treats any HOH appearing before the last solute residue as solute,
             # which breaks SETTLE and causes LINCS deadlocks on 3-bond water triangles).
-            _water_resnames = {"HOH", "WAT", "TIP", "TIP3", "SPC", "SOL"}
-            prot_solute_records = [r for r in prot_records if str(r[4]).strip() not in _water_resnames]
-            prot_water_records = [r for r in prot_records if str(r[4]).strip() in _water_resnames]
+            prot_solute_records = [r for r in prot_records if str(r[4]).strip() not in WATER_RESNAMES]
+            prot_water_records = [r for r in prot_records if str(r[4]).strip() in WATER_RESNAMES]
 
             water_pdb_for_stages = self.cfg.water_pdb
             cwt_from_water_pdb: list[list[Any]] = []
@@ -1056,6 +1077,7 @@ class QABFESetup:
                 default_kr=self.cfg.kr,
                 default_kangle=self.cfg.kangle,
                 default_kdihedral=self.cfg.kdihedral,
+                temperature=self.cfg.temperature,
             )
             dg_restr_bulk = analytical_dg_restr(boresch_params, temperature=self.cfg.temperature)
             manifest["dg_restr_on_bulk_kcal"] = float(dg_restr_bulk)
@@ -1071,31 +1093,7 @@ class QABFESetup:
             solute_density = 0.045 if membrane_slab is not None else 0.05794
 
             # Auto-detect CYX disulfide bonds (SG-SG < 2.5 A) or parse explicit cysbond list
-            cysbond_cmds: list[str] = []
-            if self.cfg.cysbond and self.cfg.cysbond.lower() not in {"none", "off"}:
-                if self.cfg.cysbond.lower() == "auto":
-                    sg_atoms = [
-                        (int(r[6]), np.array([float(r[8]), float(r[9]), float(r[10])], dtype=float))
-                        for r in prot_records
-                        if str(r[4]).strip() == "CYX" and str(r[2]).strip() == "SG"
-                    ]
-                    used_sg: set[int] = set()
-                    for i_sg in range(len(sg_atoms)):
-                        if i_sg in used_sg:
-                            continue
-                        for j_sg in range(i_sg + 1, len(sg_atoms)):
-                            if j_sg in used_sg:
-                                continue
-                            if float(np.linalg.norm(sg_atoms[i_sg][1] - sg_atoms[j_sg][1])) < 2.5:
-                                cysbond_cmds.append(f"addbond {sg_atoms[i_sg][0]}:SG {sg_atoms[j_sg][0]}:SG y")
-                                used_sg.update({i_sg, j_sg})
-                                break
-                else:
-                    for pair_tok in self.cfg.cysbond.split(","):
-                        pair_tok = pair_tok.strip()
-                        if "_" in pair_tok:
-                            r1, r2 = pair_tok.split("_", 1)
-                            cysbond_cmds.append(f"addbond {r1}:SG {r2}:SG y")
+            cysbond_cmds = detect_cysbonds(prot_records, self.cfg.cysbond)
             cysbond_str = "\n".join(cysbond_cmds)
 
             s_restr = self._write_stage_files(
@@ -1136,6 +1134,7 @@ class QABFESetup:
                 cysbonds=cysbond_str,
                 water_pdb_src=water_pdb_for_stages,
                 prev_stage_dir=complex_dir / "1.restr",
+                prev_final_re=s_restr["final_re"],
             )
             s_cvdw = self._write_stage_files(
                 complex_dir / "3.vdw",
@@ -1156,6 +1155,7 @@ class QABFESetup:
                 cysbonds=cysbond_str,
                 water_pdb_src=water_pdb_for_stages,
                 prev_stage_dir=complex_dir / "2.elec",
+                prev_final_re=s_celec["final_re"],
             )
             manifest["stages"]["complex/1.restr"] = s_restr
             manifest["stages"]["complex/2.elec"] = s_celec
@@ -1233,6 +1233,7 @@ class QABFESetup:
             cwt_info=cwt_info,
             boresch_params=None,
             prev_stage_dir=water_leg_dir / "1.elec",
+            prev_final_re=s_welec["final_re"],
         )
         manifest["stages"]["water/1.elec"] = s_welec
         manifest["stages"]["water/2.vdw"] = s_wvdw
@@ -1240,7 +1241,7 @@ class QABFESetup:
         # Charge correction (analytical Born / APBS PB, Q_prot & perstate_born aware)
         # Parse environment net charge from complex qprep.out ("total charge of not excluded: X")
         complex_env_charge = 0.0
-        if self.cfg.mode == "abfe":
+        if self.cfg.mode == "abfe" and not self.cfg.dry_run:
             qprep_out_p = out_dir / "complex" / "1.restr" / "inputfiles" / "qprep.out"
             if qprep_out_p.exists():
                 import re as _re
@@ -1251,7 +1252,17 @@ class QABFESetup:
         manifest["complex_env_net_charge"] = float(complex_env_charge)
 
         if abs(lig_charge) > 0.01:
-            if effective_charge_mode == "pb":
+            if self.cfg.dry_run:
+                if effective_charge_mode in {"pb", "coion"} and self.cfg.run_pb:
+                    logger.warning(
+                        "Deferring APBS outer-sphere charge correction in --dry-run mode "
+                        "(complex_env_net_charge requires qprep.out from a live setup)."
+                    )
+                    manifest["apbs_deferred_dry_run"] = True
+                manifest["dg_charge_water_kcal"] = 0.0
+                manifest["dg_charge_complex_kcal"] = 0.0
+                manifest["dg_charge_kcal"] = 0.0
+            elif effective_charge_mode == "pb":
                 pqr_rows = [
                     [float(c[0]), float(c[1]), float(c[2]), float(a["charge"]), 2.0]
                     for c, a in zip(lig_coords, lig_atoms)
@@ -1271,7 +1282,7 @@ class QABFESetup:
                     if self.cfg.mode == "abfe":
                         prot_recs, prot_xyz = _parse_pdb_coords(self.cfg.protein_pdb)
                         prot_heavy = np.array(
-                            [xyz for r, xyz in zip(prot_recs, prot_xyz) if not r[2].strip().startswith("H")],
+                            [xyz for r, xyz in zip(prot_recs, prot_xyz) if is_heavy_atom_record(r)],
                             dtype=float,
                         )
                         pb_cpx = compute_pb_outer_sphere_correction(
@@ -1322,7 +1333,7 @@ class QABFESetup:
                         pqr_cpx = [*pqr_lig, [float(cpx_ion_xyz[0]), float(cpx_ion_xyz[1]), float(cpx_ion_xyz[2]), 0.0, 2.0]]
                         prot_recs, prot_xyz = _parse_pdb_coords(self.cfg.protein_pdb)
                         prot_heavy = np.array(
-                            [xyz for r, xyz in zip(prot_recs, prot_xyz) if not r[2].strip().startswith("H")],
+                            [xyz for r, xyz in zip(prot_recs, prot_xyz) if is_heavy_atom_record(r)],
                             dtype=float,
                         )
                         pb_cpx = compute_pb_outer_sphere_correction(

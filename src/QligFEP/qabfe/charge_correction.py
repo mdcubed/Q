@@ -13,11 +13,75 @@ from typing import Any
 import numpy as np
 from scipy.spatial import cKDTree
 
+from ..logger import logger
+
 APBS_BIN = "/projects/ilfgrid/apps/pymol/bin/apbs"
 COULOMB_KCAL_A_E2 = 332.0637
 KJ_TO_KCAL = 1.0 / 4.184
 
-WATER_RESNAMES = frozenset({"HOH", "WAT", "TIP", "TIP3", "SPC", "SOL"})
+WATER_RESNAMES = frozenset({"HOH", "WAT", "TIP", "TIP3", "T3P", "SPC", "SOL"})
+
+
+def is_heavy_atom_record(rec: Sequence[Any]) -> bool:
+    """Return True if a `pdb_parse_in` atom record represents a non-hydrogen heavy atom."""
+    elem = str(rec[13]).strip().upper() if len(rec) > 13 else ""
+    if elem:
+        return elem not in {"H", "D"}
+    name = str(rec[2]).strip().upper()
+    stripped = name.lstrip("0123456789")
+    if stripped.startswith(("HG", "HF", "HS")):
+        return True
+    return not stripped.startswith("H")
+
+
+def detect_cysbonds(prot_records: Sequence[Sequence[Any]], cysbond_spec: str) -> list[str]:
+    """Generate `qprep` addbond commands for CYX disulfides and warn on unbridged close CYS pairs."""
+    if not cysbond_spec or cysbond_spec.lower() in {"none", "off"}:
+        return []
+    if cysbond_spec.lower() != "auto":
+        cmds: list[str] = []
+        for pair_tok in cysbond_spec.split(","):
+            pair_tok = pair_tok.strip()
+            if "_" in pair_tok:
+                r1, r2 = pair_tok.split("_", 1)
+                cmds.append(f"addbond {r1}:SG {r2}:SG y")
+        return cmds
+
+    sg_cyx = [
+        (int(r[6]), np.array([float(r[8]), float(r[9]), float(r[10])], dtype=float))
+        for r in prot_records
+        if str(r[4]).strip() == "CYX" and str(r[2]).strip() == "SG"
+    ]
+    used: set[int] = set()
+    cmds = []
+    for i in range(len(sg_cyx)):
+        if i in used:
+            continue
+        for j in range(i + 1, len(sg_cyx)):
+            if j in used:
+                continue
+            if float(np.linalg.norm(sg_cyx[i][1] - sg_cyx[j][1])) < 2.5:
+                cmds.append(f"addbond {sg_cyx[i][0]}:SG {sg_cyx[j][0]}:SG y")
+                used.update({i, j})
+                break
+
+    if not cmds:
+        sg_cys = [
+            (int(r[6]), np.array([float(r[8]), float(r[9]), float(r[10])], dtype=float))
+            for r in prot_records
+            if str(r[4]).strip() == "CYS" and str(r[2]).strip() == "SG"
+        ]
+        close_cys: list[str] = []
+        for i in range(len(sg_cys)):
+            for j in range(i + 1, len(sg_cys)):
+                if float(np.linalg.norm(sg_cys[i][1] - sg_cys[j][1])) < 2.5:
+                    close_cys.append(f"{sg_cys[i][0]}_{sg_cys[j][0]}")
+        if close_cys:
+            logger.warning(
+                "cysbond='auto' found 0 CYX disulfide bridges, but detected close CYS SG-SG pairs (<2.5 A): "
+                f"{', '.join(close_cys)}. Rename disulfide residues to CYX or pass --cysbond {','.join(close_cys)}."
+            )
+    return cmds
 WATER_O_NAMES = frozenset({"O", "OW", "OH2"})
 LIPID_RESNAMES = frozenset({"POP", "POPC"})
 
@@ -827,7 +891,7 @@ def compute_pb_outer_sphere_correction(
             q_s1 = float(rec_s1[:, 3].sum())
             q_s2 = float(env_net_charge) if has_env_q else 0.0
 
-            if abs(q_s1) > 1e-6 or not has_env_q:
+            if bool(np.any(np.abs(rec_s1[:, 3]) > 1e-6)) or not has_env_q:
                 pqr_s1 = d / "state1.pqr"
                 _write_pqr(pqr_s1, rec_s1)
                 e_fin_1, e_inf_1 = _run_apbs_pair(
