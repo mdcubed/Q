@@ -2238,6 +2238,7 @@ def register_qabfe_callbacks(
             hmr_toggle=hmr_toggle,
             hmr_qatoms_toggle=hmr_qatoms_toggle,
         )
+        params["cli_command"] = review_state["cli_command"]
         try:
             res = export_qabfe_cluster_bundle(
                 params,

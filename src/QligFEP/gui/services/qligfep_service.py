@@ -2391,10 +2391,22 @@ def export_qligfep_bundle(
     Virtual intermediates (``is_intermediate`` nodes) are additionally listed in ``intermediates.smi``
     so they can be parametrized before running ``setup_qligfep.sh``.
     """
+    from QligFEP import __version__ as _qfep_version
     from QligFEP.project import save_project_manifest
 
     root = Path(project_dir)
-    plan = build_qligfep_setup_plan(root, network, **dict(setup_params))
+    extra_manifest_keys = (
+        "temperature",
+        "receptor_pdb",
+        "water_pdb",
+        "ligand_files",
+        "param_dir",
+        "map_method",
+        "cysbonds",
+        "wath",
+    )
+    plan_kwargs = {k: v for k, v in dict(setup_params).items() if k not in extra_manifest_keys}
+    plan = build_qligfep_setup_plan(root, network, **plan_kwargs)
 
     root.mkdir(parents=True, exist_ok=True)
     water_dir = root / "1.water"
@@ -2432,6 +2444,20 @@ def export_qligfep_bundle(
     submit_path.write_text("\n".join(submit_lines) + "\n", encoding="utf-8")
     os.chmod(submit_path, os.stat(submit_path).st_mode | stat.S_IEXEC)
 
+    full_params = dict(plan)
+    for extra_k in (
+        "temperature",
+        "receptor_pdb",
+        "water_pdb",
+        "ligand_files",
+        "param_dir",
+        "map_method",
+        "cysbonds",
+        "wath",
+    ):
+        if extra_k in setup_params and setup_params.get(extra_k) not in (None, ""):
+            full_params[extra_k] = setup_params.get(extra_k)
+
     manifest_path = save_project_manifest(
         root,
         {
@@ -2439,7 +2465,10 @@ def export_qligfep_bundle(
             "protocol": plan["protocol"],
             "name": root.name,
             "mapping_json": str(mapping_path),
+            "qfep_version": _qfep_version,
+            "cli_commands": list(plan.get("cli_commands") or []),
             "setup_plan": plan,
+            "setup_params": full_params,
             "dry_run": bool(dry_run),
         },
     )

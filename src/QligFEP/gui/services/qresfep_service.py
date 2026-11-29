@@ -808,6 +808,32 @@ def validate_qresfep_setup_plan(
         "qresfep_options": qresfep_options,
     }
 
+    setup_params = {
+        "structure": str(structure_path),
+        "mutations": [m.name for m in parsed_mutations],
+        "chain": chain,
+        "force_field": force_field,
+        "cluster": cluster,
+        "sphere_mode": sphere_mode,
+        "radius_A": radius_val,
+        "center": shared_center,
+        "neutralization_offset": nbo_val,
+        "tripeptide_flanks": tripeptide_flanks,
+        "windows": int(windows),
+        "sampling": str(sampling),
+        "start": str(start),
+        "timestep": str(timestep),
+        "hmr_mass": float(hmr_mass) if float(hmr_mass) > 0.0 else None,
+        "fast_nonbond": fast_nonbond,
+        "nb_precision": nb_precision,
+        "temperature": str(temperature),
+        "replicates": int(replicates),
+        "production_steps": int(production_steps),
+        "softcore_method": str(softcore_method),
+        "compact_outputs": compact_opt,
+        "scratch_dir": cleaned_scratch,
+    }
+
     return {
         "ok": len(errors) == 0,
         "errors": errors,
@@ -820,6 +846,7 @@ def validate_qresfep_setup_plan(
         "per_mutation_checks": per_mutation_checks,
         "compact_outputs": compact_opt,
         "scratch_dir": cleaned_scratch,
+        "setup_params": setup_params,
         "cli_command": " ".join(shlex.quote(tok) for tok in cli_tokens),
         "cli_tokens": cli_tokens,
         "series_kwargs": series_kwargs,
@@ -834,6 +861,7 @@ def export_or_run_qresfep_setup(
     workdir: Optional[Union[str, Path]] = None,
 ) -> Dict[str, Any]:
     """Export an offline cluster bundle (`mutations.txt`, `setup_resfep.sh`, `qfep_project.json`) or run setup."""
+    from QligFEP import __version__ as _qfep_version
     from QligFEP.project import save_project_manifest
 
     if not plan.get("ok"):
@@ -878,6 +906,7 @@ def export_or_run_qresfep_setup(
         {
             "workflow": "qresfep",
             "protocol": "eq",
+            "qfep_version": _qfep_version,
             "structure": series_kwargs.get("structure"),
             "chain": series_kwargs.get("chain"),
             "force_field": series_kwargs.get("force_field"),
@@ -888,6 +917,7 @@ def export_or_run_qresfep_setup(
             "mutations": list(plan.get("mutations") or []),
             "compact_outputs": plan.get("compact_outputs"),
             "scratch_dir": plan.get("scratch_dir"),
+            "setup_params": dict(plan.get("setup_params") or {}),
             "cli_command": plan.get("cli_command"),
             "action": action,
         },

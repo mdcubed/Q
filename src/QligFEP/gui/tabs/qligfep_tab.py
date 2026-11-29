@@ -3774,6 +3774,12 @@ def register_qligfep_callbacks(app: Any) -> None:
             State("qlig-compact-outputs", "value"),
             State("qlig-fire-min", "value"),
             State("qlig-production", "value"),
+            State("qlig-temperature", "value"),
+            State("qlig-receptor-pdb", "value"),
+            State("qlig-param-dir", "value"),
+            State("qlig-map-method", "value"),
+            State("qlig-cysbonds", "value"),
+            State("qlig-wath", "value"),
         ],
     )
     def _export_bundle_callback(
@@ -3797,6 +3803,12 @@ def register_qligfep_callbacks(app: Any) -> None:
         compact: Any,
         fire: Any,
         production: Any,
+        temperature: Optional[float] = 300.0,
+        receptor_pdb: Optional[str] = None,
+        param_dir: Optional[str] = None,
+        map_method: Optional[str] = None,
+        cysbonds: Optional[str] = None,
+        wath: Optional[float] = None,
     ) -> Tuple[Any, Any]:
         trig_id = _triggered_id(dash_mods["callback_context"])
         if trig_id not in ("qlig-write-bundle-btn", "qlig-submit-trigger-store") or not (n_write or n_submit_trig):
@@ -3817,11 +3829,17 @@ def register_qligfep_callbacks(app: Any) -> None:
             "protocol": protocol or "eq",
             "replicates": int(replicates or 5),
             "windows": int(windows or 11),
+            "temperature": float(temperature) if temperature not in (None, "") else 300.0,
             "sampling": sampling or "sigmoidal",
             "cluster": cluster or "ILF_SERIAL",
             "scratch_dir": (scratch_dir or "").strip() or None,
             "sphere_radius": float(sphere_radius) if sphere_radius else 25.0,
             "sphere_center": _parse_sphere_center(sphere_center),
+            "receptor_pdb": (receptor_pdb or "").strip() or None,
+            "param_dir": (param_dir or "").strip() or None,
+            "map_method": map_method or None,
+            "cysbonds": (cysbonds or "").strip() or None,
+            "wath": float(wath) if wath not in (None, "") else None,
         }
         params.update(
             resolve_md_settings(
@@ -3844,7 +3862,8 @@ def register_qligfep_callbacks(app: Any) -> None:
             if job_runner is not None and hasattr(job_runner, "submit_callable"):
                 first_cmd = ""
                 try:
-                    preview = build_qligfep_setup_plan(project_dir, net, **params)
+                    _plan_skip = {"temperature", "receptor_pdb", "water_pdb", "ligand_files", "param_dir", "map_method", "cysbonds", "wath"}
+                    preview = build_qligfep_setup_plan(project_dir, net, **{k: v for k, v in params.items() if k not in _plan_skip})
                     first_cmd = "; ".join(preview.get("cli_commands") or [])
                 except ValueError:
                     first_cmd = ""

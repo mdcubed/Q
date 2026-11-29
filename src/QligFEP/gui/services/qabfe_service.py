@@ -733,14 +733,46 @@ def export_qabfe_cluster_bundle(
     else:
         manifest = QABFESetup(cfg).run()  # type: ignore[arg-type]
 
+    from QligFEP import __version__ as _qfep_version
     from QligFEP.project import save_project_manifest
 
     out_dir = Path(cfg.out_dir)
+    qabfe_setup_params = {
+        "mode": cfg.mode,
+        "protocol": extra["protocol"],
+        "forcefield": cfg.forcefield,
+        "cluster": cfg.cluster,
+        "replicates": cfg.replicates,
+        "temperature": cfg.temperature,
+        "sphere_radius": cfg.sphere_radius,
+        "center": list(cfg.center) if cfg.center is not None else None,
+        "charge_mode": cfg.charge_mode,
+        "softcore_method": cfg.softcore_method,
+        "lig_resname": cfg.lig_resname,
+        "cysbond": cfg.cysbond,
+        "ligand_path": params.get("ligand_path"),
+        "protein_pdb": params.get("protein_pdb"),
+        "timestep": cfg.timestep,
+        "hmr_mass": cfg.hmr_mass,
+        "hmr_qatoms": extra["hmr_qatoms"],
+        "fast_nonbond": cfg.fast_nonbond,
+        "nb_precision": cfg.nb_precision,
+        "interval_non_bond": cfg.interval_non_bond,
+        "n_restr_windows": params.get("n_restr_windows"),
+        "n_elec_windows": params.get("n_elec_windows"),
+        "n_vdw_windows": params.get("n_vdw_windows"),
+        "prod_steps": getattr(cfg, "prod_steps", None),
+        "n_switches": getattr(cfg, "n_switches", None),
+        "switch_steps": getattr(cfg, "switch_steps", None),
+        "compact_outputs": extra.get("compact_outputs"),
+        "scratch_dir": extra.get("scratch_dir"),
+    }
     project_manifest_path = save_project_manifest(
         out_dir,
         {
             "workflow": "qabfe",
             "protocol": extra["protocol"],
+            "qfep_version": _qfep_version,
             "mode": cfg.mode,
             "cluster": cfg.cluster,
             "timestep": cfg.timestep,
@@ -751,6 +783,8 @@ def export_qabfe_cluster_bundle(
             "interval_non_bond": cfg.interval_non_bond,
             "compact_outputs": extra.get("compact_outputs"),
             "scratch_dir": extra.get("scratch_dir"),
+            "cli_command": params.get("cli_command"),
+            "setup_params": qabfe_setup_params,
             "partial": False,
         },
     )
