@@ -37,6 +37,12 @@ def build_setup_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--charge-mode", choices=["auto", "coion", "pb", "none"], default="auto")
     parser.add_argument("--softcore-method", choices=["beutler", "gapsys"], default="beutler")
+    parser.add_argument(
+        "--foreign-targets",
+        choices=["all", "adjacent"],
+        default="all",
+        help="Foreign-lambda targets written per equilibrium window: 'all' (MBAR+BAR, default) or 'adjacent' (k+/-1 BAR-only)",
+    )
     parser.add_argument("--sphere-radius", type=float, default=25.0, help="Spherical boundary radius in Angstrom")
     parser.add_argument("--center", type=float, nargs=3, metavar=("X", "Y", "Z"), default=None)
     parser.add_argument("-c", "--cluster", choices=sorted(CLUSTER_DICT.keys()), default="ILF")
@@ -178,6 +184,7 @@ def main_setup(argv: list[str] | None = None) -> None:
         forcefield=args.ff,
         charge_mode=args.charge_mode,
         softcore_method=args.softcore_method,
+        foreign_targets=args.foreign_targets,
         sphere_radius=args.sphere_radius,
         center=tuple(args.center) if args.center is not None else None,
         cluster=args.cluster,

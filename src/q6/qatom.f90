@@ -1967,6 +1967,46 @@ pure real(8) function nonlinear_lj_radius(sigma,decoupling) result(radius)
   end if
 end function
 
+pure real(8) function nonlinear_beutler_lj_scale6(decoupling) result(scale6)
+  ! Factorized Beutler LJ R^6 scale: R^6 = scale6 * sigma^6, eliminating pow(..., 1/6).
+  real(8), intent(in) :: decoupling
+  real(8) :: omw
+  omw = max(0.0_8, decoupling)
+  scale6 = max(0.0_8, beutler_alpha_lj) * omw * omw
+end function
+
+pure real(8) function nonlinear_beutler_q_scale2(decoupling) result(scale2)
+  ! Factorized Beutler Coulomb R^2: R^2 = alpha_C * (1-w)^2.
+  real(8), intent(in) :: decoupling
+  real(8) :: omw
+  omw = max(0.0_8, decoupling)
+  scale2 = max(0.0_8, beutler_alpha_c) * omw * omw
+end function
+
+pure real(8) function nonlinear_gapsys_lj_scale(decoupling) result(scale)
+  ! Factorized Gapsys LJ radius scale: r_sc_lj = max(0, sigma) * scale.
+  real(8), intent(in) :: decoupling
+  real(8) :: omw
+  omw = max(0.0_8, decoupling)
+  if(gapsys_alpha_lj <= 0.0_8 .or. omw <= 0.0_8) then
+    scale = 0.0_8
+  else
+    scale = gapsys_alpha_lj * ((26.0_8/7.0_8) * omw)**(1.0_8/6.0_8)
+  end if
+end function
+
+pure real(8) function nonlinear_gapsys_q_scale(decoupling) result(scale)
+  ! Factorized Gapsys Coulomb radius scale: r_sc_q = scale * (1 + sigma_q * |qi*qj|).
+  real(8), intent(in) :: decoupling
+  real(8) :: omw
+  omw = max(0.0_8, decoupling)
+  if(gapsys_alpha_q <= 0.0_8 .or. omw <= 0.0_8) then
+    scale = 0.0_8
+  else
+    scale = gapsys_alpha_q * omw**(1.0_8/6.0_8)
+  end if
+end function
+
 pure subroutine softcore_lj_pair(ai,bi,aj,bj,c12,c6,sigma)
   ! Pair LJ coefficients and soft-core sigma from per-atom parameters, for
   ! either combination rule. Energies are c12/r^12 - c6/r^6.

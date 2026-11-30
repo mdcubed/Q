@@ -228,6 +228,7 @@ class QABFEConfig:
     forcefield: str = "AMBER14sb"
     charge_mode: Literal["auto", "coion", "pb", "none"] = "auto"
     softcore_method: Literal["beutler", "gapsys"] = "beutler"
+    foreign_targets: Literal["all", "adjacent"] = "all"
     sphere_radius: float = 25.0
     center: tuple[float, float, float] | None = None
 
@@ -906,6 +907,10 @@ class QABFESetup:
             eq_files.append(f"eq{idx_eq}")
 
         # Production MD windows (0 -> 1 in state-2 weight)
+        if self.cfg.foreign_targets not in ("all", "adjacent"):
+            raise ValueError(
+                f"Unsupported foreign_targets={self.cfg.foreign_targets!r}; expected 'all' or 'adjacent'"
+            )
         md_files: list[str] = []
         lam_strs = [f"{w:.3f}" for w in lambdas]
         prev_re = "eq5.re"
@@ -914,18 +919,24 @@ class QABFESetup:
             l1_s = f"{1.0 - l2_val:.3f}"
             stem = f"md_{l1_s.replace('.', '')}_{l2_s.replace('.', '')}"
 
+            if self.cfg.foreign_targets == "adjacent":
+                adj_indices = [i for i in (idx_w - 1, idx_w + 1) if 0 <= i < len(lam_strs)]
+                window_foreign = [lam_strs[i] for i in adj_indices]
+            else:
+                window_foreign = lam_strs
+
             if stage_kind == "restr":
                 b_line = boresch_params.to_q_line(ipsi=2, lambda_restr=1.0) if boresch_params else ""
                 md_l1, md_l2 = l1_s, l2_s
-                foreign = lam_strs
+                foreign = window_foreign
             elif stage_kind == "vdw":
                 b_line = boresch_params.to_q_line(ipsi=0, lambda_restr=1.0) if boresch_params else ""
                 md_l1, md_l2 = l1_s, l2_s
-                foreign = lam_strs
+                foreign = window_foreign
             else:  # elec
                 b_line = boresch_params.to_q_line(ipsi=0, lambda_restr=1.0) if boresch_params else ""
                 md_l1, md_l2 = l1_s, l2_s
-                foreign = lam_strs
+                foreign = window_foreign
 
             inp_txt = self._render_inp(
                 steps=self.cfg.prod_steps,
@@ -1145,6 +1156,7 @@ class QABFESetup:
             "forcefield": self.cfg.forcefield,
             "charge_mode": effective_charge_mode,
             "softcore_method": self.cfg.softcore_method,
+            "foreign_targets": self.cfg.foreign_targets,
             "sphere_radius_A": float(self.cfg.sphere_radius),
             "apbs_sphere_radius_A": float(self.cfg.sphere_radius),
             "apbs_eps_water": float(self.cfg.born_dielectric),

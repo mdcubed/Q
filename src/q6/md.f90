@@ -352,6 +352,26 @@ module md
   real(8)                    :: neq_work_total = 0.0_8
   integer                    :: neq_work_unit  = -1
 
+  ! PERF-5 / F8: persistent buffers and fused lambda_n + lambda_{n+1} NEQ-ABFE state
+  logical                    :: neq_fused_step = .false.
+  real(8)                    :: neq_curr_lam_restr = 1.0_8
+  real(8)                    :: neq_curr_lam_elec  = 1.0_8
+  real(8)                    :: neq_curr_lam_vdw   = 1.0_8
+  real(8)                    :: neq_curr_lam_state(2) = (/ 1.0_8, 0.0_8 /)
+  real(8)                    :: neq_curr_qp_el(2)  = 0.0_8
+  real(8)                    :: neq_curr_qp_vdw(2) = 0.0_8
+  real(8)                    :: neq_curr_qw_el(2)  = 0.0_8
+  real(8)                    :: neq_curr_qw_vdw(2) = 0.0_8
+  real(8)                    :: neq_curr_qq_el(2)  = 0.0_8
+  real(8)                    :: neq_curr_qq_vdw(2) = 0.0_8
+  real(8)                    :: neq_curr_boresch_delta = 0.0_8
+  real(8), allocatable       :: neq_saved_d(:)
+  type(q_energies), allocatable :: neq_saved_EQ(:)
+
+  ! PERF-3(c): per-step effective Q-atom charges (hoisted neq_qcrg)
+  real(8), allocatable       :: qeff(:,:), qeff_curr(:,:)
+  logical                    :: qeff_ready = .false.
+
   ! Exact target-lambda work for nonlinear soft-core BAR. Each
   ! [foreign_lambdas] entry is the state-2 weight; state 1 is 1-lambda.
   integer, parameter        :: FOREIGN_CORRECTION = 1
@@ -367,6 +387,38 @@ module md
   ! every rank from replicated data, so no broadcast is needed.
   real(8), allocatable      :: sc_pair_c12(:,:,:,:), sc_pair_c6(:,:,:,:)
   real(8), allocatable      :: sc_pair_sigma(:,:,:,:)
+
+  ! PERF-3(b): SoA Q-protein nonlinear pair table (grouped by iq, unit-stride over protein atoms)
+  logical                    :: qp_soa_dirty = .true.
+  logical                    :: qp_soa_uniform = .false.
+  integer                    :: qp_soa_np = 0
+  integer, allocatable       :: qp_soa_j(:)
+  real(8), allocatable       :: qp_soa_abs_qje(:)
+  real(8), allocatable       :: qp_soa_qscale(:,:)     ! (np, nqat)
+  real(8), allocatable       :: qp_soa_c12(:,:,:)      ! (np, nqat, nstates)
+  real(8), allocatable       :: qp_soa_c6(:,:,:)       ! (np, nqat, nstates)
+  real(8), allocatable       :: qp_soa_sig(:,:,:)      ! (np, nqat, nstates)
+  real(8), allocatable       :: qp_soa_sig6(:,:,:)     ! (np, nqat, nstates)
+  real(8), allocatable       :: qp_soa_max_sig(:,:)    ! (nqat, nstates)
+  real(8)                    :: qp_soa_max_abs_qje = 0.0_8
+  logical, allocatable       :: qp_soa_has_lj(:,:)     ! (nqat, nstates)
+  logical, allocatable       :: qp_soa_has_q(:)        ! (nqat)
+  real(8), allocatable       :: qp_px(:), qp_py(:), qp_pz(:)
+  real(8), allocatable       :: qp_fx(:), qp_fy(:), qp_fz(:)
+
+  ! PERF-3: cached Q-water nonlinear pair parameters & SoA water coordinate/force scratch
+  logical                    :: qw_sc_ready = .false.
+  integer                    :: qw_sc_iac_w(3) = 0
+  real(8)                    :: qw_sc_crg_w(3) = 0.0_8
+  real(8)                    :: qw_sc_abs_qwe(3) = 0.0_8
+  real(8), allocatable       :: qw_sc_c12(:,:,:)       ! (3, nqat, nstates)
+  real(8), allocatable       :: qw_sc_c6(:,:,:)        ! (3, nqat, nstates)
+  real(8), allocatable       :: qw_sc_sig(:,:,:)       ! (3, nqat, nstates)
+  real(8), allocatable       :: qw_sc_sig6(:,:,:)      ! (3, nqat, nstates)
+  logical, allocatable       :: qw_sc_on(:,:,:)        ! (3, nqat, nstates)
+  logical, allocatable       :: qw_sc_has_lj(:,:,:)    ! (3, nqat, nstates)
+  real(8), allocatable       :: qw_wx(:,:), qw_wy(:,:), qw_wz(:,:)
+  real(8), allocatable       :: qw_fx(:,:), qw_fy(:,:), qw_fz(:,:)
 
   !-----------------------------------------------------------------------
   !       Nonbonded pair information
@@ -732,6 +784,12 @@ subroutine md_deallocate
   deallocate(nbpp, nbpw, nbww, nbqq, nbqp, nbqw, qconn, stat=alloc_status)
   call nb_fast_deallocate()
   deallocate(sc_pair_c12, sc_pair_c6, sc_pair_sigma, stat=alloc_status)
+  deallocate(qeff, qeff_curr, neq_saved_d, neq_saved_EQ, stat=alloc_status)
+  deallocate(qp_soa_j, qp_soa_abs_qje, qp_soa_qscale, qp_soa_c12, qp_soa_c6, &
+             qp_soa_sig, qp_soa_sig6, qp_soa_max_sig, qp_soa_has_lj, qp_soa_has_q, &
+             qp_px, qp_py, qp_pz, qp_fx, qp_fy, qp_fz, stat=alloc_status)
+  deallocate(qw_sc_c12, qw_sc_c6, qw_sc_sig, qw_sc_sig6, qw_sc_on, qw_sc_has_lj, &
+             qw_wx, qw_wy, qw_wz, qw_fx, qw_fy, qw_fz, stat=alloc_status)
 
   ! watpol arrays
   deallocate(wshell, stat=alloc_status)
@@ -5260,6 +5318,10 @@ subroutine make_pair_lists
       call nbqwlist
     end if
 
+    if (.not. use_PBC .and. lambda_dependent_softcore() .and. qp_soa_dirty) then
+      call build_qp_soa_table
+    end if
+
     if (fast_nonbond) then
       if (.not. use_PBC .and. (ivdw_rule == VDW_GEOMETRIC .or. ivdw_rule == VDW_ARITHMETIC)) then
         call nb_fast_build_pp(nbpp, nbpp_pair, iac, iaclib, crg, el14_scale, &
@@ -6162,18 +6224,58 @@ end subroutine fire_descend
 
 
 subroutine foreign_shape_qq(source_lj_scale,source_q_scale,target_lj_scale,target_q_scale,correction)
-  ! Shape-only correction for Q-Q and Q-solute pairs, which are evaluated on
-  ! rank zero in the ordinary force path.
+  ! PERF-4: Shape-only correction for Q-Q and Q-solute pairs, computing source
+  ! energy ONCE per (pair, state) with precomputed Beutler R^6/R^2 scales.
   real(8), intent(in) :: source_lj_scale(nstates),source_q_scale(nstates)
   real(8), intent(in) :: target_lj_scale(n_foreign_lambda,nstates)
   real(8), intent(in) :: target_q_scale(n_foreign_lambda,nstates)
   real(8), intent(inout) :: correction(n_foreign_lambda)
-  integer :: istate,ip,iq,jq,i,j,i3,j3,iaci,iacj,iLJ,sc_index,k
-  real(8) :: qi,qj,sigma,c12,c6,qq,el_scale,r2,dx1,dx2,dx3
+  integer :: istate,ip,iq,jq,i,j,i3,j3,iaci,iacj,iLJ,sc_index,k,m
+  integer :: n_act_lj,n_act_q
+  integer :: act_lj_k(n_foreign_lambda),act_q_k(n_foreign_lambda)
+  real(8) :: act_lj_w(n_foreign_lambda),act_q_w(n_foreign_lambda)
+  real(8) :: act_lj6(n_foreign_lambda),act_q2(n_foreign_lambda)
+  real(8) :: qi,qj,sigma,sig2,sig6,c12,c6,qq,el_scale,r2,r6,r,dx1,dx2,dx3,inv_sqrt_kc
   real(8) :: qi_e,qj_e,qfactor,rsc_lj_source,rsc_q_source,core_radius
-  real(8) :: rsc_lj_target,rsc_q_target,target_weight,delta
+  real(8) :: rsc_lj_target,rsc_q_target,target_weight,e_lj_src,e_q_src,inv_d,inv_dt
+  real(8) :: max_lj_scale,max_q_scale,core_lj2,core_q2,d_lj,d_q
+  logical :: is_beutler,has_lj,has_q,any_pos_weight
+
+  is_beutler = (softcore_method == SC_BEUTLER)
+  inv_sqrt_kc = 1.0_8 / sqrt(coulomb_constant)
 
   do istate = 1, nstates
+    if(nbqq_pair(istate) <= 0) cycle
+    any_pos_weight = .false.
+    n_act_lj = 0
+    n_act_q  = 0
+    do k = 1, n_foreign_lambda
+      if(istate == 1) then
+        target_weight = 1.0_8 - foreign_lambda(k)
+      else
+        target_weight = foreign_lambda(k)
+      end if
+      if(target_weight > 1.0e-12_8) any_pos_weight = .true.
+      if(target_weight == 0.0_8) cycle
+      if(target_lj_scale(k,istate) /= source_lj_scale(istate)) then
+        n_act_lj = n_act_lj + 1
+        act_lj_k(n_act_lj) = k
+        act_lj_w(n_act_lj) = target_weight
+        act_lj6(n_act_lj)  = target_lj_scale(k,istate)
+      end if
+      if(target_q_scale(k,istate) /= source_q_scale(istate)) then
+        n_act_q = n_act_q + 1
+        act_q_k(n_act_q) = k
+        act_q_w(n_act_q) = target_weight
+        act_q2(n_act_q)  = target_q_scale(k,istate)
+      end if
+    end do
+    if(n_act_lj == 0 .and. n_act_q == 0 .and. .not. any_pos_weight) cycle
+    if(.not. is_beutler) then
+      max_lj_scale = max(source_lj_scale(istate), maxval(target_lj_scale(:,istate)))
+      max_q_scale  = max(source_q_scale(istate),  maxval(target_q_scale(:,istate)))
+    end if
+
     do ip = 1, nbqq_pair(istate)
       iq = nbqq(ip,istate)%iq
       i = iqseq(iq)
@@ -6184,78 +6286,392 @@ subroutine foreign_shape_qq(source_lj_scale,source_q_scale,target_lj_scale,targe
       j3 = 3*j-3
       iLJ = nbqq(ip,istate)%LJcod
       if(iLJ == 2) call die('nonlinear softcore does not support exponential Q-Q nonbonded pairs')
-      qi = qcrg(iq,istate)
+      qi = real(qcrg(iq,istate), 8)
       el_scale = nbqq(ip,istate)%el_scale
       iaci = qiac(iq,istate)
       if(jq /= 0) then
         iacj = qiac(jq,istate)
-        qj = qcrg(jq,istate)
+        qj = real(qcrg(jq,istate), 8)
         call softcore_lj_pair(qavdw(iaci,iLJ),qbvdw(iaci,iLJ),qavdw(iacj,iLJ), &
                               qbvdw(iacj,iLJ),c12,c6,sigma)
         sc_index = natyps+jq
       else
         iacj = iac(j)
-        qj = crg(j)
+        qj = real(crg(j), 8)
         call softcore_lj_pair(qavdw(iaci,iLJ),qbvdw(iaci,iLJ),iaclib(iacj)%avdw(iLJ), &
                               iaclib(iacj)%bvdw(iLJ),c12,c6,sigma)
         sc_index = iacj
       end if
       if(.not. softcore_pair_enabled(iq,sc_index,istate)) cycle
 
+      has_lj = (c12 /= 0.0_8 .or. c6 /= 0.0_8)
+      qq = qi*qj*el_scale
+      if(iLJ == 3) qq = qq*el14_scale
+      has_q = (qq /= 0.0_8)
+      if(.not. has_lj .and. .not. has_q) cycle
+
       dx1 = x(j3+1)-x(i3+1)
       dx2 = x(j3+2)-x(i3+2)
       dx3 = x(j3+3)-x(i3+3)
       r2 = dx1*dx1+dx2*dx2+dx3*dx3
-      qq = qi*qj*el_scale
-      if(iLJ == 3) qq = qq*el14_scale
-      qi_e = qi/sqrt(coulomb_constant)
-      qj_e = qj/sqrt(coulomb_constant)
-      qfactor = nonlinear_charge_factor(qi_e,qj_e)
-      rsc_lj_source = source_lj_scale(istate)*sigma
-      rsc_q_source = source_q_scale(istate)*qfactor
-      core_radius = max(max(source_lj_scale(istate),maxval(target_lj_scale(:,istate)))*sigma, &
-                        max(source_q_scale(istate),maxval(target_q_scale(:,istate)))*qfactor)
-      if(softcore_method == SC_GAPSYS .and. r2 >= core_radius*core_radius) cycle
+      if(r2 <= 0.0_8 .and. any_pos_weight) then
+        call die('nonlinear softcore foreign work encountered exact Q-Q/Q-solute overlap')
+      end if
 
-      do k = 1, n_foreign_lambda
-        if(istate == 1) then
-          target_weight = 1.0_8-foreign_lambda(k)
-        else
-          target_weight = foreign_lambda(k)
+      if(is_beutler) then
+        if(has_lj .and. n_act_lj > 0) then
+          r6 = r2*r2*r2
+          sig2 = max(0.0_8, sigma)
+          sig2 = sig2*sig2
+          sig6 = sig2*sig2*sig2
+          e_lj_src = beutler_lj_energy_r6(c12, c6, source_lj_scale(istate)*sig6, r6)
+          if(r2 > 1.0e-20_8) then
+            do m = 1, n_act_lj
+              inv_dt = 1.0_8 / (r6 + act_lj6(m)*sig6)
+              d_lj = (c12*inv_dt - c6)*inv_dt - e_lj_src
+              correction(act_lj_k(m)) = correction(act_lj_k(m)) + act_lj_w(m)*d_lj
+            end do
+          else
+            do m = 1, n_act_lj
+              d_lj = beutler_lj_energy_r6(c12, c6, act_lj6(m)*sig6, r6) - e_lj_src
+              correction(act_lj_k(m)) = correction(act_lj_k(m)) + act_lj_w(m)*d_lj
+            end do
+          end if
         end if
-        if(r2 <= 0.0_8 .and. target_weight > 1.0e-12_8 .and. &
-           (c12 /= 0.0_8 .or. c6 /= 0.0_8 .or. qq /= 0.0_8)) then
-          call die('nonlinear softcore foreign work encountered exact Q-Q/Q-solute overlap')
+        if(has_q .and. n_act_q > 0) then
+          e_q_src = beutler_coulomb_energy_r2(qq, source_q_scale(istate), r2)
+          if(r2 > 1.0e-20_8) then
+            do m = 1, n_act_q
+              d_q = qq / sqrt(r2 + act_q2(m)) - e_q_src
+              correction(act_q_k(m)) = correction(act_q_k(m)) + act_q_w(m)*d_q
+            end do
+          else
+            do m = 1, n_act_q
+              d_q = beutler_coulomb_energy_r2(qq, act_q2(m), r2) - e_q_src
+              correction(act_q_k(m)) = correction(act_q_k(m)) + act_q_w(m)*d_q
+            end do
+          end if
         end if
-        if(target_weight == 0.0_8) cycle
-        rsc_lj_target = target_lj_scale(k,istate)*sigma
-        rsc_q_target = target_q_scale(k,istate)*qfactor
-        delta = softcore_lj_energy_difference(c12,c6,rsc_lj_source,rsc_lj_target,r2) + &
-                softcore_coulomb_energy_difference(qq,rsc_q_source,rsc_q_target,r2)
-        correction(k) = correction(k)+target_weight*delta
-      end do
+      else
+        qi_e = qi*inv_sqrt_kc
+        qj_e = qj*inv_sqrt_kc
+        qfactor = 1.0_8 + gapsys_sigma_q*abs(qi_e*qj_e)
+        core_lj2 = (max_lj_scale*max(0.0_8, sigma))**2
+        core_q2  = (max_q_scale*qfactor)**2
+        if(r2 >= max(core_lj2, core_q2)) cycle
+        r = sqrt(max(0.0_8, r2))
+        if(has_lj .and. n_act_lj > 0 .and. r2 < core_lj2) then
+          rsc_lj_source = source_lj_scale(istate)*max(0.0_8, sigma)
+          e_lj_src = gapsys_lj_energy_r(c12, c6, rsc_lj_source, r2, r)
+          do m = 1, n_act_lj
+            rsc_lj_target = act_lj6(m)*max(0.0_8, sigma)
+            if(r < max(rsc_lj_source, rsc_lj_target)) then
+              d_lj = gapsys_lj_energy_r(c12, c6, rsc_lj_target, r2, r) - e_lj_src
+              correction(act_lj_k(m)) = correction(act_lj_k(m)) + act_lj_w(m)*d_lj
+            end if
+          end do
+        end if
+        if(has_q .and. n_act_q > 0 .and. r2 < core_q2) then
+          rsc_q_source = source_q_scale(istate)*qfactor
+          e_q_src = gapsys_coulomb_energy_r(qq, rsc_q_source, r2, r)
+          do m = 1, n_act_q
+            rsc_q_target = act_q2(m)*qfactor
+            if(r < max(rsc_q_source, rsc_q_target)) then
+              d_q = gapsys_coulomb_energy_r(qq, rsc_q_target, r2, r) - e_q_src
+              correction(act_q_k(m)) = correction(act_q_k(m)) + act_q_w(m)*d_q
+            end if
+          end do
+        end if
+      end if
     end do
   end do
 end subroutine foreign_shape_qq
 
 
 subroutine foreign_shape_qp(source_lj_scale,source_q_scale,target_lj_scale,target_q_scale,correction)
-  ! Shape-only correction on this rank's Q-protein pair list.
+  ! PERF-4: Shape-only correction on this rank's Q-protein pair list.
+  ! Reuses SoA qp_soa_* tables, computes source energy ONCE per (pair, state),
+  ! skips dummy states and zero-charge terms, and vectorizes over k targets.
   real(8), intent(in) :: source_lj_scale(nstates),source_q_scale(nstates)
   real(8), intent(in) :: target_lj_scale(n_foreign_lambda,nstates)
   real(8), intent(in) :: target_q_scale(n_foreign_lambda,nstates)
   real(8), intent(inout) :: correction(n_foreign_lambda)
-  integer :: ip,iq,i,j,i3,j3,iacj,iLJ,istate,k
-  real(8) :: sigma,c12,c6,qq,r2,dx1,dx2,dx3,qi_e,qj_e,qfactor
-  real(8) :: rsc_lj_source,rsc_q_source,rsc_lj_target,rsc_q_target,target_weight,delta
-  real(8) :: core_radius,max_lj_scale(nstates),max_q_scale(nstates)
+  integer :: ip,iq,i,j,i3,j3,iacj,iLJ,istate,k,m,np,kp
+  integer :: n_act_lj(nstates),n_act_q(nstates)
+  integer :: act_lj_k(n_foreign_lambda,nstates),act_q_k(n_foreign_lambda,nstates)
+  real(8) :: act_lj_w(n_foreign_lambda,nstates),act_q_w(n_foreign_lambda,nstates)
+  real(8) :: act_lj6(n_foreign_lambda,nstates),act_q2(n_foreign_lambda,nstates)
+  real(8) :: dE_lj(n_foreign_lambda),dE_q(n_foreign_lambda)
+  real(8) :: sigma,sig2,sig6,c12,c6,qq,qi,qsc,r2,r6,r,dx1,dx2,dx3,xi,yi,zi,inv_sqrt_kc
+  real(8) :: qi_e,qj_e,qfactor,rsc_lj_source,rsc_q_source,rsc_lj_target,rsc_q_target
+  real(8) :: target_weight,e_lj_src,e_q_src,inv_d,inv_dt,src_lj6,src_q2
+  real(8) :: max_lj_scale(nstates),max_q_scale(nstates),core_lj2,core_q2,core_max2,max_sig
+  logical :: is_beutler,do_lj,do_q,any_pos_weight(nstates),any_state_iq
 
-  call ensure_softcore_pair_tables
+  if(qp_soa_dirty) call build_qp_soa_table
+  if(nbqp_pair <= 0 .or. nqat <= 0) return
+
+  is_beutler = (softcore_method == SC_BEUTLER)
+  inv_sqrt_kc = 1.0_8 / sqrt(coulomb_constant)
+
   do istate = 1, nstates
-    max_lj_scale(istate) = max(source_lj_scale(istate),maxval(target_lj_scale(:,istate)))
-    max_q_scale(istate) = max(source_q_scale(istate),maxval(target_q_scale(:,istate)))
+    any_pos_weight(istate) = .false.
+    n_act_lj(istate) = 0
+    n_act_q(istate)  = 0
+    do k = 1, n_foreign_lambda
+      if(istate == 1) then
+        target_weight = 1.0_8 - foreign_lambda(k)
+      else
+        target_weight = foreign_lambda(k)
+      end if
+      if(target_weight > 1.0e-12_8) any_pos_weight(istate) = .true.
+      if(target_weight == 0.0_8) cycle
+      if(target_lj_scale(k,istate) /= source_lj_scale(istate)) then
+        n_act_lj(istate) = n_act_lj(istate) + 1
+        act_lj_k(n_act_lj(istate), istate) = k
+        act_lj_w(n_act_lj(istate), istate) = target_weight
+        act_lj6(n_act_lj(istate), istate)  = target_lj_scale(k,istate)
+      end if
+      if(target_q_scale(k,istate) /= source_q_scale(istate)) then
+        n_act_q(istate) = n_act_q(istate) + 1
+        act_q_k(n_act_q(istate), istate) = k
+        act_q_w(n_act_q(istate), istate) = target_weight
+        act_q2(n_act_q(istate), istate)  = target_q_scale(k,istate)
+      end if
+    end do
+    if(.not. is_beutler) then
+      max_lj_scale(istate) = max(source_lj_scale(istate), maxval(target_lj_scale(:,istate)))
+      max_q_scale(istate)  = max(source_q_scale(istate),  maxval(target_q_scale(:,istate)))
+    end if
   end do
 
+  if(qp_soa_uniform) then
+    np = qp_soa_np
+    do kp = 1, np
+      j3 = qp_soa_j(kp) * 3 - 3
+      qp_px(kp) = x(j3+1)
+      qp_py(kp) = x(j3+2)
+      qp_pz(kp) = x(j3+3)
+    end do
+
+    do iq = 1, nqat
+      any_state_iq = .false.
+      do istate = 1, nstates
+        if(.not. softcore_enabled(iq, istate)) cycle
+        if((qp_soa_has_lj(iq, istate) .and. n_act_lj(istate) > 0) .or. &
+           (qp_soa_has_q(iq) .and. qcrg(iq, istate) /= 0.0 .and. n_act_q(istate) > 0) .or. &
+           any_pos_weight(istate)) then
+          if(qp_soa_has_lj(iq, istate) .or. (qp_soa_has_q(iq) .and. qcrg(iq, istate) /= 0.0)) then
+            any_state_iq = .true.
+            exit
+          end if
+        end if
+      end do
+      if(.not. any_state_iq) cycle
+
+      i  = iqseq(iq)
+      i3 = 3 * i - 3
+      xi = x(i3+1)
+      yi = x(i3+2)
+      zi = x(i3+3)
+
+      do istate = 1, nstates
+        if(.not. softcore_enabled(iq, istate)) cycle
+        qi = real(qcrg(iq, istate), 8)
+        do_lj = qp_soa_has_lj(iq, istate) .and. (n_act_lj(istate) > 0)
+        do_q  = qp_soa_has_q(iq) .and. (qi /= 0.0_8) .and. (n_act_q(istate) > 0)
+        if(.not. do_lj .and. .not. do_q) cycle
+
+        if(is_beutler) then
+          src_lj6 = source_lj_scale(istate)
+          src_q2  = source_q_scale(istate)
+          if(do_lj) dE_lj(1:n_act_lj(istate)) = 0.0_8
+          if(do_q)  dE_q(1:n_act_q(istate))   = 0.0_8
+
+          if(do_lj .and. do_q) then
+            do kp = 1, np
+              dx1 = qp_px(kp) - xi
+              dx2 = qp_py(kp) - yi
+              dx3 = qp_pz(kp) - zi
+              r2 = dx1*dx1 + dx2*dx2 + dx3*dx3
+              c12 = qp_soa_c12(kp, iq, istate)
+              c6  = qp_soa_c6(kp, iq, istate)
+              qq  = qi * qp_soa_qscale(kp, iq)
+              if(r2 <= 0.0_8 .and. any_pos_weight(istate) .and. &
+                 (c12 /= 0.0_8 .or. c6 /= 0.0_8 .or. qq /= 0.0_8)) then
+                call die('nonlinear softcore foreign work encountered exact Q-protein overlap')
+              end if
+              if(c12 /= 0.0_8 .or. c6 /= 0.0_8) then
+                r6 = r2 * r2 * r2
+                sig6 = qp_soa_sig6(kp, iq, istate)
+                if(r2 > 1.0e-20_8) then
+                  inv_d = 1.0_8 / (r6 + src_lj6 * sig6)
+                  e_lj_src = (c12 * inv_d - c6) * inv_d
+                  do m = 1, n_act_lj(istate)
+                    inv_dt = 1.0_8 / (r6 + act_lj6(m, istate) * sig6)
+                    dE_lj(m) = dE_lj(m) + ((c12 * inv_dt - c6) * inv_dt - e_lj_src)
+                  end do
+                else
+                  e_lj_src = beutler_lj_energy_r6(c12, c6, src_lj6 * sig6, r6)
+                  do m = 1, n_act_lj(istate)
+                    dE_lj(m) = dE_lj(m) + (beutler_lj_energy_r6(c12, c6, act_lj6(m, istate) * sig6, r6) - e_lj_src)
+                  end do
+                end if
+              end if
+              if(qq /= 0.0_8) then
+                if(r2 > 1.0e-20_8) then
+                  e_q_src = qq / sqrt(r2 + src_q2)
+                  do m = 1, n_act_q(istate)
+                    dE_q(m) = dE_q(m) + (qq / sqrt(r2 + act_q2(m, istate)) - e_q_src)
+                  end do
+                else
+                  e_q_src = beutler_coulomb_energy_r2(qq, src_q2, r2)
+                  do m = 1, n_act_q(istate)
+                    dE_q(m) = dE_q(m) + (beutler_coulomb_energy_r2(qq, act_q2(m, istate), r2) - e_q_src)
+                  end do
+                end if
+              end if
+            end do
+          else if(do_lj) then
+            ! LJ-only fast path (e.g. ABFE 3.vdw stage: zero Coulomb sqrt work!).
+            do kp = 1, np
+              dx1 = qp_px(kp) - xi
+              dx2 = qp_py(kp) - yi
+              dx3 = qp_pz(kp) - zi
+              r2 = dx1*dx1 + dx2*dx2 + dx3*dx3
+              c12 = qp_soa_c12(kp, iq, istate)
+              c6  = qp_soa_c6(kp, iq, istate)
+              if(c12 == 0.0_8 .and. c6 == 0.0_8) cycle
+              if(r2 <= 0.0_8 .and. any_pos_weight(istate)) then
+                call die('nonlinear softcore foreign work encountered exact Q-protein overlap')
+              end if
+              r6 = r2 * r2 * r2
+              sig6 = qp_soa_sig6(kp, iq, istate)
+              if(r2 > 1.0e-20_8) then
+                inv_d = 1.0_8 / (r6 + src_lj6 * sig6)
+                e_lj_src = (c12 * inv_d - c6) * inv_d
+                do m = 1, n_act_lj(istate)
+                  inv_dt = 1.0_8 / (r6 + act_lj6(m, istate) * sig6)
+                  dE_lj(m) = dE_lj(m) + ((c12 * inv_dt - c6) * inv_dt - e_lj_src)
+                end do
+              else
+                e_lj_src = beutler_lj_energy_r6(c12, c6, src_lj6 * sig6, r6)
+                do m = 1, n_act_lj(istate)
+                  dE_lj(m) = dE_lj(m) + (beutler_lj_energy_r6(c12, c6, act_lj6(m, istate) * sig6, r6) - e_lj_src)
+                end do
+              end if
+            end do
+          else
+            ! Coulomb-only fast path.
+            do kp = 1, np
+              dx1 = qp_px(kp) - xi
+              dx2 = qp_py(kp) - yi
+              dx3 = qp_pz(kp) - zi
+              r2 = dx1*dx1 + dx2*dx2 + dx3*dx3
+              qq = qi * qp_soa_qscale(kp, iq)
+              if(qq == 0.0_8) cycle
+              if(r2 <= 0.0_8 .and. any_pos_weight(istate)) then
+                call die('nonlinear softcore foreign work encountered exact Q-protein overlap')
+              end if
+              if(r2 > 1.0e-20_8) then
+                e_q_src = qq / sqrt(r2 + src_q2)
+                do m = 1, n_act_q(istate)
+                  dE_q(m) = dE_q(m) + (qq / sqrt(r2 + act_q2(m, istate)) - e_q_src)
+                end do
+              else
+                e_q_src = beutler_coulomb_energy_r2(qq, src_q2, r2)
+                do m = 1, n_act_q(istate)
+                  dE_q(m) = dE_q(m) + (beutler_coulomb_energy_r2(qq, act_q2(m, istate), r2) - e_q_src)
+                end do
+              end if
+            end do
+          end if
+
+          if(do_lj) then
+            do m = 1, n_act_lj(istate)
+              correction(act_lj_k(m, istate)) = correction(act_lj_k(m, istate)) + &
+                act_lj_w(m, istate) * dE_lj(m)
+            end do
+          end if
+          if(do_q) then
+            do m = 1, n_act_q(istate)
+              correction(act_q_k(m, istate)) = correction(act_q_k(m, istate)) + &
+                act_q_w(m, istate) * dE_q(m)
+            end do
+          end if
+
+        else
+          ! Gapsys Q-protein foreign shape correction (sparse screening + single source energy).
+          qi_e = abs(qi) * inv_sqrt_kc
+          max_sig = qp_soa_max_sig(iq, istate)
+          core_max2 = max(max_lj_scale(istate) * max_sig, &
+                          max_q_scale(istate) * (1.0_8 + gapsys_sigma_q * qi_e * qp_soa_max_abs_qje))**2
+          if(do_lj) dE_lj(1:n_act_lj(istate)) = 0.0_8
+          if(do_q)  dE_q(1:n_act_q(istate))   = 0.0_8
+
+          do kp = 1, np
+            dx1 = qp_px(kp) - xi
+            dx2 = qp_py(kp) - yi
+            dx3 = qp_pz(kp) - zi
+            r2 = dx1*dx1 + dx2*dx2 + dx3*dx3
+            if(r2 >= core_max2) cycle
+
+            c12 = qp_soa_c12(kp, iq, istate)
+            c6  = qp_soa_c6(kp, iq, istate)
+            qq  = qi * qp_soa_qscale(kp, iq)
+            if(r2 <= 0.0_8 .and. any_pos_weight(istate) .and. &
+               (c12 /= 0.0_8 .or. c6 /= 0.0_8 .or. qq /= 0.0_8)) then
+              call die('nonlinear softcore foreign work encountered exact Q-protein overlap')
+            end if
+            sigma   = qp_soa_sig(kp, iq, istate)
+            qfactor = 1.0_8 + gapsys_sigma_q * qi_e * qp_soa_abs_qje(kp)
+            core_lj2 = (max_lj_scale(istate) * sigma)**2
+            core_q2  = (max_q_scale(istate) * qfactor)**2
+            if(r2 >= max(core_lj2, core_q2)) cycle
+
+            r = sqrt(max(0.0_8, r2))
+            if(do_lj .and. (c12 /= 0.0_8 .or. c6 /= 0.0_8) .and. r2 < core_lj2) then
+              rsc_lj_source = source_lj_scale(istate) * sigma
+              e_lj_src = gapsys_lj_energy_r(c12, c6, rsc_lj_source, r2, r)
+              do m = 1, n_act_lj(istate)
+                rsc_lj_target = act_lj6(m, istate) * sigma
+                if(r < max(rsc_lj_source, rsc_lj_target)) then
+                  dE_lj(m) = dE_lj(m) + (gapsys_lj_energy_r(c12, c6, rsc_lj_target, r2, r) - e_lj_src)
+                end if
+              end do
+            end if
+            if(do_q .and. qq /= 0.0_8 .and. r2 < core_q2) then
+              rsc_q_source = source_q_scale(istate) * qfactor
+              e_q_src = gapsys_coulomb_energy_r(qq, rsc_q_source, r2, r)
+              do m = 1, n_act_q(istate)
+                rsc_q_target = act_q2(m, istate) * qfactor
+                if(r < max(rsc_q_source, rsc_q_target)) then
+                  dE_q(m) = dE_q(m) + (gapsys_coulomb_energy_r(qq, rsc_q_target, r2, r) - e_q_src)
+                end if
+              end do
+            end if
+          end do
+
+          if(do_lj) then
+            do m = 1, n_act_lj(istate)
+              correction(act_lj_k(m, istate)) = correction(act_lj_k(m, istate)) + &
+                act_lj_w(m, istate) * dE_lj(m)
+            end do
+          end if
+          if(do_q) then
+            do m = 1, n_act_q(istate)
+              correction(act_q_k(m, istate)) = correction(act_q_k(m, istate)) + &
+                act_q_w(m, istate) * dE_q(m)
+            end do
+          end if
+        end if
+      end do
+    end do
+    return
+  end if
+
+  ! Defensive fallback for non-uniform nbqp layout (still single source energy per pair/state).
+  call ensure_softcore_pair_tables
   do ip = 1, nbqp_pair
     iq = nbqp(ip)%i
     if(.not. any(softcore_enabled(iq,1:nstates))) cycle
@@ -6270,137 +6686,353 @@ subroutine foreign_shape_qp(source_lj_scale,source_q_scale,target_lj_scale,targe
     dx2 = x(j3+2)-x(i3+2)
     dx3 = x(j3+3)-x(i3+3)
     r2 = dx1*dx1+dx2*dx2+dx3*dx3
-    qj_e = real(crg(j),8)/sqrt(coulomb_constant)
+    qj_e = real(crg(j),8)*inv_sqrt_kc
 
     do istate = 1, nstates
       if(.not. softcore_enabled(iq,istate)) cycle
       c12 = sc_pair_c12(iq,iacj,istate,iLJ)
       c6 = sc_pair_c6(iq,iacj,istate,iLJ)
-      sigma = sc_pair_sigma(iq,iacj,istate,iLJ)
-      qq = qcrg(iq,istate)*crg(j)
+      sigma = max(0.0_8, sc_pair_sigma(iq,iacj,istate,iLJ))
+      qq = real(qcrg(iq,istate),8)*real(crg(j),8)
       if(iLJ == 3) qq = qq*el14_scale
-      qi_e = real(qcrg(iq,istate),8)/sqrt(coulomb_constant)
-      qfactor = nonlinear_charge_factor(qi_e,qj_e)
-      rsc_lj_source = source_lj_scale(istate)*sigma
-      rsc_q_source = source_q_scale(istate)*qfactor
-      core_radius = max(max_lj_scale(istate)*sigma,max_q_scale(istate)*qfactor)
-      if(softcore_method == SC_GAPSYS .and. r2 >= core_radius*core_radius) cycle
-
-      do k = 1, n_foreign_lambda
-        if(istate == 1) then
-          target_weight = 1.0_8-foreign_lambda(k)
-        else
-          target_weight = foreign_lambda(k)
+      if(r2 <= 0.0_8 .and. any_pos_weight(istate) .and. &
+         (c12 /= 0.0_8 .or. c6 /= 0.0_8 .or. qq /= 0.0_8)) then
+        call die('nonlinear softcore foreign work encountered exact Q-protein overlap')
+      end if
+      if(is_beutler) then
+        if((c12 /= 0.0_8 .or. c6 /= 0.0_8) .and. n_act_lj(istate) > 0) then
+          r6 = r2*r2*r2
+          sig2 = sigma*sigma; sig6 = sig2*sig2*sig2
+          e_lj_src = beutler_lj_energy_r6(c12, c6, source_lj_scale(istate)*sig6, r6)
+          do m = 1, n_act_lj(istate)
+            correction(act_lj_k(m,istate)) = correction(act_lj_k(m,istate)) + &
+              act_lj_w(m,istate)*(beutler_lj_energy_r6(c12, c6, act_lj6(m,istate)*sig6, r6) - e_lj_src)
+          end do
         end if
-        if(r2 <= 0.0_8 .and. target_weight > 1.0e-12_8 .and. &
-           (c12 /= 0.0_8 .or. c6 /= 0.0_8 .or. qq /= 0.0_8)) then
-          call die('nonlinear softcore foreign work encountered exact Q-protein overlap')
+        if(qq /= 0.0_8 .and. n_act_q(istate) > 0) then
+          e_q_src = beutler_coulomb_energy_r2(qq, source_q_scale(istate), r2)
+          do m = 1, n_act_q(istate)
+            correction(act_q_k(m,istate)) = correction(act_q_k(m,istate)) + &
+              act_q_w(m,istate)*(beutler_coulomb_energy_r2(qq, act_q2(m,istate), r2) - e_q_src)
+          end do
         end if
-        if(target_weight == 0.0_8) cycle
-        rsc_lj_target = target_lj_scale(k,istate)*sigma
-        rsc_q_target = target_q_scale(k,istate)*qfactor
-        delta = softcore_lj_energy_difference(c12,c6,rsc_lj_source,rsc_lj_target,r2) + &
-                softcore_coulomb_energy_difference(qq,rsc_q_source,rsc_q_target,r2)
-        correction(k) = correction(k)+target_weight*delta
-      end do
+      else
+        qi_e = real(qcrg(iq,istate),8)*inv_sqrt_kc
+        qfactor = 1.0_8 + gapsys_sigma_q*abs(qi_e*qj_e)
+        core_lj2 = (max_lj_scale(istate)*sigma)**2
+        core_q2  = (max_q_scale(istate)*qfactor)**2
+        if(r2 >= max(core_lj2, core_q2)) cycle
+        r = sqrt(max(0.0_8, r2))
+        if((c12 /= 0.0_8 .or. c6 /= 0.0_8) .and. n_act_lj(istate) > 0 .and. r2 < core_lj2) then
+          rsc_lj_source = source_lj_scale(istate)*sigma
+          e_lj_src = gapsys_lj_energy_r(c12, c6, rsc_lj_source, r2, r)
+          do m = 1, n_act_lj(istate)
+            rsc_lj_target = act_lj6(m,istate)*sigma
+            if(r < max(rsc_lj_source, rsc_lj_target)) then
+              correction(act_lj_k(m,istate)) = correction(act_lj_k(m,istate)) + &
+                act_lj_w(m,istate)*(gapsys_lj_energy_r(c12, c6, rsc_lj_target, r2, r) - e_lj_src)
+            end if
+          end do
+        end if
+        if(qq /= 0.0_8 .and. n_act_q(istate) > 0 .and. r2 < core_q2) then
+          rsc_q_source = source_q_scale(istate)*qfactor
+          e_q_src = gapsys_coulomb_energy_r(qq, rsc_q_source, r2, r)
+          do m = 1, n_act_q(istate)
+            rsc_q_target = act_q2(m,istate)*qfactor
+            if(r < max(rsc_q_source, rsc_q_target)) then
+              correction(act_q_k(m,istate)) = correction(act_q_k(m,istate)) + &
+                act_q_w(m,istate)*(gapsys_coulomb_energy_r(qq, rsc_q_target, r2, r) - e_q_src)
+            end if
+          end do
+        end if
+      end if
     end do
   end do
 end subroutine foreign_shape_qp
 
 
 subroutine foreign_shape_qw(source_lj_scale,source_q_scale,target_lj_scale,target_q_scale,correction)
-  ! Shape-only correction on this rank's Q-water list. Water-independent pair
-  ! parameters are built once per call; no target forces are formed.
+  ! PERF-4: Shape-only correction on this rank's Q-water list.
+  ! Reuses cached qw_sc_* tables, packs water coords once, precomputes R^6_k
+  ! and R^2_k outside the water loop, computes source energy ONCE per pair,
+  ! skips dummy states and zero-LJ/zero-Q sites, and vectorizes over k targets.
   real(8), intent(in) :: source_lj_scale(nstates),source_q_scale(nstates)
   real(8), intent(in) :: target_lj_scale(n_foreign_lambda,nstates)
   real(8), intent(in) :: target_q_scale(n_foreign_lambda,nstates)
   real(8), intent(inout) :: correction(n_foreign_lambda)
-  integer :: jw,iq,i,j,istate,k,iac_w(3),iLJW,iaci,site
-  real(8) :: dx,dy,dz,r2_s(3)
-  real(8) :: aW,bW,sigma,qi_e,qj_e,qfactor,max_lj_scale,max_q_scale
-  real(8) :: rsc_lj_target,rsc_q_target,target_weight,delta,core_radius
-  logical :: any_enabled(nqat)
-  ! Per (site, Q-atom, state); sites 1..3 = water atoms O, site2, site3.
-  logical :: on(3,nqat,nstates)
-  real(8) :: c12(3,nqat,nstates),c6(3,nqat,nstates),sig(3,nqat,nstates)
-  real(8) :: qq(3,nqat,nstates),qf(3,nqat,nstates),core2(3,nqat,nstates)
-  real(8) :: crg_w(3)
+  integer :: jw,iq,i,i3,j3,istate,k,m,site
+  integer :: n_act_lj(nstates),n_act_q(nstates)
+  integer :: act_lj_k(n_foreign_lambda,nstates),act_q_k(n_foreign_lambda,nstates)
+  real(8) :: act_lj_w(n_foreign_lambda,nstates),act_q_w(n_foreign_lambda,nstates)
+  real(8) :: act_lj6(n_foreign_lambda,nstates),act_q2(n_foreign_lambda,nstates)
+  real(8) :: r6_tgt(n_foreign_lambda),r2_tgt(n_foreign_lambda)
+  real(8) :: rsc_lj_tgt(n_foreign_lambda),rsc_q_tgt(n_foreign_lambda)
+  real(8) :: dE_lj(n_foreign_lambda),dE_q(n_foreign_lambda)
+  real(8) :: xi,yi,zi,dx,dy,dz,r2,r6,r,inv_sqrt_kc
+  real(8) :: c12,c6,sig,sig6,qq,qi,qfactor,r6_src,r2_src,e_lj_src,e_q_src,inv_d,inv_dt,inv_sq_src
+  real(8) :: rsc_lj_src,rsc_q_src,max_lj_scale(nstates),max_q_scale(nstates)
+  real(8) :: core_lj2,core_q2,core_max2,target_weight
+  logical :: is_beutler,do_lj,do_q,any_pos_weight(nstates)
 
-  if(natom < nat_solute + 3) return
-  do site = 1, 3
-    iac_w(site) = iac(nat_solute + site)
-    crg_w(site) = real(crg(nat_solute + site), 8)
+  if(natom < nat_solute + 3 .or. nbqw_pair <= 0 .or. nqat <= 0) return
+  call ensure_qw_sc_tables
+
+  if(.not. allocated(qw_wx) .or. size(qw_wx, 1) < nbqw_pair) then
+    if(allocated(qw_wx)) deallocate(qw_wx, qw_wy, qw_wz, qw_fx, qw_fy, qw_fz)
+    allocate(qw_wx(nbqw_pair, 3), qw_wy(nbqw_pair, 3), qw_wz(nbqw_pair, 3), &
+             qw_fx(nbqw_pair, 3), qw_fy(nbqw_pair, 3), qw_fz(nbqw_pair, 3), stat=alloc_status)
+    call check_alloc('qw_sc scratch')
+  end if
+
+  do jw = 1, nbqw_pair
+    j3 = 3 * nbqw(jw) - 3
+    qw_wx(jw, 1) = x(j3+1); qw_wy(jw, 1) = x(j3+2); qw_wz(jw, 1) = x(j3+3)
+    qw_wx(jw, 2) = x(j3+4); qw_wy(jw, 2) = x(j3+5); qw_wz(jw, 2) = x(j3+6)
+    qw_wx(jw, 3) = x(j3+7); qw_wy(jw, 3) = x(j3+8); qw_wz(jw, 3) = x(j3+9)
+  end do
+
+  is_beutler = (softcore_method == SC_BEUTLER)
+  inv_sqrt_kc = 1.0_8 / sqrt(coulomb_constant)
+
+  do istate = 1, nstates
+    any_pos_weight(istate) = .false.
+    n_act_lj(istate) = 0
+    n_act_q(istate)  = 0
+    do k = 1, n_foreign_lambda
+      if(istate == 1) then
+        target_weight = 1.0_8 - foreign_lambda(k)
+      else
+        target_weight = foreign_lambda(k)
+      end if
+      if(target_weight > 1.0e-12_8) any_pos_weight(istate) = .true.
+      if(target_weight == 0.0_8) cycle
+      if(target_lj_scale(k,istate) /= source_lj_scale(istate)) then
+        n_act_lj(istate) = n_act_lj(istate) + 1
+        act_lj_k(n_act_lj(istate), istate) = k
+        act_lj_w(n_act_lj(istate), istate) = target_weight
+        act_lj6(n_act_lj(istate), istate)  = target_lj_scale(k,istate)
+      end if
+      if(target_q_scale(k,istate) /= source_q_scale(istate)) then
+        n_act_q(istate) = n_act_q(istate) + 1
+        act_q_k(n_act_q(istate), istate) = k
+        act_q_w(n_act_q(istate), istate) = target_weight
+        act_q2(n_act_q(istate), istate)  = target_q_scale(k,istate)
+      end if
+    end do
+    if(.not. is_beutler) then
+      max_lj_scale(istate) = max(source_lj_scale(istate), maxval(target_lj_scale(:,istate)))
+      max_q_scale(istate)  = max(source_q_scale(istate),  maxval(target_q_scale(:,istate)))
+    end if
   end do
 
   do iq = 1, nqat
-    any_enabled(iq) = any(softcore_enabled(iq,1:nstates))
-  end do
-  do istate = 1, nstates
-    max_lj_scale = max(source_lj_scale(istate),maxval(target_lj_scale(:,istate)))
-    max_q_scale = max(source_q_scale(istate),maxval(target_q_scale(:,istate)))
-    do iq = 1, nqat
-      iaci = iac(iqseq(iq))
-      qi_e = real(qcrg(iq,istate),8)/sqrt(coulomb_constant)
-      do site = 1, 3
-        iLJW = LJcod(iac_w(site),iaci)
-        on(site,iq,istate) = softcore_pair_enabled(iq,iac_w(site),istate)
-        aW = iaclib(iac_w(site))%avdw(iLJW)
-        bW = iaclib(iac_w(site))%bvdw(iLJW)
-        qq(site,iq,istate) = qcrg(iq,istate)*crg_w(site)
-        qj_e = crg_w(site)/sqrt(coulomb_constant)
-        call softcore_lj_pair(qavdw(qiac(iq,istate),1),qbvdw(qiac(iq,istate),1),aW,bW, &
-                              c12(site,iq,istate),c6(site,iq,istate),sigma)
-        qfactor = nonlinear_charge_factor(qi_e,qj_e)
-        sig(site,iq,istate) = sigma
-        qf(site,iq,istate) = qfactor
-        core_radius = max(max_lj_scale*sigma,max_q_scale*qfactor)
-        core2(site,iq,istate) = core_radius*core_radius
-      end do
-    end do
-  end do
+    i  = iqseq(iq)
+    i3 = 3 * i - 3
+    xi = x(i3+1)
+    yi = x(i3+2)
+    zi = x(i3+3)
 
-  do jw = 1, nbqw_pair
-    j = nbqw(jw)
-    do iq = 1, nqat
-      if(.not. any_enabled(iq)) cycle
-      i = iqseq(iq)
+    do istate = 1, nstates
+      qi = real(qcrg(iq, istate), 8)
       do site = 1, 3
-        dx = x(3*j+3*site-5)-x(3*i-2)
-        dy = x(3*j+3*site-4)-x(3*i-1)
-        dz = x(3*j+3*site-3)-x(3*i)
-        r2_s(site) = dx*dx+dy*dy+dz*dz
-      end do
+        if(.not. qw_sc_on(site, iq, istate)) cycle
+        c12 = qw_sc_c12(site, iq, istate)
+        c6  = qw_sc_c6(site, iq, istate)
+        qq  = qi * qw_sc_crg_w(site)
+        do_lj = qw_sc_has_lj(site, iq, istate) .and. (n_act_lj(istate) > 0)
+        do_q  = (qq /= 0.0_8) .and. (n_act_q(istate) > 0)
+        if(.not. do_lj .and. .not. do_q) cycle
 
-      do istate = 1, nstates
-        do site = 1, 3
-          if(on(site,iq,istate) .and. &
-             (softcore_method == SC_BEUTLER .or. r2_s(site) < core2(site,iq,istate))) then
-            do k = 1, n_foreign_lambda
-              if(istate == 1) then
-                target_weight = 1.0_8-foreign_lambda(k)
-              else
-                target_weight = foreign_lambda(k)
-              end if
-              if(r2_s(site) <= 0.0_8 .and. target_weight > 1.0e-12_8 .and. &
-                 (c12(site,iq,istate) /= 0.0_8 .or. c6(site,iq,istate) /= 0.0_8 .or. &
-                  qq(site,iq,istate) /= 0.0_8)) then
+        if(is_beutler) then
+          if(do_lj) then
+            sig6 = qw_sc_sig6(site, iq, istate)
+            r6_src = source_lj_scale(istate) * sig6
+            do m = 1, n_act_lj(istate)
+              r6_tgt(m) = act_lj6(m, istate) * sig6
+              dE_lj(m)  = 0.0_8
+            end do
+          end if
+          if(do_q) then
+            r2_src = source_q_scale(istate)
+            do m = 1, n_act_q(istate)
+              r2_tgt(m) = act_q2(m, istate)
+              dE_q(m)   = 0.0_8
+            end do
+          end if
+
+          if(do_lj .and. do_q) then
+            do jw = 1, nbqw_pair
+              dx = qw_wx(jw, site) - xi
+              dy = qw_wy(jw, site) - yi
+              dz = qw_wz(jw, site) - zi
+              r2 = dx*dx + dy*dy + dz*dz
+              if(r2 <= 0.0_8 .and. any_pos_weight(istate)) then
                 if(site == 1) then
                   call die('nonlinear softcore foreign work encountered exact Q-water oxygen overlap')
                 else
                   call die('nonlinear softcore foreign work encountered exact Q-water hydrogen overlap')
                 end if
               end if
-              if(target_weight == 0.0_8) cycle
-              rsc_lj_target = target_lj_scale(k,istate)*sig(site,iq,istate)
-              rsc_q_target = target_q_scale(k,istate)*qf(site,iq,istate)
-              delta = softcore_lj_energy_difference(c12(site,iq,istate),c6(site,iq,istate), &
-                        source_lj_scale(istate)*sig(site,iq,istate),rsc_lj_target,r2_s(site)) + &
-                      softcore_coulomb_energy_difference(qq(site,iq,istate), &
-                        source_q_scale(istate)*qf(site,iq,istate),rsc_q_target,r2_s(site))
-              correction(k) = correction(k)+target_weight*delta
+              r6 = r2 * r2 * r2
+              if(r2 > 1.0e-20_8) then
+                inv_d = 1.0_8 / (r6 + r6_src)
+                e_lj_src = (c12 * inv_d - c6) * inv_d
+                do m = 1, n_act_lj(istate)
+                  inv_dt = 1.0_8 / (r6 + r6_tgt(m))
+                  dE_lj(m) = dE_lj(m) + ((c12 * inv_dt - c6) * inv_dt - e_lj_src)
+                end do
+                inv_sq_src = 1.0_8 / sqrt(r2 + r2_src)
+                do m = 1, n_act_q(istate)
+                  dE_q(m) = dE_q(m) + (1.0_8 / sqrt(r2 + r2_tgt(m)) - inv_sq_src)
+                end do
+              else
+                e_lj_src = beutler_lj_energy_r6(c12, c6, r6_src, r6)
+                do m = 1, n_act_lj(istate)
+                  dE_lj(m) = dE_lj(m) + (beutler_lj_energy_r6(c12, c6, r6_tgt(m), r6) - e_lj_src)
+                end do
+                e_q_src = beutler_coulomb_energy_r2(1.0_8, r2_src, r2)
+                do m = 1, n_act_q(istate)
+                  dE_q(m) = dE_q(m) + (beutler_coulomb_energy_r2(1.0_8, r2_tgt(m), r2) - e_q_src)
+                end do
+              end if
+            end do
+          else if(do_lj) then
+            do jw = 1, nbqw_pair
+              dx = qw_wx(jw, site) - xi
+              dy = qw_wy(jw, site) - yi
+              dz = qw_wz(jw, site) - zi
+              r2 = dx*dx + dy*dy + dz*dz
+              if(r2 <= 0.0_8 .and. any_pos_weight(istate)) then
+                if(site == 1) then
+                  call die('nonlinear softcore foreign work encountered exact Q-water oxygen overlap')
+                else
+                  call die('nonlinear softcore foreign work encountered exact Q-water hydrogen overlap')
+                end if
+              end if
+              r6 = r2 * r2 * r2
+              if(r2 > 1.0e-20_8) then
+                inv_d = 1.0_8 / (r6 + r6_src)
+                e_lj_src = (c12 * inv_d - c6) * inv_d
+                do m = 1, n_act_lj(istate)
+                  inv_dt = 1.0_8 / (r6 + r6_tgt(m))
+                  dE_lj(m) = dE_lj(m) + ((c12 * inv_dt - c6) * inv_dt - e_lj_src)
+                end do
+              else
+                e_lj_src = beutler_lj_energy_r6(c12, c6, r6_src, r6)
+                do m = 1, n_act_lj(istate)
+                  dE_lj(m) = dE_lj(m) + (beutler_lj_energy_r6(c12, c6, r6_tgt(m), r6) - e_lj_src)
+                end do
+              end if
+            end do
+          else
+            ! Coulomb-only (e.g. water H1, H2 in SPC/TIP3P!).
+            do jw = 1, nbqw_pair
+              dx = qw_wx(jw, site) - xi
+              dy = qw_wy(jw, site) - yi
+              dz = qw_wz(jw, site) - zi
+              r2 = dx*dx + dy*dy + dz*dz
+              if(r2 <= 0.0_8 .and. any_pos_weight(istate)) then
+                if(site == 1) then
+                  call die('nonlinear softcore foreign work encountered exact Q-water oxygen overlap')
+                else
+                  call die('nonlinear softcore foreign work encountered exact Q-water hydrogen overlap')
+                end if
+              end if
+              if(r2 > 1.0e-20_8) then
+                inv_sq_src = 1.0_8 / sqrt(r2 + r2_src)
+                do m = 1, n_act_q(istate)
+                  dE_q(m) = dE_q(m) + (1.0_8 / sqrt(r2 + r2_tgt(m)) - inv_sq_src)
+                end do
+              else
+                e_q_src = beutler_coulomb_energy_r2(1.0_8, r2_src, r2)
+                do m = 1, n_act_q(istate)
+                  dE_q(m) = dE_q(m) + (beutler_coulomb_energy_r2(1.0_8, r2_tgt(m), r2) - e_q_src)
+                end do
+              end if
             end do
           end if
-        end do
+
+          if(do_lj) then
+            do m = 1, n_act_lj(istate)
+              correction(act_lj_k(m, istate)) = correction(act_lj_k(m, istate)) + &
+                act_lj_w(m, istate) * dE_lj(m)
+            end do
+          end if
+          if(do_q) then
+            do m = 1, n_act_q(istate)
+              correction(act_q_k(m, istate)) = correction(act_q_k(m, istate)) + &
+                act_q_w(m, istate) * qq * dE_q(m)
+            end do
+          end if
+
+        else
+          ! Gapsys Q-water foreign shape correction (sparse + single source energy).
+          sig = qw_sc_sig(site, iq, istate)
+          qfactor = 1.0_8 + gapsys_sigma_q * abs(qi) * inv_sqrt_kc * qw_sc_abs_qwe(site)
+          core_lj2 = merge((max_lj_scale(istate) * sig)**2, 0.0_8, do_lj)
+          core_q2  = merge((max_q_scale(istate) * qfactor)**2, 0.0_8, do_q)
+          core_max2 = max(core_lj2, core_q2)
+          if(core_max2 <= 0.0_8) cycle
+          if(do_lj) then
+            rsc_lj_src = source_lj_scale(istate) * sig
+            do m = 1, n_act_lj(istate)
+              rsc_lj_tgt(m) = act_lj6(m, istate) * sig
+              dE_lj(m) = 0.0_8
+            end do
+          end if
+          if(do_q) then
+            rsc_q_src = source_q_scale(istate) * qfactor
+            do m = 1, n_act_q(istate)
+              rsc_q_tgt(m) = act_q2(m, istate) * qfactor
+              dE_q(m) = 0.0_8
+            end do
+          end if
+
+          do jw = 1, nbqw_pair
+            dx = qw_wx(jw, site) - xi
+            dy = qw_wy(jw, site) - yi
+            dz = qw_wz(jw, site) - zi
+            r2 = dx*dx + dy*dy + dz*dz
+            if(r2 >= core_max2) cycle
+            if(r2 <= 0.0_8 .and. any_pos_weight(istate)) then
+              if(site == 1) then
+                call die('nonlinear softcore foreign work encountered exact Q-water oxygen overlap')
+              else
+                call die('nonlinear softcore foreign work encountered exact Q-water hydrogen overlap')
+              end if
+            end if
+            r = sqrt(max(0.0_8, r2))
+            if(do_lj .and. r2 < core_lj2) then
+              e_lj_src = gapsys_lj_energy_r(c12, c6, rsc_lj_src, r2, r)
+              do m = 1, n_act_lj(istate)
+                if(r < max(rsc_lj_src, rsc_lj_tgt(m))) then
+                  dE_lj(m) = dE_lj(m) + (gapsys_lj_energy_r(c12, c6, rsc_lj_tgt(m), r2, r) - e_lj_src)
+                end if
+              end do
+            end if
+            if(do_q .and. r2 < core_q2) then
+              e_q_src = gapsys_coulomb_energy_r(qq, rsc_q_src, r2, r)
+              do m = 1, n_act_q(istate)
+                if(r < max(rsc_q_src, rsc_q_tgt(m))) then
+                  dE_q(m) = dE_q(m) + (gapsys_coulomb_energy_r(qq, rsc_q_tgt(m), r2, r) - e_q_src)
+                end if
+              end do
+            end if
+          end do
+
+          if(do_lj) then
+            do m = 1, n_act_lj(istate)
+              correction(act_lj_k(m, istate)) = correction(act_lj_k(m, istate)) + &
+                act_lj_w(m, istate) * dE_lj(m)
+            end do
+          end if
+          if(do_q) then
+            do m = 1, n_act_q(istate)
+              correction(act_q_k(m, istate)) = correction(act_q_k(m, istate)) + &
+                act_q_w(m, istate) * dE_q(m)
+            end do
+          end if
+        end if
       end do
     end do
   end do
@@ -6410,7 +7042,8 @@ end subroutine foreign_shape_qw
 subroutine evaluate_foreign_correction_work(source_lambda,work)
   ! Exact work = legacy frozen-state recombination + nonlinear shape correction.
   ! Only lambda-shaped Q nonbonds are revisited; all environment-only terms cancel.
-  ! LJ scales are soft-core radii per unit pair sigma (both kernels are linear in sigma).
+  ! For Beutler, scales store R^6/sigma^6 and R^2 directly (zero pow(1/6)/sqrt).
+  ! For Gapsys, scales store soft-core radii per unit pair sigma / charge factor.
   real(8), intent(in) :: source_lambda(2)
   real(8), intent(out) :: work(n_foreign_lambda)
   real(8) :: source_lj_scale(nstates),source_q_scale(nstates)
@@ -6424,8 +7057,13 @@ subroutine evaluate_foreign_correction_work(source_lambda,work)
     do istate = 1, nstates
       state_lambda = source_lambda(istate)
       decoupling = max(0.0_8,1.0_8-state_lambda)
-      source_lj_scale(istate) = nonlinear_lj_radius(1.0_8,decoupling)
-      source_q_scale(istate) = nonlinear_coulomb_radius(0.0_8,0.0_8,decoupling)
+      if(softcore_method == SC_BEUTLER) then
+        source_lj_scale(istate) = nonlinear_beutler_lj_scale6(decoupling)
+        source_q_scale(istate)  = nonlinear_beutler_q_scale2(decoupling)
+      else
+        source_lj_scale(istate) = nonlinear_gapsys_lj_scale(decoupling)
+        source_q_scale(istate)  = nonlinear_gapsys_q_scale(decoupling)
+      end if
       do k = 1, n_foreign_lambda
         if(istate == 1) then
           state_lambda = 1.0_8-foreign_lambda(k)
@@ -6433,8 +7071,13 @@ subroutine evaluate_foreign_correction_work(source_lambda,work)
           state_lambda = foreign_lambda(k)
         end if
         decoupling = max(0.0_8,1.0_8-state_lambda)
-        target_lj_scale(k,istate) = nonlinear_lj_radius(1.0_8,decoupling)
-        target_q_scale(k,istate) = nonlinear_coulomb_radius(0.0_8,0.0_8,decoupling)
+        if(softcore_method == SC_BEUTLER) then
+          target_lj_scale(k,istate) = nonlinear_beutler_lj_scale6(decoupling)
+          target_q_scale(k,istate)  = nonlinear_beutler_q_scale2(decoupling)
+        else
+          target_lj_scale(k,istate) = nonlinear_gapsys_lj_scale(decoupling)
+          target_q_scale(k,istate)  = nonlinear_gapsys_q_scale(decoupling)
+        end if
       end do
     end do
 
@@ -6598,7 +7241,7 @@ subroutine md_run
   integer                         :: min_iter, min_phase
   real(8)                         :: min_grms, min_E_last, min_alpha
   real(8)                         :: dx, max_disp, fmax, fi
-  logical                         :: min_converged
+  logical                         :: min_converged, neq_use_fused
   parameter (max_disp = 0.1d0)   ! maximum displacement per coordinate per step (Angstrom)
   parameter (fmax = 1000.0d0)    ! maximum force per component for force capping (kcal/mol/A)
 
@@ -6998,11 +7641,37 @@ subroutine md_run
 
     ! --- start of time step ---
     ! get potential energy and derivatives from FF
+    neq_use_fused = .false.
+#ifndef DUM
+    if (neq_abfe_active) then
+      neq_use_fused = (.not. use_PBC) .and. lambda_dependent_softcore() .and. &
+                      (.not. qq_use_library_charges) .and. (nstates == 2)
+      if (neq_use_fused) then
+        ! PERF-5 + F8: fused single-pass evaluation of U_Q(x_n, lambda_n) and
+        ! U_Q(x_n, lambda_{n+1}) with propagation forces at lambda_{n+1} (Crooks
+        ! switch-then-propagate).
+        call eval_neq_schedule(istep,     nsteps, neq_cfg, neq_curr_lam_restr, neq_curr_lam_elec, neq_curr_lam_vdw)
+        call eval_neq_schedule(istep + 1, nsteps, neq_cfg, neq_lam_restr,      neq_lam_elec,      neq_lam_vdw)
+        EQ(1)%lambda = neq_lam_vdw
+        EQ(2)%lambda = 1.0_8 - neq_lam_vdw
+        neq_curr_lam_state(1) = neq_curr_lam_vdw
+        neq_curr_lam_state(2) = 1.0_8 - neq_curr_lam_vdw
+        neq_fused_step = .true.
+      else
+        ! F8 switch-then-propagate for non-fused paths: evaluate main forces at lambda_{n+1}.
+        call eval_neq_schedule(istep + 1, nsteps, neq_cfg, neq_lam_restr, neq_lam_elec, neq_lam_vdw)
+        EQ(1)%lambda = neq_lam_vdw
+        EQ(2)%lambda = 1.0_8 - neq_lam_vdw
+        neq_fused_step = .false.
+      end if
+    end if
+#else
     if (neq_abfe_active) then
       call eval_neq_schedule(istep, nsteps, neq_cfg, neq_lam_restr, neq_lam_elec, neq_lam_vdw)
       EQ(1)%lambda = neq_lam_vdw
       EQ(2)%lambda = 1.0_8 - neq_lam_vdw
     end if
+#endif
     do_calc_energy = (istep == 0) .or. &
       (iout_cycle > 0 .and. mod(istep, iout_cycle) == 0) .or. &
       (iene_cycle > 0 .and. mod(istep, iene_cycle) == 0 .and. istep > 0) .or. &
@@ -7010,6 +7679,7 @@ subroutine md_run
       (use_PBC .and. constant_pressure .and. ivolume_cycle > 0 .and. &
        mod(istep, ivolume_cycle) == 0 .and. istep > 0)
     call pot_energy(do_calc_energy)
+    neq_fused_step = .false.
 
     ! Direct target-H evaluations must happen here, before coordinates advance,
     ! so each .fhe row represents exactly the same configuration as its .en row.
@@ -7024,7 +7694,11 @@ subroutine md_run
 
 #ifndef DUM
     if (neq_abfe_active) then
-      call neq_abfe_step_work(istep)
+      if (neq_use_fused) then
+        call neq_abfe_record_fused_work(istep)
+      else
+        call neq_abfe_step_work(istep)
+      end if
     end if
 #endif
 
@@ -10717,6 +11391,7 @@ subroutine nbqplis2
   if(list_done .and. rcq > rexcl_o) return
 
   nbqp_pair = 0
+  qp_soa_dirty = .true.
   rcut2 = Rcq*Rcq
 
 
@@ -10926,6 +11601,7 @@ subroutine nbqplist
   if(list_done .and. rcq > rexcl_o) return
 
   nbqp_pair = 0
+  qp_soa_dirty = .true.
   rcut2 = Rcq*Rcq
 
   if(nqat==0) return
@@ -11879,8 +12555,8 @@ subroutine nonbond_monitor
           bLJi=iaclib(iaci)%bvdw(LJ_code)
           aLJj=iaclib(iacj)%avdw(LJ_code)
           bLJj=iaclib(iacj)%bvdw(LJ_code)
-          if (qatomi /= 0) qi = merge(real(qcrg(qatomi,1),8), neq_qcrg(qatomi,istate), intra_decoupled)
-          if (qatomj /= 0) qj = merge(real(qcrg(qatomj,1),8), neq_qcrg(qatomj,istate), intra_decoupled)
+          if (qatomi /= 0) qi = merge(real(qcrg(qatomi,1),8), qeff(qatomi,istate), intra_decoupled)
+          if (qatomj /= 0) qj = merge(real(qcrg(qatomj,1),8), qeff(qatomj,istate), intra_decoupled)
           if (qvdw_flag) then
             if (qatomi/=0) then
               iaci = qiac(qatomi,merge(1,istate,intra_decoupled))
@@ -12361,11 +13037,41 @@ subroutine nonbon2_qq
   integer                                         :: ip,iq,jq,i,j,k,i3,j3,iaci,iacj,iLJ,sc_index
   real(8)                                         :: qi,qj,aLJ,bLJ,dx1,dx2,dx3,r2,r,r6,r12,r6_hc
   real(8)                                         :: Vel,V_a,V_b,dv,el_scale
-  real(8)                                         :: r_sc_lj,r_sc_q
+  real(8)                                         :: r_sc_lj,r_sc_q,rsc6,rsc2,sig2,sig6
   real(8)                                         :: dv_lj,dv_el
-  real(8)                                         :: c12,c6,sigma,qi_e,qj_e,decoupling
+  real(8)                                         :: c12,c6,sigma,qi_e,qj_e,decoupling,inv_sqrt_kc
+  real(8)                                         :: s_lj6(nstates),s_q2(nstates),s_lj(nstates),s_q(nstates)
+  real(8)                                         :: s_lj6_c(nstates),s_q2_c(nstates),s_lj_c(nstates),s_q_c(nstates)
+  real(8)                                         :: qi_c,qj_c,gap_qq_c,rsc6_c,rsc2_c,rsc_lj_c,rsc_q_c
+  real(8)                                         :: e_lj_c,e_el_c,dv_dummy
   logical                                         :: overlap_lj,overlap_q,do_sc_nonlinear,intra_decoupled
+  logical                                         :: is_beutler
   real(8)                                         :: gap_qq
+
+  if(lambda_dependent_softcore()) then
+    is_beutler = (softcore_method == SC_BEUTLER)
+    inv_sqrt_kc = 1.0_8 / sqrt(coulomb_constant)
+    do istate = 1, nstates
+      decoupling = max(0.0_8, 1.0_8 - EQ(istate)%lambda)
+      if(is_beutler) then
+        s_lj6(istate) = nonlinear_beutler_lj_scale6(decoupling)
+        s_q2(istate)  = nonlinear_beutler_q_scale2(decoupling)
+      else
+        s_lj(istate) = nonlinear_gapsys_lj_scale(decoupling)
+        s_q(istate)  = nonlinear_gapsys_q_scale(decoupling)
+      end if
+      if(neq_fused_step) then
+        decoupling = max(0.0_8, 1.0_8 - neq_curr_lam_state(istate))
+        if(is_beutler) then
+          s_lj6_c(istate) = nonlinear_beutler_lj_scale6(decoupling)
+          s_q2_c(istate)  = nonlinear_beutler_q_scale2(decoupling)
+        else
+          s_lj_c(istate) = nonlinear_gapsys_lj_scale(decoupling)
+          s_q_c(istate)  = nonlinear_gapsys_q_scale(decoupling)
+        end if
+      end if
+    end do
+  end if
 
   do istate = 1, nstates
     ! for every state:
@@ -12381,7 +13087,7 @@ subroutine nonbon2_qq
       j3   = j*3-3
       iLJ  = nbqq(ip,istate)%LJcod
       intra_decoupled = is_intramolecular_decoupled_pair(iq, jq)
-      qi   = merge(real(qcrg(iq,1),8), neq_qcrg(iq,istate), intra_decoupled)
+      qi   = merge(real(qcrg(iq,1),8), qeff(iq,istate), intra_decoupled)
       el_scale = nbqq(ip,istate)%el_scale
 
 
@@ -12391,7 +13097,7 @@ subroutine nonbon2_qq
         aLJ  = iaclib(iaci)%avdw(iLJ)+iaclib(iacj)%avdw(iLJ)
         bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
         if ( jq /= 0) then
-          qj = merge(real(qcrg(jq,1),8), neq_qcrg(jq,istate), intra_decoupled)
+          qj = merge(real(qcrg(jq,1),8), qeff(jq,istate), intra_decoupled)
         else
           qj = crg(j)
         end if
@@ -12401,7 +13107,7 @@ subroutine nonbon2_qq
         bLJ  = qbvdw(iaci,iLJ)
         if ( jq /= 0) then
           iacj = qiac(jq,merge(1,istate,intra_decoupled))
-          qj   = merge(real(qcrg(jq,1),8), neq_qcrg(jq,istate), intra_decoupled)
+          qj   = merge(real(qcrg(jq,1),8), qeff(jq,istate), intra_decoupled)
           if ( iLJ .eq. 2 ) then
             aLJ = aLJ*qavdw(iacj,iLJ)
           else
@@ -12440,37 +13146,85 @@ subroutine nonbon2_qq
                                 iaclib(iacj)%bvdw(iLJ),c12,c6,sigma)
         end if
         do_sc_nonlinear = (.not. intra_decoupled) .and. softcore_pair_enabled(iq,sc_index,istate)
-        if(do_sc_nonlinear) then
-          qi_e = qi/sqrt(coulomb_constant)
-          qj_e = qj/sqrt(coulomb_constant)
-          if(foreign_hamiltonian_evaluation .or. neq_abfe_active .or. iLJ /= 1) then
-            ! The direct validation oracle changes EQ%lambda without rebuilding
-            ! source-window lookups, so it deliberately follows the general path.
-            decoupling = max(0.0_8,1.0_8-EQ(istate)%lambda)
-            r_sc_lj = nonlinear_lj_radius(sigma,decoupling)
-            r_sc_q = nonlinear_coulomb_radius( &
-                                            qi_e,qj_e,decoupling)
-          else
-            ! Lambda-only roots and LJ radii are initialized once in get_fep.
-            r_sc_lj = softcore_lj_rsc(iq,sc_index,istate)
-            r_sc_q = softcore_q_lambda_factor(iq,istate)* &
-                     nonlinear_charge_factor(qi_e,qj_e)
-          end if
-        else
-          r_sc_lj = 0.0_8
-          r_sc_q = 0.0_8
-        end if
-
         gap_qq = qi*qj*el_scale
         if(iLJ == 3) gap_qq = gap_qq*el14_scale
-        call eval_softcore_lj(c12,c6,r_sc_lj,r2,V_a,dv_lj,overlap_lj)
-        call eval_softcore_coulomb(gap_qq,r_sc_q,r2,Vel,dv_el,overlap_q)
+
+        if(is_beutler) then
+          if(do_sc_nonlinear) then
+            sig2 = max(0.0_8, sigma)
+            sig2 = sig2*sig2
+            sig6 = sig2*sig2*sig2
+            rsc6 = s_lj6(istate)*sig6
+            rsc2 = s_q2(istate)
+          else
+            sig6 = 0.0_8
+            rsc6 = 0.0_8
+            rsc2 = 0.0_8
+          end if
+          call eval_beutler_lj_r6(c12,c6,rsc6,r2,V_a,dv_lj,overlap_lj)
+          call eval_beutler_coulomb_r2(gap_qq,rsc2,r2,Vel,dv_el,overlap_q)
+        else
+          if(do_sc_nonlinear) then
+            qi_e = qi*inv_sqrt_kc
+            qj_e = qj*inv_sqrt_kc
+            r_sc_lj = max(0.0_8, sigma)*s_lj(istate)
+            r_sc_q  = s_q(istate)*(1.0_8 + gapsys_sigma_q*abs(qi_e*qj_e))
+          else
+            r_sc_lj = 0.0_8
+            r_sc_q  = 0.0_8
+          end if
+          call eval_gapsys_lj(c12,c6,r_sc_lj,r2,V_a,dv_lj,overlap_lj)
+          call eval_gapsys_coulomb(gap_qq,r_sc_q,r2,Vel,dv_el,overlap_q)
+        end if
         if((overlap_lj .or. overlap_q) .and. EQ(istate)%lambda > 1.0e-12_8 .and. &
            (c12 /= 0.0_8 .or. c6 /= 0.0_8 .or. gap_qq /= 0.0_8)) then
           call die('nonlinear softcore encountered exact overlap in an active Q-Q/Q-solute pair')
         end if
         V_b = 0.0_8
         dv = (dv_lj+dv_el)*EQ(istate)%lambda
+
+        if(neq_fused_step) then
+          if(intra_decoupled) then
+            e_lj_c = V_a
+            e_el_c = Vel
+          else
+            qi_c = qeff_curr(iq,istate)
+            if(jq /= 0) then
+              qj_c = qeff_curr(jq,istate)
+            else
+              qj_c = qj
+            end if
+            gap_qq_c = qi_c*qj_c*el_scale
+            if(iLJ == 3) gap_qq_c = gap_qq_c*el14_scale
+            if(is_beutler) then
+              if(do_sc_nonlinear) then
+                rsc6_c = s_lj6_c(istate)*sig6
+                rsc2_c = s_q2_c(istate)
+              else
+                rsc6_c = 0.0_8
+                rsc2_c = 0.0_8
+              end if
+              call eval_beutler_lj_r6(c12,c6,rsc6_c,r2,e_lj_c,dv_dummy,overlap_lj)
+              call eval_beutler_coulomb_r2(gap_qq_c,rsc2_c,r2,e_el_c,dv_dummy,overlap_q)
+            else
+              if(do_sc_nonlinear) then
+                rsc_lj_c = max(0.0_8, sigma)*s_lj_c(istate)
+                rsc_q_c  = s_q_c(istate)*(1.0_8 + gapsys_sigma_q*abs((qi_c*inv_sqrt_kc)*(qj_c*inv_sqrt_kc)))
+              else
+                rsc_lj_c = 0.0_8
+                rsc_q_c  = 0.0_8
+              end if
+              call eval_gapsys_lj(c12,c6,rsc_lj_c,r2,e_lj_c,dv_dummy,overlap_lj)
+              call eval_gapsys_coulomb(gap_qq_c,rsc_q_c,r2,e_el_c,dv_dummy,overlap_q)
+            end if
+            if((overlap_lj .or. overlap_q) .and. neq_curr_lam_state(istate) > 1.0e-12_8 .and. &
+               (c12 /= 0.0_8 .or. c6 /= 0.0_8 .or. gap_qq_c /= 0.0_8)) then
+              call die('nonlinear softcore encountered exact overlap in an active Q-Q/Q-solute pair')
+            end if
+          end if
+          neq_curr_qq_el(istate)  = neq_curr_qq_el(istate)  + e_el_c
+          neq_curr_qq_vdw(istate) = neq_curr_qq_vdw(istate) + e_lj_c
+        end if
       else
         r6_hc = r2*r2*r2  !for softcore
         if (intra_decoupled) then
@@ -12707,7 +13461,7 @@ subroutine nonbon2_qp
       ! calculate qi, Vel, V_a, V_b and dv
       V_a  = bLJ*aLJ*aLJ*r6*r6
       V_b  = 2.0*bLJ*aLJ*r6
-        Vel  = neq_qcrg(iq,istate)*crg(j)*r
+        Vel  = qeff(iq,istate)*crg(j)*r
         if ( iLJ .eq. 3 ) Vel = Vel*el14_scale
         dv   = r2*( -Vel -(12.*V_a -6.*V_b)*r6*r6_hc )*EQ(istate)%lambda
 
@@ -12820,25 +13574,611 @@ end subroutine pair_distance_terms
 
 !-----------------------------------------------------------------------
 
-subroutine nonbon2_qp_nonlinear
-  ! Nonlinear (Gapsys/Beutler) Q-protein kernel for SBC, arithmetic or
-  ! geometric rules. Pair parameters come from sc_pair_* tables; distance
-  ! terms are computed once per pair and shared across states.
-  integer :: ip,iq,i,j,i3,j3,iacj,iLJ,istate
-  real(8) :: dx1,dx2,dx3,r2,r,invr,invr2,invr6
-  real(8) :: c12,c6,qi_e,qj_e,decoupling,r_sc_lj,r_sc_q,gap_qq
-  real(8) :: V_a,Vel,dv_lj,dv_el,dv,va,vb
-  logical :: overlap_lj,overlap_q,gapsys
-  real(8) :: qi_tab(nqat,nstates)
+subroutine build_qp_soa_table
+  ! PERF-3(b): Build gather-free, iq-grouped SoA Q-protein nonlinear pair table
+  ! whenever nbqp is rebuilt. When rcq > rexcl_o (the standard q_atom 99 setup),
+  ! nbqp is built once on step 0, so this runs once per simulation.
+  integer :: np, k, iq, ip, j0, iacj, iLJ, istate
+  real(8) :: inv_sqrt_kc, sig, sig2, c12v, c6v, qsc
+  logical :: uniform
 
   call ensure_softcore_pair_tables
-  gapsys = softcore_method == SC_GAPSYS
-  do istate = 1, nstates
+  qp_soa_dirty = .false.
+  qp_soa_uniform = .false.
+  qp_soa_np = 0
+  qp_soa_max_abs_qje = 0.0_8
+  if(nbqp_pair <= 0 .or. nqat <= 0 .or. nstates <= 0) return
+
+  uniform = .false.
+  if(mod(nbqp_pair, nqat) == 0) then
+    np = nbqp_pair / nqat
+    uniform = .true.
+    do k = 1, np
+      j0 = nbqp((k-1)*nqat + 1)%j
+      do iq = 1, nqat
+        ip = (k-1)*nqat + iq
+        if(nbqp(ip)%LJcod == 2) call die('nonlinear softcore does not support exponential Q-protein pairs')
+        if(nbqp(ip)%i /= iq .or. nbqp(ip)%j /= j0) then
+          uniform = .false.
+          exit
+        end if
+      end do
+      if(.not. uniform) exit
+    end do
+  else
+    do ip = 1, nbqp_pair
+      if(nbqp(ip)%LJcod == 2) call die('nonlinear softcore does not support exponential Q-protein pairs')
+    end do
+  end if
+
+  if(.not. uniform) return
+  qp_soa_uniform = .true.
+  qp_soa_np = np
+
+  if(allocated(qp_soa_j)) then
+    if(size(qp_soa_j) /= np) then
+      deallocate(qp_soa_j, qp_soa_qscale, qp_soa_c12, qp_soa_c6)
+      if(allocated(qp_soa_sig6)) deallocate(qp_soa_sig6)
+      if(allocated(qp_soa_sig)) deallocate(qp_soa_sig)
+      if(allocated(qp_soa_abs_qje)) deallocate(qp_soa_abs_qje)
+    end if
+  end if
+  if(.not. allocated(qp_soa_j)) then
+    allocate(qp_soa_j(np), qp_soa_qscale(np, nqat), &
+             qp_soa_c12(np, nqat, nstates), qp_soa_c6(np, nqat, nstates), stat=alloc_status)
+    call check_alloc('qp_soa core')
+    if(softcore_method == SC_BEUTLER) then
+      allocate(qp_soa_sig6(np, nqat, nstates), stat=alloc_status)
+      call check_alloc('qp_soa_sig6')
+    else
+      allocate(qp_soa_sig(np, nqat, nstates), qp_soa_abs_qje(np), stat=alloc_status)
+      call check_alloc('qp_soa_sig')
+    end if
+  end if
+  if(.not. allocated(qp_soa_has_lj)) then
+    allocate(qp_soa_has_lj(nqat, nstates), qp_soa_has_q(nqat), stat=alloc_status)
+    call check_alloc('qp_soa flags')
+    if(softcore_method == SC_GAPSYS) then
+      allocate(qp_soa_max_sig(nqat, nstates), stat=alloc_status)
+      call check_alloc('qp_soa_max_sig')
+    end if
+  end if
+  if(.not. allocated(qp_px) .or. size(qp_px) < np) then
+    if(allocated(qp_px)) deallocate(qp_px, qp_py, qp_pz, qp_fx, qp_fy, qp_fz)
+    allocate(qp_px(np), qp_py(np), qp_pz(np), qp_fx(np), qp_fy(np), qp_fz(np), stat=alloc_status)
+    call check_alloc('qp_soa coords/forces')
+  end if
+
+  inv_sqrt_kc = 1.0_8 / sqrt(coulomb_constant)
+  qp_soa_has_lj = .false.
+  qp_soa_has_q  = .false.
+  if(softcore_method == SC_GAPSYS) qp_soa_max_sig = 0.0_8
+
+  do k = 1, np
+    j0 = nbqp((k-1)*nqat + 1)%j
+    iacj = iac(j0)
+    qp_soa_j(k) = j0
+    if(softcore_method == SC_GAPSYS) then
+      qp_soa_abs_qje(k) = abs(real(crg(j0), 8)) * inv_sqrt_kc
+      if(qp_soa_abs_qje(k) > qp_soa_max_abs_qje) qp_soa_max_abs_qje = qp_soa_abs_qje(k)
+    end if
     do iq = 1, nqat
-      qi_tab(iq,istate) = neq_qcrg(iq,istate)/sqrt(coulomb_constant)
+      ip = (k-1)*nqat + iq
+      iLJ = nbqp(ip)%LJcod
+      qsc = real(crg(j0), 8)
+      if(iLJ == 3) qsc = qsc * el14_scale
+      qp_soa_qscale(k, iq) = qsc
+      if(qsc /= 0.0_8) qp_soa_has_q(iq) = .true.
+      do istate = 1, nstates
+        c12v = sc_pair_c12(iq, iacj, istate, iLJ)
+        c6v  = sc_pair_c6(iq, iacj, istate, iLJ)
+        qp_soa_c12(k, iq, istate) = c12v
+        qp_soa_c6(k, iq, istate)  = c6v
+        if(c12v /= 0.0_8 .or. c6v /= 0.0_8) qp_soa_has_lj(iq, istate) = .true.
+        sig = max(0.0_8, sc_pair_sigma(iq, iacj, istate, iLJ))
+        if(softcore_method == SC_BEUTLER) then
+          sig2 = sig * sig
+          qp_soa_sig6(k, iq, istate) = sig2 * sig2 * sig2
+        else
+          qp_soa_sig(k, iq, istate) = sig
+          if(sig > qp_soa_max_sig(iq, istate)) qp_soa_max_sig(iq, istate) = sig
+        end if
+      end do
     end do
   end do
+end subroutine build_qp_soa_table
 
+!-----------------------------------------------------------------------
+
+subroutine nonbon2_qp_nonlinear
+  ! PERF-3: Vectorized, gather-free SoA nonlinear (Beutler/Gapsys) Q-protein
+  ! kernel with factorized soft-core scales (R^6 directly for Beutler, zero
+  ! per-pair pow(1/6)), hoisted qeff, dummy-state skipping, and fused
+  ! lambda_n + lambda_{n+1} NEQ-ABFE accumulation.
+  integer, parameter :: BLK = 256
+  integer :: ip, iq, i, j, i3, j3, iacj, iLJ, istate, k, k0, k1, nb, m, kk, np
+  real(8) :: dx1, dx2, dx3, r2, r, invr, invr2, invr6, r6_v, min_r2, min_r
+  real(8) :: xi, yi, zi, fxi, fyi, fzi, dfx, dfy, dfz
+  real(8) :: c12, c6, qq, qq_c, qi_n, qi_c, qsc, w_s, w_qi, inv_sqrt_kc
+  real(8) :: decoupling, slj6, sq2, slj6_c, sq2_c, slj, slj_c
+  real(8) :: sq_base, sq_slope, sq_base_c, sq_slope_c
+  real(8) :: max_rlj, max_rlj_c, max_rq, max_rq_c, rsc_lj, rsc_q, rsc6, rsc2
+  real(8) :: inv_d, inv_dc, inv_sq, qs_inv, va, vb, e_lj, e_el, dv_lj, dv_el, dv, dv_dummy
+  real(8) :: e_lj_acc, e_el_acc, e_lj_c_acc, e_el_c_acc, sum_q_inv, e_lj_c, e_el_c
+  real(8) :: inv, inv2, inv3, inv6, inv7, inv8, inv12, inv13, inv14, a_p, b_p, c_p
+  real(8) :: s_lj6(nstates), s_q2(nstates), s_lj(nstates), s_q(nstates)
+  real(8) :: s_lj6_c(nstates), s_q2_c(nstates), s_lj_c(nstates), s_q_c(nstates)
+  real(8) :: dx_b(BLK), dy_b(BLK), dz_b(BLK), r2_b(BLK), r6_b(BLK), dv_b(BLK)
+  real(8) :: r_b(BLK), invr_b(BLK), invr2_b(BLK), invr6_b(BLK)
+  logical :: is_beutler, sc_on, do_lj, do_q, any_active, any_lj_iq, overlap_lj, overlap_q
+
+  if(qp_soa_dirty) call build_qp_soa_table
+  if(nbqp_pair <= 0 .or. nqat <= 0) return
+  if(.not. qeff_ready) call update_qeff
+
+  is_beutler = (softcore_method == SC_BEUTLER)
+  inv_sqrt_kc = 1.0_8 / sqrt(coulomb_constant)
+
+  ! Factorize per-state softcore scales ONCE per call (zero per-pair pow(1/6)).
+  do istate = 1, nstates
+    decoupling = max(0.0_8, 1.0_8 - EQ(istate)%lambda)
+    if(is_beutler) then
+      s_lj6(istate) = nonlinear_beutler_lj_scale6(decoupling)
+      s_q2(istate)  = nonlinear_beutler_q_scale2(decoupling)
+    else
+      s_lj(istate) = nonlinear_gapsys_lj_scale(decoupling)
+      s_q(istate)  = nonlinear_gapsys_q_scale(decoupling)
+    end if
+    if(neq_fused_step) then
+      decoupling = max(0.0_8, 1.0_8 - neq_curr_lam_state(istate))
+      if(is_beutler) then
+        s_lj6_c(istate) = nonlinear_beutler_lj_scale6(decoupling)
+        s_q2_c(istate)  = nonlinear_beutler_q_scale2(decoupling)
+      else
+        s_lj_c(istate) = nonlinear_gapsys_lj_scale(decoupling)
+        s_q_c(istate)  = nonlinear_gapsys_q_scale(decoupling)
+      end if
+    end if
+  end do
+
+  if(qp_soa_uniform) then
+    np = qp_soa_np
+    ! Pack protein coordinates once (O(np)) and zero scratch forces.
+    do k = 1, np
+      j3 = qp_soa_j(k) * 3 - 3
+      qp_px(k) = x(j3+1)
+      qp_py(k) = x(j3+2)
+      qp_pz(k) = x(j3+3)
+      qp_fx(k) = 0.0_8
+      qp_fy(k) = 0.0_8
+      qp_fz(k) = 0.0_8
+    end do
+
+    do iq = 1, nqat
+      any_active = .false.
+      any_lj_iq  = .false.
+      do istate = 1, nstates
+        if(qp_soa_has_lj(iq, istate)) then
+          any_active = .true.
+          any_lj_iq  = .true.
+        end if
+        if(qp_soa_has_q(iq)) then
+          if(qeff(iq, istate) /= 0.0_8) any_active = .true.
+          if(neq_fused_step) then
+            if(qeff_curr(iq, istate) /= 0.0_8) any_active = .true.
+          end if
+        end if
+      end do
+      if(.not. any_active) cycle
+
+      i  = iqseq(iq)
+      i3 = i * 3 - 3
+      xi = x(i3+1)
+      yi = x(i3+2)
+      zi = x(i3+3)
+      fxi = 0.0_8
+      fyi = 0.0_8
+      fzi = 0.0_8
+
+      do k0 = 1, np, BLK
+        k1 = min(k0 + BLK - 1, np)
+        nb = k1 - k0 + 1
+
+        min_r2 = 1.0e300_8
+        do m = 1, nb
+          kk = k0 + m - 1
+          dx_b(m) = qp_px(kk) - xi
+          dy_b(m) = qp_py(kk) - yi
+          dz_b(m) = qp_pz(kk) - zi
+          r2_b(m) = dx_b(m)*dx_b(m) + dy_b(m)*dy_b(m) + dz_b(m)*dz_b(m)
+          if(r2_b(m) < min_r2) min_r2 = r2_b(m)
+          dv_b(m) = 0.0_8
+        end do
+
+        if(min_r2 <= 1.0e-20_8) then
+          ! Rare near/exact-overlap fallback preserving exact die() semantics.
+          do m = 1, nb
+            kk = k0 + m - 1
+            r2 = r2_b(m)
+            do istate = 1, nstates
+              c12  = qp_soa_c12(kk, iq, istate)
+              c6   = qp_soa_c6(kk, iq, istate)
+              qi_n = qeff(iq, istate)
+              qq   = qi_n * qp_soa_qscale(kk, iq)
+              sc_on = softcore_enabled(iq, istate)
+              if(is_beutler) then
+                rsc6 = merge(s_lj6(istate)*qp_soa_sig6(kk, iq, istate), 0.0_8, sc_on)
+                rsc2 = merge(s_q2(istate), 0.0_8, sc_on)
+                call eval_beutler_lj_r6(c12, c6, rsc6, r2, e_lj, dv_lj, overlap_lj)
+                call eval_beutler_coulomb_r2(qq, rsc2, r2, e_el, dv_el, overlap_q)
+              else
+                rsc_lj = merge(s_lj(istate)*qp_soa_sig(kk, iq, istate), 0.0_8, sc_on)
+                rsc_q  = merge(s_q(istate)*(1.0_8 + gapsys_sigma_q*abs(qi_n)*inv_sqrt_kc*qp_soa_abs_qje(kk)), &
+                               0.0_8, sc_on)
+                call eval_gapsys_lj(c12, c6, rsc_lj, r2, e_lj, dv_lj, overlap_lj)
+                call eval_gapsys_coulomb(qq, rsc_q, r2, e_el, dv_el, overlap_q)
+              end if
+              if((overlap_lj .or. overlap_q) .and. EQ(istate)%lambda > 1.0e-12_8 .and. &
+                 (c12 /= 0.0_8 .or. c6 /= 0.0_8 .or. qq /= 0.0_8)) then
+                call die('nonlinear softcore encountered exact overlap in an active Q-protein pair')
+              end if
+              dv_b(m) = dv_b(m) + (dv_lj + dv_el) * EQ(istate)%lambda
+              EQ(istate)%qp%vdw = EQ(istate)%qp%vdw + e_lj
+              EQ(istate)%qp%el  = EQ(istate)%qp%el  + e_el
+
+              if(neq_fused_step) then
+                qi_c = qeff_curr(iq, istate)
+                qq_c = qi_c * qp_soa_qscale(kk, iq)
+                if(is_beutler) then
+                  rsc6 = merge(s_lj6_c(istate)*qp_soa_sig6(kk, iq, istate), 0.0_8, sc_on)
+                  rsc2 = merge(s_q2_c(istate), 0.0_8, sc_on)
+                  call eval_beutler_lj_r6(c12, c6, rsc6, r2, e_lj_c, dv_dummy, overlap_lj)
+                  call eval_beutler_coulomb_r2(qq_c, rsc2, r2, e_el_c, dv_dummy, overlap_q)
+                else
+                  rsc_lj = merge(s_lj_c(istate)*qp_soa_sig(kk, iq, istate), 0.0_8, sc_on)
+                  rsc_q  = merge(s_q_c(istate)*(1.0_8 + gapsys_sigma_q*abs(qi_c)*inv_sqrt_kc*qp_soa_abs_qje(kk)), &
+                                 0.0_8, sc_on)
+                  call eval_gapsys_lj(c12, c6, rsc_lj, r2, e_lj_c, dv_dummy, overlap_lj)
+                  call eval_gapsys_coulomb(qq_c, rsc_q, r2, e_el_c, dv_dummy, overlap_q)
+                end if
+                if((overlap_lj .or. overlap_q) .and. neq_curr_lam_state(istate) > 1.0e-12_8 .and. &
+                   (c12 /= 0.0_8 .or. c6 /= 0.0_8 .or. qq_c /= 0.0_8)) then
+                  call die('nonlinear softcore encountered exact overlap in an active Q-protein pair')
+                end if
+                neq_curr_qp_vdw(istate) = neq_curr_qp_vdw(istate) + e_lj_c
+                neq_curr_qp_el(istate)  = neq_curr_qp_el(istate)  + e_el_c
+              end if
+            end do
+          end do
+
+        else if(is_beutler) then
+          ! Branch-free SIMD Beutler chunk (r2_b > 1e-20 guaranteed).
+          if(any_lj_iq) then
+            do m = 1, nb
+              r6_b(m) = r2_b(m) * r2_b(m) * r2_b(m)
+            end do
+          end if
+
+          do istate = 1, nstates
+            w_s   = EQ(istate)%lambda
+            sc_on = softcore_enabled(iq, istate)
+            slj6  = merge(s_lj6(istate), 0.0_8, sc_on)
+            sq2   = merge(s_q2(istate),  0.0_8, sc_on)
+            do_lj = qp_soa_has_lj(iq, istate)
+            qi_n  = qeff(iq, istate)
+            qi_c  = 0.0_8
+            if(neq_fused_step) qi_c = qeff_curr(iq, istate)
+            do_q  = qp_soa_has_q(iq) .and. (qi_n /= 0.0_8 .or. qi_c /= 0.0_8)
+            if(.not. do_lj .and. .not. do_q) cycle
+
+            if(do_lj) then
+              e_lj_acc = 0.0_8
+              e_lj_c_acc = 0.0_8
+              if(neq_fused_step .and. sc_on .and. s_lj6_c(istate) /= slj6) then
+                slj6_c = s_lj6_c(istate)
+                do m = 1, nb
+                  kk = k0 + m - 1
+                  c12 = qp_soa_c12(kk, iq, istate)
+                  c6  = qp_soa_c6(kk, iq, istate)
+                  inv_d = 1.0_8 / (r6_b(m) + slj6 * qp_soa_sig6(kk, iq, istate))
+                  vb = c6 * inv_d
+                  va = c12 * inv_d * inv_d
+                  e_lj_acc = e_lj_acc + (va - vb)
+                  dv_b(m) = dv_b(m) + w_s * (-12.0_8*va + 6.0_8*vb) * (r2_b(m) * r2_b(m) * inv_d)
+                  inv_dc = 1.0_8 / (r6_b(m) + slj6_c * qp_soa_sig6(kk, iq, istate))
+                  e_lj_c_acc = e_lj_c_acc + (c12 * inv_dc - c6) * inv_dc
+                end do
+              else
+                do m = 1, nb
+                  kk = k0 + m - 1
+                  inv_d = 1.0_8 / (r6_b(m) + slj6 * qp_soa_sig6(kk, iq, istate))
+                  vb = qp_soa_c6(kk, iq, istate) * inv_d
+                  va = qp_soa_c12(kk, iq, istate) * inv_d * inv_d
+                  e_lj_acc = e_lj_acc + (va - vb)
+                  dv_b(m) = dv_b(m) + w_s * (-12.0_8*va + 6.0_8*vb) * (r2_b(m) * r2_b(m) * inv_d)
+                end do
+                e_lj_c_acc = e_lj_acc
+              end if
+              EQ(istate)%qp%vdw = EQ(istate)%qp%vdw + e_lj_acc
+              if(neq_fused_step) neq_curr_qp_vdw(istate) = neq_curr_qp_vdw(istate) + e_lj_c_acc
+            end if
+
+            if(do_q) then
+              e_el_acc = 0.0_8
+              e_el_c_acc = 0.0_8
+              if(neq_fused_step .and. sc_on .and. s_q2_c(istate) /= sq2) then
+                sq2_c = s_q2_c(istate)
+                if(qi_n /= 0.0_8) then
+                  w_qi = w_s * qi_n
+                  sum_q_inv = 0.0_8
+                  do m = 1, nb
+                    kk = k0 + m - 1
+                    inv_sq = 1.0_8 / sqrt(r2_b(m) + sq2)
+                    qs_inv = qp_soa_qscale(kk, iq) * inv_sq
+                    sum_q_inv = sum_q_inv + qs_inv
+                    dv_b(m) = dv_b(m) - w_qi * qs_inv * (inv_sq * inv_sq)
+                  end do
+                  e_el_acc = qi_n * sum_q_inv
+                end if
+                if(qi_c /= 0.0_8) then
+                  sum_q_inv = 0.0_8
+                  do m = 1, nb
+                    kk = k0 + m - 1
+                    sum_q_inv = sum_q_inv + qp_soa_qscale(kk, iq) / sqrt(r2_b(m) + sq2_c)
+                  end do
+                  e_el_c_acc = qi_c * sum_q_inv
+                end if
+              else
+                sum_q_inv = 0.0_8
+                if(qi_n /= 0.0_8) then
+                  w_qi = w_s * qi_n
+                  do m = 1, nb
+                    kk = k0 + m - 1
+                    inv_sq = 1.0_8 / sqrt(r2_b(m) + sq2)
+                    qs_inv = qp_soa_qscale(kk, iq) * inv_sq
+                    sum_q_inv = sum_q_inv + qs_inv
+                    dv_b(m) = dv_b(m) - w_qi * qs_inv * (inv_sq * inv_sq)
+                  end do
+                  e_el_acc = qi_n * sum_q_inv
+                  if(neq_fused_step) e_el_c_acc = qi_c * sum_q_inv
+                else if(qi_c /= 0.0_8) then
+                  do m = 1, nb
+                    kk = k0 + m - 1
+                    sum_q_inv = sum_q_inv + qp_soa_qscale(kk, iq) / sqrt(r2_b(m) + sq2)
+                  end do
+                  e_el_c_acc = qi_c * sum_q_inv
+                end if
+              end if
+              EQ(istate)%qp%el = EQ(istate)%qp%el + e_el_acc
+              if(neq_fused_step) neq_curr_qp_el(istate) = neq_curr_qp_el(istate) + e_el_c_acc
+            end if
+          end do
+
+        else
+          ! Gapsys chunk (r2_b > 1e-20 guaranteed).
+          min_r = sqrt(min_r2)
+          do m = 1, nb
+            r_b(m)     = sqrt(r2_b(m))
+            invr_b(m)  = 1.0_8 / r_b(m)
+            invr2_b(m) = 1.0_8 / r2_b(m)
+            invr6_b(m) = invr2_b(m) * invr2_b(m) * invr2_b(m)
+          end do
+
+          do istate = 1, nstates
+            w_s   = EQ(istate)%lambda
+            sc_on = softcore_enabled(iq, istate)
+            slj   = merge(s_lj(istate), 0.0_8, sc_on)
+            sq_base = merge(s_q(istate), 0.0_8, sc_on)
+            qi_n  = qeff(iq, istate)
+            qi_c  = 0.0_8
+            if(neq_fused_step) qi_c = qeff_curr(iq, istate)
+            do_lj = qp_soa_has_lj(iq, istate)
+            do_q  = qp_soa_has_q(iq) .and. (qi_n /= 0.0_8 .or. qi_c /= 0.0_8)
+            if(.not. do_lj .and. .not. do_q) cycle
+
+            if(do_lj) then
+              e_lj_acc = 0.0_8
+              e_lj_c_acc = 0.0_8
+              max_rlj = slj * qp_soa_max_sig(iq, istate)
+              if(min_r >= max_rlj) then
+                ! Pure hard-potential SIMD path (>95% of chunks).
+                do m = 1, nb
+                  kk = k0 + m - 1
+                  invr6 = invr6_b(m)
+                  va = qp_soa_c12(kk, iq, istate) * invr6 * invr6
+                  vb = qp_soa_c6(kk, iq, istate) * invr6
+                  e_lj_acc = e_lj_acc + (va - vb)
+                  dv_b(m) = dv_b(m) + w_s * (-12.0_8*va + 6.0_8*vb) * invr2_b(m)
+                end do
+                if(neq_fused_step) then
+                  slj_c = merge(s_lj_c(istate), 0.0_8, sc_on)
+                  max_rlj_c = slj_c * qp_soa_max_sig(iq, istate)
+                  if(min_r >= max_rlj_c) then
+                    e_lj_c_acc = e_lj_acc
+                  else
+                    do m = 1, nb
+                      kk = k0 + m - 1
+                      c12 = qp_soa_c12(kk, iq, istate)
+                      c6  = qp_soa_c6(kk, iq, istate)
+                      rsc_lj = slj_c * qp_soa_sig(kk, iq, istate)
+                      if(rsc_lj > 0.0_8 .and. r_b(m) < rsc_lj) then
+                        e_lj_c_acc = e_lj_c_acc + gapsys_lj_energy_r(c12, c6, rsc_lj, r2_b(m), r_b(m))
+                      else
+                        e_lj_c_acc = e_lj_c_acc + (c12 * invr6_b(m) - c6) * invr6_b(m)
+                      end if
+                    end do
+                  end if
+                end if
+              else
+                ! Chunk has at least one soft LJ pair; inline polynomial + hard branches.
+                slj_c = 0.0_8
+                if(neq_fused_step) slj_c = merge(s_lj_c(istate), 0.0_8, sc_on)
+                do m = 1, nb
+                  kk = k0 + m - 1
+                  c12 = qp_soa_c12(kk, iq, istate)
+                  c6  = qp_soa_c6(kk, iq, istate)
+                  if(c12 == 0.0_8 .and. c6 == 0.0_8) cycle
+                  rsc_lj = slj * qp_soa_sig(kk, iq, istate)
+                  if(rsc_lj > 0.0_8 .and. r_b(m) < rsc_lj) then
+                    inv   = 1.0_8 / rsc_lj
+                    inv2  = inv * inv
+                    inv6  = inv2 * inv2 * inv2
+                    inv7  = inv6 * inv
+                    inv8  = inv6 * inv2
+                    inv12 = inv6 * inv6
+                    inv13 = inv12 * inv
+                    inv14 = inv12 * inv2
+                    a_p = 78.0_8*c12*inv14 - 21.0_8*c6*inv8
+                    b_p = 168.0_8*c12*inv13 - 48.0_8*c6*inv7
+                    c_p = 91.0_8*c12*inv12 - 28.0_8*c6*inv6
+                    e_lj  = a_p*r2_b(m) - b_p*r_b(m) + c_p
+                    dv_lj = (2.0_8*a_p*r_b(m) - b_p) * invr_b(m)
+                  else
+                    va = c12 * invr6_b(m) * invr6_b(m)
+                    vb = c6 * invr6_b(m)
+                    e_lj  = va - vb
+                    dv_lj = (-12.0_8*va + 6.0_8*vb) * invr2_b(m)
+                  end if
+                  e_lj_acc = e_lj_acc + e_lj
+                  dv_b(m) = dv_b(m) + w_s * dv_lj
+                  if(neq_fused_step) then
+                    if(slj_c == slj) then
+                      e_lj_c_acc = e_lj_c_acc + e_lj
+                    else
+                      rsc_lj = slj_c * qp_soa_sig(kk, iq, istate)
+                      if(rsc_lj > 0.0_8 .and. r_b(m) < rsc_lj) then
+                        e_lj_c_acc = e_lj_c_acc + gapsys_lj_energy_r(c12, c6, rsc_lj, r2_b(m), r_b(m))
+                      else
+                        e_lj_c_acc = e_lj_c_acc + (c12 * invr6_b(m) - c6) * invr6_b(m)
+                      end if
+                    end if
+                  end if
+                end do
+              end if
+              EQ(istate)%qp%vdw = EQ(istate)%qp%vdw + e_lj_acc
+              if(neq_fused_step) neq_curr_qp_vdw(istate) = neq_curr_qp_vdw(istate) + e_lj_c_acc
+            end if
+
+            if(do_q) then
+              e_el_acc = 0.0_8
+              e_el_c_acc = 0.0_8
+              sq_slope = sq_base * gapsys_sigma_q * abs(qi_n) * inv_sqrt_kc
+              max_rq   = sq_base + sq_slope * qp_soa_max_abs_qje
+              if(min_r >= max_rq) then
+                sum_q_inv = 0.0_8
+                if(qi_n /= 0.0_8) then
+                  w_qi = w_s * qi_n
+                  do m = 1, nb
+                    kk = k0 + m - 1
+                    qs_inv = qp_soa_qscale(kk, iq) * invr_b(m)
+                    sum_q_inv = sum_q_inv + qs_inv
+                    dv_b(m) = dv_b(m) - w_qi * qs_inv * invr2_b(m)
+                  end do
+                  e_el_acc = qi_n * sum_q_inv
+                else if(qi_c /= 0.0_8) then
+                  do m = 1, nb
+                    kk = k0 + m - 1
+                    sum_q_inv = sum_q_inv + qp_soa_qscale(kk, iq) * invr_b(m)
+                  end do
+                end if
+                if(neq_fused_step .and. qi_c /= 0.0_8) then
+                  sq_base_c  = merge(s_q_c(istate), 0.0_8, sc_on)
+                  sq_slope_c = sq_base_c * gapsys_sigma_q * abs(qi_c) * inv_sqrt_kc
+                  max_rq_c   = sq_base_c + sq_slope_c * qp_soa_max_abs_qje
+                  if(min_r >= max_rq_c) then
+                    e_el_c_acc = qi_c * sum_q_inv
+                  else
+                    do m = 1, nb
+                      kk = k0 + m - 1
+                      qq_c = qi_c * qp_soa_qscale(kk, iq)
+                      if(qq_c == 0.0_8) cycle
+                      rsc_q = sq_base_c + sq_slope_c * qp_soa_abs_qje(kk)
+                      if(rsc_q > 0.0_8 .and. r_b(m) < rsc_q) then
+                        e_el_c_acc = e_el_c_acc + gapsys_coulomb_energy_r(qq_c, rsc_q, r2_b(m), r_b(m))
+                      else
+                        e_el_c_acc = e_el_c_acc + qq_c * invr_b(m)
+                      end if
+                    end do
+                  end if
+                end if
+              else
+                sq_base_c  = 0.0_8
+                sq_slope_c = 0.0_8
+                if(neq_fused_step) then
+                  sq_base_c  = merge(s_q_c(istate), 0.0_8, sc_on)
+                  sq_slope_c = sq_base_c * gapsys_sigma_q * abs(qi_c) * inv_sqrt_kc
+                end if
+                do m = 1, nb
+                  kk = k0 + m - 1
+                  qsc = qp_soa_qscale(kk, iq)
+                  if(qsc == 0.0_8) cycle
+                  if(qi_n /= 0.0_8) then
+                    qq = qi_n * qsc
+                    rsc_q = sq_base + sq_slope * qp_soa_abs_qje(kk)
+                    if(rsc_q > 0.0_8 .and. r_b(m) < rsc_q) then
+                      inv  = 1.0_8 / rsc_q
+                      inv2 = inv * inv
+                      inv3 = inv2 * inv
+                      a_p = qq * inv3
+                      b_p = 3.0_8 * qq * inv2
+                      c_p = 3.0_8 * qq * inv
+                      e_el  = a_p*r2_b(m) - b_p*r_b(m) + c_p
+                      dv_el = (2.0_8*a_p*r_b(m) - b_p) * invr_b(m)
+                    else
+                      e_el  = qq * invr_b(m)
+                      dv_el = -e_el * invr2_b(m)
+                    end if
+                    e_el_acc = e_el_acc + e_el
+                    dv_b(m) = dv_b(m) + w_s * dv_el
+                  end if
+                  if(neq_fused_step .and. qi_c /= 0.0_8) then
+                    qq_c = qi_c * qsc
+                    rsc_q = sq_base_c + sq_slope_c * qp_soa_abs_qje(kk)
+                    if(rsc_q > 0.0_8 .and. r_b(m) < rsc_q) then
+                      e_el_c_acc = e_el_c_acc + gapsys_coulomb_energy_r(qq_c, rsc_q, r2_b(m), r_b(m))
+                    else
+                      e_el_c_acc = e_el_c_acc + qq_c * invr_b(m)
+                    end if
+                  end if
+                end do
+              end if
+              EQ(istate)%qp%el = EQ(istate)%qp%el + e_el_acc
+              if(neq_fused_step) neq_curr_qp_el(istate) = neq_curr_qp_el(istate) + e_el_c_acc
+            end if
+          end do
+        end if
+
+        ! Vectorized force scatter into register-resident Q-atom force and SoA protein force.
+        do m = 1, nb
+          kk = k0 + m - 1
+          dfx = dv_b(m) * dx_b(m)
+          dfy = dv_b(m) * dy_b(m)
+          dfz = dv_b(m) * dz_b(m)
+          fxi = fxi - dfx
+          fyi = fyi - dfy
+          fzi = fzi - dfz
+          qp_fx(kk) = qp_fx(kk) + dfx
+          qp_fy(kk) = qp_fy(kk) + dfy
+          qp_fz(kk) = qp_fz(kk) + dfz
+        end do
+      end do ! k0 chunk
+
+      d(i3+1) = d(i3+1) + fxi
+      d(i3+2) = d(i3+2) + fyi
+      d(i3+3) = d(i3+3) + fzi
+    end do ! iq
+
+    ! Scatter protein forces back once (O(np)).
+    do k = 1, np
+      j3 = qp_soa_j(k) * 3 - 3
+      d(j3+1) = d(j3+1) + qp_fx(k)
+      d(j3+2) = d(j3+2) + qp_fy(k)
+      d(j3+3) = d(j3+3) + qp_fz(k)
+    end do
+    return
+  end if
+
+  ! Defensive fallback for any non-uniform nbqp layout (still factorized, zero pow(1/6)).
   do ip = 1, nbqp_pair
     iq   = nbqp(ip)%i
     i    = iqseq(iq)
@@ -12852,69 +14192,73 @@ subroutine nonbon2_qp_nonlinear
     dx1 = x(j3+1)-x(i3+1)
     dx2 = x(j3+2)-x(i3+2)
     dx3 = x(j3+3)-x(i3+3)
-    r2 = dx1*dx1+dx2*dx2+dx3*dx3
-    call pair_distance_terms(r2,r,invr,invr2,invr6)
-    qj_e = crg(j)/sqrt(coulomb_constant)
+    r2  = dx1*dx1+dx2*dx2+dx3*dx3
+    qsc = real(crg(j), 8)
+    if(iLJ == 3) qsc = qsc*el14_scale
 
     do istate = 1, nstates
-      c12 = sc_pair_c12(iq,iacj,istate,iLJ)
-      c6  = sc_pair_c6(iq,iacj,istate,iLJ)
-      if(softcore_enabled(iq,istate)) then
-        qi_e = qi_tab(iq,istate)
-        if(foreign_hamiltonian_evaluation .or. neq_abfe_active .or. iLJ /= 1) then
-          decoupling = max(0.0_8,1.0_8-EQ(istate)%lambda)
-          r_sc_lj = nonlinear_lj_radius(sc_pair_sigma(iq,iacj,istate,iLJ),decoupling)
-          r_sc_q = nonlinear_coulomb_radius(qi_e,qj_e,decoupling)
+      c12  = sc_pair_c12(iq, iacj, istate, iLJ)
+      c6   = sc_pair_c6(iq, iacj, istate, iLJ)
+      qi_n = qeff(iq, istate)
+      qq   = qi_n * qsc
+      sc_on = softcore_enabled(iq, istate)
+      if(is_beutler) then
+        if(sc_on) then
+          r6_v = max(0.0_8, sc_pair_sigma(iq, iacj, istate, iLJ))
+          r6_v = r6_v*r6_v
+          r6_v = r6_v*r6_v*r6_v
+          rsc6 = s_lj6(istate)*r6_v
+          rsc2 = s_q2(istate)
         else
-          r_sc_lj = softcore_lj_rsc(iq,iacj,istate)
-          ! Inline nonlinear_charge_factor (same arithmetic).
-          if(gapsys) then
-            r_sc_q = softcore_q_lambda_factor(iq,istate)*(1.0_8+gapsys_sigma_q*abs(qi_e*qj_e))
-          else
-            r_sc_q = softcore_q_lambda_factor(iq,istate)
-          end if
+          r6_v = 0.0_8
+          rsc6 = 0.0_8
+          rsc2 = 0.0_8
         end if
+        call eval_beutler_lj_r6(c12, c6, rsc6, r2, e_lj, dv_lj, overlap_lj)
+        call eval_beutler_coulomb_r2(qq, rsc2, r2, e_el, dv_el, overlap_q)
       else
-        r_sc_lj = 0.0_8
-        r_sc_q = 0.0_8
-      end if
-      gap_qq = neq_qcrg(iq,istate)*crg(j)
-      if(iLJ == 3) gap_qq = gap_qq*el14_scale
-      if(gapsys .and. r2 > 0.0_8 .and. r >= r_sc_lj .and. r >= r_sc_q) then
-        ! Hard potential, same arithmetic as eval_gapsys_lj/eval_gapsys_coulomb.
-        if(c12 == 0.0_8 .and. c6 == 0.0_8) then
-          V_a = 0.0_8
-          dv_lj = 0.0_8
+        if(sc_on) then
+          rsc_lj = max(0.0_8, sc_pair_sigma(iq, iacj, istate, iLJ)) * s_lj(istate)
+          rsc_q  = s_q(istate)*(1.0_8 + gapsys_sigma_q*abs(qi_n*real(crg(j),8))*inv_sqrt_kc*inv_sqrt_kc)
         else
-          va = c12*invr6*invr6
-          vb = c6*invr6
-          V_a = va-vb
-          dv_lj = (-12.0_8*va+6.0_8*vb)*invr2
+          rsc_lj = 0.0_8
+          rsc_q  = 0.0_8
         end if
-        if(gap_qq == 0.0_8) then
-          Vel = 0.0_8
-          dv_el = 0.0_8
-        else
-          Vel = gap_qq*invr
-          dv_el = -Vel*invr2
-        end if
-      else
-        call nonlinear_pair_eval(c12,c6,gap_qq,r_sc_lj,r_sc_q,r2,r,invr,invr2,invr6, &
-                                 V_a,Vel,dv_lj,dv_el,overlap_lj,overlap_q)
-        if((overlap_lj .or. overlap_q) .and. EQ(istate)%lambda > 1.0e-12_8 .and. &
-           (c12 /= 0.0_8 .or. c6 /= 0.0_8 .or. gap_qq /= 0.0_8)) then
-          call die('nonlinear softcore encountered exact overlap in an active Q-protein pair')
-        end if
+        call eval_gapsys_lj(c12, c6, rsc_lj, r2, e_lj, dv_lj, overlap_lj)
+        call eval_gapsys_coulomb(qq, rsc_q, r2, e_el, dv_el, overlap_q)
       end if
-      dv = (dv_lj+dv_el)*EQ(istate)%lambda
-      d(i3+1) = d(i3+1)-dv*dx1
-      d(i3+2) = d(i3+2)-dv*dx2
-      d(i3+3) = d(i3+3)-dv*dx3
-      d(j3+1) = d(j3+1)+dv*dx1
-      d(j3+2) = d(j3+2)+dv*dx2
-      d(j3+3) = d(j3+3)+dv*dx3
-      EQ(istate)%qp%el = EQ(istate)%qp%el+Vel
-      EQ(istate)%qp%vdw = EQ(istate)%qp%vdw+V_a
+      if((overlap_lj .or. overlap_q) .and. EQ(istate)%lambda > 1.0e-12_8 .and. &
+         (c12 /= 0.0_8 .or. c6 /= 0.0_8 .or. qq /= 0.0_8)) then
+        call die('nonlinear softcore encountered exact overlap in an active Q-protein pair')
+      end if
+      dv = (dv_lj + dv_el) * EQ(istate)%lambda
+      d(i3+1) = d(i3+1) - dv*dx1
+      d(i3+2) = d(i3+2) - dv*dx2
+      d(i3+3) = d(i3+3) - dv*dx3
+      d(j3+1) = d(j3+1) + dv*dx1
+      d(j3+2) = d(j3+2) + dv*dx2
+      d(j3+3) = d(j3+3) + dv*dx3
+      EQ(istate)%qp%el  = EQ(istate)%qp%el  + e_el
+      EQ(istate)%qp%vdw = EQ(istate)%qp%vdw + e_lj
+
+      if(neq_fused_step) then
+        qi_c = qeff_curr(iq, istate)
+        qq_c = qi_c * qsc
+        if(is_beutler) then
+          rsc6 = merge(s_lj6_c(istate)*r6_v, 0.0_8, sc_on)
+          rsc2 = merge(s_q2_c(istate), 0.0_8, sc_on)
+          call eval_beutler_lj_r6(c12, c6, rsc6, r2, e_lj_c, dv_dummy, overlap_lj)
+          call eval_beutler_coulomb_r2(qq_c, rsc2, r2, e_el_c, dv_dummy, overlap_q)
+        else
+          rsc_lj = merge(max(0.0_8, sc_pair_sigma(iq, iacj, istate, iLJ))*s_lj_c(istate), 0.0_8, sc_on)
+          rsc_q  = merge(s_q_c(istate)*(1.0_8 + gapsys_sigma_q*abs(qi_c*real(crg(j),8))*inv_sqrt_kc*inv_sqrt_kc), &
+                         0.0_8, sc_on)
+          call eval_gapsys_lj(c12, c6, rsc_lj, r2, e_lj_c, dv_dummy, overlap_lj)
+          call eval_gapsys_coulomb(qq_c, rsc_q, r2, e_el_c, dv_dummy, overlap_q)
+        end if
+        neq_curr_qp_el(istate)  = neq_curr_qp_el(istate)  + e_el_c
+        neq_curr_qp_vdw(istate) = neq_curr_qp_vdw(istate) + e_lj_c
+      end if
     end do
   end do
 end subroutine nonbon2_qp_nonlinear
@@ -13004,7 +14348,7 @@ subroutine nonbon2_qp_box
       ! calculate qi, Vel, V_a, V_b and dv
       V_a  = bLJ*aLJ*aLJ*r6*r6
       V_b  = 2.0*bLJ*aLJ*r6
-        Vel  = neq_qcrg(iq,istate)*crg(j)*r
+        Vel  = qeff(iq,istate)*crg(j)*r
         if ( iLJ .eq. 3 ) Vel = Vel*el14_scale
         dv   = r2*( -Vel -(12.*V_a -6.*V_b)*r6*r6_hc )*EQ(istate)%lambda
 
@@ -13136,11 +14480,11 @@ subroutine nonbon2_qw
 
         ! calculate qi, Vel, V_a, V_b and dv
         ! Oxygen
-          VelO = crg_ow*neq_qcrg(iq,istate)*rO
+          VelO = crg_ow*qeff(iq,istate)*rO
           dvO  = dvO  + r2O *( -VelO  -(12.*V_aO  -6.*V_bO )*r6O/r6O_hc)*EQ(istate)%lambda
         ! Hydrogens
-          VelH1 = crg_hw*neq_qcrg(iq,istate)*rH1
-          VelH2 = crg_hw*neq_qcrg(iq,istate)*rH2
+          VelH1 = crg_hw*qeff(iq,istate)*rH1
+          VelH2 = crg_hw*qeff(iq,istate)*rH2
           dvH1 = dvH1 + r2H1*( -VelH1 -(12.*V_aH1 -6.*V_bH1)*r6H1/r6H1_hc)*EQ(istate)%lambda
           dvH2 = dvH2 + r2H2*( -VelH2 -(12.*V_aH2 -6.*V_bH2)*r6H2/r6H2_hc)*EQ(istate)%lambda
         ! update q-water energies
@@ -13169,125 +14513,551 @@ subroutine nonbon2_qw
 end subroutine nonbon2_qw
 
 !-----------------------------------------------------------------------
-subroutine nonbon2_qw_softcore
-  ! Corrected SBC Q-water evaluator for nonlinear soft-core. LJ and Coulomb
-  ! activation are independent, so zero-LJ water hydrogens still receive
-  ! Coulomb soft-core. Water-independent pair parameters are built once per
-  ! call; distance terms are shared across both states and all 3 water sites.
-  integer :: jw,iq,i,j,istate,iLJW,iaci,iac_w(3),site
-  ! Per water site (1 = O, 2..3 = sites 2..3): displacement, distance terms, energies, dV/dr/r.
-  real(8) :: dxs(3),dys(3),dzs(3),r2s(3),rs(3),invrs(3),invr2s(3),invr6s(3),dvs(3)
-  real(8) :: vel(3),vlj(3)
-  real(8) :: dv_lj,dv_el,va,vb,c12,c6,qq,rlj,rq,rsoft
-  real(8) :: aW,bW,sigma,decoupling,qi_e,qW_e,crg_w(3)
-  logical :: overlap_lj,overlap_q,gapsys
-  ! Per (site, Q-atom, state) parameters across all 3 solvent sites.
-  real(8) :: c12_s(3,nqat,nstates),c6_s(3,nqat,nstates),rlj_s(3,nqat,nstates)
-  real(8) :: rq_s(3,nqat,nstates),qq_s(3,nqat,nstates),rs_s(3,nqat,nstates)
+subroutine ensure_qw_sc_tables
+  ! Cache lambda-independent Q-water nonlinear pair parameters (3 sites x nqat x nstates).
+  integer :: site, iq, istate, iaci, iLJW
+  real(8) :: aW, bW, sigma, sig2, inv_sqrt_kc
 
-  if(natom < nat_solute + 3) return
+  if(natom < nat_solute + 3 .or. nqat <= 0 .or. nstates <= 0) return
+  if(qw_sc_ready) return
+
+  inv_sqrt_kc = 1.0_8 / sqrt(coulomb_constant)
   do site = 1, 3
-    iac_w(site) = iac(nat_solute + site)
-    crg_w(site) = real(crg(nat_solute + site), 8)
+    qw_sc_iac_w(site) = iac(nat_solute + site)
+    qw_sc_crg_w(site) = real(crg(nat_solute + site), 8)
+    qw_sc_abs_qwe(site) = abs(qw_sc_crg_w(site)) * inv_sqrt_kc
   end do
+
+  allocate(qw_sc_c12(3, nqat, nstates), qw_sc_c6(3, nqat, nstates), &
+           qw_sc_sig(3, nqat, nstates), qw_sc_sig6(3, nqat, nstates), &
+           qw_sc_on(3, nqat, nstates),  qw_sc_has_lj(3, nqat, nstates), stat=alloc_status)
+  call check_alloc('qw_sc tables')
 
   do istate = 1, nstates
     do iq = 1, nqat
       iaci = iac(iqseq(iq))
-      qi_e = neq_qcrg(iq,istate)/sqrt(coulomb_constant)
-      decoupling = max(0.0_8,1.0_8-EQ(istate)%lambda)
-
       do site = 1, 3
-        iLJW = LJcod(iac_w(site),iaci)
-        aW = iaclib(iac_w(site))%avdw(iLJW)
-        bW = iaclib(iac_w(site))%bvdw(iLJW)
-        qW_e = crg_w(site)/sqrt(coulomb_constant)
-
-        call softcore_lj_pair(qavdw(qiac(iq,istate),1),qbvdw(qiac(iq,istate),1),aW,bW, &
-                              c12_s(site,iq,istate),c6_s(site,iq,istate),sigma)
-        if(softcore_pair_enabled(iq,iac_w(site),istate)) then
-          if(foreign_hamiltonian_evaluation .or. neq_abfe_active .or. iLJW /= 1) then
-            rlj_s(site,iq,istate) = nonlinear_lj_radius(sigma,decoupling)
-            rq_s(site,iq,istate) = nonlinear_coulomb_radius(qi_e,qW_e,decoupling)
-          else
-            rlj_s(site,iq,istate) = softcore_lj_rsc(iq,iac_w(site),istate)
-            rq_s(site,iq,istate) = softcore_q_lambda_factor(iq,istate)* &
-                                   nonlinear_charge_factor(qi_e,qW_e)
-          end if
-        else
-          rlj_s(site,iq,istate) = 0.0_8
-          rq_s(site,iq,istate) = 0.0_8
-        end if
-        qq_s(site,iq,istate) = neq_qcrg(iq,istate)*crg_w(site)
-        rs_s(site,iq,istate) = max(rlj_s(site,iq,istate),rq_s(site,iq,istate))
+        iLJW = LJcod(qw_sc_iac_w(site), iaci)
+        aW = iaclib(qw_sc_iac_w(site))%avdw(iLJW)
+        bW = iaclib(qw_sc_iac_w(site))%bvdw(iLJW)
+        call softcore_lj_pair(qavdw(qiac(iq,istate),1), qbvdw(qiac(iq,istate),1), aW, bW, &
+                              qw_sc_c12(site,iq,istate), qw_sc_c6(site,iq,istate), sigma)
+        sigma = max(0.0_8, sigma)
+        sig2 = sigma * sigma
+        qw_sc_sig(site,iq,istate)  = sigma
+        qw_sc_sig6(site,iq,istate) = sig2 * sig2 * sig2
+        qw_sc_on(site,iq,istate)   = softcore_pair_enabled(iq, qw_sc_iac_w(site), istate)
+        qw_sc_has_lj(site,iq,istate) = (qw_sc_c12(site,iq,istate) /= 0.0_8 .or. &
+                                        qw_sc_c6(site,iq,istate) /= 0.0_8)
       end do
     end do
   end do
-  gapsys = softcore_method == SC_GAPSYS
+  qw_sc_ready = .true.
+end subroutine ensure_qw_sc_tables
 
+!-----------------------------------------------------------------------
+subroutine nonbon2_qw_softcore
+  ! PERF-3: Vectorized SoA SBC Q-water evaluator for nonlinear soft-core
+  ! (Beutler/Gapsys) with loop-invariant scalar pair params per (site, iq, state),
+  ! zero per-pair pow(1/6), zero wasted LJ/H1/H2 work, hoisted qeff, and fused
+  ! lambda_n + lambda_{n+1} NEQ-ABFE accumulation.
+  integer, parameter :: BLK = 256
+  integer :: jw, iq, i, i3, j, j3, istate, site, k0, k1, nb, m, kk
+  real(8) :: xi, yi, zi, fxi, fyi, fzi, dfx, dfy, dfz
+  real(8) :: min_r2, min_r, r2, inv_d, inv_dc, inv_sq, invr6
+  real(8) :: c12, c6, qq, qq_c, w_s, w_qq, inv_sqrt_kc, decoupling
+  real(8) :: rsc6, rsc2, rsc6_c, rsc2_c, rsc_lj, rsc_q, rsc_lj_c, rsc_q_c
+  real(8) :: va, vb, e_lj, e_el, dv_lj, dv_el, dv_dummy
+  real(8) :: e_lj_acc, e_el_acc, e_lj_c_acc, e_el_c_acc, e_lj_c, e_el_c, sum_inv
+  real(8) :: inv, inv2, inv3, inv6, inv7, inv8, inv12, inv13, inv14
+  real(8) :: a_lj, b_lj, c_lj, a_q, b_q, c_q
+  real(8) :: s_lj6(nstates), s_q2(nstates), s_lj(nstates), s_q(nstates)
+  real(8) :: s_lj6_c(nstates), s_q2_c(nstates), s_lj_c(nstates), s_q_c(nstates)
+  real(8) :: dx_b(BLK), dy_b(BLK), dz_b(BLK), r2_b(BLK), r6_b(BLK), dv_b(BLK)
+  real(8) :: r_b(BLK), invr_b(BLK), invr2_b(BLK), invr6_b(BLK)
+  real(8) :: vel_w(BLK, nstates), vel_wc(BLK, nstates)
+  logical :: is_beutler, sc_on, do_lj, do_q, any_active, any_lj_site, overlap_lj, overlap_q
+  logical :: site_active(3), site_has_lj(3)
+
+  if(natom < nat_solute + 3 .or. nbqw_pair <= 0 .or. nqat <= 0) return
+  call ensure_qw_sc_tables
+  if(.not. qeff_ready) call update_qeff
+
+  if(.not. allocated(qw_wx) .or. size(qw_wx, 1) < nbqw_pair) then
+    if(allocated(qw_wx)) deallocate(qw_wx, qw_wy, qw_wz, qw_fx, qw_fy, qw_fz)
+    allocate(qw_wx(nbqw_pair, 3), qw_wy(nbqw_pair, 3), qw_wz(nbqw_pair, 3), &
+             qw_fx(nbqw_pair, 3), qw_fy(nbqw_pair, 3), qw_fz(nbqw_pair, 3), stat=alloc_status)
+    call check_alloc('qw_sc scratch')
+  end if
+
+  ! Pack water coordinates once (O(nbqw_pair)) into unit-stride SoA arrays.
   do jw = 1, nbqw_pair
-    j = nbqw(jw)
-    do iq = 1, nqat
-      i = iqseq(iq)
-      do site = 1, 3
-        dxs(site) = x(3*j+3*site-5)-x(3*i-2)
-        dys(site) = x(3*j+3*site-4)-x(3*i-1)
-        dzs(site) = x(3*j+3*site-3)-x(3*i)
-        r2s(site) = dxs(site)*dxs(site)+dys(site)*dys(site)+dzs(site)*dzs(site)
-        call pair_distance_terms(r2s(site),rs(site),invrs(site),invr2s(site),invr6s(site))
-        dvs(site) = 0.0_8
-      end do
+    j3 = 3 * nbqw(jw) - 3
+    qw_wx(jw, 1) = x(j3+1); qw_wy(jw, 1) = x(j3+2); qw_wz(jw, 1) = x(j3+3)
+    qw_wx(jw, 2) = x(j3+4); qw_wy(jw, 2) = x(j3+5); qw_wz(jw, 2) = x(j3+6)
+    qw_wx(jw, 3) = x(j3+7); qw_wy(jw, 3) = x(j3+8); qw_wz(jw, 3) = x(j3+9)
+    qw_fx(jw, 1) = 0.0_8;   qw_fy(jw, 1) = 0.0_8;   qw_fz(jw, 1) = 0.0_8
+    qw_fx(jw, 2) = 0.0_8;   qw_fy(jw, 2) = 0.0_8;   qw_fz(jw, 2) = 0.0_8
+    qw_fx(jw, 3) = 0.0_8;   qw_fy(jw, 3) = 0.0_8;   qw_fz(jw, 3) = 0.0_8
+  end do
 
+  is_beutler = (softcore_method == SC_BEUTLER)
+  inv_sqrt_kc = 1.0_8 / sqrt(coulomb_constant)
+
+  do istate = 1, nstates
+    decoupling = max(0.0_8, 1.0_8 - EQ(istate)%lambda)
+    if(is_beutler) then
+      s_lj6(istate) = nonlinear_beutler_lj_scale6(decoupling)
+      s_q2(istate)  = nonlinear_beutler_q_scale2(decoupling)
+    else
+      s_lj(istate) = nonlinear_gapsys_lj_scale(decoupling)
+      s_q(istate)  = nonlinear_gapsys_q_scale(decoupling)
+    end if
+    if(neq_fused_step) then
+      decoupling = max(0.0_8, 1.0_8 - neq_curr_lam_state(istate))
+      if(is_beutler) then
+        s_lj6_c(istate) = nonlinear_beutler_lj_scale6(decoupling)
+        s_q2_c(istate)  = nonlinear_beutler_q_scale2(decoupling)
+      else
+        s_lj_c(istate) = nonlinear_gapsys_lj_scale(decoupling)
+        s_q_c(istate)  = nonlinear_gapsys_q_scale(decoupling)
+      end if
+    end if
+  end do
+
+  do iq = 1, nqat
+    i  = iqseq(iq)
+    i3 = 3 * i - 3
+    xi = x(i3+1)
+    yi = x(i3+2)
+    zi = x(i3+3)
+    fxi = 0.0_8
+    fyi = 0.0_8
+    fzi = 0.0_8
+
+    any_active = .false.
+    do site = 1, 3
+      site_active(site) = .false.
+      site_has_lj(site) = .false.
       do istate = 1, nstates
-        do site = 1, 3
-          c12 = c12_s(site,iq,istate); c6 = c6_s(site,iq,istate); qq = qq_s(site,iq,istate)
-          rlj = rlj_s(site,iq,istate); rq = rq_s(site,iq,istate); rsoft = rs_s(site,iq,istate)
-          if(gapsys .and. r2s(site) > 0.0_8 .and. rs(site) >= rsoft) then
-            ! Hard potential, same arithmetic as eval_gapsys_lj/eval_gapsys_coulomb.
-            if(c12 == 0.0_8 .and. c6 == 0.0_8) then
-              vlj(site) = 0.0_8
-              dv_lj = 0.0_8
-            else
-              va = c12*invr6s(site)*invr6s(site)
-              vb = c6*invr6s(site)
-              vlj(site) = va-vb
-              dv_lj = (-12.0_8*va+6.0_8*vb)*invr2s(site)
-            end if
-            if(qq == 0.0_8) then
-              vel(site) = 0.0_8
-              dv_el = 0.0_8
-            else
-              vel(site) = qq*invrs(site)
-              dv_el = -vel(site)*invr2s(site)
-            end if
-          else
-            call nonlinear_pair_eval(c12,c6,qq,rlj,rq,r2s(site),rs(site),invrs(site), &
-                                     invr2s(site),invr6s(site),vlj(site),vel(site), &
-                                     dv_lj,dv_el,overlap_lj,overlap_q)
-            if((overlap_lj .or. overlap_q) .and. EQ(istate)%lambda > 1.0e-12_8 .and. &
-               (c12 /= 0.0_8 .or. c6 /= 0.0_8 .or. qq /= 0.0_8)) then
-              if(site == 1) then
-                call die('nonlinear softcore encountered exact overlap in an active Q-water oxygen pair')
-              else
-                call die('nonlinear softcore encountered exact overlap in an active Q-water hydrogen pair')
-              end if
+        if(qw_sc_has_lj(site, iq, istate)) then
+          site_active(site) = .true.
+          site_has_lj(site) = .true.
+          any_active = .true.
+        end if
+        if(qw_sc_crg_w(site) /= 0.0_8) then
+          if(qeff(iq, istate) /= 0.0_8) then
+            site_active(site) = .true.
+            any_active = .true.
+          end if
+          if(neq_fused_step) then
+            if(qeff_curr(iq, istate) /= 0.0_8) then
+              site_active(site) = .true.
+              any_active = .true.
             end if
           end if
-          dvs(site) = dvs(site)+(dv_lj+dv_el)*EQ(istate)%lambda
-        end do
-        EQ(istate)%qw%el = EQ(istate)%qw%el+vel(1)+vel(2)+vel(3)
-        EQ(istate)%qw%vdw = EQ(istate)%qw%vdw+vlj(1)+vlj(2)+vlj(3)
-      end do
-
-      d(3*i-2) = d(3*i-2)-dvs(1)*dxs(1)-dvs(2)*dxs(2)-dvs(3)*dxs(3)
-      d(3*i-1) = d(3*i-1)-dvs(1)*dys(1)-dvs(2)*dys(2)-dvs(3)*dys(3)
-      d(3*i) = d(3*i)-dvs(1)*dzs(1)-dvs(2)*dzs(2)-dvs(3)*dzs(3)
-      do site = 1, 3
-        d(3*j+3*site-5) = d(3*j+3*site-5)+dvs(site)*dxs(site)
-        d(3*j+3*site-4) = d(3*j+3*site-4)+dvs(site)*dys(site)
-        d(3*j+3*site-3) = d(3*j+3*site-3)+dvs(site)*dzs(site)
+        end if
       end do
     end do
+    if(.not. any_active) cycle
+
+    do k0 = 1, nbqw_pair, BLK
+      k1 = min(k0 + BLK - 1, nbqw_pair)
+      nb = k1 - k0 + 1
+
+      ! Accumulate per-water Coulomb across all 3 sites so neutral water
+      ! monopoles cancel per molecule before summing over waters (<=1e-14 rel).
+      do istate = 1, nstates
+        do m = 1, nb
+          vel_w(m, istate) = 0.0_8
+        end do
+        if(neq_fused_step) then
+          do m = 1, nb
+            vel_wc(m, istate) = 0.0_8
+          end do
+        end if
+      end do
+
+      do site = 1, 3
+        if(.not. site_active(site)) cycle
+        any_lj_site = site_has_lj(site)
+
+        min_r2 = 1.0e300_8
+        do m = 1, nb
+          kk = k0 + m - 1
+          dx_b(m) = qw_wx(kk, site) - xi
+          dy_b(m) = qw_wy(kk, site) - yi
+          dz_b(m) = qw_wz(kk, site) - zi
+          r2_b(m) = dx_b(m)*dx_b(m) + dy_b(m)*dy_b(m) + dz_b(m)*dz_b(m)
+          if(r2_b(m) < min_r2) min_r2 = r2_b(m)
+          dv_b(m) = 0.0_8
+        end do
+
+        if(min_r2 <= 1.0e-20_8) then
+          ! Rare exact/near-overlap fallback.
+          do m = 1, nb
+            r2 = r2_b(m)
+            do istate = 1, nstates
+              c12   = qw_sc_c12(site, iq, istate)
+              c6    = qw_sc_c6(site, iq, istate)
+              qq    = qeff(iq, istate) * qw_sc_crg_w(site)
+              sc_on = qw_sc_on(site, iq, istate)
+              if(is_beutler) then
+                rsc6 = merge(s_lj6(istate)*qw_sc_sig6(site, iq, istate), 0.0_8, sc_on)
+                rsc2 = merge(s_q2(istate), 0.0_8, sc_on)
+                call eval_beutler_lj_r6(c12, c6, rsc6, r2, e_lj, dv_lj, overlap_lj)
+                call eval_beutler_coulomb_r2(qq, rsc2, r2, e_el, dv_el, overlap_q)
+              else
+                rsc_lj = merge(s_lj(istate)*qw_sc_sig(site, iq, istate), 0.0_8, sc_on)
+                rsc_q  = merge(s_q(istate)*(1.0_8 + gapsys_sigma_q*abs(qeff(iq,istate))*inv_sqrt_kc*qw_sc_abs_qwe(site)), &
+                               0.0_8, sc_on)
+                call eval_gapsys_lj(c12, c6, rsc_lj, r2, e_lj, dv_lj, overlap_lj)
+                call eval_gapsys_coulomb(qq, rsc_q, r2, e_el, dv_el, overlap_q)
+              end if
+              if((overlap_lj .or. overlap_q) .and. EQ(istate)%lambda > 1.0e-12_8 .and. &
+                 (c12 /= 0.0_8 .or. c6 /= 0.0_8 .or. qq /= 0.0_8)) then
+                if(site == 1) then
+                  call die('nonlinear softcore encountered exact overlap in an active Q-water oxygen pair')
+                else
+                  call die('nonlinear softcore encountered exact overlap in an active Q-water hydrogen pair')
+                end if
+              end if
+              dv_b(m) = dv_b(m) + (dv_lj + dv_el) * EQ(istate)%lambda
+              EQ(istate)%qw%vdw = EQ(istate)%qw%vdw + e_lj
+              vel_w(m, istate)  = vel_w(m, istate)  + e_el
+
+              if(neq_fused_step) then
+                qq_c = qeff_curr(iq, istate) * qw_sc_crg_w(site)
+                if(is_beutler) then
+                  rsc6_c = merge(s_lj6_c(istate)*qw_sc_sig6(site, iq, istate), 0.0_8, sc_on)
+                  rsc2_c = merge(s_q2_c(istate), 0.0_8, sc_on)
+                  call eval_beutler_lj_r6(c12, c6, rsc6_c, r2, e_lj_c, dv_dummy, overlap_lj)
+                  call eval_beutler_coulomb_r2(qq_c, rsc2_c, r2, e_el_c, dv_dummy, overlap_q)
+                else
+                  rsc_lj_c = merge(s_lj_c(istate)*qw_sc_sig(site, iq, istate), 0.0_8, sc_on)
+                  rsc_q_c  = merge(s_q_c(istate)*(1.0_8 + gapsys_sigma_q*abs(qeff_curr(iq,istate))*inv_sqrt_kc*qw_sc_abs_qwe(site)), &
+                                   0.0_8, sc_on)
+                  call eval_gapsys_lj(c12, c6, rsc_lj_c, r2, e_lj_c, dv_dummy, overlap_lj)
+                  call eval_gapsys_coulomb(qq_c, rsc_q_c, r2, e_el_c, dv_dummy, overlap_q)
+                end if
+                if((overlap_lj .or. overlap_q) .and. neq_curr_lam_state(istate) > 1.0e-12_8 .and. &
+                   (c12 /= 0.0_8 .or. c6 /= 0.0_8 .or. qq_c /= 0.0_8)) then
+                  if(site == 1) then
+                    call die('nonlinear softcore encountered exact overlap in an active Q-water oxygen pair')
+                  else
+                    call die('nonlinear softcore encountered exact overlap in an active Q-water hydrogen pair')
+                  end if
+                end if
+                neq_curr_qw_vdw(istate) = neq_curr_qw_vdw(istate) + e_lj_c
+                vel_wc(m, istate)       = vel_wc(m, istate)       + e_el_c
+              end if
+            end do
+          end do
+
+        else if(is_beutler) then
+          ! Branch-free SIMD Beutler Q-water chunk; all pair params are scalar in registers!
+          if(any_lj_site) then
+            do m = 1, nb
+              r6_b(m) = r2_b(m) * r2_b(m) * r2_b(m)
+            end do
+          end if
+
+          do istate = 1, nstates
+            w_s   = EQ(istate)%lambda
+            sc_on = qw_sc_on(site, iq, istate)
+            do_lj = qw_sc_has_lj(site, iq, istate)
+            qq    = qeff(iq, istate) * qw_sc_crg_w(site)
+            qq_c  = 0.0_8
+            if(neq_fused_step) qq_c = qeff_curr(iq, istate) * qw_sc_crg_w(site)
+            do_q  = (qq /= 0.0_8 .or. qq_c /= 0.0_8)
+            if(.not. do_lj .and. .not. do_q) cycle
+
+            if(do_lj) then
+              c12  = qw_sc_c12(site, iq, istate)
+              c6   = qw_sc_c6(site, iq, istate)
+              rsc6 = merge(s_lj6(istate)*qw_sc_sig6(site, iq, istate), 0.0_8, sc_on)
+              e_lj_acc = 0.0_8
+              e_lj_c_acc = 0.0_8
+              if(neq_fused_step .and. sc_on .and. s_lj6_c(istate) /= s_lj6(istate)) then
+                rsc6_c = s_lj6_c(istate) * qw_sc_sig6(site, iq, istate)
+                do m = 1, nb
+                  inv_d = 1.0_8 / (r6_b(m) + rsc6)
+                  vb = c6 * inv_d
+                  va = c12 * inv_d * inv_d
+                  e_lj_acc = e_lj_acc + (va - vb)
+                  dv_b(m) = dv_b(m) + w_s * (-12.0_8*va + 6.0_8*vb) * (r2_b(m) * r2_b(m) * inv_d)
+                  inv_dc = 1.0_8 / (r6_b(m) + rsc6_c)
+                  e_lj_c_acc = e_lj_c_acc + (c12 * inv_dc - c6) * inv_dc
+                end do
+              else
+                do m = 1, nb
+                  inv_d = 1.0_8 / (r6_b(m) + rsc6)
+                  vb = c6 * inv_d
+                  va = c12 * inv_d * inv_d
+                  e_lj_acc = e_lj_acc + (va - vb)
+                  dv_b(m) = dv_b(m) + w_s * (-12.0_8*va + 6.0_8*vb) * (r2_b(m) * r2_b(m) * inv_d)
+                end do
+                e_lj_c_acc = e_lj_acc
+              end if
+              EQ(istate)%qw%vdw = EQ(istate)%qw%vdw + e_lj_acc
+              if(neq_fused_step) neq_curr_qw_vdw(istate) = neq_curr_qw_vdw(istate) + e_lj_c_acc
+            end if
+
+            if(do_q) then
+              rsc2 = merge(s_q2(istate), 0.0_8, sc_on)
+              if(neq_fused_step .and. sc_on .and. s_q2_c(istate) /= s_q2(istate)) then
+                rsc2_c = s_q2_c(istate)
+                if(qq /= 0.0_8) then
+                  w_qq = w_s * qq
+                  do m = 1, nb
+                    inv_sq = 1.0_8 / sqrt(r2_b(m) + rsc2)
+                    vel_w(m, istate) = vel_w(m, istate) + qq * inv_sq
+                    dv_b(m) = dv_b(m) - w_qq * inv_sq * (inv_sq * inv_sq)
+                  end do
+                end if
+                if(qq_c /= 0.0_8) then
+                  do m = 1, nb
+                    vel_wc(m, istate) = vel_wc(m, istate) + qq_c / sqrt(r2_b(m) + rsc2_c)
+                  end do
+                end if
+              else
+                if(qq /= 0.0_8) then
+                  w_qq = w_s * qq
+                  if(neq_fused_step .and. qq_c /= 0.0_8) then
+                    do m = 1, nb
+                      inv_sq = 1.0_8 / sqrt(r2_b(m) + rsc2)
+                      vel_w(m, istate)  = vel_w(m, istate)  + qq   * inv_sq
+                      vel_wc(m, istate) = vel_wc(m, istate) + qq_c * inv_sq
+                      dv_b(m) = dv_b(m) - w_qq * inv_sq * (inv_sq * inv_sq)
+                    end do
+                  else
+                    do m = 1, nb
+                      inv_sq = 1.0_8 / sqrt(r2_b(m) + rsc2)
+                      vel_w(m, istate) = vel_w(m, istate) + qq * inv_sq
+                      dv_b(m) = dv_b(m) - w_qq * inv_sq * (inv_sq * inv_sq)
+                    end do
+                  end if
+                else if(qq_c /= 0.0_8) then
+                  do m = 1, nb
+                    vel_wc(m, istate) = vel_wc(m, istate) + qq_c / sqrt(r2_b(m) + rsc2)
+                  end do
+                end if
+              end if
+            end if
+          end do
+
+        else
+          ! Gapsys Q-water chunk (r2_b > 1e-20 guaranteed).
+          min_r = sqrt(min_r2)
+          do m = 1, nb
+            r_b(m)     = sqrt(r2_b(m))
+            invr_b(m)  = 1.0_8 / r_b(m)
+            invr2_b(m) = 1.0_8 / r2_b(m)
+            invr6_b(m) = invr2_b(m) * invr2_b(m) * invr2_b(m)
+          end do
+
+          do istate = 1, nstates
+            w_s   = EQ(istate)%lambda
+            sc_on = qw_sc_on(site, iq, istate)
+            do_lj = qw_sc_has_lj(site, iq, istate)
+            qq    = qeff(iq, istate) * qw_sc_crg_w(site)
+            qq_c  = 0.0_8
+            if(neq_fused_step) qq_c = qeff_curr(iq, istate) * qw_sc_crg_w(site)
+            do_q  = (qq /= 0.0_8 .or. qq_c /= 0.0_8)
+            if(.not. do_lj .and. .not. do_q) cycle
+
+            if(do_lj) then
+              c12    = qw_sc_c12(site, iq, istate)
+              c6     = qw_sc_c6(site, iq, istate)
+              rsc_lj = merge(s_lj(istate)*qw_sc_sig(site, iq, istate), 0.0_8, sc_on)
+              e_lj_acc = 0.0_8
+              e_lj_c_acc = 0.0_8
+              if(min_r >= rsc_lj) then
+                do m = 1, nb
+                  invr6 = invr6_b(m)
+                  va = c12 * invr6 * invr6
+                  vb = c6 * invr6
+                  e_lj_acc = e_lj_acc + (va - vb)
+                  dv_b(m) = dv_b(m) + w_s * (-12.0_8*va + 6.0_8*vb) * invr2_b(m)
+                end do
+                if(neq_fused_step) then
+                  rsc_lj_c = merge(s_lj_c(istate)*qw_sc_sig(site, iq, istate), 0.0_8, sc_on)
+                  if(min_r >= rsc_lj_c) then
+                    e_lj_c_acc = e_lj_acc
+                  else
+                    inv = 1.0_8/rsc_lj_c; inv2 = inv*inv; inv6 = inv2*inv2*inv2
+                    inv7 = inv6*inv; inv8 = inv6*inv2; inv12 = inv6*inv6; inv13 = inv12*inv; inv14 = inv12*inv2
+                    a_lj = 78.0_8*c12*inv14 - 21.0_8*c6*inv8
+                    b_lj = 168.0_8*c12*inv13 - 48.0_8*c6*inv7
+                    c_lj = 91.0_8*c12*inv12 - 28.0_8*c6*inv6
+                    do m = 1, nb
+                      if(r_b(m) < rsc_lj_c) then
+                        e_lj_c_acc = e_lj_c_acc + (a_lj*r2_b(m) - b_lj*r_b(m) + c_lj)
+                      else
+                        e_lj_c_acc = e_lj_c_acc + (c12*invr6_b(m) - c6)*invr6_b(m)
+                      end if
+                    end do
+                  end if
+                end if
+              else
+                ! Precompute scalar Gapsys LJ polynomial coefficients ONCE for the chunk!
+                inv = 1.0_8/rsc_lj; inv2 = inv*inv; inv6 = inv2*inv2*inv2
+                inv7 = inv6*inv; inv8 = inv6*inv2; inv12 = inv6*inv6; inv13 = inv12*inv; inv14 = inv12*inv2
+                a_lj = 78.0_8*c12*inv14 - 21.0_8*c6*inv8
+                b_lj = 168.0_8*c12*inv13 - 48.0_8*c6*inv7
+                c_lj = 91.0_8*c12*inv12 - 28.0_8*c6*inv6
+                do m = 1, nb
+                  if(r_b(m) < rsc_lj) then
+                    e_lj  = a_lj*r2_b(m) - b_lj*r_b(m) + c_lj
+                    dv_lj = (2.0_8*a_lj*r_b(m) - b_lj) * invr_b(m)
+                  else
+                    va = c12 * invr6_b(m) * invr6_b(m)
+                    vb = c6 * invr6_b(m)
+                    e_lj  = va - vb
+                    dv_lj = (-12.0_8*va + 6.0_8*vb) * invr2_b(m)
+                  end if
+                  e_lj_acc = e_lj_acc + e_lj
+                  dv_b(m) = dv_b(m) + w_s * dv_lj
+                end do
+                if(neq_fused_step) then
+                  rsc_lj_c = merge(s_lj_c(istate)*qw_sc_sig(site, iq, istate), 0.0_8, sc_on)
+                  if(rsc_lj_c == rsc_lj) then
+                    e_lj_c_acc = e_lj_acc
+                  else if(min_r >= rsc_lj_c) then
+                    do m = 1, nb
+                      e_lj_c_acc = e_lj_c_acc + (c12*invr6_b(m) - c6)*invr6_b(m)
+                    end do
+                  else
+                    inv = 1.0_8/rsc_lj_c; inv2 = inv*inv; inv6 = inv2*inv2*inv2
+                    inv7 = inv6*inv; inv8 = inv6*inv2; inv12 = inv6*inv6; inv13 = inv12*inv; inv14 = inv12*inv2
+                    a_lj = 78.0_8*c12*inv14 - 21.0_8*c6*inv8
+                    b_lj = 168.0_8*c12*inv13 - 48.0_8*c6*inv7
+                    c_lj = 91.0_8*c12*inv12 - 28.0_8*c6*inv6
+                    do m = 1, nb
+                      if(r_b(m) < rsc_lj_c) then
+                        e_lj_c_acc = e_lj_c_acc + (a_lj*r2_b(m) - b_lj*r_b(m) + c_lj)
+                      else
+                        e_lj_c_acc = e_lj_c_acc + (c12*invr6_b(m) - c6)*invr6_b(m)
+                      end if
+                    end do
+                  end if
+                end if
+              end if
+              EQ(istate)%qw%vdw = EQ(istate)%qw%vdw + e_lj_acc
+              if(neq_fused_step) neq_curr_qw_vdw(istate) = neq_curr_qw_vdw(istate) + e_lj_c_acc
+            end if
+
+            if(do_q) then
+              rsc_q = merge(s_q(istate)*(1.0_8 + gapsys_sigma_q*abs(qeff(iq,istate))*inv_sqrt_kc*qw_sc_abs_qwe(site)), &
+                            0.0_8, sc_on)
+              if(min_r >= rsc_q) then
+                if(qq /= 0.0_8) then
+                  w_qq = w_s * qq
+                  do m = 1, nb
+                    vel_w(m, istate) = vel_w(m, istate) + qq * invr_b(m)
+                    dv_b(m) = dv_b(m) - w_qq * invr_b(m) * invr2_b(m)
+                  end do
+                end if
+                if(neq_fused_step .and. qq_c /= 0.0_8) then
+                  rsc_q_c = merge(s_q_c(istate)*(1.0_8 + gapsys_sigma_q*abs(qeff_curr(iq,istate))*inv_sqrt_kc*qw_sc_abs_qwe(site)), &
+                                  0.0_8, sc_on)
+                  if(min_r >= rsc_q_c) then
+                    do m = 1, nb
+                      vel_wc(m, istate) = vel_wc(m, istate) + qq_c * invr_b(m)
+                    end do
+                  else
+                    inv = 1.0_8/rsc_q_c; inv2 = inv*inv; inv3 = inv2*inv
+                    a_q = qq_c*inv3; b_q = 3.0_8*qq_c*inv2; c_q = 3.0_8*qq_c*inv
+                    do m = 1, nb
+                      if(r_b(m) < rsc_q_c) then
+                        vel_wc(m, istate) = vel_wc(m, istate) + (a_q*r2_b(m) - b_q*r_b(m) + c_q)
+                      else
+                        vel_wc(m, istate) = vel_wc(m, istate) + qq_c * invr_b(m)
+                      end if
+                    end do
+                  end if
+                end if
+              else
+                if(qq /= 0.0_8) then
+                  inv = 1.0_8/rsc_q; inv2 = inv*inv; inv3 = inv2*inv
+                  a_q = qq*inv3; b_q = 3.0_8*qq*inv2; c_q = 3.0_8*qq*inv
+                  do m = 1, nb
+                    if(r_b(m) < rsc_q) then
+                      e_el  = a_q*r2_b(m) - b_q*r_b(m) + c_q
+                      dv_el = (2.0_8*a_q*r_b(m) - b_q) * invr_b(m)
+                    else
+                      e_el  = qq * invr_b(m)
+                      dv_el = -e_el * invr2_b(m)
+                    end if
+                    vel_w(m, istate) = vel_w(m, istate) + e_el
+                    dv_b(m) = dv_b(m) + w_s * dv_el
+                  end do
+                end if
+                if(neq_fused_step .and. qq_c /= 0.0_8) then
+                  rsc_q_c = merge(s_q_c(istate)*(1.0_8 + gapsys_sigma_q*abs(qeff_curr(iq,istate))*inv_sqrt_kc*qw_sc_abs_qwe(site)), &
+                                  0.0_8, sc_on)
+                  if(min_r >= rsc_q_c) then
+                    do m = 1, nb
+                      vel_wc(m, istate) = vel_wc(m, istate) + qq_c * invr_b(m)
+                    end do
+                  else
+                    inv = 1.0_8/rsc_q_c; inv2 = inv*inv; inv3 = inv2*inv
+                    a_q = qq_c*inv3; b_q = 3.0_8*qq_c*inv2; c_q = 3.0_8*qq_c*inv
+                    do m = 1, nb
+                      if(r_b(m) < rsc_q_c) then
+                        vel_wc(m, istate) = vel_wc(m, istate) + (a_q*r2_b(m) - b_q*r_b(m) + c_q)
+                      else
+                        vel_wc(m, istate) = vel_wc(m, istate) + qq_c * invr_b(m)
+                      end if
+                    end do
+                  end if
+                end if
+              end if
+            end if
+          end do
+        end if
+
+        do m = 1, nb
+          kk = k0 + m - 1
+          dfx = dv_b(m) * dx_b(m)
+          dfy = dv_b(m) * dy_b(m)
+          dfz = dv_b(m) * dz_b(m)
+          fxi = fxi - dfx
+          fyi = fyi - dfy
+          fzi = fzi - dfz
+          qw_fx(kk, site) = qw_fx(kk, site) + dfx
+          qw_fy(kk, site) = qw_fy(kk, site) + dfy
+          qw_fz(kk, site) = qw_fz(kk, site) + dfz
+        end do
+      end do ! site
+
+      do istate = 1, nstates
+        e_el_acc = 0.0_8
+        do m = 1, nb
+          e_el_acc = e_el_acc + vel_w(m, istate)
+        end do
+        EQ(istate)%qw%el = EQ(istate)%qw%el + e_el_acc
+        if(neq_fused_step) then
+          e_el_c_acc = 0.0_8
+          do m = 1, nb
+            e_el_c_acc = e_el_c_acc + vel_wc(m, istate)
+          end do
+          neq_curr_qw_el(istate) = neq_curr_qw_el(istate) + e_el_c_acc
+        end if
+      end do
+    end do ! k0 chunk
+
+    d(i3+1) = d(i3+1) + fxi
+    d(i3+2) = d(i3+2) + fyi
+    d(i3+3) = d(i3+3) + fzi
+  end do ! iq
+
+  ! Scatter water forces back once.
+  do jw = 1, nbqw_pair
+    j3 = 3 * nbqw(jw) - 3
+    d(j3+1) = d(j3+1) + qw_fx(jw, 1); d(j3+2) = d(j3+2) + qw_fy(jw, 1); d(j3+3) = d(j3+3) + qw_fz(jw, 1)
+    d(j3+4) = d(j3+4) + qw_fx(jw, 2); d(j3+5) = d(j3+5) + qw_fy(jw, 2); d(j3+6) = d(j3+6) + qw_fz(jw, 2)
+    d(j3+7) = d(j3+7) + qw_fx(jw, 3); d(j3+8) = d(j3+8) + qw_fy(jw, 3); d(j3+9) = d(j3+9) + qw_fz(jw, 3)
   end do
 end subroutine nonbon2_qw_softcore
 
@@ -13419,11 +15189,11 @@ subroutine nonbon2_qw_box
 
         ! calculate qi, Vel, V_a, V_b and dv
         ! Oxygen
-          VelO = crg_ow*neq_qcrg(iq,istate)*rO
+          VelO = crg_ow*qeff(iq,istate)*rO
           dvO  = dvO  + r2O *( -VelO  -(12.*V_aO  -6.*V_bO )*r6O/r6O_hc)*EQ(istate)%lambda
         ! Hydrogens
-          VelH1 = crg_hw*neq_qcrg(iq,istate)*rH1
-          VelH2 = crg_hw*neq_qcrg(iq,istate)*rH2
+          VelH1 = crg_hw*qeff(iq,istate)*rH1
+          VelH2 = crg_hw*qeff(iq,istate)*rH2
           dvH1 = dvH1 + r2H1*( -VelH1 -(12.*V_aH1 -6.*V_bH1)*r6H1/r6H1_hc)*EQ(istate)%lambda
           dvH2 = dvH2 + r2H2*( -VelH2 -(12.*V_aH2 -6.*V_bH2)*r6H2/r6H2_hc)*EQ(istate)%lambda
         ! update q-water energies
@@ -14131,7 +15901,7 @@ subroutine nonbond_qq
       j3   = j*3-3
       iLJ  = nbqq(ip,istate)%LJcod
       intra_decoupled = is_intramolecular_decoupled_pair(iq, jq)
-      qi   = merge(real(qcrg(iq,1),8), neq_qcrg(iq,istate), intra_decoupled)
+      qi   = merge(real(qcrg(iq,1),8), qeff(iq,istate), intra_decoupled)
       el_scale = nbqq(ip,istate)%el_scale
 
       if (.not. qvdw_flag) then
@@ -14141,7 +15911,7 @@ subroutine nonbond_qq
         bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
 
         if (jq /= 0) then
-          qj = merge(real(qcrg(jq,1),8), neq_qcrg(jq,istate), intra_decoupled)
+          qj = merge(real(qcrg(jq,1),8), qeff(jq,istate), intra_decoupled)
         else
           qj = crg(j)
         end if
@@ -14153,7 +15923,7 @@ subroutine nonbond_qq
           iacj = qiac(jq,merge(1,istate,intra_decoupled))
           aLJ = aLJ*qavdw(iacj,iLJ)
           bLJ = bLJ*qbvdw(iacj,iLJ)
-          qj = merge(real(qcrg(jq,1),8), neq_qcrg(jq,istate), intra_decoupled)
+          qj = merge(real(qcrg(jq,1),8), qeff(jq,istate), intra_decoupled)
         else
           if ( iLJ .eq. 2 ) then
             aLJ  = qavdw(iaci,1)
@@ -14254,7 +16024,7 @@ subroutine nonbond_qq_lib_charges
       if (jq /= 0) then
         qi   = crg(i)   !Use library charges for i
       else
-        qi   = neq_qcrg(iq,istate)   !Since j is not a qatom we need the FEP file charges for i
+        qi   = qeff(iq,istate)   !Since j is not a qatom we need the FEP file charges for i
       end if
 
       el_scale = nbqq(ip,istate)%el_scale
@@ -14383,7 +16153,7 @@ subroutine nonbond_qp
       bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
 
       ! calculate qi, Vel, V_a, V_b and dv
-      Vel  = neq_qcrg(iq,istate)*crg(j)*r
+      Vel  = qeff(iq,istate)*crg(j)*r
       if ( iLJ .eq. 3 ) Vel = Vel*el14_scale
 
 
@@ -14473,7 +16243,7 @@ subroutine nonbond_qp_box
       bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
 
       ! calculate qi, Vel, V_a, V_b and dv
-      Vel  = neq_qcrg(iq,istate)*crg(j)*r
+      Vel  = qeff(iq,istate)*crg(j)*r
       if ( iLJ .eq. 3 ) Vel = Vel*el14_scale
 
       V_a  = aLJ*r6*r6
@@ -14545,7 +16315,7 @@ subroutine nonbond_qp_qvdw
         r6_sc = r6 + sc_lookup(iq,iacj,istate) !sc_lookup is softcore fix MPA
       V_a  = aLJ/(r6_sc*r6_sc)
       V_b  = bLJ/(r6_sc)
-        Vel = neq_qcrg(iq,istate)*crg(j)*r
+        Vel = qeff(iq,istate)*crg(j)*r
         if ( iLJ .eq. 3 ) Vel = Vel*el14_scale
         dv  = r2*( -Vel -(12.*V_a -6.*V_b)*(r6/r6_sc) )*EQ(istate)%lambda
 
@@ -14637,7 +16407,7 @@ subroutine nonbond_qp_qvdw_box
         r6_sc = r6 + sc_lookup(iq,iacj,istate)        !sc_lookup is softcore fix MPA
       V_a  = aLJ/(r6_sc*r6_sc)
       V_b  = bLJ/r6_sc
-        Vel = neq_qcrg(iq,istate)*crg(j)*r
+        Vel = qeff(iq,istate)*crg(j)*r
         if ( iLJ .eq. 3 ) Vel = Vel*el14_scale
         dv  = r2*( -Vel -( (12.*V_a -6.*V_b)*(r6/r6_sc) ) )*EQ(istate)%lambda
 
@@ -14739,10 +16509,10 @@ subroutine nonbond_qw_spc
           V_b  = bLJ*bO(iLJ)/(r6O_sc)
         end if
         ! calculate qi, Vel, V_a, V_b and dv
-          VelO = crg_ow*neq_qcrg(iq,istate)*rO
+          VelO = crg_ow*qeff(iq,istate)*rO
           dvO  = dvO + r2O*( -VelO -( (12.*V_a -6.*V_b)*(r6O_hc/r6O_sc) ))*EQ(istate)%lambda
-          VelH1 = crg_hw*neq_qcrg(iq,istate)*rH1
-          VelH2 = crg_hw*neq_qcrg(iq,istate)*rH2
+          VelH1 = crg_hw*qeff(iq,istate)*rH1
+          VelH2 = crg_hw*qeff(iq,istate)*rH2
           dvH1 = dvH1 - r2H1*VelH1*EQ(istate)%lambda
           dvH2 = dvH2 - r2H2*VelH2*EQ(istate)%lambda
         ! update q-water energies
@@ -14872,10 +16642,10 @@ subroutine nonbond_qw_spc_box
           V_b  = bLJ*bO(iLJ)/r6O_sc
         end if
         ! calculate qi, Vel, V_a, V_b and dv
-          VelO = crg_ow*neq_qcrg(iq,istate)*rO
+          VelO = crg_ow*qeff(iq,istate)*rO
           dvO  = dvO + r2O*( -VelO -( (12.*V_a -6.*V_b)*(r6O_hc/r6O_sc) ))*EQ(istate)%lambda
-          VelH1 = crg_hw*neq_qcrg(iq,istate)*rH1
-          VelH2 = crg_hw*neq_qcrg(iq,istate)*rH2
+          VelH1 = crg_hw*qeff(iq,istate)*rH1
+          VelH2 = crg_hw*qeff(iq,istate)*rH2
           dvH1 = dvH1 - r2H1*VelH1*EQ(istate)%lambda
           dvH2 = dvH2 - r2H2*VelH2*EQ(istate)%lambda
         ! update q-water energies
@@ -15001,13 +16771,13 @@ subroutine nonbond_qw_3atom
         end if
         ! calculate  Vel, V_a, V_b and dv
         ! Atom 1
-          Vel1 = crg1*neq_qcrg(iq,istate)*r_1
+          Vel1 = crg1*qeff(iq,istate)*r_1
           dv1 = dv1 + r2_1*(-Vel1- ((12.*V_a1-6.*V_b1)*(r6_1_hc/r6_1_sc)) )*EQ(istate)%lambda
         ! Atom 2
-          Vel2 = crg2*neq_qcrg(iq,istate)*r_2
+          Vel2 = crg2*qeff(iq,istate)*r_2
           dv2 = dv2 + r2_2*(-Vel2- ((12.*V_a2-6.*V_b2)*(r6_2_hc/r6_2_sc)) )*EQ(istate)%lambda
         ! Atom 3
-          Vel3 = crg3*neq_qcrg(iq,istate)*r_3
+          Vel3 = crg3*qeff(iq,istate)*r_3
           dv3 = dv3 + r2_3*(-Vel3- ((12.*V_a3-6.*V_b3)*(r6_3_hc/r6_3_sc)) )*EQ(istate)%lambda
         ! update q-water energies
         EQ(istate)%qw%el  = EQ(istate)%qw%el + Vel1 + Vel2 + Vel3
@@ -15153,13 +16923,13 @@ subroutine nonbond_qw_3atom_box
         end if
         ! calculate  Vel, V_a, V_b and dv
         ! Atom 1
-          Vel1 = crg1*neq_qcrg(iq,istate)*r_1
+          Vel1 = crg1*qeff(iq,istate)*r_1
           dv1 = dv1 + r2_1*(-Vel1- ((12.*V_a1-6.*V_b1)*(r6_1_hc/r6_1_sc)) )*EQ(istate)%lambda
         ! Atom 2
-          Vel2 = crg2*neq_qcrg(iq,istate)*r_2
+          Vel2 = crg2*qeff(iq,istate)*r_2
           dv2 = dv2 + r2_2*(-Vel2- ((12.*V_a2-6.*V_b2)*(r6_2_hc/r6_2_sc)) )*EQ(istate)%lambda
         ! Atom 3
-          Vel3 = crg3*neq_qcrg(iq,istate)*r_3
+          Vel3 = crg3*qeff(iq,istate)*r_3
           dv3 = dv3 + r2_3*(-Vel3- ((12.*V_a3-6.*V_b3)*(r6_3_hc/r6_3_sc)) )*EQ(istate)%lambda
         ! update q-water energies
         EQ(istate)%qw%el  = EQ(istate)%qw%el + Vel1 + Vel2 + Vel3
@@ -16312,7 +18082,7 @@ subroutine p_restrain
   real(8) :: fexp
   real(8) :: b_xA(3), b_xB(3), b_xC(3), b_x_a(3), b_x_b(3), b_x_c(3)
   real(8) :: fb_A(3), fb_B(3), fb_C(3), fb_al(3), fb_bl(3), fb_cl(3)
-  real(8) :: b_vals(6), b_frc(3,6), energy_raw, lam_r_eff
+  real(8) :: b_vals(6), b_frc(3,6), energy_raw, lam_r_eff, lam_r_curr, u_unscaled
   integer :: b_idx(6)
 
   ! global variables used:
@@ -16643,18 +18413,33 @@ subroutine p_restrain
     call boresch_atom_coords(ir, b_xA, b_xB, b_xC, b_x_a, b_x_b, b_x_c)
     lam_r_eff = rstboresch(ir)%lambda_restr
     if (neq_abfe_active) lam_r_eff = lam_r_eff * neq_lam_restr
-    call eval_boresch(b_xA, b_xB, b_xC, b_x_a, b_x_b, b_x_c, &
-                      rstboresch(ir)%r0, rstboresch(ir)%thA0, rstboresch(ir)%thB0, &
-                      rstboresch(ir)%phA0, rstboresch(ir)%phB0, rstboresch(ir)%phC0, &
-                      rstboresch(ir)%kr, rstboresch(ir)%kthA, rstboresch(ir)%kthB, &
-                      rstboresch(ir)%kphA, rstboresch(ir)%kphB, rstboresch(ir)%kphC, &
-                      lam_r_eff, energy_raw, &
-                      fb_A, fb_B, fb_C, fb_al, fb_bl, fb_cl, b_vals)
-
-    if ( istate .ne. 0 .and. .not. neq_abfe_active ) then
-      wgt = EQ(istate)%lambda
+    if (neq_fused_step) then
+      ! Evaluate unscaled Boresch energy/forces once; scale forces to lambda_{n+1}
+      ! and record exact delta for U(lambda_n) - U(lambda_{n+1}).
+      call eval_boresch(b_xA, b_xB, b_xC, b_x_a, b_x_b, b_x_c, &
+                        rstboresch(ir)%r0, rstboresch(ir)%thA0, rstboresch(ir)%thB0, &
+                        rstboresch(ir)%phA0, rstboresch(ir)%phB0, rstboresch(ir)%phC0, &
+                        rstboresch(ir)%kr, rstboresch(ir)%kthA, rstboresch(ir)%kthB, &
+                        rstboresch(ir)%kphA, rstboresch(ir)%kphB, rstboresch(ir)%kphC, &
+                        1.0_8, u_unscaled, &
+                        fb_A, fb_B, fb_C, fb_al, fb_bl, fb_cl, b_vals)
+      lam_r_curr = rstboresch(ir)%lambda_restr * neq_curr_lam_restr
+      energy_raw = lam_r_eff * u_unscaled
+      neq_curr_boresch_delta = neq_curr_boresch_delta + (lam_r_curr - lam_r_eff) * u_unscaled
+      wgt = lam_r_eff
     else
-      wgt = 1.0_8
+      call eval_boresch(b_xA, b_xB, b_xC, b_x_a, b_x_b, b_x_c, &
+                        rstboresch(ir)%r0, rstboresch(ir)%thA0, rstboresch(ir)%thB0, &
+                        rstboresch(ir)%phA0, rstboresch(ir)%phB0, rstboresch(ir)%phC0, &
+                        rstboresch(ir)%kr, rstboresch(ir)%kthA, rstboresch(ir)%kthB, &
+                        rstboresch(ir)%kphA, rstboresch(ir)%kphB, rstboresch(ir)%kphC, &
+                        lam_r_eff, energy_raw, &
+                        fb_A, fb_B, fb_C, fb_al, fb_bl, fb_cl, b_vals)
+      if ( istate .ne. 0 .and. .not. neq_abfe_active ) then
+        wgt = EQ(istate)%lambda
+      else
+        wgt = 1.0_8
+      end if
     end if
 
     b_idx = (/ rstboresch(ir)%iA, rstboresch(ir)%iB, rstboresch(ir)%iC, &
@@ -16693,6 +18478,9 @@ subroutine pot_energy(calc_energy)
   ! Non-equilibrium switching locals (used only when equilibrium_simulation is .false.);
   ! old_lambda is real(8) so the endpoint round-trips exactly.
   real(8)                                 :: old_lambda(2), lam(2), lam_next(2), dU, born_eff
+#if defined(USE_MPI)
+  real(8)                                 :: neq_curr_send(8), neq_curr_recv(8)
+#endif
 #if defined (PROFILING)
   real(8)                                 :: start_loop_time1
   real(8)                                 :: start_loop_time2
@@ -16765,6 +18553,16 @@ subroutine pot_energy(calc_energy)
 
   !reset derivatives ---
   d(:) = 0.
+  if (neq_fused_step) then
+    neq_curr_qp_el  = 0.0_8
+    neq_curr_qp_vdw = 0.0_8
+    neq_curr_qw_el  = 0.0_8
+    neq_curr_qw_vdw = 0.0_8
+    neq_curr_qq_el  = 0.0_8
+    neq_curr_qq_vdw = 0.0_8
+    neq_curr_boresch_delta = 0.0_8
+  end if
+  call update_qeff()
 
   ! --- calculate the potential energy and derivatives ---
   ! *** nonbonds distribueras
@@ -16856,6 +18654,23 @@ subroutine pot_energy(calc_energy)
     call gather_nonbond
 #endif
   end if
+
+#if defined(USE_MPI)
+  if (neq_fused_step) then
+    neq_curr_send(1:2) = neq_curr_qp_el(1:2)
+    neq_curr_send(3:4) = neq_curr_qp_vdw(1:2)
+    neq_curr_send(5:6) = neq_curr_qw_el(1:2)
+    neq_curr_send(7:8) = neq_curr_qw_vdw(1:2)
+    call MPI_Reduce(neq_curr_send, neq_curr_recv, 8, MPI_REAL8, MPI_SUM, 0, MPI_COMM_WORLD, ierr)
+    if (ierr .ne. 0) call die('pot_energy/MPI_Reduce neq_curr')
+    if (nodeid .eq. 0) then
+      neq_curr_qp_el(1:2)  = neq_curr_recv(1:2)
+      neq_curr_qp_vdw(1:2) = neq_curr_recv(3:4)
+      neq_curr_qw_el(1:2)  = neq_curr_recv(5:6)
+      neq_curr_qw_vdw(1:2) = neq_curr_recv(7:8)
+    end if
+  end if
+#endif
 
   if (nodeid .eq. 0) then
 #if (USE_MPI)
@@ -19653,6 +21468,7 @@ subroutine new_potential( old )
 
   !reset derivatives ---
   d(:) = 0.0
+  call update_qeff()
 
 #if defined (USE_MPI)
   !First post recieves for gathering data from slaves
@@ -20088,26 +21904,70 @@ subroutine write_boresch_log
 end subroutine write_boresch_log
 
 
-pure real(8) function neq_qcrg(iq, istate) result(qval)
+pure real(8) function neq_qcrg_at(iq, istate, lam_elec) result(qval)
   integer, intent(in) :: iq, istate
+  real(8), intent(in) :: lam_elec
   if (neq_abfe_active .and. .not. neq_cfg%coupled_lambda .and. nstates == 2) then
     if (lambda_dependent_softcore() .and. .not. softcore_enabled(iq, istate)) then
       qval = real(qcrg(iq, istate), 8)
     else
-      qval = neq_lam_elec * real(qcrg(iq, 1), 8) + &
-             (1.0_8 - neq_lam_elec) * real(qcrg(iq, 2), 8)
+      qval = lam_elec * real(qcrg(iq, 1), 8) + &
+             (1.0_8 - lam_elec) * real(qcrg(iq, 2), 8)
     end if
   else
     qval = real(qcrg(iq, istate), 8)
   end if
+end function neq_qcrg_at
+
+
+pure real(8) function neq_qcrg(iq, istate) result(qval)
+  integer, intent(in) :: iq, istate
+  qval = neq_qcrg_at(iq, istate, neq_lam_elec)
 end function neq_qcrg
 
 
-pure real(8) function neq_effective_born_energy() result(e_born)
+subroutine update_qeff()
+  ! PERF-3(c): hoist neq_qcrg out of innermost Q-protein, Q-water, and Q-Q loops.
+  integer :: iq, istate
+  if (nqat <= 0 .or. nstates <= 0) return
+  if (.not. allocated(qeff)) then
+    allocate(qeff(nqat, nstates), stat=alloc_status)
+    call check_alloc('qeff')
+    qeff_ready = .false.
+  end if
+  if (.not. qeff_ready .or. neq_abfe_active) then
+    do istate = 1, nstates
+      do iq = 1, nqat
+        qeff(iq, istate) = neq_qcrg_at(iq, istate, neq_lam_elec)
+      end do
+    end do
+    qeff_ready = .true.
+  end if
+  if (neq_fused_step) then
+    if (.not. allocated(qeff_curr)) then
+      allocate(qeff_curr(nqat, nstates), stat=alloc_status)
+      call check_alloc('qeff_curr')
+    end if
+    do istate = 1, nstates
+      do iq = 1, nqat
+        qeff_curr(iq, istate) = neq_qcrg_at(iq, istate, neq_curr_lam_elec)
+      end do
+    end do
+  end if
+end subroutine update_qeff
+
+
+pure real(8) function neq_effective_born_energy_at(lam_elec) result(e_born)
+  real(8), intent(in) :: lam_elec
   real(8) :: q_eff_tot
-  q_eff_tot = neq_lam_elec * q_region_state(1) + &
-              (1.0_8 - neq_lam_elec) * q_region_state(2)
+  q_eff_tot = lam_elec * q_region_state(1) + &
+              (1.0_8 - lam_elec) * q_region_state(2)
   e_born = born_self_energy(born_crg_env + q_eff_tot, born_C)
+end function neq_effective_born_energy_at
+
+
+pure real(8) function neq_effective_born_energy() result(e_born)
+  e_born = neq_effective_born_energy_at(neq_lam_elec)
 end function neq_effective_born_energy
 
 
@@ -20257,42 +22117,100 @@ subroutine write_neq_work_header
 end subroutine write_neq_work_header
 
 
+subroutine neq_abfe_record_fused_work(step_idx)
+  ! PERF-5 + F8: Record exact discrete work dW = U_Q(x_n, lambda_{n+1}) - U_Q(x_n, lambda_n)
+  ! from the single fused pot_energy pass whose forces are already at lambda_{n+1}.
+  integer, intent(in) :: step_idx
+  real(8) :: u_next, u_curr, dw, u_prog
+  real(8) :: qbond_s, qx_curr_s, restr_curr_s
+  integer :: s
+
+  if (nodeid /= 0) return
+
+  u_next = 0.0_8
+  u_curr = 0.0_8
+  do s = 1, 2
+    qbond_s = EQ(s)%q%bond + EQ(s)%q%angle + EQ(s)%q%torsion + EQ(s)%q%improper
+    u_next = u_next + EQ(s)%lambda * (qbond_s + EQ(s)%qx%el + EQ(s)%qx%vdw + EQ(s)%restraint)
+
+    qx_curr_s = neq_curr_qq_el(s) + neq_curr_qp_el(s) + neq_curr_qw_el(s) + &
+                neq_curr_qq_vdw(s) + neq_curr_qp_vdw(s) + neq_curr_qw_vdw(s)
+    restr_curr_s = EQ(s)%restraint + neq_curr_boresch_delta
+    u_curr = u_curr + neq_curr_lam_state(s) * (qbond_s + qx_curr_s + restr_curr_s)
+  end do
+
+  if (perstate_born) then
+    if (.not. neq_cfg%coupled_lambda) then
+      u_next = u_next + neq_effective_born_energy_at(neq_lam_elec)
+      u_curr = u_curr + neq_effective_born_energy_at(neq_curr_lam_elec)
+    else
+      u_next = u_next + dot_product(EQ(1:2)%lambda, born_self_state(1:2))
+      u_curr = u_curr + dot_product(neq_curr_lam_state(1:2), born_self_state(1:2))
+    end if
+  end if
+
+  dw = u_next - u_curr
+  neq_work_total = neq_work_total + dw
+  if (mod(step_idx + 1, neq_cfg%work_interval) == 0 .or. step_idx == nsteps - 1) then
+    u_prog = real(step_idx + 1, 8) / real(nsteps, 8)
+    write(neq_work_unit, '(i10,6(1x,es24.16))') step_idx + 1, u_prog, &
+      neq_lam_restr, neq_lam_elec, neq_lam_vdw, dw, neq_work_total
+    flush(neq_work_unit)
+  end if
+end subroutine neq_abfe_record_fused_work
+
+
 subroutine neq_abfe_step_work(step_idx)
-  ! Evaluate U_Q(x_n, lambda(step_idx+1)) - U_Q(x_n, lambda(step_idx)) on the exact
-  ! frozen coordinates x_n before the integrator advances x_n -> x_{n+1}.
-  ! Uses neq_q_only_eval=.true. to skip lambda-independent environment nonbonds
-  ! (pp, pw, ww, LRF), classical bonds, and SCAAS boundary restraints (~2x speedup
-  ! with identical bit-for-bit discrete work).
+  ! Fallback exact discrete work evaluator for non-fused paths (PBC or legacy
+  ! softcore). Uses persistent module-level buffers (PERF-5) and Crooks
+  ! switch-then-propagate (F8): the main pot_energy call already evaluated
+  ! forces and energies at lambda(step_idx+1); here we evaluate only the
+  ! Q-only energy at lambda(step_idx) to form dW = U_Q(lambda_{n+1}) - U_Q(lambda_n),
+  ! then restore lambda_{n+1} energies and forces for propagation.
   integer, intent(in) :: step_idx
   type(energies) :: saved_E
-  type(q_energies), allocatable :: saved_EQ(:)
-  real(8), allocatable :: saved_d(:)
   real(8) :: saved_lam_restr, saved_lam_elec, saved_lam_vdw
   real(8) :: u_curr, u_next, dw, u_prog
 
   if (neq_q_only_eval) call die('neq_abfe_step_work entered with neq_q_only_eval already active')
-  allocate(saved_EQ(nstates), saved_d(size(d)))
+  if (.not. allocated(neq_saved_EQ)) then
+    allocate(neq_saved_EQ(nstates), stat=alloc_status)
+    call check_alloc('neq_saved_EQ')
+  else if (size(neq_saved_EQ) /= nstates) then
+    deallocate(neq_saved_EQ)
+    allocate(neq_saved_EQ(nstates), stat=alloc_status)
+    call check_alloc('neq_saved_EQ')
+  end if
+  if (.not. allocated(neq_saved_d)) then
+    allocate(neq_saved_d(size(d)), stat=alloc_status)
+    call check_alloc('neq_saved_d')
+  else if (size(neq_saved_d) /= size(d)) then
+    deallocate(neq_saved_d)
+    allocate(neq_saved_d(size(d)), stat=alloc_status)
+    call check_alloc('neq_saved_d')
+  end if
+
   saved_E = E
-  saved_EQ = EQ
-  saved_d = d
+  neq_saved_EQ(1:nstates) = EQ(1:nstates)
+  neq_saved_d(1:size(d))  = d(1:size(d))
   saved_lam_restr = neq_lam_restr
   saved_lam_elec  = neq_lam_elec
   saved_lam_vdw   = neq_lam_vdw
   if (nodeid .eq. 0) then
-    u_curr = E%q%bond + E%q%angle + E%q%torsion + E%q%improper + &
+    u_next = E%q%bond + E%q%angle + E%q%torsion + E%q%improper + &
              E%qx%el + E%qx%vdw + E%restraint%protein
     if (perstate_born) then
       if (.not. neq_cfg%coupled_lambda .and. nstates == 2) then
-        u_curr = u_curr + neq_effective_born_energy()
+        u_next = u_next + neq_effective_born_energy()
       else
-        u_curr = u_curr + dot_product(EQ(1:nstates)%lambda, born_self_state(1:nstates))
+        u_next = u_next + dot_product(EQ(1:nstates)%lambda, born_self_state(1:nstates))
       end if
     end if
   end if
 
   foreign_hamiltonian_evaluation = .true.
   neq_q_only_eval = .true.
-  call eval_neq_schedule(step_idx + 1, nsteps, neq_cfg, neq_lam_restr, neq_lam_elec, neq_lam_vdw)
+  call eval_neq_schedule(step_idx, nsteps, neq_cfg, neq_lam_restr, neq_lam_elec, neq_lam_vdw)
   EQ(1)%lambda = neq_lam_vdw
   EQ(2)%lambda = 1.0_8 - neq_lam_vdw
   call pot_energy
@@ -20300,24 +22218,23 @@ subroutine neq_abfe_step_work(step_idx)
   foreign_hamiltonian_evaluation = .false.
 
   if (nodeid .eq. 0) then
-    u_next = E%potential
+    u_curr = E%potential
     dw = u_next - u_curr
     neq_work_total = neq_work_total + dw
     if (mod(step_idx + 1, neq_cfg%work_interval) == 0 .or. step_idx == nsteps - 1) then
       u_prog = real(step_idx + 1, 8) / real(nsteps, 8)
       write(neq_work_unit, '(i10,6(1x,es24.16))') step_idx + 1, u_prog, &
-        neq_lam_restr, neq_lam_elec, neq_lam_vdw, dw, neq_work_total
+        saved_lam_restr, saved_lam_elec, saved_lam_vdw, dw, neq_work_total
       flush(neq_work_unit)
     end if
   end if
 
   E = saved_E
-  EQ = saved_EQ
-  d = saved_d
+  EQ(1:nstates) = neq_saved_EQ(1:nstates)
+  d(1:size(d))  = neq_saved_d(1:size(d))
   neq_lam_restr = saved_lam_restr
   neq_lam_elec  = saved_lam_elec
   neq_lam_vdw   = saved_lam_vdw
-  deallocate(saved_EQ, saved_d)
 end subroutine neq_abfe_step_work
 
 

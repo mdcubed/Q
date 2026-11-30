@@ -15,10 +15,14 @@ module qsoftcore
   public :: gapsys_coulomb_radius
   public :: eval_gapsys_lj
   public :: eval_gapsys_coulomb
+  public :: gapsys_lj_energy, gapsys_coulomb_energy
+  public :: gapsys_lj_energy_r, gapsys_coulomb_energy_r
   public :: gapsys_lj_energy_difference
   public :: gapsys_coulomb_energy_difference
   public :: beutler_lj_radius, beutler_coulomb_radius
   public :: eval_beutler_lj, eval_beutler_coulomb
+  public :: eval_beutler_lj_r6, eval_beutler_coulomb_r2
+  public :: beutler_lj_energy_r6, beutler_coulomb_energy_r2
   public :: beutler_lj_energy_difference, beutler_coulomb_energy_difference
 
 contains
@@ -73,6 +77,81 @@ pure subroutine eval_beutler_coulomb(qq,r_sc,r2,energy,dVdr_over_r,exact_overlap
   energy = qq/sqrt(denominator)
   dVdr_over_r = -energy/denominator
 end subroutine
+
+pure subroutine eval_beutler_lj_r6(c12,c6,rsc6,r2,energy,dVdr_over_r,exact_overlap)
+  ! Unweighted Beutler LJ evaluator taking precomputed R^6 = alpha_LJ*sigma^6*(1-w)^2 directly.
+  real(8), intent(in) :: c12,c6,rsc6,r2
+  real(8), intent(out) :: energy,dVdr_over_r
+  logical, intent(out) :: exact_overlap
+  real(8) :: denominator,inv_d,va,vb
+  denominator = r2*r2*r2 + rsc6
+  exact_overlap = denominator <= 0.0_8
+  energy = 0.0_8
+  dVdr_over_r = 0.0_8
+  if(c12 == 0.0_8 .and. c6 == 0.0_8) return
+  if(exact_overlap) then
+    energy = huge(energy)
+    return
+  end if
+  inv_d = 1.0_8/denominator
+  va = c12*inv_d*inv_d
+  vb = c6*inv_d
+  energy = va-vb
+  dVdr_over_r = (-12.0_8*va+6.0_8*vb)*(r2*r2*inv_d)
+end subroutine
+
+pure subroutine eval_beutler_coulomb_r2(qq,rsc2,r2,energy,dVdr_over_r,exact_overlap)
+  ! Unweighted Beutler Coulomb evaluator taking precomputed R^2 = alpha_C*(1-w)^2 directly.
+  real(8), intent(in) :: qq,rsc2,r2
+  real(8), intent(out) :: energy,dVdr_over_r
+  logical, intent(out) :: exact_overlap
+  real(8) :: denominator,inv_sq
+  denominator = r2 + rsc2
+  exact_overlap = denominator <= 0.0_8
+  energy = 0.0_8
+  dVdr_over_r = 0.0_8
+  if(qq == 0.0_8) return
+  if(exact_overlap) then
+    energy = sign(huge(energy),qq)
+    return
+  end if
+  inv_sq = 1.0_8/sqrt(denominator)
+  energy = qq*inv_sq
+  dVdr_over_r = -energy*(inv_sq*inv_sq)
+end subroutine
+
+pure real(8) function beutler_lj_energy_r6(c12,c6,rsc6,r6) result(energy)
+  ! Energy-only Beutler LJ evaluator taking r6 = r^6 and rsc6 = R^6.
+  real(8), intent(in) :: c12,c6,rsc6,r6
+  real(8) :: denominator,inv_d
+  if(c12 == 0.0_8 .and. c6 == 0.0_8) then
+    energy = 0.0_8
+    return
+  end if
+  denominator = r6 + rsc6
+  if(denominator <= 0.0_8) then
+    energy = huge(energy)
+    return
+  end if
+  inv_d = 1.0_8/denominator
+  energy = (c12*inv_d - c6)*inv_d
+end function
+
+pure real(8) function beutler_coulomb_energy_r2(qq,rsc2,r2) result(energy)
+  ! Energy-only Beutler Coulomb evaluator taking r2 = r^2 and rsc2 = R^2.
+  real(8), intent(in) :: qq,rsc2,r2
+  real(8) :: denominator
+  if(qq == 0.0_8) then
+    energy = 0.0_8
+    return
+  end if
+  denominator = r2 + rsc2
+  if(denominator <= 0.0_8) then
+    energy = sign(huge(energy),qq)
+    return
+  end if
+  energy = qq/sqrt(denominator)
+end function
 
 pure real(8) function beutler_lj_energy_difference(c12,c6,source_r,target_r,r2) result(delta)
   real(8), intent(in) :: c12,c6,source_r,target_r,r2
@@ -259,6 +338,72 @@ pure real(8) function gapsys_coulomb_energy(qq_energy, r_sc, r2)
     end if
   end if
 end function gapsys_coulomb_energy
+
+
+pure real(8) function gapsys_lj_energy_r(c12, c6, r_sc, r2, r)
+  ! Energy-only Gapsys LJ evaluator using a precomputed r = sqrt(r2).
+  real(8), intent(in) :: c12, c6, r_sc, r2, r
+  real(8) :: invr2, invr6, inv, inv2, inv6, inv7, inv8, inv12, inv13, inv14
+  real(8) :: a_lj, b_lj, c_lj
+
+  if(c12 == 0.0_8 .and. c6 == 0.0_8) then
+    gapsys_lj_energy_r = 0.0_8
+  else if(r2 <= 0.0_8) then
+    if(r_sc <= 0.0_8) then
+      gapsys_lj_energy_r = huge(gapsys_lj_energy_r)
+    else
+      inv = 1.0_8/r_sc
+      inv2 = inv*inv
+      inv6 = inv2*inv2*inv2
+      inv12 = inv6*inv6
+      gapsys_lj_energy_r = 91.0_8*c12*inv12 - 28.0_8*c6*inv6
+    end if
+  else if(r_sc > 0.0_8 .and. r < r_sc) then
+    inv = 1.0_8/r_sc
+    inv2 = inv*inv
+    inv6 = inv2*inv2*inv2
+    inv7 = inv6*inv
+    inv8 = inv6*inv2
+    inv12 = inv6*inv6
+    inv13 = inv12*inv
+    inv14 = inv12*inv2
+    a_lj = 78.0_8*c12*inv14 - 21.0_8*c6*inv8
+    b_lj = 168.0_8*c12*inv13 - 48.0_8*c6*inv7
+    c_lj = 91.0_8*c12*inv12 - 28.0_8*c6*inv6
+    gapsys_lj_energy_r = a_lj*r2 - b_lj*r + c_lj
+  else
+    invr2 = 1.0_8/r2
+    invr6 = invr2*invr2*invr2
+    gapsys_lj_energy_r = c12*invr6*invr6 - c6*invr6
+  end if
+end function gapsys_lj_energy_r
+
+
+pure real(8) function gapsys_coulomb_energy_r(qq_energy, r_sc, r2, r)
+  ! Energy-only Gapsys Coulomb evaluator using a precomputed r = sqrt(r2).
+  real(8), intent(in) :: qq_energy, r_sc, r2, r
+  real(8) :: inv, inv2, inv3, a_q, b_q, c_q
+
+  if(qq_energy == 0.0_8) then
+    gapsys_coulomb_energy_r = 0.0_8
+  else if(r2 <= 0.0_8) then
+    if(r_sc <= 0.0_8) then
+      gapsys_coulomb_energy_r = sign(huge(gapsys_coulomb_energy_r), qq_energy)
+    else
+      gapsys_coulomb_energy_r = 3.0_8*qq_energy/r_sc
+    end if
+  else if(r_sc > 0.0_8 .and. r < r_sc) then
+    inv = 1.0_8/r_sc
+    inv2 = inv*inv
+    inv3 = inv2*inv
+    a_q = qq_energy*inv3
+    b_q = 3.0_8*qq_energy*inv2
+    c_q = 3.0_8*qq_energy*inv
+    gapsys_coulomb_energy_r = a_q*r2 - b_q*r + c_q
+  else
+    gapsys_coulomb_energy_r = qq_energy/r
+  end if
+end function gapsys_coulomb_energy_r
 
 
 pure real(8) function gapsys_lj_energy_difference(c12, c6, r_sc_source, r_sc_target, r2)
