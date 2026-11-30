@@ -236,7 +236,11 @@ def build_analyze_parser() -> argparse.ArgumentParser:
         "--symmetry-correction",
         choices=["off", "anchor"],
         default=None,
-        help="Optional post-hoc symmetry override ('off' zeros manifest dG_sym; default reads run_manifest.json)",
+        help=(
+            "Optional post-hoc symmetry override ('off' zeros manifest dG_sym; 'anchor' recomputes "
+            "proper 3D anchor-orbit symmetry from boresch_params.json + complex_merged.pdb + ligand; "
+            "default reads run_manifest.json)"
+        ),
     )
     parser.add_argument(
         "--ligand-sigma",

@@ -41,6 +41,7 @@ from .restraint_math import (
     ligand_symmetry_number,
     numerical_dg_restr,
     resolve_ligand_symmetry,
+    resolve_posthoc_project_symmetry,
     symmetry_correction_kcal,
 )
 from .setup import QABFEConfig, QABFESetup
@@ -88,6 +89,7 @@ __all__ = [
     "read_boresch_log",
     "read_q_energy_file",
     "resolve_ligand_symmetry",
+    "resolve_posthoc_project_symmetry",
     "select_boresch_anchors",
     "select_coion_water",
     "solve_bar",

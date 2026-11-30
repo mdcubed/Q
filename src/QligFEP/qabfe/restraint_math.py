@@ -529,6 +529,109 @@ def resolve_ligand_symmetry(
     raise ValueError(f"Unsupported symmetry_correction mode: {method!r}; expected 'off' or 'anchor'")
 
 
+def resolve_posthoc_project_symmetry(
+    project_dir: str | Path,
+    manifest: Mapping[str, Any],
+    *,
+    mode: str = "abfe",
+    boresch_params: BoreschParams | None = None,
+    temperature: float = 298.15,
+    symmetry_correction: str | None = None,
+    ligand_sigma: int | None = None,
+) -> tuple[int, float, str]:
+    """Resolve ``(ligand_sigma, dg_sym_kcal, sigma_method)`` during post-hoc ABFE analysis.
+
+    - ``ligand_sigma`` supplied -> manual override ``-k_B T ln(ligand_sigma)``.
+    - ``symmetry_correction is None`` -> read ``dg_sym_kcal`` from ``run_manifest.json``.
+    - ``symmetry_correction == "off"`` -> zero out symmetry correction ``(1, 0.0, "off")``.
+    - ``symmetry_correction == "anchor"`` -> recompute proper 3D rigid-body anchor orbit
+      from ``boresch_params.json``, ``complex/complex_merged.pdb``, and the ligand structure
+      file recorded in ``run_manifest.json`` (raises ``ValueError`` if required inputs are missing).
+    """
+    if ligand_sigma is not None:
+        return resolve_ligand_symmetry(None, ligand_sigma=ligand_sigma, temperature=temperature)
+
+    if symmetry_correction is None:
+        dg_sym = float(manifest.get("dg_sym_kcal", 0.0))
+        eff_sigma = int(manifest.get("ligand_sigma", manifest.get("sigma_lig", 1)))
+        sigma_method = str(manifest.get("sigma_method", "off" if dg_sym == 0.0 else "legacy"))
+        return eff_sigma, dg_sym, sigma_method
+
+    if symmetry_correction == "off":
+        return 1, 0.0, "off"
+
+    if symmetry_correction != "anchor":
+        raise ValueError(
+            f"Unsupported symmetry_correction mode: {symmetry_correction!r}; expected None, 'off', or 'anchor'"
+        )
+
+    if mode == "hydration":
+        return 1, 0.0, "anchor"
+
+    pdir = Path(project_dir)
+    if boresch_params is None:
+        bp_path = pdir / "boresch_params.json"
+        if not bp_path.is_file():
+            raise ValueError(
+                f"Post-hoc symmetry_correction='anchor' requires boresch_params.json in {pdir}; "
+                "use --ligand-sigma N or --symmetry-correction off instead."
+            )
+        import json as _json
+
+        boresch_params = BoreschParams.from_dict(_json.loads(bp_path.read_text()))
+
+    complex_pdb: Path | None = None
+    for rel in (Path("complex") / "complex_merged.pdb", Path("2.complex") / "complex_merged.pdb"):
+        cand = pdir / rel
+        if cand.is_file():
+            complex_pdb = cand
+            break
+    if complex_pdb is None:
+        raise ValueError(
+            f"Post-hoc symmetry_correction='anchor' requires complex/complex_merged.pdb in {pdir}; "
+            "use --ligand-sigma N or --symmetry-correction off instead."
+        )
+
+    serial_xyz: dict[int, list[float]] = {}
+    for line in complex_pdb.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith(("ATOM  ", "HETATM")) and len(line) >= 54:
+            try:
+                ser = int(line[6:11])
+                serial_xyz[ser] = [float(line[30:38]), float(line[38:46]), float(line[46:54])]
+            except ValueError:
+                continue
+
+    anchor_serials = (int(boresch_params.ia), int(boresch_params.ib), int(boresch_params.ic))
+    missing = [s for s in anchor_serials if s not in serial_xyz]
+    if missing:
+        raise ValueError(
+            f"Anchor serial(s) {missing} not found in {complex_pdb} for post-hoc symmetry_correction='anchor'."
+        )
+    anchor_xyz = [serial_xyz[s] for s in anchor_serials]
+
+    cfg = manifest.get("config", {}) if isinstance(manifest.get("config"), Mapping) else {}
+    sym_source: Path | None = None
+    for key in ("ligand_sdf", "ligand_pdb"):
+        raw = cfg.get(key)
+        if raw:
+            cand = Path(str(raw))
+            if cand.is_file():
+                sym_source = cand
+                break
+    if sym_source is None:
+        raise ValueError(
+            f"Post-hoc symmetry_correction='anchor' requires an existing ligand_sdf or ligand_pdb in "
+            f"run_manifest.json['config'] for {pdir}; use --ligand-sigma N or --symmetry-correction off instead."
+        )
+
+    return resolve_ligand_symmetry(
+        sym_source,
+        method="anchor",
+        anchor_coords=anchor_xyz,
+        temperature=temperature,
+    )
+
+
 def _calc_angles_deg(v1: np.ndarray, v2: np.ndarray) -> np.ndarray:
     """Angle in degrees between vectors `v1` and `v2` (shape `(..., 3)`)."""
     n1 = np.linalg.norm(v1, axis=-1)

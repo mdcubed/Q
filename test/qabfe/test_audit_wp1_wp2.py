@@ -463,3 +463,136 @@ def test_bonus50_resolve_eq_stage_md_params_eq5_bath_coupling(timestep: str):
     dt, bc, _ = resolve_eq_stage_md_params(timestep, 5)
     assert bc == pytest.approx(10.0)
     assert dt / bc < 0.5
+
+
+def test_f1_posthoc_analyze_symmetry_anchor_off_manual_and_error(tmp_path: Path):
+    """Post-hoc symmetry_correction='anchor' in analyze_abfe & analyze_neq_abfe genuinely recomputes sigma_eff."""
+    from rdkit import Chem
+
+    from QligFEP.qabfe.analysis import analyze_abfe
+    from QligFEP.qabfe.neq import analyze_neq_abfe
+    from QligFEP.qabfe.restraint_math import KB_KCAL
+
+    T = 298.15
+    # Create a 3D benzene SDF + complex_merged.pdb with 3 protein atoms (serials 1..3) + benzene (serials 4..15)
+    benz = _embed_3d("c1ccccc1", seed=7)
+    benz_sdf = tmp_path / "benzene.sdf"
+    w = Chem.SDWriter(str(benz_sdf))
+    w.write(benz)
+    w.close()
+
+    conf = benz.GetConformer()
+    pdb_lines = [
+        "ATOM      1  CA  ALA A   1       0.000   0.000   5.000  1.00  0.00           C",
+        "ATOM      2  CA  ALA A   2       1.500   0.000   5.000  1.00  0.00           C",
+        "ATOM      3  CA  ALA A   3       1.500   1.500   5.000  1.00  0.00           C",
+    ]
+    heavy_serials: list[int] = []
+    for idx in range(benz.GetNumAtoms()):
+        serial = 4 + idx
+        atom = benz.GetAtomWithIdx(idx)
+        pos = conf.GetAtomPosition(idx)
+        sym = atom.GetSymbol()
+        if atom.GetAtomicNum() > 1:
+            heavy_serials.append(serial)
+        pdb_lines.append(
+            f"HETATM{serial:5d}  {sym}{idx + 1:<2d} LIG A   2    "
+            f"{pos.x:8.3f}{pos.y:8.3f}{pos.z:8.3f}  1.00  0.00          {sym:>2s}"
+        )
+
+    boresch = {
+        "iA": 1, "iB": 2, "iC": 3,
+        "ia": heavy_serials[0], "ib": heavy_serials[1], "ic": heavy_serials[2],
+        "r0": 5.0, "thA0_deg": 90.0, "thB0_deg": 90.0,
+        "phA0_deg": 0.0, "phB0_deg": 0.0, "phC0_deg": 0.0,
+        "kr": 10.0, "kthA": 10.0, "kthB": 10.0, "kphA": 10.0, "kphB": 10.0, "kphC": 10.0,
+    }
+
+    # --- 1) Equilibrium project (analyze_abfe) with stale legacy dg_sym_kcal = -1.88 ---
+    eq_proj = tmp_path / "eq_proj"
+    (eq_proj / "complex").mkdir(parents=True)
+    (eq_proj / "complex" / "complex_merged.pdb").write_text("\n".join(pdb_lines) + "\n")
+    (eq_proj / "boresch_params.json").write_text(json.dumps(boresch))
+    manifest_eq = {
+        "mode": "abfe",
+        "sigma_lig": 24,
+        "dg_sym_kcal": -1.88,
+        "dg_restr_on_bulk_kcal": 7.0,
+        "config": {"ligand_sdf": str(benz_sdf), "replicates": 1},
+        "stages": {"water/1.elec": {"lambdas": [0.0, 1.0]}},
+    }
+    (eq_proj / "run_manifest.json").write_text(json.dumps(manifest_eq))
+    fhe_dir = eq_proj / "water" / "1.elec" / "FEP1" / "298.15" / "1"
+    fhe_dir.mkdir(parents=True)
+    for stem, src_l2 in (("md_1000_0000", 0.0), ("md_0000_1000", 1.0)):
+        rows = [
+            "# Q_FOREIGN_WORKS_V2",
+            "# target_state2_weights 0.0000 1.0000",
+            "# units kcal/mol",
+        ]
+        for s in range(1, 21):
+            d0 = 0.0 if src_l2 == 0.0 else -1.0
+            d1 = 1.0 if src_l2 == 0.0 else 0.0
+            rows.append(f"{s * 100:8d} {1.0 - src_l2:8.4f} {src_l2:8.4f} {d0:12.6f} {d1:12.6f}")
+        (fhe_dir / f"{stem}.fhe").write_text("\n".join(rows) + "\n")
+
+    res_legacy = analyze_abfe(eq_proj, temperature=T)
+    assert res_legacy["dg_sym_kcal"] == pytest.approx(-1.88)
+
+    res_off = analyze_abfe(eq_proj, temperature=T, symmetry_correction="off")
+    assert res_off["sigma_method"] == "off"
+    assert res_off["ligand_sigma"] == 1
+    assert res_off["dg_sym_kcal"] == pytest.approx(0.0, abs=1e-12)
+
+    res_anchor = analyze_abfe(eq_proj, temperature=T, symmetry_correction="anchor")
+    assert res_anchor["sigma_method"] == "anchor"
+    assert res_anchor["ligand_sigma"] == 12
+    assert res_anchor["dg_sym_kcal"] == pytest.approx(-KB_KCAL * T * math.log(12.0), abs=1e-9)
+    assert res_anchor["dG_bind_kcal"] == pytest.approx(res_off["dG_bind_kcal"] + res_anchor["dg_sym_kcal"], abs=1e-9)
+
+    res_manual = analyze_abfe(eq_proj, temperature=T, ligand_sigma=2)
+    assert res_manual["sigma_method"] == "manual"
+    assert res_manual["ligand_sigma"] == 2
+    assert res_manual["dg_sym_kcal"] == pytest.approx(-KB_KCAL * T * math.log(2.0), abs=1e-9)
+
+    # Missing boresch_params.json must raise ValueError (never silently fall back to legacy dg_sym_kcal)
+    (eq_proj / "boresch_params.json").unlink()
+    with pytest.raises(ValueError, match="boresch_params.json"):
+        analyze_abfe(eq_proj, temperature=T, symmetry_correction="anchor")
+
+    # --- 2) NEQ project (analyze_neq_abfe) ---
+    neq_proj = tmp_path / "neq_proj"
+    (neq_proj / "complex").mkdir(parents=True)
+    (neq_proj / "complex" / "complex_merged.pdb").write_text("\n".join(pdb_lines) + "\n")
+    (neq_proj / "boresch_params.json").write_text(json.dumps(boresch))
+    manifest_neq = {
+        "protocol": "neq",
+        "mode": "abfe",
+        "sigma_lig": 24,
+        "dg_sym_kcal": -1.88,
+        "dg_restr_on_bulk_kcal": 7.0,
+        "config": {"ligand_sdf": str(benz_sdf)},
+    }
+    (neq_proj / "run_manifest.json").write_text(json.dumps(manifest_neq))
+    for leg, w_val in (("water", 2.0), ("complex", 10.0)):
+        for direction, sign in (("forward", 1.0), ("reverse", -1.0)):
+            wdir = neq_proj / leg / direction / "298.15" / "1"
+            wdir.mkdir(parents=True)
+            for sw in range(1, 6):
+                val = sign * w_val + 0.05 * (sw - 3)
+                (wdir / f"switch_{sw}.work").write_text(
+                    f"# Q_NEQ_ABFE_WORK_V1\n# direction {direction}\n"
+                    f"100 1.0 1.0 0.0 0.0 {val:.6f} {val:.6f}\n"
+                    f"# FINAL_WORK {val:.6f}\n"
+                )
+
+    neq_off = analyze_neq_abfe(neq_proj, temperature=T, n_boot=20, symmetry_correction="off")
+    assert neq_off["sigma_method"] == "off"
+    assert neq_off["dg_sym_kcal"] == pytest.approx(0.0, abs=1e-12)
+
+    neq_anchor = analyze_neq_abfe(neq_proj, temperature=T, n_boot=20, symmetry_correction="anchor")
+    assert neq_anchor["sigma_method"] == "anchor"
+    assert neq_anchor["ligand_sigma"] == 12
+    assert neq_anchor["dg_sym_kcal"] == pytest.approx(-KB_KCAL * T * math.log(12.0), abs=1e-9)
+    assert neq_anchor["dG_bind_kcal"] == pytest.approx(neq_off["dG_bind_kcal"] + neq_anchor["dg_sym_kcal"], abs=1e-9)
+

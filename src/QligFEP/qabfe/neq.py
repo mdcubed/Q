@@ -63,6 +63,7 @@ from .restraint_math import (
     ligand_symmetry_correction,
     ligand_symmetry_number,
     resolve_ligand_symmetry,
+    resolve_posthoc_project_symmetry,
     symmetry_correction_kcal,
 )
 from .setup import _merge_prm_files, _parse_lib_atoms, _parse_pdb_coords
@@ -2431,18 +2432,15 @@ def analyze_neq_abfe(
     if dg_restr_bulk == 0.0 and boresch_params is not None:
         dg_restr_bulk = analytical_dg_restr(boresch_params, temperature=temperature)
     dg_complex_restr = float(manifest.get("dg_complex_restr_kcal", 0.0))
-    if ligand_sigma is not None:
-        eff_sigma, dg_sym, sigma_method = resolve_ligand_symmetry(
-            None,
-            ligand_sigma=ligand_sigma,
-            temperature=temperature,
-        )
-    elif symmetry_correction == "off":
-        eff_sigma, dg_sym, sigma_method = 1, 0.0, "off"
-    else:
-        dg_sym = float(manifest.get("dg_sym_kcal", 0.0))
-        eff_sigma = int(manifest.get("ligand_sigma", manifest.get("sigma_lig", 1)))
-        sigma_method = str(manifest.get("sigma_method", "off" if dg_sym == 0.0 else "legacy"))
+    eff_sigma, dg_sym, sigma_method = resolve_posthoc_project_symmetry(
+        pdir,
+        manifest,
+        mode=mode,
+        boresch_params=boresch_params,
+        temperature=temperature,
+        symmetry_correction=symmetry_correction,
+        ligand_sigma=ligand_sigma,
+    )
     dg_charge_water = float(manifest.get("dg_charge_water_kcal", 0.0))
     dg_charge_complex = float(manifest.get("dg_charge_complex_kcal", 0.0))
     dg_charge = float(manifest.get("dg_charge_kcal", dg_charge_complex - dg_charge_water))

@@ -67,7 +67,7 @@ def test_templates_preserve_2fs_defaults_and_support_4fs_hmr_cpu_opt():
 
     eq_4fs = get_equilibration_configs("4fs", shell_radius=25, hmr_mass=3.024, fast_nonbond="on")
     assert [s.params.stepsize for s in eq_4fs] == [0.1, 1.0, 2.0, 2.0, 4.0]
-    assert [s.params.bath_coupling for s in eq_4fs] == [0.2, 2.0, 2.0, 2.0, 4.0]
+    assert [s.params.bath_coupling for s in eq_4fs] == [0.2, 2.0, 2.0, 2.0, 10.0]
     assert [s.params.interval_non_bond for s in eq_4fs] == [25, 25, 25, 25, 12]
     assert eq_4fs[0].params.constrain_hydrogens is False
     for stage in eq_4fs:
@@ -80,7 +80,7 @@ def test_templates_preserve_2fs_defaults_and_support_4fs_hmr_cpu_opt():
 
     eq_3fs = get_equilibration_configs("3fs", shell_radius=25, hmr_mass=2.5, fast_nonbond="on")
     assert [s.params.stepsize for s in eq_3fs] == [0.1, 1.0, 2.0, 2.0, 3.0]
-    assert [s.params.bath_coupling for s in eq_3fs] == [0.2, 2.0, 2.0, 2.0, 3.0]
+    assert [s.params.bath_coupling for s in eq_3fs] == [0.2, 2.0, 2.0, 2.0, 10.0]
     assert [s.params.interval_non_bond for s in eq_3fs] == [25, 25, 25, 25, 16]
     assert eq_3fs[4].params.steps == 33333
     assert eq_3fs[4].params.hmr_qatoms is True
