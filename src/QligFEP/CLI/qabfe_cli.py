@@ -76,6 +76,18 @@ def build_setup_parser() -> argparse.ArgumentParser:
         help="Node-local scratch base directory (e.g. /scratch, or 'off' to disable; default: cluster profile)",
     )
     parser.add_argument("--lig-resname", default="LIG")
+    parser.add_argument(
+        "--symmetry-correction",
+        choices=["off", "anchor"],
+        default="off",
+        help="Ligand rotational symmetry correction mode (default: off -> dG_sym = 0; anchor -> proper 3D anchor orbit)",
+    )
+    parser.add_argument(
+        "--ligand-sigma",
+        type=int,
+        default=None,
+        help="Manual override for ligand symmetry number sigma_lig (>= 1; sets sigma_method=manual)",
+    )
     parser.add_argument("--cysbond", default="auto", help="Disulfide bonds: 'auto', 'none', or '81_160,246_250'")
     parser.add_argument("--eq-steps", type=int, default=None, help="Steps per eq1..eq4 stage")
     parser.add_argument("--eq-final-steps", type=int, default=None, help="Steps for eq5 stage")
@@ -132,6 +144,8 @@ def main_setup(argv: list[str] | None = None) -> None:
             n_switches=args.n_switches,
             switch_steps=args.switch_steps,
             work_interval=args.work_interval,
+            symmetry_correction=args.symmetry_correction,
+            ligand_sigma=args.ligand_sigma,
             lig_resname=args.lig_resname,
             cysbond=args.cysbond,
             smoke=args.smoke,
@@ -177,6 +191,8 @@ def main_setup(argv: list[str] | None = None) -> None:
         nb_precision=args.nb_precision,
         compact_outputs=getattr(args, "compact_outputs", None),
         scratch_dir=getattr(args, "scratch_dir", None),
+        symmetry_correction=args.symmetry_correction,
+        ligand_sigma=args.ligand_sigma,
         lig_resname=args.lig_resname,
         cysbond=args.cysbond,
         smoke=args.smoke,
@@ -216,6 +232,18 @@ def build_analyze_parser() -> argparse.ArgumentParser:
     parser.add_argument("--skip", type=int, default=0, help="Initial samples to discard per window (eq)")
     parser.add_argument("--stride", type=int, default=1, help="Sample stride (eq)")
     parser.add_argument("--n-boot", type=int, default=200, help="Bootstrap resamples (neq)")
+    parser.add_argument(
+        "--symmetry-correction",
+        choices=["off", "anchor"],
+        default=None,
+        help="Optional post-hoc symmetry override ('off' zeros manifest dG_sym; default reads run_manifest.json)",
+    )
+    parser.add_argument(
+        "--ligand-sigma",
+        type=int,
+        default=None,
+        help="Optional post-hoc manual ligand symmetry number override (>= 1)",
+    )
     parser.add_argument("-o", "--output-dir", type=Path, default=None, help="Output directory (defaults to project_dir)")
     parser.add_argument("--json", action="store_true", help="Print JSON summary instead of text table")
     return parser
@@ -230,6 +258,8 @@ def main_analyze(argv: list[str] | None = None) -> None:
             temperature=args.temperature,
             n_boot=args.n_boot,
             output_dir=args.output_dir,
+            symmetry_correction=args.symmetry_correction,
+            ligand_sigma=args.ligand_sigma,
         )
     else:
         res = analyze_abfe(
@@ -238,6 +268,8 @@ def main_analyze(argv: list[str] | None = None) -> None:
             skip=args.skip,
             stride=args.stride,
             output_dir=args.output_dir,
+            symmetry_correction=args.symmetry_correction,
+            ligand_sigma=args.ligand_sigma,
         )
     if args.json:
         print(json.dumps(res, indent=2))

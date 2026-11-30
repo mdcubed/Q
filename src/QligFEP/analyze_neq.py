@@ -31,6 +31,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 from scipy.optimize import brentq
+from scipy.special import expit
 from scipy.stats import gaussian_kde, kendalltau, pearsonr, spearmanr
 
 from .analysis_plotting import create_ddG_plot
@@ -198,26 +199,41 @@ def _bracket_root(func, x0: float = 0.0, step: float = 1.0, max_expand: int = 10
     raise RuntimeError("Could not bracket the BAR root; check the work distributions")
 
 
-def bar_delta_f(work_forward, work_reverse, beta: float = 1.0) -> float:
+def bar_delta_f(
+    work_forward,
+    work_reverse,
+    beta: float = 1.0,
+    count_correction: bool = True,
+) -> float:
     """Bennett Acceptance Ratio estimate of the free energy difference.
 
-    Solves sum_i 1/(1+exp(beta*(Wf_i - dF))) = sum_j 1/(1+exp(beta*(Wr_j + dF))) for dF.
-    The work arrays are the switching works of the forward and reverse processes, in the
-    energy units matching ``beta`` (see ``beta_from_units``).
+    Solves::
 
-    This equal-weight form (no ln(n_F/n_R) sample-count term) matches the reference NEQ2
-    implementation. It is exact when the forward and reverse counts are balanced -- which they
-    are up to the handful of switches that fail per leg -- and keeps the estimate consistent
-    with the published values.
+        sum_i 1/(1 + exp(beta*(Wf_i - dF) + M)) = sum_j 1/(1 + exp(beta*(Wr_j + dF) - M))
+
+    for ``dF``, where ``M = ln(n_F / n_R)`` when ``count_correction=True`` (default) and
+    ``M = 0`` when ``count_correction=False``. The work arrays are the switching works of
+    the forward and reverse processes, in the energy units matching ``beta`` (see
+    ``beta_from_units``).
+
+    When ``n_F == n_R``, ``M = 0`` and the evaluation is bitwise-identical to the legacy
+    equal-weight NEQ2 estimator. Setting ``count_correction=False`` preserves the legacy
+    published behavior for unbalanced sample counts (``n_F != n_R``).
     """
     wf = np.asarray(work_forward, dtype=float)
     wr = np.asarray(work_reverse, dtype=float)
     if wf.size == 0 or wr.size == 0:
         raise ValueError("BAR needs at least one forward and one reverse work value")
 
+    count_offset = float(np.log(wf.size / wr.size)) if (count_correction and wf.size != wr.size) else 0.0
+
     def objective(dF):
-        a = 1.0 / (1.0 + np.exp(beta * (wf - dF)))
-        b = 1.0 / (1.0 + np.exp(beta * (wr + dF)))
+        if count_offset == 0.0:
+            a = 1.0 / (1.0 + np.exp(beta * (wf - dF)))
+            b = 1.0 / (1.0 + np.exp(beta * (wr + dF)))
+        else:
+            a = expit(-(beta * (wf - dF) + count_offset))
+            b = expit(-(beta * (wr + dF) - count_offset))
         return a.sum() - b.sum()
 
     lo, hi = _bracket_root(objective, x0=float((wf.mean() - wr.mean()) / 2.0))
@@ -251,7 +267,13 @@ def works_by_replicate(leg_dir: str) -> dict:
     return _scan_leg(leg_dir)[0]
 
 
-def _dF_by_rep_from_works(by_rep: dict, beta: float, work_units: str, temperature: float) -> dict:
+def _dF_by_rep_from_works(
+    by_rep: dict,
+    beta: float,
+    work_units: str,
+    temperature: float,
+    count_correction: bool = True,
+) -> dict:
     """BAR free energy (kcal/mol) per replicate from pre-read per-replicate works.
 
     Returns ``{replicate_id: dF_kcal or None}``. A replicate missing either a forward or a
@@ -263,22 +285,44 @@ def _dF_by_rep_from_works(by_rep: dict, beta: float, work_units: str, temperatur
             result[rep] = None
             continue
         try:
-            result[rep] = dF_to_kcal(bar_delta_f(forward, reverse, beta), work_units, temperature)
+            result[rep] = dF_to_kcal(
+                bar_delta_f(forward, reverse, beta, count_correction=count_correction),
+                work_units,
+                temperature,
+            )
         except (ValueError, RuntimeError):
             result[rep] = None
     return result
 
 
-def leg_dF_by_replicate(leg_dir: str, beta: float, work_units: str, temperature: float) -> dict:
+def leg_dF_by_replicate(
+    leg_dir: str,
+    beta: float,
+    work_units: str,
+    temperature: float,
+    count_correction: bool = True,
+) -> dict:
     """BAR free energy (kcal/mol) for each replicate of one leg.
 
     Returns ``{replicate_id: dF_kcal or None}``. A replicate missing either a forward or a
     reverse switch, or whose BAR root cannot be bracketed, yields ``None``.
     """
-    return _dF_by_rep_from_works(works_by_replicate(leg_dir), beta, work_units, temperature)
+    return _dF_by_rep_from_works(
+        works_by_replicate(leg_dir),
+        beta,
+        work_units,
+        temperature,
+        count_correction=count_correction,
+    )
 
 
-def analyze_leg(folder: str, beta: float, work_units: str, temperature: float) -> dict:
+def analyze_leg(
+    folder: str,
+    beta: float,
+    work_units: str,
+    temperature: float,
+    count_correction: bool = True,
+) -> dict:
     """Per-replicate BAR for a single leg, plus pooled data-quality diagnostics.
 
     Reads the leg once (``_scan_leg``) and derives everything from that single pass: the
@@ -290,7 +334,13 @@ def analyze_leg(folder: str, beta: float, work_units: str, temperature: float) -
     if not forward or not reverse:
         logger.warning(f"No complete forward/reverse work values found in {folder}")
     return {
-        "dF_by_rep": _dF_by_rep_from_works(by_rep, beta, work_units, temperature),
+        "dF_by_rep": _dF_by_rep_from_works(
+            by_rep,
+            beta,
+            work_units,
+            temperature,
+            count_correction=count_correction,
+        ),
         "n_forward": len(forward),
         "n_reverse": len(reverse),
         "n_failed": counts["failed"],
@@ -298,15 +348,23 @@ def analyze_leg(folder: str, beta: float, work_units: str, temperature: float) -
     }
 
 
-def analyze_edge(name, protein_dir, water_dir, beta, work_units, temperature) -> dict:
+def analyze_edge(
+    name,
+    protein_dir,
+    water_dir,
+    beta,
+    work_units,
+    temperature,
+    count_correction: bool = True,
+) -> dict:
     """Relative binding free energy for one edge, matching the manuscript's estimator.
 
     BAR is run within each replicate (that replicate's forward + reverse switches) to give one
     ``dF`` per replicate per leg; ``ddG(rep) = dF_protein(rep) - dF_water(rep)`` is formed for
     each replicate present in both legs, and reported as the mean +/- SEM across replicates.
     """
-    protein = analyze_leg(str(protein_dir), beta, work_units, temperature)
-    water = analyze_leg(str(water_dir), beta, work_units, temperature)
+    protein = analyze_leg(str(protein_dir), beta, work_units, temperature, count_correction=count_correction)
+    water = analyze_leg(str(water_dir), beta, work_units, temperature, count_correction=count_correction)
     p_rep, w_rep = protein["dF_by_rep"], water["dF_by_rep"]
     # ddG(rep) = dF_protein(rep) - dF_water(rep) for reps both legs completed; the mean/SEM below
     # are order-independent, so the shared replicate set needs no sorting.
@@ -466,6 +524,16 @@ def parse_arguments() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--bar-count-correction",
+        dest="bar_count_correction",
+        default="on",
+        choices=["on", "off"],
+        help=(
+            "Include the Bennett M = ln(n_F/n_R) sample-count term in BAR (default: `on`). "
+            "Set to `off` only to reproduce legacy published NEQ2 values when n_F != n_R."
+        ),
+    )
+    parser.add_argument(
         "-o",
         "--output",
         dest="output",
@@ -526,8 +594,18 @@ def main(args: argparse.Namespace) -> pd.DataFrame:
         if not edges:
             raise FileNotFoundError(f"No shared FEP_* edges found in {args.protein_dir} and {args.water_dir}")
 
+    count_correction = getattr(args, "bar_count_correction", "on") != "off"
     rows = [
-        analyze_edge(name, pdir, wdir, beta, args.work_units, args.temperature) for name, pdir, wdir in edges
+        analyze_edge(
+            name,
+            pdir,
+            wdir,
+            beta,
+            args.work_units,
+            args.temperature,
+            count_correction=count_correction,
+        )
+        for name, pdir, wdir in edges
     ]
     df = pd.DataFrame(rows)
 

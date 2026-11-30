@@ -498,6 +498,29 @@ class TestEquilibrationConfigs:
         forces = [c.sequence_restraint_force for c in configs[:4]]
         assert forces == [10.0, 10.0, 5.0, 2.5]
 
+    @pytest.mark.parametrize(
+        ("timestep", "hmr_mass", "expected_dt"),
+        [
+            ("1fs", 0.0, 1.0),
+            ("2fs", 0.0, 2.0),
+            ("3fs", 2.5, 3.0),
+            ("4fs", 3.024, 4.0),
+        ],
+    )
+    def test_eq5_bath_coupling_is_10fs_for_all_timesteps(self, timestep, hmr_mass, expected_dt):
+        """Regression for #50: eq5 must use bath_coupling=10.0 fs (dt/tau_T < 0.5, never 1.0)."""
+        from QligFEP.templates.equilibration import EQ5_3FS_PARAMS, EQ5_4FS_PARAMS
+
+        assert EQ5_3FS_PARAMS["bath_coupling"] == 10.0
+        assert EQ5_4FS_PARAMS["bath_coupling"] == 10.0
+
+        configs = get_equilibration_configs(timestep, shell_radius=25, hmr_mass=hmr_mass)
+        eq5 = configs[4]
+        assert eq5.name == "eq5"
+        assert eq5.params.stepsize == expected_dt
+        assert eq5.params.bath_coupling == 10.0
+        assert eq5.params.stepsize / eq5.params.bath_coupling < 0.5
+
 
 class TestProductionConfig:
     """Tests for production MD configuration."""

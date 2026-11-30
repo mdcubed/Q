@@ -65,8 +65,8 @@ def test_replicate_statistics_excludes_all_nonfinite_values():
     assert result["n_valid"] == 2
     assert result["n_failed"] == 3
     assert result["mean"] == pytest.approx(2.0)
-    assert result["std"] == pytest.approx(1.0)
-    assert result["sem"] == pytest.approx(1.0 / 2**0.5)
+    assert result["std"] == pytest.approx(2.0**0.5)
+    assert result["sem"] == pytest.approx(1.0)
     assert result["range"] == pytest.approx(2.0)
 
 
@@ -76,6 +76,87 @@ def test_replicate_statistics_all_nonfinite():
     assert result["n_valid"] == 0
     assert result["n_failed"] == 2
     assert all(result[key] is None for key in ("mean", "std", "sem", "range"))
+
+
+def test_replicate_statistics_single_valid_returns_none_dispersion():
+    """With a single valid replicate (n_valid == 1), ddof=1 std/sem are undefined (None)."""
+    result = replicate_statistics([-4.25, float("nan")])
+
+    assert result["n_replicates"] == 2
+    assert result["n_valid"] == 1
+    assert result["n_failed"] == 1
+    assert result["mean"] == pytest.approx(-4.25)
+    assert result["std"] is None
+    assert result["sem"] is None
+    assert result["range"] == pytest.approx(0.0)
+
+
+def test_gui_and_qc_sem_match_analyze_fep_on_same_edge():
+    """F3 acceptance: GUI/QC replicate SEM (ddof=1) matches analyze_FEP on the exact same edge."""
+    import numpy as np
+
+    from QligFEP.analyze_FEP import FepReader
+    from QligFEP.gui.services.qligfep_service import _compute_pairwise_estimator_stats
+
+    water_vals = [-2.10, -2.40, -1.95]
+    prot_vals = [-5.50, -5.10, -5.85]
+
+    # Mirror analyze_FEP.py (lines 391-393 & 456-458) via FepReader.calculate_ddG
+    reader = FepReader.__new__(FepReader)
+    reader.methods_list = ["dGbar"]
+    reader.feps = []
+    reader.data = {
+        "1.water": {
+            "FEP_lig1_lig2": {
+                "from": "lig1",
+                "to": "lig2",
+                "fep_stage": "FEP1",
+                "temperature": 298,
+                "lambda_sum": 51,
+                "FEP_result": {
+                    "dGbar": {
+                        "energies": water_vals,
+                        "avg": float(np.mean(water_vals)),
+                        "std": float(np.std(water_vals, ddof=1)),
+                        "sem": float(np.std(water_vals, ddof=1) / np.sqrt(len(water_vals))),
+                    }
+                },
+            }
+        },
+        "2.protein": {
+            "FEP_lig1_lig2": {
+                "from": "lig1",
+                "to": "lig2",
+                "fep_stage": "FEP1",
+                "temperature": 298,
+                "lambda_sum": 51,
+                "FEP_result": {
+                    "dGbar": {
+                        "energies": prot_vals,
+                        "avg": float(np.mean(prot_vals)),
+                        "std": float(np.std(prot_vals, ddof=1)),
+                        "sem": float(np.std(prot_vals, ddof=1) / np.sqrt(len(prot_vals))),
+                    }
+                },
+            }
+        },
+    }
+    reader.calculate_ddG()
+    cli_edge = reader.data["result"]["ddGbar"]["FEP_lig1_lig2"]
+
+    # Per-leg QC stats must match analyze_FEP per-leg ddof=1 std/sem
+    w_qc = replicate_statistics(water_vals)
+    p_qc = replicate_statistics(prot_vals)
+    assert w_qc["std"] == pytest.approx(reader.data["1.water"]["FEP_lig1_lig2"]["FEP_result"]["dGbar"]["std"], abs=1e-12)
+    assert w_qc["sem"] == pytest.approx(reader.data["1.water"]["FEP_lig1_lig2"]["FEP_result"]["dGbar"]["sem"], abs=1e-12)
+    assert p_qc["std"] == pytest.approx(reader.data["2.protein"]["FEP_lig1_lig2"]["FEP_result"]["dGbar"]["std"], abs=1e-12)
+    assert p_qc["sem"] == pytest.approx(reader.data["2.protein"]["FEP_lig1_lig2"]["FEP_result"]["dGbar"]["sem"], abs=1e-12)
+
+    # Combined GUI edge stats must match analyze_FEP ddGbar_sem and ddGbar_std
+    gui_edge = _compute_pairwise_estimator_stats(water_vals, prot_vals)
+    assert gui_edge["avg"] == pytest.approx(cli_edge["ddGbar_avg"], abs=1e-12)
+    assert gui_edge["sem"] == pytest.approx(cli_edge["ddGbar_sem"], abs=1e-12)
+    assert gui_edge["std"] == pytest.approx(cli_edge["ddGbar_std"], abs=1e-12)
 
 
 def test_analyze_fep_edge():

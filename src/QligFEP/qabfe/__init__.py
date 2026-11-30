@@ -11,10 +11,12 @@ from .analysis import (
 )
 from .anchors import select_boresch_anchors
 from .charge_correction import (
+    BORN_DIELECTRIC_DEFAULT,
     analytical_born_sphere,
     build_coion_water_leg_position,
     compute_pb_outer_sphere_correction,
     detect_membrane_slab,
+    extract_engine_born_params,
     select_coion_water,
     write_cwt_parameters,
 )
@@ -33,10 +35,13 @@ from .restraint_math import (
     V0_A3,
     BoreschParams,
     analytical_dg_restr,
+    anchor_symmetry_number,
     compute_boresch_coords,
     ligand_symmetry_correction,
     ligand_symmetry_number,
     numerical_dg_restr,
+    resolve_ligand_symmetry,
+    symmetry_correction_kcal,
 )
 from .setup import QABFEConfig, QABFESetup
 from .superposition import (
@@ -49,6 +54,7 @@ from .superposition import (
 )
 
 __all__ = [
+    "BORN_DIELECTRIC_DEFAULT",
     "KB_KCAL",
     "V0_A3",
     "BoreschParams",
@@ -61,6 +67,7 @@ __all__ = [
     "analyze_abfe",
     "analyze_neq_abfe",
     "analyze_stage",
+    "anchor_symmetry_number",
     "apply_rigid_transform",
     "apriori_boresch_sample_reweight",
     "build_coion_water_leg_position",
@@ -69,6 +76,7 @@ __all__ = [
     "compute_pb_outer_sphere_correction",
     "crooks_slope_diagnostic",
     "detect_membrane_slab",
+    "extract_engine_born_params",
     "fit_crooks_slope",
     "hahn_then_overlap",
     "kabsch_align",
@@ -79,6 +87,7 @@ __all__ = [
     "posthoc_decorrelation_correction",
     "read_boresch_log",
     "read_q_energy_file",
+    "resolve_ligand_symmetry",
     "select_boresch_anchors",
     "select_coion_water",
     "solve_bar",
@@ -86,5 +95,6 @@ __all__ = [
     "solve_mbar",
     "statistical_inefficiency",
     "superpose_decoupled_frame",
+    "symmetry_correction_kcal",
     "write_cwt_parameters",
 ]

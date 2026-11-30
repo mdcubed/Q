@@ -21,12 +21,14 @@ from ..settings.settings import CLUSTER_DICT, resolve_io_options
 from .anchors import select_boresch_anchors
 from .charge_correction import (
     APBS_BIN,
+    BORN_DIELECTRIC_DEFAULT,
     WATER_RESNAMES,
     analytical_born_sphere,
     build_coion_water_leg_position,
     compute_pb_outer_sphere_correction,
     detect_cysbonds,
     detect_membrane_slab,
+    extract_engine_born_params,
     is_heavy_atom_record,
     select_coion_water,
     write_cwt_parameters,
@@ -36,6 +38,7 @@ from .restraint_math import (
     analytical_dg_restr,
     ligand_symmetry_correction,
     ligand_symmetry_number,
+    resolve_ligand_symmetry,
 )
 
 
@@ -85,7 +88,7 @@ def resolve_eq_stage_md_params(timestep: str, idx_eq: int) -> tuple[float, float
     stepsize = TIMESTEP_FS[timestep]
     if timestep in HMR_TIMESTEPS:
         eq_dt = {1: 0.1, 2: 1.0, 3: 2.0, 4: 2.0, 5: stepsize}[idx_eq]
-        eq_bc = {1: 0.2, 2: 2.0, 3: 2.0, 4: 2.0, 5: stepsize}[idx_eq]
+        eq_bc = {1: 0.2, 2: 2.0, 3: 2.0, 4: 2.0, 5: 10.0}[idx_eq]
         eq_nb = 25 if idx_eq <= 4 else None
         return eq_dt, eq_bc, eq_nb
     eq_dt = 0.2 if idx_eq == 1 else stepsize
@@ -268,6 +271,9 @@ class QABFEConfig:
     kr: float = 10.0
     kangle: float = 10.0
     kdihedral: float = 10.0
+    symmetry_correction: Literal["off", "anchor"] = "off"
+    ligand_sigma: int | None = None
+    born_dielectric: float = BORN_DIELECTRIC_DEFAULT
     lig_resname: str = "LIG"
     cysbond: str = "auto"
     smoke: bool = False
@@ -281,6 +287,16 @@ class QABFEConfig:
             raise ValueError(f"Unsupported charge_mode: {self.charge_mode!r}")
         if self.softcore_method not in {"beutler", "gapsys"}:
             raise ValueError(f"Unsupported softcore_method: {self.softcore_method!r}")
+        if self.symmetry_correction not in {"off", "anchor"}:
+            raise ValueError(
+                f"Unsupported symmetry_correction: {self.symmetry_correction!r}; expected 'off' or 'anchor'"
+            )
+        if self.ligand_sigma is not None and (
+            isinstance(self.ligand_sigma, bool) or int(self.ligand_sigma) < 1 or int(self.ligand_sigma) != self.ligand_sigma
+        ):
+            raise ValueError(f"ligand_sigma must be an integer >= 1, got {self.ligand_sigma!r}")
+        if self.born_dielectric <= 1.0 or not np.isfinite(self.born_dielectric):
+            raise ValueError(f"born_dielectric must be > 1.0, got {self.born_dielectric!r}")
         self.nb_precision, self.interval_non_bond = validate_timestep_and_perf(
             self.timestep,
             self.hmr_mass,
@@ -642,9 +658,15 @@ class QABFESetup:
             "\n[foreign_lambdas]\n" + "\n".join(foreign_lambdas) + "\n" if foreign_lambdas else ""
         )
         boresch_sec = f"\n[boresch_restraints]\n{boresch_line}\n" if boresch_line else ""
+        born_eps_line = (
+            f"born_dielectric           {self.cfg.born_dielectric:.2f}\n"
+            if charge_changing_solvent and abs(float(self.cfg.born_dielectric) - BORN_DIELECTRIC_DEFAULT) > 1e-6
+            else ""
+        )
         solvent_extra = (
             "charge_correction         off\n"
             "perstate_born_correction  on\n"
+            f"{born_eps_line}"
             "polarization_adaptation   off\n"
             "polarization_zero_offsets on\n"
             if charge_changing_solvent
@@ -1110,16 +1132,13 @@ class QABFESetup:
             cwt_prm_text=cwt_info["prm_text"] if cwt_info is not None else None,
         )
 
-        # Symmetry correction (if SDF/MOL available)
-        dg_sym = 0.0
-        sigma_lig = 1
-        sym_source = self.cfg.ligand_sdf or self.cfg.ligand_pdb
-        if sym_source is not None and sym_source.exists():
-            try:
-                sigma_lig = ligand_symmetry_number(sym_source)
-                dg_sym = ligand_symmetry_correction(sym_source, temperature=self.cfg.temperature)
-            except Exception as exc:
-                logger.warning(f"Symmetry analysis skipped for {sym_source}: {exc}")
+        # Resolve initial symmetry metadata (anchor mode is refined after Boresch anchor selection)
+        sigma_lig, dg_sym, sigma_method = resolve_ligand_symmetry(
+            None,
+            method=self.cfg.symmetry_correction,
+            ligand_sigma=self.cfg.ligand_sigma,
+            temperature=self.cfg.temperature,
+        )
 
         manifest: dict[str, Any] = {
             "mode": self.cfg.mode,
@@ -1127,9 +1146,13 @@ class QABFESetup:
             "charge_mode": effective_charge_mode,
             "softcore_method": self.cfg.softcore_method,
             "sphere_radius_A": float(self.cfg.sphere_radius),
+            "apbs_sphere_radius_A": float(self.cfg.sphere_radius),
+            "apbs_eps_water": float(self.cfg.born_dielectric),
             "center": center.tolist(),
             "ligand_charge": lig_charge,
+            "ligand_sigma": int(sigma_lig),
             "sigma_lig": int(sigma_lig),
+            "sigma_method": sigma_method,
             "dg_sym_kcal": float(dg_sym),
             "temperature_K": float(self.cfg.temperature),
             "cluster": self.cfg.cluster,
@@ -1304,6 +1327,29 @@ class QABFESetup:
             manifest["boresch_diagnostics"] = boresch_diag
             (out_dir / "boresch_params.json").write_text(json.dumps(boresch_params.to_dict(), indent=2) + "\n")
 
+            if self.cfg.ligand_sigma is None and self.cfg.symmetry_correction == "anchor":
+                sym_source = self.cfg.ligand_sdf or self.cfg.ligand_pdb
+                if sym_source is not None and sym_source.exists():
+                    try:
+                        serial_to_idx = {s: idx for idx, s in enumerate(lig_serials_complex)}
+                        anchor_xyz = [
+                            lig_coords[serial_to_idx[s]]
+                            for s in (boresch_params.ia, boresch_params.ib, boresch_params.ic)
+                        ]
+                        sigma_lig, dg_sym, sigma_method = resolve_ligand_symmetry(
+                            sym_source,
+                            method="anchor",
+                            anchor_coords=anchor_xyz,
+                            temperature=self.cfg.temperature,
+                        )
+                    except Exception as exc:
+                        logger.warning(f"Anchor symmetry analysis skipped for {sym_source}: {exc}")
+                        sigma_lig, dg_sym, sigma_method = 1, 0.0, "anchor"
+                    manifest["ligand_sigma"] = int(sigma_lig)
+                    manifest["sigma_lig"] = int(sigma_lig)
+                    manifest["sigma_method"] = sigma_method
+                    manifest["dg_sym_kcal"] = float(dg_sym)
+
             solvate_complex = "4 water.pdb" if self.cfg.water_pdb is not None else "1 HOH"
             complex_cwt_triples = (
                 [complex_cwt_serials_list[i : i + 3] for i in range(0, len(complex_cwt_serials_list), 3)]
@@ -1459,14 +1505,44 @@ class QABFESetup:
         manifest["stages"]["water/2.vdw"] = s_wvdw
 
         # Charge correction (analytical Born / APBS PB, Q_prot & perstate_born aware)
+        # Extract engine effective solvent radius (rwat) and born_dielectric from qprep.out
+        # so APBS outer-sphere and analytical Born use the exact same dielectric boundary as Q6.
+        water_qprep_out = out_dir / "water" / "1.elec" / "inputfiles" / "qprep.out"
+        complex_qprep_out = out_dir / "complex" / "1.restr" / "inputfiles" / "qprep.out"
+        water_born = extract_engine_born_params(
+            water_qprep_out,
+            fallback_radius=self.cfg.sphere_radius,
+            fallback_eps=self.cfg.born_dielectric,
+        )
+        complex_born = (
+            extract_engine_born_params(
+                complex_qprep_out,
+                fallback_radius=self.cfg.sphere_radius,
+                fallback_eps=self.cfg.born_dielectric,
+            )
+            if self.cfg.mode == "abfe"
+            else None
+        )
+        apbs_r_water = float(water_born["sphere_radius_A"])
+        apbs_eps_water = float(water_born["eps_water"])
+        apbs_r_complex = float(complex_born["sphere_radius_A"]) if complex_born is not None else apbs_r_water
+        apbs_eps_complex = float(complex_born["eps_water"]) if complex_born is not None else apbs_eps_water
+        manifest["apbs_sphere_radius_water_A"] = apbs_r_water
+        if self.cfg.mode == "abfe":
+            manifest["apbs_sphere_radius_complex_A"] = apbs_r_complex
+            manifest["apbs_sphere_radius_A"] = apbs_r_complex
+            manifest["apbs_eps_water"] = apbs_eps_complex
+        else:
+            manifest["apbs_sphere_radius_A"] = apbs_r_water
+            manifest["apbs_eps_water"] = apbs_eps_water
+
         # Parse environment net charge from complex qprep.out ("total charge of not excluded: X")
         complex_env_charge = 0.0
         if self.cfg.mode == "abfe" and not self.cfg.dry_run:
-            qprep_out_p = out_dir / "complex" / "1.restr" / "inputfiles" / "qprep.out"
-            if qprep_out_p.exists():
+            if complex_qprep_out.exists():
                 import re as _re
 
-                m_q = _re.search(r"total charge of not excluded:\s*([-+0-9.]+)", qprep_out_p.read_text())
+                m_q = _re.search(r"total charge of not excluded:\s*([-+0-9.]+)", complex_qprep_out.read_text())
                 if m_q:
                     complex_env_charge = float(m_q.group(1)) - lig_charge
         manifest["complex_env_net_charge"] = float(complex_env_charge)
@@ -1491,7 +1567,8 @@ class QABFESetup:
                     pb_wat = compute_pb_outer_sphere_correction(
                         pqr_rows,
                         center=center,
-                        sphere_radius=self.cfg.sphere_radius,
+                        sphere_radius=apbs_r_water,
+                        eps_water=apbs_eps_water,
                         env_net_charge=0.0,
                         subtract_isotropic_born=True,
                         temperature=self.cfg.temperature,
@@ -1508,7 +1585,8 @@ class QABFESetup:
                         pb_cpx = compute_pb_outer_sphere_correction(
                             pqr_rows,
                             center=center,
-                            sphere_radius=self.cfg.sphere_radius,
+                            sphere_radius=apbs_r_complex,
+                            eps_water=apbs_eps_complex,
                             membrane_slab=membrane_slab,
                             exterior_protein_coords=prot_heavy,
                             env_net_charge=complex_env_charge,
@@ -1538,7 +1616,8 @@ class QABFESetup:
                     pb_wat = compute_pb_outer_sphere_correction(
                         pqr_wat,
                         center=center,
-                        sphere_radius=self.cfg.sphere_radius,
+                        sphere_radius=apbs_r_water,
+                        eps_water=apbs_eps_water,
                         coion_atom_index=coion_idx,
                         coion_charge=lig_charge,
                         env_net_charge=0.0,
@@ -1559,7 +1638,8 @@ class QABFESetup:
                         pb_cpx = compute_pb_outer_sphere_correction(
                             pqr_cpx,
                             center=center,
-                            sphere_radius=self.cfg.sphere_radius,
+                            sphere_radius=apbs_r_complex,
+                            eps_water=apbs_eps_complex,
                             membrane_slab=membrane_slab,
                             exterior_protein_coords=prot_heavy,
                             coion_atom_index=coion_idx,

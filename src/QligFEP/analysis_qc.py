@@ -40,7 +40,12 @@ def replicate_statistics(energies: Sequence[float]) -> dict:
             "range": None,
         }
 
-    std = float(np.std(valid_values))
+    if n_valid >= 2:
+        std: float | None = float(np.std(valid_values, ddof=1))
+        sem: float | None = float(std / np.sqrt(n_valid))
+    else:
+        std = None
+        sem = None
 
     return {
         "n_replicates": n_replicates,
@@ -48,7 +53,7 @@ def replicate_statistics(energies: Sequence[float]) -> dict:
         "n_failed": n_failed,
         "mean": float(np.mean(valid_values)),
         "std": std,
-        "sem": float(std / np.sqrt(n_valid)),
+        "sem": sem,
         "range": float(np.ptp(valid_values)),
     }
 

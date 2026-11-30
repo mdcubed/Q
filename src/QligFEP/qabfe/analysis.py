@@ -13,7 +13,7 @@ from scipy.optimize import brentq, minimize
 from scipy.special import logsumexp
 
 from ..analyze_fhe import LAMBDA_ATOL, ForeignHamiltonianSamples, read_fhe
-from .restraint_math import KB_KCAL, BoreschParams, analytical_dg_restr
+from .restraint_math import KB_KCAL, BoreschParams, analytical_dg_restr, resolve_ligand_symmetry
 
 LOW_OVERLAP_THRESHOLD = 0.03
 HIGH_HYSTERESIS_KCAL = 1.0
@@ -642,6 +642,8 @@ def analyze_abfe(
     skip: int = 0,
     stride: int = 1,
     output_dir: str | Path | None = None,
+    symmetry_correction: str | None = None,
+    ligand_sigma: int | None = None,
 ) -> dict[str, Any]:
     """Aggregate all ABFE (or hydration) stages, standard-state/symmetry/charge terms, and QC.
 
@@ -729,7 +731,18 @@ def analyze_abfe(
         b_data = json.loads((pdir / "boresch_params.json").read_text())
         dg_restr_bulk = analytical_dg_restr(BoreschParams.from_dict(b_data), temperature=temperature)
 
-    dg_sym = float(manifest.get("dg_sym_kcal", 0.0))
+    if ligand_sigma is not None:
+        eff_sigma, dg_sym, sigma_method = resolve_ligand_symmetry(
+            None,
+            ligand_sigma=ligand_sigma,
+            temperature=temperature,
+        )
+    elif symmetry_correction == "off":
+        eff_sigma, dg_sym, sigma_method = 1, 0.0, "off"
+    else:
+        dg_sym = float(manifest.get("dg_sym_kcal", 0.0))
+        eff_sigma = int(manifest.get("ligand_sigma", manifest.get("sigma_lig", 1)))
+        sigma_method = str(manifest.get("sigma_method", "off" if dg_sym == 0.0 else "legacy"))
     dg_charge_water = float(manifest.get("dg_charge_water_kcal", 0.0))
     dg_charge_complex = float(manifest.get("dg_charge_complex_kcal", 0.0))
     dg_charge = float(manifest.get("dg_charge_kcal", dg_charge_complex - dg_charge_water))
@@ -841,6 +854,8 @@ def analyze_abfe(
         "sem_kcal": float(sem_total),
         "dg_water_decouple_kcal": float(dg_water_decouple),
         "dg_restr_on_bulk_kcal": float(dg_restr_bulk),
+        "ligand_sigma": int(eff_sigma),
+        "sigma_method": sigma_method,
         "dg_sym_kcal": float(dg_sym),
         "dg_charge_kcal": float(dg_charge),
         "dg_charge_water_kcal": float(dg_charge_water),
