@@ -3,14 +3,14 @@
 !                                                                              !
 !  Provides flat precomputed SoA pair buffers and chunked SIMD kernels         !
 !  (double and mixed FP32/FP64 precision) for:                                 !
-!    - nonbond_pp_fast      (solute-solute, spherical geometric VDW)           !
-!    - nonbond_pw_fast      (solute-solvent, spherical geometric VDW)          !
-!    - nonbond_ww_spc_fast  (SPC water-water, spherical geometric VDW)         !
+!    - nonbond_pp_fast      (solute-solute, spherical geometric/arithmetic VDW)!
+!    - nonbond_pw_fast      (solute-solvent, spherical geometric/arithmetic VDW)!
+!    - nonbond_ww_spc_fast  (SPC water-water, spherical geometric/arithmetic VDW)!
 !    - lrf_taylor_fast      (compact active-atom LRF Taylor evaluation)        !
 !------------------------------------------------------------------------------!
 module nb_fast
   use sizes, only: ai, tiny, sp, dp
-  use topo, only: iac_type
+  use topo, only: iac_type, VDW_GEOMETRIC, VDW_ARITHMETIC
 #ifdef _OPENMP
   use omp_lib
 #endif
@@ -135,7 +135,8 @@ contains
   ! ---------------------------------------------------------------------------
   ! Populate flat precomputed SoA buffer for solute-solute pairs
   ! ---------------------------------------------------------------------------
-  subroutine nb_fast_build_pp(nbpp, nbpp_pair, iac, iaclib, crg, el14_scale, mixed_prec)
+  subroutine nb_fast_build_pp(nbpp, nbpp_pair, iac, iaclib, crg, el14_scale, &
+                              mixed_prec, vdw_rule)
     type(nb_type), intent(in)   :: nbpp(:)
     integer, intent(in)         :: nbpp_pair
     integer(tiny), intent(in)   :: iac(:)
@@ -143,9 +144,13 @@ contains
     real(sp), intent(in)        :: crg(:)
     real(dp), intent(in)        :: el14_scale
     logical, intent(in)         :: mixed_prec
+    integer, intent(in), optional :: vdw_rule
 
-    integer :: ip, i, j, iaci, iacj, ilj, cap
-    real(dp) :: qij
+    integer :: ip, i, j, iaci, iacj, ilj, cap, rule
+    real(dp) :: qij, a6, bij
+
+    rule = VDW_GEOMETRIC
+    if (present(vdw_rule)) rule = vdw_rule
 
     n_pp_fast = nbpp_pair
     if (nbpp_pair <= 0) return
@@ -164,21 +169,43 @@ contains
       end if
     end if
 
-    do ip = 1, nbpp_pair
-      i    = nbpp(ip)%i
-      j    = nbpp(ip)%j
-      ilj  = nbpp(ip)%LJcod
-      iaci = iac(i)
-      iacj = iac(j)
-      pp_i(ip) = i
-      pp_j(ip) = j
-      pp_a(ip) = iaclib(iaci)%avdw(ilj) * iaclib(iacj)%avdw(ilj)
-      pp_b(ip) = iaclib(iaci)%bvdw(ilj) * iaclib(iacj)%bvdw(ilj)
-      ! Match legacy FP32 charge product promoted to FP64 before scaling
-      qij = real(crg(i) * crg(j), dp)
-      if (ilj == 3) qij = qij * el14_scale
-      pp_q(ip) = qij
-    end do
+    if (rule == VDW_ARITHMETIC) then
+      do ip = 1, nbpp_pair
+        i    = nbpp(ip)%i
+        j    = nbpp(ip)%j
+        ilj  = nbpp(ip)%LJcod
+        iaci = iac(i)
+        iacj = iac(j)
+        pp_i(ip) = i
+        pp_j(ip) = j
+        a6  = iaclib(iaci)%avdw(ilj) + iaclib(iacj)%avdw(ilj)
+        a6  = a6 * a6
+        a6  = a6 * a6 * a6
+        bij = iaclib(iaci)%bvdw(ilj) * iaclib(iacj)%bvdw(ilj)
+        pp_a(ip) = bij * a6 * a6
+        pp_b(ip) = 2.0_dp * bij * a6
+        ! Match legacy FP32 charge product promoted to FP64 before scaling
+        qij = real(crg(i) * crg(j), dp)
+        if (ilj == 3) qij = qij * el14_scale
+        pp_q(ip) = qij
+      end do
+    else
+      do ip = 1, nbpp_pair
+        i    = nbpp(ip)%i
+        j    = nbpp(ip)%j
+        ilj  = nbpp(ip)%LJcod
+        iaci = iac(i)
+        iacj = iac(j)
+        pp_i(ip) = i
+        pp_j(ip) = j
+        pp_a(ip) = iaclib(iaci)%avdw(ilj) * iaclib(iacj)%avdw(ilj)
+        pp_b(ip) = iaclib(iaci)%bvdw(ilj) * iaclib(iacj)%bvdw(ilj)
+        ! Match legacy FP32 charge product promoted to FP64 before scaling
+        qij = real(crg(i) * crg(j), dp)
+        if (ilj == 3) qij = qij * el14_scale
+        pp_q(ip) = qij
+      end do
+    end if
 
     if (mixed_prec) then
       do ip = 1, nbpp_pair
@@ -192,15 +219,20 @@ contains
   ! ---------------------------------------------------------------------------
   ! Populate flat precomputed SoA buffer for solute-solvent pairs
   ! ---------------------------------------------------------------------------
-  subroutine nb_fast_build_pw(nbpw, nbpw_pair, iac, iaclib, crg, mixed_prec)
+  subroutine nb_fast_build_pw(nbpw, nbpw_pair, iac, iaclib, crg, mixed_prec, vdw_rule)
     type(nb_type), intent(in)   :: nbpw(:)
     integer, intent(in)         :: nbpw_pair
     integer(tiny), intent(in)   :: iac(:)
     type(iac_type), intent(in)  :: iaclib(:)
     real(sp), intent(in)        :: crg(:)
     logical, intent(in)         :: mixed_prec
+    integer, intent(in), optional :: vdw_rule
 
-    integer :: ip, i, j, iaci, iacj, ilj, cap
+    integer :: ip, i, j, iaci, iacj, ilj, cap, rule
+    real(dp) :: a6, bij
+
+    rule = VDW_GEOMETRIC
+    if (present(vdw_rule)) rule = vdw_rule
 
     n_pw_fast = nbpw_pair
     if (nbpw_pair <= 0) return
@@ -219,18 +251,37 @@ contains
       end if
     end if
 
-    do ip = 1, nbpw_pair
-      i    = nbpw(ip)%i
-      j    = nbpw(ip)%j
-      ilj  = nbpw(ip)%LJcod
-      iaci = iac(i)
-      iacj = iac(j)
-      pw_i(ip) = i
-      pw_j(ip) = j
-      pw_a(ip) = iaclib(iaci)%avdw(ilj) * iaclib(iacj)%avdw(ilj)
-      pw_b(ip) = iaclib(iaci)%bvdw(ilj) * iaclib(iacj)%bvdw(ilj)
-      pw_q(ip) = real(crg(i) * crg(j), dp)
-    end do
+    if (rule == VDW_ARITHMETIC) then
+      do ip = 1, nbpw_pair
+        i    = nbpw(ip)%i
+        j    = nbpw(ip)%j
+        ilj  = nbpw(ip)%LJcod
+        iaci = iac(i)
+        iacj = iac(j)
+        pw_i(ip) = i
+        pw_j(ip) = j
+        a6  = iaclib(iaci)%avdw(ilj) + iaclib(iacj)%avdw(ilj)
+        a6  = a6 * a6
+        a6  = a6 * a6 * a6
+        bij = iaclib(iaci)%bvdw(ilj) * iaclib(iacj)%bvdw(ilj)
+        pw_a(ip) = bij * a6 * a6
+        pw_b(ip) = 2.0_dp * bij * a6
+        pw_q(ip) = real(crg(i) * crg(j), dp)
+      end do
+    else
+      do ip = 1, nbpw_pair
+        i    = nbpw(ip)%i
+        j    = nbpw(ip)%j
+        ilj  = nbpw(ip)%LJcod
+        iaci = iac(i)
+        iacj = iac(j)
+        pw_i(ip) = i
+        pw_j(ip) = j
+        pw_a(ip) = iaclib(iaci)%avdw(ilj) * iaclib(iacj)%avdw(ilj)
+        pw_b(ip) = iaclib(iaci)%bvdw(ilj) * iaclib(iacj)%bvdw(ilj)
+        pw_q(ip) = real(crg(i) * crg(j), dp)
+      end do
+    end if
 
     if (mixed_prec) then
       do ip = 1, nbpw_pair
@@ -245,15 +296,20 @@ contains
   ! Populate flat CSR buffer for SPC water-water pairs from sentinel nbww(:)
   ! ---------------------------------------------------------------------------
   subroutine nb_fast_build_ww(nbww, nbww_pair, iw_start, iw_end, nat_solute, &
-                              iac, iaclib, ljcod, crg_ow, crg_hw)
+                              iac, iaclib, ljcod, crg_ow, crg_hw, vdw_rule)
     integer(ai), intent(in)     :: nbww(:)
     integer, intent(in)         :: nbww_pair, iw_start, iw_end, nat_solute
     integer(tiny), intent(in)   :: iac(:)
     type(iac_type), intent(in)  :: iaclib(:)
     integer, intent(in)         :: ljcod(:,:)
     real(sp), intent(in)        :: crg_ow, crg_hw
+    integer, intent(in), optional :: vdw_rule
 
-    integer :: nmols, m, ip, k, cap, iac_ow, ilj
+    integer :: nmols, m, ip, k, cap, iac_ow, ilj, rule
+    real(dp) :: a6, bij
+
+    rule = VDW_GEOMETRIC
+    if (present(vdw_rule)) rule = vdw_rule
 
     ww_iw_start = iw_start
     ww_iw_end   = iw_end
@@ -279,8 +335,17 @@ contains
     ! Precompute SPC water-water interaction constants in FP64 & FP32
     iac_ow = iac(nat_solute + 1)
     ilj    = ljcod(iac_ow, iac_ow)
-    ww_A_OO = iaclib(iac_ow)%avdw(ilj) * iaclib(iac_ow)%avdw(ilj)
-    ww_B_OO = iaclib(iac_ow)%bvdw(ilj) * iaclib(iac_ow)%bvdw(ilj)
+    if (rule == VDW_ARITHMETIC) then
+      a6  = iaclib(iac_ow)%avdw(ilj) + iaclib(iac_ow)%avdw(ilj)
+      a6  = a6 * a6
+      a6  = a6 * a6 * a6
+      bij = iaclib(iac_ow)%bvdw(ilj) * iaclib(iac_ow)%bvdw(ilj)
+      ww_A_OO = bij * a6 * a6
+      ww_B_OO = 2.0_dp * bij * a6
+    else
+      ww_A_OO = iaclib(iac_ow)%avdw(ilj) * iaclib(iac_ow)%avdw(ilj)
+      ww_B_OO = iaclib(iac_ow)%bvdw(ilj) * iaclib(iac_ow)%bvdw(ilj)
+    end if
     ww_qOO  = real(crg_ow * crg_ow, dp)
     ww_qOH  = real(crg_ow * crg_hw, dp)
     ww_qHH  = real(crg_hw * crg_hw, dp)
