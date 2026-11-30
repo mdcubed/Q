@@ -35,6 +35,10 @@ class MDParameters:
     # Other MD settings
     lrf: bool = True  # Local Reaction Field Taylor expansion beyond the cutoff
     separate_scaling: bool = True  # couple solute and solvent to the heat bath separately
+    # Thermostat treatment for excluded atoms: None omits when stepsize <= 2.0 fs
+    # and emits 'none' when stepsize > 2.0 fs (avoiding Berendsen parametric
+    # resonance on non-collisional excluded modes).
+    excluded_thermostat: str | None = None
 
     # Cut-offs in Angstrom (usually constant)
     cutoff_solute_solvent: int = 10
@@ -96,6 +100,11 @@ class MDParameters:
             raise ValueError(f"Unsupported fast_nonbond: {self.fast_nonbond!r}")
         if self.nb_precision is not None and self.nb_precision not in {"double", "mixed"}:
             raise ValueError(f"Unsupported nb_precision: {self.nb_precision!r}")
+        if self.excluded_thermostat is not None:
+            mode = self.excluded_thermostat.strip().lower()
+            if mode not in {"separate", "none", "legacy"}:
+                raise ValueError(f"Unsupported excluded_thermostat: {self.excluded_thermostat!r}")
+            self.excluded_thermostat = mode
 
 
 def onoff(val: bool) -> str:
@@ -185,6 +194,16 @@ def render_md_input(
     foreign_mode_setting = (
         f"foreign_hamiltonian_mode  {foreign_hamiltonian_mode}\n" if foreign_lambdas else ""
     )
+    excl_thermostat = (
+        params.excluded_thermostat
+        if params.excluded_thermostat is not None
+        else ("none" if params.stepsize > 2.0 else None)
+    )
+    excluded_thermostat_setting = (
+        f"excluded_thermostat       {excl_thermostat}\n"
+        if excl_thermostat is not None
+        else ""
+    )
     hmr_setting = f"hmr_mass                  {params.hmr_mass}\n" if params.hmr_mass > 0.0 else ""
     hmr_qatoms_setting = "hmr_qatoms                on\n" if params.hmr_qatoms else ""
     fast_nonbond_setting = (
@@ -211,6 +230,7 @@ constrain_solute          {onoff(params.constrain_solute)}
 constraint_algorithm      {params.constraint_algorithm}
 lrf                       {onoff(params.lrf)}
 separate_scaling          {onoff(params.separate_scaling)}
+{excluded_thermostat_setting}\
 {hmr_setting}\
 {hmr_qatoms_setting}\
 {fast_nonbond_setting}\

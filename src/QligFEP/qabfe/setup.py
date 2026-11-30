@@ -616,6 +616,7 @@ class QABFESetup:
     ) -> str:
         constrain_h = "on" if self.cfg.timestep != "1fs" and not is_eq1 else "off"
         eq_start = "random_seed               SEED_VAR\ninitial_temperature       1\n" if is_eq1 else ""
+        excl_thermo_line = "excluded_thermostat       none\n" if float(stepsize) > 2.0 else ""
         hmr_line = (
             f"hmr_mass                  {self.cfg.hmr_mass}\n"
             f"hmr_qatoms                on\n"
@@ -663,7 +664,7 @@ class QABFESetup:
             f"constraint_algorithm      lincs settle\n"
             f"lrf                       on\n"
             f"separate_scaling          on\n"
-            f"{hmr_line}{fast_nb_line}{nb_prec_line}\n"
+            f"{excl_thermo_line}{hmr_line}{fast_nb_line}{nb_prec_line}\n"
             f"[cut-offs]\n"
             f"solute_solvent            10\n"
             f"solute_solute             10\n"

@@ -17,8 +17,9 @@ Q's flagship free-energy geometry uses **Spherical Boundary Conditions (SBC)** c
 ### 1.2 Excluded-Atom Thermostat (`excluded_thermostat`) & Temperature Groups
 Upstream commits `b746b594` and `344d17cc` (integrated into `ucph`) fixed a subtle heating bug in SBC runs where restrained excluded atoms were coupled to the mobile free-atom Berendsen scale factor:
 
-- **`[MD] excluded_thermostat`** (`src/q6/md.f90`): accepts `'separate'` (default), `'none'`, or `'legacy'`.
-  - `'separate'` (default): partitions temperatures into mobile `T_free` (via `Ndegfree`), total `T_tot` (via `Ndegf`), and an independent excluded-atom bath `T_excl` (over `Ndegf - Ndegfree` degrees of freedom) with its own scaling factor `Tscale_excl`, eliminating artificial overheating of restrained outer-shell atoms.
+- **`[MD] excluded_thermostat`** (`src/q6/md.f90`): accepts `'separate'`, `'none'`, or `'legacy'`.
+  - `'separate'` (default for `stepsize <= 2.0 fs` or PBC): partitions temperatures into mobile `T_free` (via `Ndegfree`), total `T_tot` (via `Ndegf`), and an independent excluded-atom bath `T_excl` (over `Ndegf - Ndegfree` degrees of freedom) with its own scaling factor `Tscale_excl`, eliminating artificial overheating of restrained outer-shell atoms.
+  - `'none'` (default for spherical boundary with `stepsize > 2.0 fs`): leaves excluded atoms unscaled (symplectic integration under positional restraints) to prevent discrete-time 1-step-lagged Berendsen parametric resonance (`omega * dt > pi / 4`) on non-collisional high-frequency excluded modes such as aromatic rings under HMR; setting `excluded_thermostat separate` explicitly at `stepsize > 2.0 fs` is still honored with a warning.
   - Bonded interactions involving excluded atoms remain evaluated (`344d17cc`) so excluded-shell restraints and local internal geometry remain physically consistent while mobile solute/solvent baths remain decoupled (`T_solute`, `T_solvent`, or combined `T_free`).
 
 ---

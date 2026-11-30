@@ -53,6 +53,7 @@ def test_templates_preserve_2fs_defaults_and_support_4fs_hmr_cpu_opt():
     assert "hmr_qatoms" not in rendered
     assert "fast_nonbond" not in rendered
     assert "nb_precision" not in rendered
+    assert "excluded_thermostat" not in rendered
     assert eq_default[1].params.stepsize == 2.0
 
     with pytest.raises(ValueError, match="hmr_mass > 0.0"):
@@ -109,11 +110,23 @@ def test_templates_preserve_2fs_defaults_and_support_4fs_hmr_cpu_opt():
     kv = _kv_map(prod_text)
     assert kv["stepsize"] == "4.0"
     assert kv["constrain_hydrogens"] == "on"
+    assert kv["excluded_thermostat"] == "none"
     assert kv["hmr_mass"] == "3.024"
     assert kv["hmr_qatoms"] == "on"
     assert kv["fast_nonbond"] == "on"
     assert kv["nb_precision"] == "double"
     assert kv["non_bond"] == "12"
+
+    # eq1..eq4 at <= 2.0 fs omit excluded_thermostat; eq5 at > 2.0 fs emits none.
+    for stage in eq_3fs[:4]:
+        stage_kv = _kv_map(
+            render_md_input(stage.params, lambda1="0.500", lambda2="0.500", trajectory_file=None, final_file="eq.re")
+        )
+        assert "excluded_thermostat" not in stage_kv
+    eq5_3fs_kv = _kv_map(
+        render_md_input(eq_3fs[4].params, lambda1="0.500", lambda2="0.500", trajectory_file=None, final_file="eq5.re")
+    )
+    assert eq5_3fs_kv["excluded_thermostat"] == "none"
 
     neq_4fs = get_neq_endpoint_config("4fs", shell_radius=25, steps=2500, hmr_mass=3.024, fast_nonbond="off")
     assert neq_4fs.stepsize == 4.0

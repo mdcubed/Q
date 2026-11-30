@@ -57,6 +57,7 @@ def test_qabfe_cli_preserves_existing_defaults(tmp_path: Path, cli_mod):
     kv = _kv_map(md_inps[0].read_text())
     assert kv["stepsize"] == "2.0"
     assert kv["constrain_hydrogens"] == "on"
+    assert "excluded_thermostat" not in kv
     assert "hmr_mass" not in kv
     assert "fast_nonbond" not in kv
     assert "nb_precision" not in kv
@@ -94,6 +95,7 @@ def test_qabfe_cli_eq_4fs_hmr_cpu_opt_and_15_elec_windows(tmp_path: Path, cli_mo
     assert kv["stepsize"] == "4.0"
     assert kv["bath_coupling"] == "10.0"
     assert kv["constrain_hydrogens"] == "on"
+    assert kv["excluded_thermostat"] == "none"
     assert kv["hmr_mass"] == "3.024"
     assert kv["hmr_qatoms"] == "on"
     assert kv["fast_nonbond"] == "on"
@@ -117,11 +119,13 @@ def test_qabfe_cli_eq_4fs_hmr_cpu_opt_and_15_elec_windows(tmp_path: Path, cli_mo
     assert eq3["stepsize"] == "2.0"
     assert eq3["bath_coupling"] == "2.0"
     assert eq3["non_bond"] == "25"
+    assert "excluded_thermostat" not in eq3
 
     eq5 = _kv_map((out / "water" / "1.elec" / "inputfiles" / "eq5.inp").read_text())
     assert eq5["stepsize"] == "4.0"
     assert eq5["bath_coupling"] == "4.0"
     assert eq5["non_bond"] == "12"
+    assert eq5["excluded_thermostat"] == "none"
 
 
 def test_qabfe_cli_eq_fast_nonbond_off_control(tmp_path: Path, cli_mod):
@@ -176,6 +180,7 @@ def test_qabfe_cli_neq_4fs_hmr_and_cpu_opt(tmp_path: Path, cli_mod):
     sw = _kv_map((out / "water" / "forward" / "inputfiles" / "switch.inp").read_text())
     assert sw["stepsize"] == "4.0"
     assert sw["constrain_hydrogens"] == "on"
+    assert sw["excluded_thermostat"] == "none"
     assert sw["hmr_mass"] == "3.024"
     assert sw["hmr_qatoms"] == "on"
     assert sw["fast_nonbond"] == "on"
@@ -189,10 +194,12 @@ def test_qabfe_cli_neq_4fs_hmr_and_cpu_opt(tmp_path: Path, cli_mod):
     assert eq2["stepsize"] == "1.0"
     assert eq2["bath_coupling"] == "2.0"
     assert eq2["non_bond"] == "25"
+    assert "excluded_thermostat" not in eq2
     eq5 = _kv_map((eq_dir / "inputfiles" / "eq5.inp").read_text())
     assert eq5["stepsize"] == "4.0"
     assert eq5["bath_coupling"] == "4.0"
     assert eq5["non_bond"] == "12"
+    assert eq5["excluded_thermostat"] == "none"
 
 
 def test_qabfe_cli_rejects_negative_hmr_mass(tmp_path: Path, cli_mod):

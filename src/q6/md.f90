@@ -110,9 +110,12 @@ module md
   ! Thermostat treatment of restrained atoms outside the simulation sphere
   ! (excl(i), spherical boundary only). Excluded atoms are integrated under
   ! their positional restraints but do not contribute to Tfree:
-  !   'separate' (default): own Berendsen bath, coupled to their own
-  !                         temperature with the same Temp0 and tau_T
-  !   'none':     excluded atoms are not velocity-scaled at all
+  !   'separate' (default for stepsize <= 2.0 fs or PBC): own Berendsen bath,
+  !                         coupled to their own temperature with Temp0, tau_T
+  !   'none'     (default for spherical boundary with stepsize > 2.0 fs):
+  !                         excluded atoms are not velocity-scaled at all,
+  !                         preventing 1-step-lagged Berendsen parametric
+  !                         resonance on non-collisional excluded modes
   !   'legacy':   pre-fix behaviour, scaled by the factor computed from the
   !               free (active) atoms only. Retained to reproduce older runs;
   !               can pump energy into the excluded region (issue #131).
@@ -3553,6 +3556,7 @@ logical function initialize()
     integer                                         :: num_args
     character(200)                                  :: infilename
     logical                                         :: yes
+    logical                                         :: has_excluded_thermostat
     logical                                         :: need_restart
     character(len=80)                               :: instring
     logical                                         :: inlog
@@ -3714,6 +3718,7 @@ logical function initialize()
       write(*,*) '>>> ERROR: steps not specified (section MD)'
       initialize = .false.
     end if
+    stepsize = 0.0_8
     if(.not. prm_get_real8_by_key('stepsize', stepsize)) then
       write(*,*) '>>> ERROR: stepsize not specified (section MD)'
       initialize = .false.
@@ -3756,13 +3761,32 @@ logical function initialize()
       write(*,'(a)') 'Solute and solvent atoms coupled together to heat bath.'
     end if
 
-    yes = prm_get_string_by_key('excluded_thermostat', excluded_thermostat, 'separate')
+    has_excluded_thermostat = prm_get_string_by_key('excluded_thermostat', excluded_thermostat)
+    if (.not. has_excluded_thermostat) then
+      if (.not. box .and. stepsize > 2.0_8) then
+        excluded_thermostat = 'none'
+      else
+        excluded_thermostat = 'separate'
+      end if
+    end if
     call locase(excluded_thermostat)
     select case (trim(excluded_thermostat))
     case ('separate')
       write(*,'(a)') 'Excluded atoms coupled to their own heat bath.'
+      if (.not. box .and. stepsize > 2.0_8) then
+        write(*,'(a)') '>>> WARNING: excluded_thermostat separate with stepsize > 2.0 fs can cause'
+        write(*,'(a)') '             Berendsen parametric resonance on non-collisional excluded'
+        write(*,'(a)') '             atoms (especially with small bath_coupling); consider'
+        write(*,'(a)') '             excluded_thermostat none.'
+      end if
     case ('none')
-      write(*,'(a)') 'Excluded atoms are not coupled to a heat bath.'
+      if (.not. has_excluded_thermostat .and. .not. box .and. stepsize > 2.0_8) then
+        write(*,'(a)') 'Excluded atoms are not coupled to a heat bath (default for stepsize > 2.0 fs'
+        write(*,'(a)') '             to avoid Berendsen parametric resonance on non-collisional excluded'
+        write(*,'(a)') '             modes; set excluded_thermostat separate explicitly to override).'
+      else
+        write(*,'(a)') 'Excluded atoms are not coupled to a heat bath.'
+      end if
     case ('legacy')
       write(*,'(a)') '>>> WARNING: excluded_thermostat legacy scales excluded atoms with the'
       write(*,'(a)') '             free-atom bath factor; this can overheat excluded atoms.'

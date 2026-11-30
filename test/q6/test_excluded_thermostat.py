@@ -24,15 +24,16 @@ TARGET_K = 298.0
 INPUT_TEMPLATE = """\
 [MD]
 steps                     {steps}
-stepsize                  1.0
+stepsize                  {stepsize}
 temperature               {target}
 bath_coupling             10
 random_seed               971
 initial_temperature       {target}
 separate_scaling          on
 {thermostat_line}
+{hmr_line}
 shake_solvent             on
-shake_hydrogens           off
+shake_hydrogens           {shake_h}
 
 [cut_offs]
 solute_solute             10
@@ -54,13 +55,29 @@ final                     final.re
 """
 
 
-def _run(tmp_path: Path, mode: str | None, steps: int = 8000) -> str:
-    workdir = tmp_path / (mode or "default")
+def _run(
+    tmp_path: Path,
+    mode: str | None,
+    steps: int = 8000,
+    stepsize: float = 1.0,
+    hmr_mass: float = 0.0,
+    shake_hydrogens: bool = False,
+    name: str | None = None,
+) -> str:
+    workdir = tmp_path / (name or mode or "default")
     workdir.mkdir()
     shutil.copy(TOPOLOGY, workdir / TOPOLOGY.name)
     line = f"excluded_thermostat       {mode}" if mode else ""
+    hmr_line = f"hmr_mass                  {hmr_mass}" if hmr_mass > 0.0 else ""
     (workdir / "md.inp").write_text(
-        INPUT_TEMPLATE.format(steps=steps, target=TARGET_K, thermostat_line=line)
+        INPUT_TEMPLATE.format(
+            steps=steps,
+            stepsize=stepsize,
+            target=TARGET_K,
+            thermostat_line=line,
+            hmr_line=hmr_line,
+            shake_h="on" if shake_hydrogens else "off",
+        )
     )
     result = subprocess.run(
         [str(QDYN), "md.inp"],
@@ -108,7 +125,12 @@ def test_invalid_excluded_thermostat_is_rejected(tmp_path):
     shutil.copy(TOPOLOGY, workdir / TOPOLOGY.name)
     (workdir / "md.inp").write_text(
         INPUT_TEMPLATE.format(
-            steps=10, target=TARGET_K, thermostat_line="excluded_thermostat       bogus"
+            steps=10,
+            stepsize=1.0,
+            target=TARGET_K,
+            thermostat_line="excluded_thermostat       bogus",
+            hmr_line="",
+            shake_h="off",
         )
     )
     result = subprocess.run(
@@ -116,3 +138,65 @@ def test_invalid_excluded_thermostat_is_rejected(tmp_path):
     )
     assert "terminated normally" not in result.stdout
     assert "excluded_thermostat must be separate, none or legacy" in result.stdout
+
+
+def test_default_at_2fs_remains_separate_without_warning(tmp_path):
+    log = _run(tmp_path, None, steps=200, stepsize=2.0, shake_hydrogens=True, name="default_2fs")
+    assert "Excluded atoms coupled to their own heat bath." in log
+    assert "parametric resonance" not in log
+
+
+def test_default_above_2fs_switches_to_none(tmp_path):
+    log = _run(
+        tmp_path,
+        None,
+        steps=500,
+        stepsize=3.0,
+        hmr_mass=2.5,
+        shake_hydrogens=True,
+        name="default_3fs",
+    )
+    assert "Excluded atoms are not coupled to a heat bath (default for stepsize > 2.0 fs" in log
+    assert "parametric resonance" in log
+    assert "excluded_thermostat separate explicitly to override" in log
+    assert ">>> WARNING: excluded_thermostat" not in log
+
+
+def test_explicit_separate_above_2fs_is_honored_with_warning(tmp_path):
+    log = _run(
+        tmp_path,
+        "separate",
+        steps=200,
+        stepsize=3.0,
+        hmr_mass=2.5,
+        shake_hydrogens=True,
+        name="explicit_separate_3fs",
+    )
+    assert "Excluded atoms coupled to their own heat bath." in log
+    assert ">>> WARNING: excluded_thermostat separate with stepsize > 2.0 fs" in log
+    assert "parametric resonance" in log
+
+
+def test_explicit_none_and_legacy_above_2fs_unchanged(tmp_path):
+    log_none = _run(
+        tmp_path,
+        "none",
+        steps=200,
+        stepsize=3.0,
+        hmr_mass=2.5,
+        shake_hydrogens=True,
+        name="explicit_none_3fs",
+    )
+    assert "Excluded atoms are not coupled to a heat bath.\n" in log_none
+    assert "default for stepsize > 2.0 fs" not in log_none
+
+    log_legacy = _run(
+        tmp_path,
+        "legacy",
+        steps=200,
+        stepsize=3.0,
+        hmr_mass=2.5,
+        shake_hydrogens=True,
+        name="explicit_legacy_3fs",
+    )
+    assert ">>> WARNING: excluded_thermostat legacy scales excluded atoms" in log_legacy
