@@ -341,8 +341,25 @@ def ligand_symmetry_number(sdf_or_mol: str | Path | Chem.Mol) -> int:
     """Return heavy-atom graph automorphism symmetry number `sigma_lig`."""
     mol = _load_rdkit_mol(sdf_or_mol)
     heavy = Chem.RemoveHs(mol)
-    matches = heavy.GetSubstructMatches(heavy, uniquify=False, useChirality=True)
+    matches = heavy.GetSubstructMatches(heavy, uniquify=False, useChirality=True, maxMatches=10000)
     return max(1, len(matches))
+
+
+def symmetry_correction_kcal(
+    sigma_lig: int,
+    temperature: float = 298.15,
+    sigma_bound: int = 1,
+) -> float:
+    """Compute ``dG_sym = -k_B T ln(sigma_lig / sigma_bound)`` in kcal/mol."""
+    if isinstance(sigma_lig, bool) or int(sigma_lig) < 1 or int(sigma_lig) != sigma_lig:
+        raise ValueError(f"sigma_lig must be an integer >= 1, got {sigma_lig!r}")
+    if isinstance(sigma_bound, bool) or int(sigma_bound) < 1 or int(sigma_bound) != sigma_bound:
+        raise ValueError(f"sigma_bound must be an integer >= 1, got {sigma_bound!r}")
+    if temperature <= 0 or not np.isfinite(temperature):
+        raise ValueError(f"temperature must be positive and finite, got {temperature}")
+    if int(sigma_lig) == int(sigma_bound):
+        return 0.0
+    return float(-KB_KCAL * temperature * np.log(float(sigma_lig) / float(sigma_bound)))
 
 
 def ligand_symmetry_correction(
@@ -354,12 +371,265 @@ def ligand_symmetry_correction(
 
     Uses RDKit heavy-atom graph automorphisms (`GetSubstructMatches(..., uniquify=False)`).
     """
-    if sigma_bound < 1:
-        raise ValueError(f"sigma_bound must be >= 1, got {sigma_bound}")
-    if temperature <= 0 or not np.isfinite(temperature):
-        raise ValueError(f"temperature must be positive, got {temperature}")
     sigma_lig = ligand_symmetry_number(sdf_or_mol)
-    return float(-KB_KCAL * temperature * np.log(sigma_lig / float(sigma_bound)))
+    return symmetry_correction_kcal(sigma_lig, temperature=temperature, sigma_bound=sigma_bound)
+
+
+def _kabsch_proper_rotation_rmsd(coords_ref: np.ndarray, coords_perm: np.ndarray) -> tuple[float, float]:
+    """Return ``(rmsd_A, det_R)`` for the optimal proper rotation ``R in SO(3)`` aligning ``coords_perm`` to ``coords_ref``."""
+    ref = np.asarray(coords_ref, dtype=float)
+    mob = np.asarray(coords_perm, dtype=float)
+    ref_c = ref - ref.mean(axis=0)
+    mob_c = mob - mob.mean(axis=0)
+    cov = mob_c.T @ ref_c
+    u, _, vt = np.linalg.svd(cov)
+    d = float(np.linalg.det(vt.T @ u.T))
+    diag = np.diag([1.0, 1.0, 1.0 if d >= 0.0 else -1.0])
+    rot = vt.T @ diag @ u.T
+    det_r = float(np.linalg.det(rot))
+    diff = mob_c @ rot.T - ref_c
+    rmsd = float(np.sqrt(np.mean(np.sum(diff * diff, axis=1))))
+    return rmsd, det_r
+
+
+def anchor_symmetry_number(
+    sdf_or_mol: str | Path | Chem.Mol,
+    anchor_atoms: Sequence[int] | None = None,
+    *,
+    anchor_coords: Sequence[Sequence[float]] | None = None,
+    rmsd_tol: float = 0.3,
+    coord_match_tol: float = 0.25,
+    max_matches: int = 10000,
+) -> int:
+    """Compute effective anchor symmetry number ``sigma_eff`` under proper 3D rigid rotations.
+
+    Counts the size of the orbit of the restrained ligand anchor triple ``(ia, ib, ic)``
+    under RDKit heavy-atom graph automorphisms that are realized as proper rigid-body
+    rotations of the 3D conformer (Kabsch alignment in ``SO(3)`` with ``det(R) = +1``
+    and heavy-atom ``RMSD < rmsd_tol``).
+
+    Args:
+        sdf_or_mol: RDKit ``Mol`` or path to a 3D ligand structure file (`.sdf`/`.mol`/`.mol2`/`.pdb`).
+        anchor_atoms: Three 0-based ligand atom indices ``(ia, ib, ic)`` (either full-molecule
+            heavy-atom indices or heavy-atom-only indices).
+        anchor_coords: Alternative to ``anchor_atoms``: three 3D coordinates ``(3, 3)`` in
+            Angstrom matched to heavy atoms in the conformer within ``coord_match_tol``.
+        rmsd_tol: Maximum heavy-atom Kabsch RMSD (Angstrom) for an automorphism to qualify
+            as a rigid-body rotation (default ``0.3``).
+        coord_match_tol: Maximum distance (Angstrom) when matching ``anchor_coords`` to
+            heavy atoms (default ``0.25``).
+        max_matches: Maximum number of graph automorphisms enumerated by RDKit.
+
+    Returns:
+        Effective symmetry number ``sigma_eff >= 1``.
+    """
+    if rmsd_tol <= 0.0 or not np.isfinite(rmsd_tol):
+        raise ValueError(f"rmsd_tol must be positive and finite, got {rmsd_tol}")
+
+    mol = Chem.Mol(_load_rdkit_mol(sdf_or_mol))
+    for atom in mol.GetAtoms():
+        atom.SetIntProp("_qabfe_orig_idx", atom.GetIdx())
+    heavy = Chem.RemoveHs(mol)
+    n_heavy = heavy.GetNumAtoms()
+    if n_heavy < 3:
+        return 1
+    if heavy.GetNumConformers() == 0:
+        raise ValueError("A 3D conformer is required for anchor-aware symmetry calculation.")
+
+    conf = heavy.GetConformer()
+    coords = np.asarray(
+        [[conf.GetAtomPosition(i).x, conf.GetAtomPosition(i).y, conf.GetAtomPosition(i).z] for i in range(n_heavy)],
+        dtype=float,
+    )
+    if not np.isfinite(coords).all() or float(np.ptp(coords)) <= 1e-8:
+        raise ValueError("Valid non-degenerate 3D coordinates are required for anchor-aware symmetry calculation.")
+
+    orig_to_heavy: dict[int, int] = {}
+    for h_idx, atom in enumerate(heavy.GetAtoms()):
+        if atom.HasProp("_qabfe_orig_idx"):
+            orig_to_heavy[atom.GetIntProp("_qabfe_orig_idx")] = h_idx
+
+    if anchor_coords is not None:
+        a_xyz = np.asarray(anchor_coords, dtype=float)
+        if a_xyz.shape != (3, 3):
+            raise ValueError(f"anchor_coords must have shape (3, 3), got {a_xyz.shape}")
+        heavy_anchors: list[int] = []
+        for pt in a_xyz:
+            dists = np.linalg.norm(coords - pt[None, :], axis=1)
+            best = int(np.argmin(dists))
+            if float(dists[best]) > coord_match_tol:
+                raise ValueError(
+                    f"Anchor coordinate {pt.tolist()} is {dists[best]:.3f} A from nearest heavy atom "
+                    f"(tolerance {coord_match_tol} A)."
+                )
+            heavy_anchors.append(best)
+    elif anchor_atoms is not None:
+        if len(anchor_atoms) != 3:
+            raise ValueError(f"Expected 3 ligand anchor atoms, got {len(anchor_atoms)}")
+        raw_idx = [int(i) for i in anchor_atoms]
+        if all(i in orig_to_heavy for i in raw_idx):
+            heavy_anchors = [orig_to_heavy[i] for i in raw_idx]
+        elif all(0 <= i < n_heavy for i in raw_idx):
+            heavy_anchors = raw_idx
+        else:
+            raise ValueError(f"Ligand anchor indices {raw_idx} do not map to heavy atoms (n_heavy={n_heavy}).")
+    else:
+        raise ValueError("Either anchor_atoms or anchor_coords must be provided for anchor_symmetry_number.")
+
+    if len(set(heavy_anchors)) != 3:
+        raise ValueError(f"Ligand anchor atoms must map to 3 distinct heavy atoms, got {heavy_anchors}")
+
+    ha, hb, hc = heavy_anchors
+    matches = heavy.GetSubstructMatches(heavy, uniquify=False, useChirality=True, maxMatches=max_matches)
+    orbit: set[tuple[int, int, int]] = {(ha, hb, hc)}
+    for match in matches:
+        coords_perm = coords[list(match)]
+        rmsd, det_r = _kabsch_proper_rotation_rmsd(coords, coords_perm)
+        if det_r > 0.5 and rmsd < rmsd_tol:
+            orbit.add((int(match[ha]), int(match[hb]), int(match[hc])))
+    return max(1, len(orbit))
+
+
+def resolve_ligand_symmetry(
+    sdf_or_mol: str | Path | Chem.Mol | None = None,
+    *,
+    method: str = "off",
+    ligand_sigma: int | None = None,
+    anchor_atoms: Sequence[int] | None = None,
+    anchor_coords: Sequence[Sequence[float]] | None = None,
+    temperature: float = 298.15,
+    sigma_bound: int = 1,
+    rmsd_tol: float = 0.3,
+) -> tuple[int, float, str]:
+    """Resolve ``(ligand_sigma, dg_sym_kcal, sigma_method)`` according to F1 policy.
+
+    - If ``ligand_sigma`` is supplied, uses ``sigma_method = "manual"``.
+    - Else if ``method == "off"`` (default), returns ``(1, 0.0, "off")``.
+    - Else if ``method == "anchor"``, computes ``sigma_eff`` via :func:`anchor_symmetry_number`
+      when a ligand structure and anchor triple are available, else ``(1, 0.0, "anchor")``.
+    """
+    if ligand_sigma is not None:
+        if isinstance(ligand_sigma, bool) or int(ligand_sigma) < 1 or int(ligand_sigma) != ligand_sigma:
+            raise ValueError(f"ligand_sigma must be an integer >= 1, got {ligand_sigma!r}")
+        sig = int(ligand_sigma)
+        return sig, symmetry_correction_kcal(sig, temperature=temperature, sigma_bound=sigma_bound), "manual"
+
+    if method == "off":
+        return 1, 0.0, "off"
+    if method == "anchor":
+        if sdf_or_mol is None or (anchor_atoms is None and anchor_coords is None):
+            return 1, 0.0, "anchor"
+        sig = anchor_symmetry_number(
+            sdf_or_mol,
+            anchor_atoms=anchor_atoms,
+            anchor_coords=anchor_coords,
+            rmsd_tol=rmsd_tol,
+        )
+        return sig, symmetry_correction_kcal(sig, temperature=temperature, sigma_bound=sigma_bound), "anchor"
+    raise ValueError(f"Unsupported symmetry_correction mode: {method!r}; expected 'off' or 'anchor'")
+
+
+def resolve_posthoc_project_symmetry(
+    project_dir: str | Path,
+    manifest: Mapping[str, Any],
+    *,
+    mode: str = "abfe",
+    boresch_params: BoreschParams | None = None,
+    temperature: float = 298.15,
+    symmetry_correction: str | None = None,
+    ligand_sigma: int | None = None,
+) -> tuple[int, float, str]:
+    """Resolve ``(ligand_sigma, dg_sym_kcal, sigma_method)`` during post-hoc ABFE analysis.
+
+    - ``ligand_sigma`` supplied -> manual override ``-k_B T ln(ligand_sigma)``.
+    - ``symmetry_correction is None`` -> read ``dg_sym_kcal`` from ``run_manifest.json``.
+    - ``symmetry_correction == "off"`` -> zero out symmetry correction ``(1, 0.0, "off")``.
+    - ``symmetry_correction == "anchor"`` -> recompute proper 3D rigid-body anchor orbit
+      from ``boresch_params.json``, ``complex/complex_merged.pdb``, and the ligand structure
+      file recorded in ``run_manifest.json`` (raises ``ValueError`` if required inputs are missing).
+    """
+    if ligand_sigma is not None:
+        return resolve_ligand_symmetry(None, ligand_sigma=ligand_sigma, temperature=temperature)
+
+    if symmetry_correction is None:
+        dg_sym = float(manifest.get("dg_sym_kcal", 0.0))
+        eff_sigma = int(manifest.get("ligand_sigma", manifest.get("sigma_lig", 1)))
+        sigma_method = str(manifest.get("sigma_method", "off" if dg_sym == 0.0 else "legacy"))
+        return eff_sigma, dg_sym, sigma_method
+
+    if symmetry_correction == "off":
+        return 1, 0.0, "off"
+
+    if symmetry_correction != "anchor":
+        raise ValueError(
+            f"Unsupported symmetry_correction mode: {symmetry_correction!r}; expected None, 'off', or 'anchor'"
+        )
+
+    if mode == "hydration":
+        return 1, 0.0, "anchor"
+
+    pdir = Path(project_dir)
+    if boresch_params is None:
+        bp_path = pdir / "boresch_params.json"
+        if not bp_path.is_file():
+            raise ValueError(
+                f"Post-hoc symmetry_correction='anchor' requires boresch_params.json in {pdir}; "
+                "use --ligand-sigma N or --symmetry-correction off instead."
+            )
+        import json as _json
+
+        boresch_params = BoreschParams.from_dict(_json.loads(bp_path.read_text()))
+
+    complex_pdb: Path | None = None
+    for rel in (Path("complex") / "complex_merged.pdb", Path("2.complex") / "complex_merged.pdb"):
+        cand = pdir / rel
+        if cand.is_file():
+            complex_pdb = cand
+            break
+    if complex_pdb is None:
+        raise ValueError(
+            f"Post-hoc symmetry_correction='anchor' requires complex/complex_merged.pdb in {pdir}; "
+            "use --ligand-sigma N or --symmetry-correction off instead."
+        )
+
+    serial_xyz: dict[int, list[float]] = {}
+    for line in complex_pdb.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith(("ATOM  ", "HETATM")) and len(line) >= 54:
+            try:
+                ser = int(line[6:11])
+                serial_xyz[ser] = [float(line[30:38]), float(line[38:46]), float(line[46:54])]
+            except ValueError:
+                continue
+
+    anchor_serials = (int(boresch_params.ia), int(boresch_params.ib), int(boresch_params.ic))
+    missing = [s for s in anchor_serials if s not in serial_xyz]
+    if missing:
+        raise ValueError(
+            f"Anchor serial(s) {missing} not found in {complex_pdb} for post-hoc symmetry_correction='anchor'."
+        )
+    anchor_xyz = [serial_xyz[s] for s in anchor_serials]
+
+    cfg = manifest.get("config", {}) if isinstance(manifest.get("config"), Mapping) else {}
+    sym_source: Path | None = None
+    for key in ("ligand_sdf", "ligand_pdb"):
+        raw = cfg.get(key)
+        if raw:
+            cand = Path(str(raw))
+            if cand.is_file():
+                sym_source = cand
+                break
+    if sym_source is None:
+        raise ValueError(
+            f"Post-hoc symmetry_correction='anchor' requires an existing ligand_sdf or ligand_pdb in "
+            f"run_manifest.json['config'] for {pdir}; use --ligand-sigma N or --symmetry-correction off instead."
+        )
+
+    return resolve_ligand_symmetry(
+        sym_source,
+        method="anchor",
+        anchor_coords=anchor_xyz,
+        temperature=temperature,
+    )
 
 
 def _calc_angles_deg(v1: np.ndarray, v2: np.ndarray) -> np.ndarray:

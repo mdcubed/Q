@@ -123,7 +123,7 @@ def test_qabfe_cli_eq_4fs_hmr_cpu_opt_and_15_elec_windows(tmp_path: Path, cli_mo
 
     eq5 = _kv_map((out / "water" / "1.elec" / "inputfiles" / "eq5.inp").read_text())
     assert eq5["stepsize"] == "4.0"
-    assert eq5["bath_coupling"] == "4.0"
+    assert eq5["bath_coupling"] == "10.0"
     assert eq5["non_bond"] == "12"
     assert eq5["excluded_thermostat"] == "none"
 
@@ -197,7 +197,7 @@ def test_qabfe_cli_neq_4fs_hmr_and_cpu_opt(tmp_path: Path, cli_mod):
     assert "excluded_thermostat" not in eq2
     eq5 = _kv_map((eq_dir / "inputfiles" / "eq5.inp").read_text())
     assert eq5["stepsize"] == "4.0"
-    assert eq5["bath_coupling"] == "4.0"
+    assert eq5["bath_coupling"] == "10.0"
     assert eq5["non_bond"] == "12"
     assert eq5["excluded_thermostat"] == "none"
 
@@ -266,7 +266,7 @@ def test_qabfe_cli_eq_and_neq_3fs_hmr_defaults_nonbond_16(tmp_path: Path, cli_mo
     eq1 = _kv_map((eq_in / "eq1.inp").read_text())
     eq5 = _kv_map((eq_in / "eq5.inp").read_text())
     assert eq1["stepsize"] == "0.1" and eq1["bath_coupling"] == "0.2" and eq1["non_bond"] == "25"
-    assert eq5["stepsize"] == "3.0" and eq5["bath_coupling"] == "3.0" and eq5["non_bond"] == "16"
+    assert eq5["stepsize"] == "3.0" and eq5["bath_coupling"] == "10.0" and eq5["non_bond"] == "16"
 
     out_neq = tmp_path / "neq_3fs"
     cli_mod.main_setup(

@@ -17,6 +17,7 @@ from ..logger import logger
 
 APBS_BIN = "/projects/ilfgrid/apps/pymol/bin/apbs"
 COULOMB_KCAL_A_E2 = 332.0637
+BORN_DIELECTRIC_DEFAULT = 80.0
 KJ_TO_KCAL = 1.0 / 4.184
 
 WATER_RESNAMES = frozenset({"HOH", "WAT", "TIP", "TIP3", "T3P", "SPC", "SOL"})
@@ -500,7 +501,7 @@ def analytical_born_sphere(
     charge: float,
     radius_A: float,
     eps_in: float = 1.0,
-    eps_out: float = 78.4,
+    eps_out: float = BORN_DIELECTRIC_DEFAULT,
 ) -> float:
     """Exact Born outer-sphere solvation energy in kcal/mol:
 
@@ -509,6 +510,93 @@ def analytical_born_sphere(
     if radius_A <= 0.0:
         raise ValueError(f"radius_A must be positive, got {radius_A}")
     return float(-(charge**2) * COULOMB_KCAL_A_E2 / (2.0 * radius_A) * (1.0 / eps_in - 1.0 / eps_out))
+
+
+_RWAT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("born_solvent_radius", re.compile(r"Born\s+solvent\s+radius\s*[:=]\s*([-+]?[0-9]*\.?[0-9]+)", re.IGNORECASE)),
+    ("eff_solvent_radius", re.compile(r"Eff\.\s*solvent\s+radius\s*[:=]\s*([-+]?[0-9]*\.?[0-9]+)", re.IGNORECASE)),
+    ("effective_water_radius", re.compile(r"Effective\s+water\s+radius\s*[:=]\s*([-+]?[0-9]*\.?[0-9]+)", re.IGNORECASE)),
+)
+_EPS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("born_dielectric_log", re.compile(r"Born\s+dielectric\s*[:=]\s*([-+]?[0-9]*\.?[0-9]+)", re.IGNORECASE)),
+    (
+        "born_dielectric_inp",
+        re.compile(r"^\s*born_dielectric\s+([-+]?[0-9]*\.?[0-9]+)", re.IGNORECASE | re.MULTILINE),
+    ),
+)
+
+
+def extract_engine_born_params(
+    *log_paths: str | Path | None,
+    fallback_radius: float | None = None,
+    fallback_eps: float = BORN_DIELECTRIC_DEFAULT,
+) -> dict[str, Any]:
+    """Extract effective solvent radius ``rwat`` and ``born_dielectric`` from qprep/qdyn outputs.
+
+    Recognizes:
+      - ``Born solvent radius = <R>`` (qdyn ``init_perstate_born``)
+      - ``Eff. solvent radius = <R>`` (qprep ``rt`` / qdyn topology read)
+      - ``Effective water radius : <R>`` (qprep ``maketop``)
+      - ``Born dielectric = <eps>`` (qdyn ``init_perstate_born``)
+      - ``born_dielectric <eps>`` (Q ``.inp`` ``[solvent]`` override)
+
+    Falls back cleanly to ``fallback_radius`` and ``fallback_eps`` (default ``80.0``,
+    matching ``md.f90:born_eps``) when absent from the provided files.
+    """
+    radius_val: float | None = None
+    radius_source: str = "fallback"
+    eps_val: float | None = None
+    eps_source: str = "default"
+
+    texts: list[tuple[str, str]] = []
+    for raw_p in log_paths:
+        if raw_p is None:
+            continue
+        p = Path(raw_p)
+        if p.is_file():
+            texts.append((str(p), p.read_text(encoding="utf-8", errors="replace")))
+
+    for label, pattern in _RWAT_PATTERNS:
+        for src_name, text in texts:
+            matches = pattern.findall(text)
+            if matches:
+                cand = float(matches[-1])
+                if cand > 0.0 and np.isfinite(cand):
+                    radius_val = cand
+                    radius_source = f"{label}:{src_name}"
+                    break
+        if radius_val is not None:
+            break
+
+    for label, pattern in _EPS_PATTERNS:
+        for src_name, text in texts:
+            matches = pattern.findall(text)
+            if matches:
+                cand = float(matches[-1])
+                if cand > 1.0 and np.isfinite(cand):
+                    eps_val = cand
+                    eps_source = f"{label}:{src_name}"
+                    break
+        if eps_val is not None:
+            break
+
+    if radius_val is None:
+        if fallback_radius is None or fallback_radius <= 0.0:
+            raise ValueError(
+                f"Could not extract effective solvent radius from logs and fallback_radius={fallback_radius!r} is invalid."
+            )
+        radius_val = float(fallback_radius)
+    if eps_val is None:
+        if fallback_eps <= 1.0 or not np.isfinite(fallback_eps):
+            raise ValueError(f"fallback_eps must be > 1.0, got {fallback_eps!r}")
+        eps_val = float(fallback_eps)
+
+    return {
+        "sphere_radius_A": float(radius_val),
+        "eps_water": float(eps_val),
+        "radius_source": radius_source,
+        "eps_source": eps_source,
+    }
 
 
 def detect_membrane_slab(pdb_path: str | Path) -> tuple[float, float] | None:
@@ -758,7 +846,7 @@ def compute_pb_outer_sphere_correction(
     center: Sequence[float],
     sphere_radius: float,
     eps_in: float = 1.0,
-    eps_water: float = 78.4,
+    eps_water: float = BORN_DIELECTRIC_DEFAULT,
     eps_membrane: float = 2.0,
     eps_protein: float = 2.0,
     membrane_slab: tuple[float, float] | None = None,
@@ -974,6 +1062,7 @@ def compute_pb_outer_sphere_correction(
             "q_total_state1": q_s1,
             "q_total_state2": q_s2,
             "sphere_radius_A": float(sphere_radius),
+            "eps_water": float(eps_water),
             "grid_dim": int(grid_dim),
             "grid_spacing_A": float(h),
             "membrane_slab_A": list(membrane_slab) if membrane_slab is not None else None,
