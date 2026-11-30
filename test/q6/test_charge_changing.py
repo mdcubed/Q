@@ -59,8 +59,9 @@ def test_born_term_is_carried_by_foreign_work(engine_case, source):
 
     log = (directory / "serial.log").read_text()
     radius = float(re.search(r"Born solvent radius\s*=\s*([\d.]+)", log)[1])
+    ke = float(re.search(r"Coulomb constant\s*=\s*([\d.]+)", log)[1])
     coefficient = float(re.search(r"Born coefficient\s*=\s*([\d.]+)", log)[1])
-    np.testing.assert_allclose(coefficient, 332.0637 * (1 - 1 / 80) / (2 * radius), rtol=1e-4)
+    np.testing.assert_allclose(coefficient, ke * (1 - 1 / 80) / (2 * radius), rtol=1e-4)
     states = re.findall(r"Boundary state\s+\d+ Q-region charge =\s*(\S+) total charge =\s*(\S+)", log)
     region = [float(q) for q, _ in states]
     total = [float(q) for _, q in states]
