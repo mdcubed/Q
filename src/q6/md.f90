@@ -5202,13 +5202,15 @@ subroutine make_pair_lists
     end if
 
     if (fast_nonbond) then
-      if (.not. use_PBC .and. ivdw_rule == VDW_GEOMETRIC) then
-        call nb_fast_build_pp(nbpp, nbpp_pair, iac, iaclib, crg, el14_scale, nb_mixed_precision)
-        call nb_fast_build_pw(nbpw, nbpw_pair, iac, iaclib, crg, nb_mixed_precision)
+      if (.not. use_PBC .and. (ivdw_rule == VDW_GEOMETRIC .or. ivdw_rule == VDW_ARITHMETIC)) then
+        call nb_fast_build_pp(nbpp, nbpp_pair, iac, iaclib, crg, el14_scale, &
+                              nb_mixed_precision, ivdw_rule)
+        call nb_fast_build_pw(nbpw, nbpw_pair, iac, iaclib, crg, &
+                              nb_mixed_precision, ivdw_rule)
         if (natom > nat_solute .and. solvent_type == SOLVENT_SPC) then
           call nb_fast_build_ww(nbww, nbww_pair, calculation_assignment%ww%start, &
                                 calculation_assignment%ww%end, nat_solute, iac, iaclib, &
-                                ljcod, crg_ow, crg_hw)
+                                ljcod, crg_ow, crg_hw, ivdw_rule)
         end if
       end if
       if (use_LRF) then
@@ -7603,264 +7605,216 @@ end subroutine nbpplis2_box_lrf
 !-----------------------------------------------------------------------
 subroutine nbpplis2_lrf
    ! local variables
-  integer                                         :: i,j,ig,jg,ia,ja,i3,j3,nl,is
-  logical                                         ::      inside
-  real(8)                                         :: rcut2,r2,field0,field1,field2
-  real(8)                                         :: dr(3)
-  real(8)                                         ::      RcLRF2
-  logical                                         :: cross_mol
+  integer                                         :: i,j,ig,jg,ia,ja,i3,j3,is,k,m
+  integer                                         :: n_act,n_sol,n_near,il,il3,jl,jl3
+  integer                                         :: ix0,ix1,iy0,iy1,iz0,iz1
+  integer                                         :: jx,jy,jz,c
+  logical                                         :: inside, cross_mol
+  real(8)                                         :: rcut_s,rcut2,r2,RcLRF2,max_rad,cell_len
+  real(8)                                         :: cx_i,cy_i,cz_i,rad_i,ilx,ily,ilz
+  real(8)                                         :: icx,icy,icz,acc_i(20)
+  real(8), allocatable                            :: gx(:), gy(:), gz(:), not_near(:)
+  integer, allocatable                            :: gidx(:), cg_a0(:), cg_a1(:), near_cgs(:)
 
   !       This routine makes a list of non-bonded solute-solute atom pairs
-  !       excluding any Q-atoms.
+  !       excluding any Q-atoms, using O(N) linked-cell near-list discovery
+  !       and one-sided branch-free SIMD LRF tensor accumulation.
 #if defined (PROFILING)
   real(8)                                         :: start_loop_time
   start_loop_time = rtime()
 #endif
 
   nbpp_pair = 0
-  rcut2 = Rcpp*Rcpp
-  RcLRF2 = RcLRF*RcLRF
+  rcut_s = Rcpp + verlet_skin
+  if (verlet_skin > 0.0_8 .and. rcut_s > RcLRF) rcut_s = RcLRF
+  rcut2  = rcut_s * rcut_s
+  RcLRF2 = RcLRF * RcLRF
 
+  if (ncgp_solute <= 0) then
+#if defined (PROFILING)
+    profile(3)%time = profile(3)%time + rtime() - start_loop_time
+#endif
+    return
+  end if
 
-  igloop: do ig = calculation_assignment%pp%start, calculation_assignment%pp%end
+  max_rad = maxval(cgp_bound_rad(1:ncgp_solute))
+  cell_len = rcut_s + 2.0_8 * max_rad
 
-    ! skip if excluded group
-    is = cgp(ig)%iswitch
-    if ( excl(is) ) cycle igloop
+  allocate(gx(ncgp_solute), gy(ncgp_solute), gz(ncgp_solute), gidx(ncgp_solute))
+  allocate(cg_a0(ncgp_solute), cg_a1(ncgp_solute), near_cgs(ncgp_solute))
+  cg_a0 = 1
+  cg_a1 = 0
 
-    jgloop: do jg = 1, ncgp_solute
+  ! Count active non-Q solute atoms and collect active CG centroids
+  n_act = 0
+  n_sol = 0
+  do jg = 1, ncgp_solute
+    is = cgp(jg)%iswitch
+    if (excl(is)) cycle
+    n_act = n_act + 1
+    gx(n_act) = cgp_bound_cent(1, jg)
+    gy(n_act) = cgp_bound_cent(2, jg)
+    gz(n_act) = cgp_bound_cent(3, jg)
+    gidx(n_act) = jg
+    do ja = cgp(jg)%first, cgp(jg)%last
+      if (iqatom(cgpatom(ja)) == 0) n_sol = n_sol + 1
+    end do
+  end do
 
-      ! count each charge group pair once only
-      if( ((ig .gt. jg) .and. (mod(ig+jg,2) .eq. 0)) .or. &
-        ((ig .lt. jg) .and. (mod(ig+jg,2) .eq. 1)) ) &
-        cycle jgloop
+  call cell_grid_build(cl_grid_cgp, n_act, gx, gy, gz, gidx, cell_len)
+  deallocate(gx, gy, gz, gidx)
 
-      !             --- excluded group ? ---
-      ja = cgp(jg)%iswitch
-      if ( excl(ja) ) cycle jgloop
+  ! Flatten active non-Q solute atoms into contiguous SoA buffers
+  call lrf_sym_prepare_solute(cl_lrf_ws, n_sol)
+  if (n_sol > 0) then
+    m = 0
+    do jg = 1, ncgp_solute
+      if (excl(cgp(jg)%iswitch)) cycle
+      jl  = cgpatom(cgp(jg)%last)
+      jl3 = 3 * jl - 3
+      cg_a0(jg) = m + 1
+      do ja = cgp(jg)%first, cgp(jg)%last
+        j = cgpatom(ja)
+        if (iqatom(j) /= 0) cycle
+        j3 = 3 * j - 3
+        m = m + 1
+        cl_lrf_ws%sx(m)  = x(j3 + 1)
+        cl_lrf_ws%sy(m)  = x(j3 + 2)
+        cl_lrf_ws%sz(m)  = x(j3 + 3)
+        cl_lrf_ws%sq(m)  = dble(crg(j))
+        cl_lrf_ws%srx(m) = x(jl3 + 1)
+        cl_lrf_ws%sry(m) = x(jl3 + 2)
+        cl_lrf_ws%srz(m) = x(jl3 + 3)
+      end do
+      cg_a1(jg) = m
+    end do
+    cl_lrf_ws%nsol_act = m
+  end if
 
-      !             --- outside cutoff ? ---
-      ! Bounding sphere pre-filter: skip expensive all-atom check if centroids too far
-      r2 = ( cgp_bound_cent(1,ig) - cgp_bound_cent(1,jg) )**2 &
-        +( cgp_bound_cent(2,ig) - cgp_bound_cent(2,jg) )**2 &
-        +( cgp_bound_cent(3,ig) - cgp_bound_cent(3,jg) )**2
-      if ( r2 > (Rcpp + cgp_bound_rad(ig) + cgp_bound_rad(jg))**2 ) then
-        ! Definitely outside Rcpp. Compute r2 for LRF gate using last atom pair.
-        inside = .false.
-        i = cgpatom(cgp(ig)%last)
-        j = cgpatom(cgp(jg)%last)
-        i3 = 3*i-3
-        j3 = 3*j-3
-        r2 = ( x(i3+1) -x(j3+1) )**2 &
-          +( x(i3+2) -x(j3+2) )**2 &
-          +( x(i3+3) -x(j3+3) )**2
-      else
-      inside = .false.
-      ia = cgp(ig)%first
-      do while ((ia .le. cgp(ig)%last) .and. (.not. inside))
-        i = cgpatom(ia)
-        i3 = 3*i-3
-        ja = cgp(jg)%first
-        do while ((ja .le. cgp(jg)%last) .and. (.not. inside))
-          j = cgpatom(ja)
-          j3 = 3*j-3
-          r2 = ( x(i3+1) -x(j3+1) )**2 &
-            +( x(i3+2) -x(j3+2) )**2 &
-            +( x(i3+3) -x(j3+3) )**2
-          if ( r2 .le. rcut2 ) then
-            inside = .true.
-          end if
-          ja = ja + 1
+  allocate(not_near(max(1, n_sol)))
+  not_near = 1.0_8
+
+  if (n_act > 0) then
+    igloop: do ig = calculation_assignment%pp%start, calculation_assignment%pp%end
+      is = cgp(ig)%iswitch
+      if (excl(is)) cycle igloop
+
+      cx_i  = cgp_bound_cent(1, ig)
+      cy_i  = cgp_bound_cent(2, ig)
+      cz_i  = cgp_bound_cent(3, ig)
+      rad_i = rcut_s + cgp_bound_rad(ig)
+      call cell_grid_query_bounds(cl_grid_cgp, cx_i, cy_i, cz_i, ix0, ix1, iy0, iy1, iz0, iz1)
+
+      n_near = 0
+      do jz = iz0, iz1
+        do jy = iy0, iy1
+          do jx = ix0, ix1
+            c = jx + cl_grid_cgp%nx * (jy + cl_grid_cgp%ny * jz)
+            do k = cl_grid_cgp%cell_start(c), cl_grid_cgp%cell_start(c + 1) - 1
+              jg = cl_grid_cgp%pidx(k)
+
+              r2 = (cx_i - cl_grid_cgp%px(k))**2 &
+                + (cy_i - cl_grid_cgp%py(k))**2 &
+                + (cz_i - cl_grid_cgp%pz(k))**2
+              if (r2 > (rad_i + cgp_bound_rad(jg))**2) cycle
+
+              inside = .false.
+              ia = cgp(ig)%first
+              do while ((ia .le. cgp(ig)%last) .and. (.not. inside))
+                i = cgpatom(ia)
+                i3 = 3*i - 3
+                ja = cgp(jg)%first
+                do while ((ja .le. cgp(jg)%last) .and. (.not. inside))
+                  j = cgpatom(ja)
+                  j3 = 3*j - 3
+                  r2 = (x(i3+1) - x(j3+1))**2 &
+                    + (x(i3+2) - x(j3+2))**2 &
+                    + (x(i3+3) - x(j3+3))**2
+                  if (r2 .le. rcut2) inside = .true.
+                  ja = ja + 1
+                end do
+                ia = ia + 1
+              end do
+              if (.not. inside) cycle
+
+              n_near = n_near + 1
+              near_cgs(n_near) = jg
+              if (cg_a0(jg) <= cg_a1(jg)) not_near(cg_a0(jg):cg_a1(jg)) = 0.0_8
+
+              ! Count each charge group pair once only for near pair list
+              if (((ig .gt. jg) .and. (mod(ig+jg,2) .eq. 0)) .or. &
+                  ((ig .lt. jg) .and. (mod(ig+jg,2) .eq. 1))) cycle
+
+              cross_mol = (cgp_mol(ig) /= cgp_mol(jg)) .and. &
+                (.not. mol_has_cross_excl(cgp_mol(ig))) .and. &
+                (.not. mol_has_cross_excl(cgp_mol(jg)))
+
+              ialoop: do ia = cgp(ig)%first, cgp(ig)%last
+                i = cgpatom(ia)
+                if (iqatom(i) /= 0) cycle ialoop
+                jaloop: do ja = cgp(jg)%first, cgp(jg)%last
+                  j = cgpatom(ja)
+                  if (iqatom(j) /= 0) cycle jaloop
+                  if (ig .eq. jg .and. i .ge. j) cycle jaloop
+
+                  if (abs(j-i) .le. max_nbr_range) then
+                    if (i .lt. j) then
+                      if (listex(j-i,i)) cycle jaloop
+                    else
+                      if (listex(i-j,j)) cycle jaloop
+                    end if
+                  else if (.not. cross_mol) then
+                    if (csr_search(exlong_start, exlong_partner, i, j)) cycle jaloop
+                  end if
+
+                  if (nbpp_pair == calculation_assignment%pp%max) call reallocate_nonbondlist_pp
+
+                  nbpp_pair = nbpp_pair + 1
+                  nbpp(nbpp_pair)%i = i
+                  nbpp(nbpp_pair)%j = j
+                  nbpp(nbpp_pair)%LJcod = ljcod(iac(i),iac(j))
+
+                  if (abs(j-i) .le. max_nbr_range) then
+                    if (i .lt. j) then
+                      if (list14(j-i,i)) nbpp(nbpp_pair)%LJcod = 3
+                    else
+                      if (list14(i-j,j)) nbpp(nbpp_pair)%LJcod = 3
+                    end if
+                  else if (.not. cross_mol) then
+                    if (csr_search(l14long_start, l14long_partner, i, j)) nbpp(nbpp_pair)%LJcod = 3
+                  end if
+                end do jaloop
+              end do ialoop
+            end do
+          end do
         end do
-        ia = ia + 1
       end do
 
-      if (.not. inside) then
-        i = cgpatom(cgp(ig)%last)
-        j = cgpatom(cgp(jg)%last)
-        i3 = 3*i-3
-        j3 = 3*j-3
-        r2 = ( x(i3+1) -x(j3+1) )**2 &
-          +( x(i3+2) -x(j3+2) )**2 &
-          +( x(i3+3) -x(j3+3) )**2
+      if (cg_a0(ig) <= cg_a1(ig)) not_near(cg_a0(ig):cg_a1(ig)) = 0.0_8
+
+      if (n_sol > 0) then
+        il  = cgpatom(cgp(ig)%last)
+        il3 = 3 * il - 3
+        ilx = x(il3 + 1); ily = x(il3 + 2); ilz = x(il3 + 3)
+        icx = lrf(ig)%cgp_cent(1); icy = lrf(ig)%cgp_cent(2); icz = lrf(ig)%cgp_cent(3)
+        acc_i = 0.0_8
+        call lrf_accum_atoms_excl_simd(n_sol, &
+          cl_lrf_ws%sx, cl_lrf_ws%sy, cl_lrf_ws%sz, cl_lrf_ws%sq, &
+          cl_lrf_ws%srx, cl_lrf_ws%sry, cl_lrf_ws%srz, &
+          not_near, ilx, ily, ilz, icx, icy, icz, RcLRF2, acc_i)
+        call lrf_unpack_add(acc_i, lrf(ig)%phi0, lrf(ig)%phi1, lrf(ig)%phi2, lrf(ig)%phi3)
       end if
-      end if ! bounding sphere pre-filter else branch
 
-      !             --- inside cutoff ? ---
-      if (inside) then
-        cross_mol = (cgp_mol(ig) /= cgp_mol(jg)) .and. &
-          (.not. mol_has_cross_excl(cgp_mol(ig))) .and. &
-          (.not. mol_has_cross_excl(cgp_mol(jg)))
+      do m = 1, n_near
+        jg = near_cgs(m)
+        if (cg_a0(jg) <= cg_a1(jg)) not_near(cg_a0(jg):cg_a1(jg)) = 1.0_8
+      end do
+      if (cg_a0(ig) <= cg_a1(ig)) not_near(cg_a0(ig):cg_a1(ig)) = 1.0_8
+    end do igloop
+  end if
 
-        ialoop:                 do ia = cgp(ig)%first, cgp(ig)%last
-          i = cgpatom(ia)
+  deallocate(cg_a0, cg_a1, near_cgs, not_near)
 
-          !                    --- q-atom ? ---
-          if ( iqatom(i)/=0 ) cycle ialoop
-          jaloop:                         do ja = cgp(jg)%first, cgp(jg)%last
-            j = cgpatom(ja)
-            !                      --- q-atom ? ---
-            if ( iqatom(j)/=0 ) cycle jaloop
-            ! count once
-            if ( ig .eq. jg .and. i .ge. j ) cycle jaloop
-            !                      --- check bonded exclusions and 1-4 nbors ---
-            if ( abs(j-i) .le. max_nbr_range ) then
-              if ( i .lt. j ) then
-                if ( listex(j-i,i) ) cycle jaloop
-              else
-                if ( listex(i-j,j) ) cycle jaloop
-              end if
-            else if (.not. cross_mol) then
-              if (csr_search(exlong_start, exlong_partner, i, j)) cycle jaloop
-            end if
-
-            ! if out of space then make more space
-            if (nbpp_pair == calculation_assignment%pp%max) call reallocate_nonbondlist_pp
-
-            nbpp_pair = nbpp_pair + 1
-            nbpp(nbpp_pair)%i = i
-            nbpp(nbpp_pair)%j = j
-            nbpp(nbpp_pair)%LJcod = ljcod(iac(i),iac(j))
-
-            if ( abs(j-i) .le. max_nbr_range ) then
-              if ( i .lt. j ) then
-                if ( list14(j-i,i) ) nbpp(nbpp_pair)%LJcod = 3
-              else
-                if ( list14(i-j,j) ) nbpp(nbpp_pair)%LJcod = 3
-              end if
-            else if (.not. cross_mol) then
-              if (csr_search(l14long_start, l14long_partner, i, j)) nbpp(nbpp_pair)%LJcod = 3
-            end if
-
-
-
-
-          end do jaloop
-        end do ialoop
-      elseif(r2 <= RcLRF2) then
-        ! outside pp-cutoff but inside LRF cut-off: use LRF
-
-        ialoop2:                do ia = cgp(ig)%first, cgp(ig)%last
-
-          !                    --- q-atom ? ---
-          i = cgpatom(ia)
-          if ( iqatom(i)/=0 ) cycle ialoop2
-
-          i3 = i*3-3
-
-          dr(1) = x(i3+1) - lrf(jg)%cgp_cent(1)
-          dr(2) = x(i3+2) - lrf(jg)%cgp_cent(2)
-          dr(3) = x(i3+3) - lrf(jg)%cgp_cent(3)
-          r2 = dr(1)*dr(1) + dr(2)*dr(2) + dr(3)*dr(3)
-
-          field0=crg(i)/(r2*sqrt(r2))
-          lrf(jg)%phi0=lrf(jg)%phi0+field0*r2
-          lrf(jg)%phi1(1)=lrf(jg)%phi1(1)-field0*dr(1)
-          lrf(jg)%phi1(2)=lrf(jg)%phi1(2)-field0*dr(2)
-          lrf(jg)%phi1(3)=lrf(jg)%phi1(3)-field0*dr(3)
-          field1=3.*field0/r2
-          lrf(jg)%phi2(1)=lrf(jg)%phi2(1)+field1*dr(1)*dr(1)-field0
-          lrf(jg)%phi2(2)=lrf(jg)%phi2(2)+field1*dr(1)*dr(2)
-          lrf(jg)%phi2(3)=lrf(jg)%phi2(3)+field1*dr(1)*dr(3)
-          lrf(jg)%phi2(4)=lrf(jg)%phi2(4)+field1*dr(2)*dr(1)
-          lrf(jg)%phi2(5)=lrf(jg)%phi2(5)+field1*dr(2)*dr(2)-field0
-          lrf(jg)%phi2(6)=lrf(jg)%phi2(6)+field1*dr(2)*dr(3)
-          lrf(jg)%phi2(7)=lrf(jg)%phi2(7)+field1*dr(3)*dr(1)
-          lrf(jg)%phi2(8)=lrf(jg)%phi2(8)+field1*dr(3)*dr(2)
-          lrf(jg)%phi2(9)=lrf(jg)%phi2(9)+field1*dr(3)*dr(3)-field0
-          field2=-field1/r2
-          lrf(jg)%phi3(1 )=lrf(jg)%phi3(1 ) +field2*(5.*dr(1)*dr(1)*dr(1)-r2*3.*dr(1))
-          lrf(jg)%phi3(2 )=lrf(jg)%phi3(2 ) +field2*(5.*dr(1)*dr(1)*dr(2)-r2*dr(2))
-          lrf(jg)%phi3(3 )=lrf(jg)%phi3(3 ) +field2*(5.*dr(1)*dr(1)*dr(3)-r2*dr(3))
-          lrf(jg)%phi3(4 )=lrf(jg)%phi3(4 ) +field2*(5.*dr(1)*dr(2)*dr(1)-r2*dr(2))
-          lrf(jg)%phi3(5 )=lrf(jg)%phi3(5 ) +field2*(5.*dr(1)*dr(2)*dr(2)-r2*dr(1))
-          lrf(jg)%phi3(6 )=lrf(jg)%phi3(6 ) +field2*(5.*dr(1)*dr(2)*dr(3))
-          lrf(jg)%phi3(7 )=lrf(jg)%phi3(7 ) +field2*(5.*dr(1)*dr(3)*dr(1)-r2*dr(3))
-          lrf(jg)%phi3(8 )=lrf(jg)%phi3(8 ) +field2*(5.*dr(1)*dr(3)*dr(2))
-          lrf(jg)%phi3(9 )=lrf(jg)%phi3(9 ) +field2*(5.*dr(1)*dr(3)*dr(3)-r2*dr(1))
-          lrf(jg)%phi3(10)=lrf(jg)%phi3(10) +field2*(5.*dr(2)*dr(1)*dr(1)-r2*dr(2))
-          lrf(jg)%phi3(11)=lrf(jg)%phi3(11) +field2*(5.*dr(2)*dr(1)*dr(2)-r2*dr(1))
-          lrf(jg)%phi3(12)=lrf(jg)%phi3(12) +field2*(5.*dr(2)*dr(1)*dr(3))
-          lrf(jg)%phi3(13)=lrf(jg)%phi3(13) +field2*(5.*dr(2)*dr(2)*dr(1)-r2*dr(1))
-          lrf(jg)%phi3(14)=lrf(jg)%phi3(14) +field2*(5.*dr(2)*dr(2)*dr(2)-r2*3.*dr(2))
-          lrf(jg)%phi3(15)=lrf(jg)%phi3(15) +field2*(5.*dr(2)*dr(2)*dr(3)-r2*dr(3))
-          lrf(jg)%phi3(16)=lrf(jg)%phi3(16) +field2*(5.*dr(2)*dr(3)*dr(1))
-          lrf(jg)%phi3(17)=lrf(jg)%phi3(17) +field2*(5.*dr(2)*dr(3)*dr(2)-r2*dr(3))
-          lrf(jg)%phi3(18)=lrf(jg)%phi3(18) +field2*(5.*dr(2)*dr(3)*dr(3)-r2*dr(2))
-          lrf(jg)%phi3(19)=lrf(jg)%phi3(19) +field2*(5.*dr(3)*dr(1)*dr(1)-r2*dr(3))
-          lrf(jg)%phi3(20)=lrf(jg)%phi3(20) +field2*(5.*dr(3)*dr(1)*dr(2))
-          lrf(jg)%phi3(21)=lrf(jg)%phi3(21) +field2*(5.*dr(3)*dr(1)*dr(3)-r2*dr(1))
-          lrf(jg)%phi3(22)=lrf(jg)%phi3(22) +field2*(5.*dr(3)*dr(2)*dr(1))
-          lrf(jg)%phi3(23)=lrf(jg)%phi3(23) +field2*(5.*dr(3)*dr(2)*dr(2)-r2*dr(3))
-          lrf(jg)%phi3(24)=lrf(jg)%phi3(24) +field2*(5.*dr(3)*dr(2)*dr(3)-r2*dr(2))
-          lrf(jg)%phi3(25)=lrf(jg)%phi3(25) +field2*(5.*dr(3)*dr(3)*dr(1)-r2*dr(1))
-          lrf(jg)%phi3(26)=lrf(jg)%phi3(26) +field2*(5.*dr(3)*dr(3)*dr(2)-r2*dr(2))
-          lrf(jg)%phi3(27)=lrf(jg)%phi3(27) +field2*(5.*dr(3)*dr(3)*dr(3)-r2*3.*dr(3))
-        end do ialoop2
-
-        jaloop2:                do ja = cgp(jg)%first, cgp(jg)%last
-
-          !                    --- q-atom ? ---
-          j = cgpatom(ja)
-          if ( iqatom(j)/=0 ) cycle jaloop2
-
-          j3 = j*3-3
-
-          dr(1) = x(j3+1) - lrf(ig)%cgp_cent(1)
-          dr(2) = x(j3+2) - lrf(ig)%cgp_cent(2)
-          dr(3) = x(j3+3) - lrf(ig)%cgp_cent(3)
-          r2 = dr(1)*dr(1) + dr(2)*dr(2) + dr(3)*dr(3)
-
-          field0=crg(j)/(r2*sqrt(r2))
-          lrf(ig)%phi0=lrf(ig)%phi0+field0*r2
-          lrf(ig)%phi1(1)=lrf(ig)%phi1(1)-field0*dr(1)
-          lrf(ig)%phi1(2)=lrf(ig)%phi1(2)-field0*dr(2)
-          lrf(ig)%phi1(3)=lrf(ig)%phi1(3)-field0*dr(3)
-          field1=3.*field0/r2
-          lrf(ig)%phi2(1)=lrf(ig)%phi2(1)+field1*dr(1)*dr(1)-field0
-          lrf(ig)%phi2(2)=lrf(ig)%phi2(2)+field1*dr(1)*dr(2)
-
-
-          lrf(ig)%phi2(3)=lrf(ig)%phi2(3)+field1*dr(1)*dr(3)
-          lrf(ig)%phi2(4)=lrf(ig)%phi2(4)+field1*dr(2)*dr(1)
-          lrf(ig)%phi2(5)=lrf(ig)%phi2(5)+field1*dr(2)*dr(2)-field0
-          lrf(ig)%phi2(6)=lrf(ig)%phi2(6)+field1*dr(2)*dr(3)
-          lrf(ig)%phi2(7)=lrf(ig)%phi2(7)+field1*dr(3)*dr(1)
-          lrf(ig)%phi2(8)=lrf(ig)%phi2(8)+field1*dr(3)*dr(2)
-          lrf(ig)%phi2(9)=lrf(ig)%phi2(9)+field1*dr(3)*dr(3)-field0
-          field2=-field1/r2
-          lrf(ig)%phi3(1 )=lrf(ig)%phi3(1 ) +field2*(5.*dr(1)*dr(1)*dr(1)-r2*3.*dr(1))
-          lrf(ig)%phi3(2 )=lrf(ig)%phi3(2 ) +field2*(5.*dr(1)*dr(1)*dr(2)-r2*dr(2))
-          lrf(ig)%phi3(3 )=lrf(ig)%phi3(3 ) +field2*(5.*dr(1)*dr(1)*dr(3)-r2*dr(3))
-          lrf(ig)%phi3(4 )=lrf(ig)%phi3(4 ) +field2*(5.*dr(1)*dr(2)*dr(1)-r2*dr(2))
-          lrf(ig)%phi3(5 )=lrf(ig)%phi3(5 ) +field2*(5.*dr(1)*dr(2)*dr(2)-r2*dr(1))
-          lrf(ig)%phi3(6 )=lrf(ig)%phi3(6 ) +field2*(5.*dr(1)*dr(2)*dr(3))
-          lrf(ig)%phi3(7 )=lrf(ig)%phi3(7 ) +field2*(5.*dr(1)*dr(3)*dr(1)-r2*dr(3))
-          lrf(ig)%phi3(8 )=lrf(ig)%phi3(8 ) +field2*(5.*dr(1)*dr(3)*dr(2))
-          lrf(ig)%phi3(9 )=lrf(ig)%phi3(9 ) +field2*(5.*dr(1)*dr(3)*dr(3)-r2*dr(1))
-          lrf(ig)%phi3(10)=lrf(ig)%phi3(10) +field2*(5.*dr(2)*dr(1)*dr(1)-r2*dr(2))
-          lrf(ig)%phi3(11)=lrf(ig)%phi3(11) +field2*(5.*dr(2)*dr(1)*dr(2)-r2*dr(1))
-          lrf(ig)%phi3(12)=lrf(ig)%phi3(12) +field2*(5.*dr(2)*dr(1)*dr(3))
-          lrf(ig)%phi3(13)=lrf(ig)%phi3(13) +field2*(5.*dr(2)*dr(2)*dr(1)-r2*dr(1))
-          lrf(ig)%phi3(14)=lrf(ig)%phi3(14) +field2*(5.*dr(2)*dr(2)*dr(2)-r2*3.*dr(2))
-          lrf(ig)%phi3(15)=lrf(ig)%phi3(15) +field2*(5.*dr(2)*dr(2)*dr(3)-r2*dr(3))
-          lrf(ig)%phi3(16)=lrf(ig)%phi3(16) +field2*(5.*dr(2)*dr(3)*dr(1))
-          lrf(ig)%phi3(17)=lrf(ig)%phi3(17) +field2*(5.*dr(2)*dr(3)*dr(2)-r2*dr(3))
-          lrf(ig)%phi3(18)=lrf(ig)%phi3(18) +field2*(5.*dr(2)*dr(3)*dr(3)-r2*dr(2))
-          lrf(ig)%phi3(19)=lrf(ig)%phi3(19) +field2*(5.*dr(3)*dr(1)*dr(1)-r2*dr(3))
-          lrf(ig)%phi3(20)=lrf(ig)%phi3(20) +field2*(5.*dr(3)*dr(1)*dr(2))
-          lrf(ig)%phi3(21)=lrf(ig)%phi3(21) +field2*(5.*dr(3)*dr(1)*dr(3)-r2*dr(1))
-          lrf(ig)%phi3(22)=lrf(ig)%phi3(22) +field2*(5.*dr(3)*dr(2)*dr(1))
-          lrf(ig)%phi3(23)=lrf(ig)%phi3(23) +field2*(5.*dr(3)*dr(2)*dr(2)-r2*dr(3))
-          lrf(ig)%phi3(24)=lrf(ig)%phi3(24) +field2*(5.*dr(3)*dr(2)*dr(3)-r2*dr(2))
-          lrf(ig)%phi3(25)=lrf(ig)%phi3(25) +field2*(5.*dr(3)*dr(3)*dr(1)-r2*dr(1))
-          lrf(ig)%phi3(26)=lrf(ig)%phi3(26) +field2*(5.*dr(3)*dr(3)*dr(2)-r2*dr(2))
-          lrf(ig)%phi3(27)=lrf(ig)%phi3(27) +field2*(5.*dr(3)*dr(3)*dr(3)-r2*3.*dr(3))
-
-        end do jaloop2
-      end if
-    end do jgloop
-  end do igloop
 #if defined (PROFILING) 
   profile(3)%time = profile(3)%time + rtime() - start_loop_time
 #endif 
@@ -8133,11 +8087,15 @@ end subroutine nbpplist_box
 
 subroutine nbpplist_lrf
    ! local variables
-  integer                                         :: i,j,ig,jg,ia,ja,i3,j3,is,is3,k
+  integer                                         :: i,j,ig,jg,ia,ja,i3,j3,is,is3,k,m,n_act,n_sol
+  integer                                         :: ix0,ix1,iy0,iy1,iz0,iz1
+  integer                                         :: jx,jy,jz,c
   real(8)                                         :: rcut_s,rcut2,r2,RcLRF2
-  real(8)                                         :: xi,yi,zi,icx,icy,icz,jcx,jcy,jcz,acc_i(20)
+  real(8)                                         :: xi,yi,zi,dx,dy,dz,icx,icy,icz,acc_i(20)
   integer                                         :: LJ_code
   logical                                         :: cross_mol
+  real(8), allocatable                            :: gx(:), gy(:), gz(:)
+  integer, allocatable                            :: gidx(:)
 
 #if defined (PROFILING)
   real(8)                                         :: start_loop_time
@@ -8150,101 +8108,159 @@ subroutine nbpplist_lrf
   rcut2  = rcut_s * rcut_s
   RcLRF2 = RcLRF * RcLRF
 
-  call lrf_sym_prepare(cl_lrf_ws, ncgp, 0)
+  if (ncgp_solute <= 0) then
+#if defined (PROFILING)
+    profile(3)%time = profile(3)%time + rtime() - start_loop_time
+#endif
+    return
+  end if
 
-  igloop: do ig = calculation_assignment%pp%start, calculation_assignment%pp%end
-    is = cgp(ig)%iswitch
-    if ( excl(is) ) cycle igloop
-    is3 = 3*is - 3
-    xi = x(is3+1); yi = x(is3+2); zi = x(is3+3)
-    icx = lrf(ig)%cgp_cent(1); icy = lrf(ig)%cgp_cent(2); icz = lrf(ig)%cgp_cent(3)
-    acc_i = 0.0_8
-
-    jgloop: do jg = 1, ncgp_solute
-      if ( ((ig .gt. jg) .and. (mod(ig+jg,2) .eq. 0)) .or. &
-        ((ig .lt. jg) .and. (mod(ig+jg,2) .eq. 1)) ) cycle jgloop
-
-      ja = cgp(jg)%iswitch
-      if ( excl(ja) ) cycle jgloop
-      j3 = 3*ja - 3
-      r2 = ( xi - x(j3+1) )**2 + ( yi - x(j3+2) )**2 + ( zi - x(j3+3) )**2
-
-      if ( r2 .le. rcut2 ) then
-        cross_mol = (cgp_mol(ig) /= cgp_mol(jg)) .and. &
-          (.not. mol_has_cross_excl(cgp_mol(ig))) .and. &
-          (.not. mol_has_cross_excl(cgp_mol(jg)))
-
-        ialoop: do ia = cgp(ig)%first, cgp(ig)%last
-          i = cgpatom(ia)
-          if ( iqatom(i)/=0 ) cycle ialoop
-
-          jaloop: do ja = cgp(jg)%first, cgp(jg)%last
-            j = cgpatom(ja)
-            if ( ig .eq. jg .and. i .ge. j ) cycle jaloop
-            if ( iqatom(j)/=0 ) cycle jaloop
-
-            LJ_code = ljcod(iac(i),iac(j))
-            if ((crg(i) * crg(j) == 0.) &
-              .and. &
-              (iaclib(iac(i))%avdw(LJ_code)*iaclib(iac(j))%avdw(LJ_code) == 0.) &
-              .and. &
-              (iaclib(iac(i))%bvdw(LJ_code)*iaclib(iac(j))%bvdw(LJ_code) == 0.)) &
-              cycle jaloop
-
-            if ( abs(j-i) .le. max_nbr_range ) then
-              if ( i .lt. j ) then
-                if ( listex(j-i,i) ) cycle jaloop
-              else
-                if ( listex(i-j,j) ) cycle jaloop
-              end if
-            else if (.not. cross_mol) then
-              if (csr_search(exlong_start, exlong_partner, i, j)) cycle jaloop
-            end if
-
-            if (nbpp_pair .eq. calculation_assignment%pp%max) call reallocate_nonbondlist_pp
-
-            nbpp_pair = nbpp_pair + 1
-            nbpp(nbpp_pair)%i = i
-            nbpp(nbpp_pair)%j = j
-            nbpp(nbpp_pair)%LJcod = LJ_code
-
-            if ( abs(j-i) .le. max_nbr_range ) then
-              if ( i .lt. j ) then
-                if ( list14(j-i,i) ) nbpp(nbpp_pair)%LJcod = 3
-              else
-                if ( list14(i-j,j) ) nbpp(nbpp_pair)%LJcod = 3
-              end if
-            else if (.not. cross_mol) then
-              if (csr_search(l14long_start, l14long_partner, i, j)) nbpp(nbpp_pair)%LJcod = 3
-            end if
-          end do jaloop
-        end do ialoop
-
-      else if ( r2 .le. RcLRF2 ) then
-        jcx = lrf(jg)%cgp_cent(1); jcy = lrf(jg)%cgp_cent(2); jcz = lrf(jg)%cgp_cent(3)
-        do ia = cgp(ig)%first, cgp(ig)%last
-          i = cgpatom(ia)
-          if ( iqatom(i)/=0 ) cycle
-          i3 = 3*i - 3
-          call lrf_accum_atom(x(i3+1) - jcx, x(i3+2) - jcy, x(i3+3) - jcz, &
-                              dble(crg(i)), cl_lrf_ws%sym(:, jg))
-        end do
-        do ja = cgp(jg)%first, cgp(jg)%last
-          j = cgpatom(ja)
-          if ( iqatom(j)/=0 ) cycle
-          j3 = 3*j - 3
-          call lrf_accum_atom(x(j3+1) - icx, x(j3+2) - icy, x(j3+3) - icz, &
-                              dble(crg(j)), acc_i)
-        end do
-      end if
-    end do jgloop
-
-    cl_lrf_ws%sym(:, ig) = cl_lrf_ws%sym(:, ig) + acc_i
-  end do igloop
-
-  do k = 1, ncgp
-    call lrf_unpack_add(cl_lrf_ws%sym(:, k), lrf(k)%phi0, lrf(k)%phi1, lrf(k)%phi2, lrf(k)%phi3)
+  allocate(gx(ncgp_solute), gy(ncgp_solute), gz(ncgp_solute), gidx(ncgp_solute))
+  n_act = 0
+  n_sol = 0
+  do jg = 1, ncgp_solute
+    ja = cgp(jg)%iswitch
+    if (excl(ja)) cycle
+    n_act = n_act + 1
+    k = 3 * ja - 3
+    gx(n_act) = x(k + 1)
+    gy(n_act) = x(k + 2)
+    gz(n_act) = x(k + 3)
+    gidx(n_act) = jg
+    do i = cgp(jg)%first, cgp(jg)%last
+      if (iqatom(cgpatom(i)) == 0) n_sol = n_sol + 1
+    end do
   end do
+
+  call cell_grid_build(cl_grid_cgp, n_act, gx, gy, gz, gidx, rcut_s)
+  deallocate(gx, gy, gz, gidx)
+
+  ! 1. Near solute-solute pair list via O(N) 3D linked-cell grid
+  if (n_act > 0) then
+    igloop: do ig = calculation_assignment%pp%start, calculation_assignment%pp%end
+      is = cgp(ig)%iswitch
+      if (excl(is)) cycle igloop
+      is3 = 3 * is - 3
+      xi = x(is3 + 1); yi = x(is3 + 2); zi = x(is3 + 3)
+      call cell_grid_query_bounds(cl_grid_cgp, xi, yi, zi, ix0, ix1, iy0, iy1, iz0, iz1)
+
+      do jz = iz0, iz1
+        do jy = iy0, iy1
+          do jx = ix0, ix1
+            c = jx + cl_grid_cgp%nx * (jy + cl_grid_cgp%ny * jz)
+            do k = cl_grid_cgp%cell_start(c), cl_grid_cgp%cell_start(c + 1) - 1
+              jg = cl_grid_cgp%pidx(k)
+              if (((ig .gt. jg) .and. (mod(ig+jg,2) .eq. 0)) .or. &
+                  ((ig .lt. jg) .and. (mod(ig+jg,2) .eq. 1))) cycle
+
+              dx = xi - cl_grid_cgp%px(k)
+              dy = yi - cl_grid_cgp%py(k)
+              dz = zi - cl_grid_cgp%pz(k)
+              r2 = dx*dx + dy*dy + dz*dz
+              if (r2 .gt. rcut2) cycle
+
+              cross_mol = (cgp_mol(ig) /= cgp_mol(jg)) .and. &
+                (.not. mol_has_cross_excl(cgp_mol(ig))) .and. &
+                (.not. mol_has_cross_excl(cgp_mol(jg)))
+
+              ialoop: do ia = cgp(ig)%first, cgp(ig)%last
+                i = cgpatom(ia)
+                if (iqatom(i) /= 0) cycle ialoop
+
+                jaloop: do ja = cgp(jg)%first, cgp(jg)%last
+                  j = cgpatom(ja)
+                  if (ig .eq. jg .and. i .ge. j) cycle jaloop
+                  if (iqatom(j) /= 0) cycle jaloop
+
+                  LJ_code = ljcod(iac(i),iac(j))
+                  if ((crg(i) * crg(j) == 0.) &
+                    .and. &
+                    (iaclib(iac(i))%avdw(LJ_code)*iaclib(iac(j))%avdw(LJ_code) == 0.) &
+                    .and. &
+                    (iaclib(iac(i))%bvdw(LJ_code)*iaclib(iac(j))%bvdw(LJ_code) == 0.)) &
+                    cycle jaloop
+
+                  if (abs(j-i) .le. max_nbr_range) then
+                    if (i .lt. j) then
+                      if (listex(j-i,i)) cycle jaloop
+                    else
+                      if (listex(i-j,j)) cycle jaloop
+                    end if
+                  else if (.not. cross_mol) then
+                    if (csr_search(exlong_start, exlong_partner, i, j)) cycle jaloop
+                  end if
+
+                  if (nbpp_pair .eq. calculation_assignment%pp%max) call reallocate_nonbondlist_pp
+
+                  nbpp_pair = nbpp_pair + 1
+                  nbpp(nbpp_pair)%i = i
+                  nbpp(nbpp_pair)%j = j
+                  nbpp(nbpp_pair)%LJcod = LJ_code
+
+                  if (abs(j-i) .le. max_nbr_range) then
+                    if (i .lt. j) then
+                      if (list14(j-i,i)) nbpp(nbpp_pair)%LJcod = 3
+                    else
+                      if (list14(i-j,j)) nbpp(nbpp_pair)%LJcod = 3
+                    end if
+                  else if (.not. cross_mol) then
+                    if (csr_search(l14long_start, l14long_partner, i, j)) nbpp(nbpp_pair)%LJcod = 3
+                  end if
+                end do jaloop
+              end do ialoop
+            end do
+          end do
+        end do
+      end do
+    end do igloop
+  end if
+
+  ! 2. Far-field LRF tensors via one-sided branch-free SIMD accumulation
+  if (n_sol > 0 .and. n_act > 1) then
+    call lrf_sym_prepare_solute(cl_lrf_ws, n_sol)
+    m = 0
+    do jg = 1, ncgp_solute
+      is = cgp(jg)%iswitch
+      if (excl(is)) cycle
+      is3 = 3 * is - 3
+      do ja = cgp(jg)%first, cgp(jg)%last
+        j = cgpatom(ja)
+        if (iqatom(j) /= 0) cycle
+        j3 = 3 * j - 3
+        m = m + 1
+        cl_lrf_ws%sx(m)  = x(j3 + 1)
+        cl_lrf_ws%sy(m)  = x(j3 + 2)
+        cl_lrf_ws%sz(m)  = x(j3 + 3)
+        cl_lrf_ws%sq(m)  = dble(crg(j))
+        cl_lrf_ws%srx(m) = x(is3 + 1)
+        cl_lrf_ws%sry(m) = x(is3 + 2)
+        cl_lrf_ws%srz(m) = x(is3 + 3)
+      end do
+    end do
+    cl_lrf_ws%nsol_act = m
+
+#ifdef _OPENMP
+    !$omp parallel do default(none) &
+    !$omp shared(calculation_assignment, cgp, excl, x, lrf, cl_lrf_ws, n_sol, rcut2, RcLRF2) &
+    !$omp private(ig, is, is3, xi, yi, zi, icx, icy, icz, acc_i) schedule(static)
+#endif
+    do ig = calculation_assignment%pp%start, calculation_assignment%pp%end
+      is = cgp(ig)%iswitch
+      if (excl(is)) cycle
+      is3 = 3 * is - 3
+      xi = x(is3 + 1); yi = x(is3 + 2); zi = x(is3 + 3)
+      icx = lrf(ig)%cgp_cent(1); icy = lrf(ig)%cgp_cent(2); icz = lrf(ig)%cgp_cent(3)
+      acc_i = 0.0_8
+      call lrf_accum_atoms_range_simd(n_sol, &
+        cl_lrf_ws%sx, cl_lrf_ws%sy, cl_lrf_ws%sz, cl_lrf_ws%sq, &
+        cl_lrf_ws%srx, cl_lrf_ws%sry, cl_lrf_ws%srz, &
+        xi, yi, zi, icx, icy, icz, rcut2, RcLRF2, acc_i)
+      call lrf_unpack_add(acc_i, lrf(ig)%phi0, lrf(ig)%phi1, lrf(ig)%phi2, lrf(ig)%phi3)
+    end do
+#ifdef _OPENMP
+    !$omp end parallel do
+#endif
+  end if
 
 #if defined (PROFILING)
   profile(3)%time = profile(3)%time + rtime() - start_loop_time
@@ -9054,203 +9070,272 @@ end subroutine nbpwlis2_box_lrf
 !-----------------------------------------------------------------------
 subroutine nbpwlis2_lrf
    ! local variables
-  integer                                         :: i,j,ig,iw,jg,ia,ja,i3,j3,inside,is,is3
-  real(8)                                         :: rcut2,r2,field0,field1,field2
-  real(8)                                         :: dr(3)
-  real(8)                                         ::      RcLRF2
+  integer                                         :: i,ig,iw,jg,ia,ja,i3,j3,inside,is,k,m
+  integer                                         :: n_act,n_sol,n_near_w,k_w,il,il3
+  integer                                         :: n_edges,cap_edges,new_cap,pos
+  integer                                         :: ix0,ix1,iy0,iy1,iz0,iz1
+  integer                                         :: jx,jy,jz,c
+  real(8)                                         :: rcut_s,rcut2,r2,RcLRF2,max_rad,cell_len
+  real(8)                                         :: cx_i,cy_i,cz_i,rad_i,rb2,wx_k,wy_k,wz_k
+  real(8)                                         :: ilx,ily,ilz,icx,icy,icz,acc_i(20),acc_w(20)
+  real(8), allocatable                            :: wat_not_near(:), atom_not_near(:)
+  integer, allocatable                            :: widx(:), cg_a0(:), cg_a1(:), near_w(:)
+  integer, allocatable                            :: edge_kw(:), edge_ig(:), tmp_e(:)
+  integer, allocatable                            :: csr_start(:), csr_cnt(:), csr_ig(:)
   !       This routine makes a list of non-bonded solute-solvent atom pairs
-  !       excluding Q-atoms.
+  !       excluding Q-atoms, using O(N) linked-cell near-list discovery and
+  !       one-sided branch-free SIMD LRF tensor accumulation.
 #if defined (PROFILING)
   real(8)                                         :: start_loop_time
   start_loop_time = rtime()
 #endif
 
   nbpw_pair = 0
-  rcut2 = Rcpw*Rcpw
-  RcLRF2 = RcLRF*RcLRF
+  rcut_s = Rcpw + verlet_skin
+  if (verlet_skin > 0.0_8 .and. rcut_s > RcLRF) rcut_s = RcLRF
+  rcut2  = rcut_s * rcut_s
+  RcLRF2 = RcLRF * RcLRF
 
-  igloop:  do ig = calculation_assignment%pw%start, calculation_assignment%pw%end
+  if (nwat <= 0 .or. ncgp_solute <= 0) then
+#if defined (PROFILING)
+    profile(4)%time = profile(4)%time + rtime() - start_loop_time
+#endif
+    return
+  end if
 
-    !          --- excluded group ? ---
-    is = cgp(ig)%iswitch
-    if ( excl(is) ) cycle igloop
-    is3 = 3*is-3
+  ! Pack active waters into contiguous SoA arrays
+  call lrf_sym_prepare(cl_lrf_ws, 0, nwat)
+  n_act = 0
+  do iw = 1, nwat
+    ja = nat_solute + 3*iw - 2
+    if (excl(ja)) cycle
+    n_act = n_act + 1
+    jg = iwhich_cgp(ja)
+    j3 = 3*ja - 3
+    cl_lrf_ws%w_iw(n_act)  = iw
+    cl_lrf_ws%w_ja(n_act)  = ja
+    cl_lrf_ws%w_cgp(n_act) = jg
+    cl_lrf_ws%wx1(n_act) = x(j3+1); cl_lrf_ws%wy1(n_act) = x(j3+2); cl_lrf_ws%wz1(n_act) = x(j3+3)
+    cl_lrf_ws%wx2(n_act) = x(j3+4); cl_lrf_ws%wy2(n_act) = x(j3+5); cl_lrf_ws%wz2(n_act) = x(j3+6)
+    cl_lrf_ws%wx3(n_act) = x(j3+7); cl_lrf_ws%wy3(n_act) = x(j3+8); cl_lrf_ws%wz3(n_act) = x(j3+9)
+    cl_lrf_ws%wq1(n_act) = dble(crg(ja))
+    cl_lrf_ws%wq2(n_act) = dble(crg(ja+1))
+    cl_lrf_ws%wq3(n_act) = dble(crg(ja+2))
+    cl_lrf_ws%wcx(n_act) = lrf(jg)%cgp_cent(1)
+    cl_lrf_ws%wcy(n_act) = lrf(jg)%cgp_cent(2)
+    cl_lrf_ws%wcz(n_act) = lrf(jg)%cgp_cent(3)
+  end do
 
-    iwloop:     do iw = 1, nwat
+  if (n_act <= 0) then
+#if defined (PROFILING)
+    profile(4)%time = profile(4)%time + rtime() - start_loop_time
+#endif
+    return
+  end if
 
-      ja = nat_solute + 3*iw-2
-      if(excl(ja)) cycle iwloop ! skip excluded waters
-      j3 = 3*ja-3
+  ! Build O(N) linked-cell grid on active waters (storing dense index k_w = 1..n_act)
+  max_rad = maxval(cgp_bound_rad(1:ncgp_solute))
+  cell_len = rcut_s + max_rad
+  allocate(widx(n_act))
+  do k = 1, n_act
+    widx(k) = k
+  end do
+  call cell_grid_build(cl_grid_wat, n_act, cl_lrf_ws%wx1(1:n_act), &
+                       cl_lrf_ws%wy1(1:n_act), cl_lrf_ws%wz1(1:n_act), widx, cell_len)
+  deallocate(widx)
 
-      !             --- outside cutoff ? ---
-      inside = 0
-      ia = cgp(ig)%first
-      do while ((ia .le. cgp(ig)%last) .and. (inside .eq. 0))
+  ! Flatten owned active non-Q solute atoms for solute -> water SIMD LRF pass
+  allocate(cg_a0(ncgp_solute), cg_a1(ncgp_solute))
+  cg_a0 = 1
+  cg_a1 = 0
+  n_sol = 0
+  do ig = calculation_assignment%pw%start, calculation_assignment%pw%end
+    if (excl(cgp(ig)%iswitch)) cycle
+    do ia = cgp(ig)%first, cgp(ig)%last
+      if (iqatom(cgpatom(ia)) == 0) n_sol = n_sol + 1
+    end do
+  end do
+
+  call lrf_sym_prepare_solute(cl_lrf_ws, n_sol)
+  if (n_sol > 0) then
+    m = 0
+    do ig = calculation_assignment%pw%start, calculation_assignment%pw%end
+      if (excl(cgp(ig)%iswitch)) cycle
+      il  = cgpatom(cgp(ig)%last)
+      il3 = 3 * il - 3
+      cg_a0(ig) = m + 1
+      do ia = cgp(ig)%first, cgp(ig)%last
         i = cgpatom(ia)
-        i3 = 3*i-3
+        if (iqatom(i) /= 0) cycle
+        i3 = 3 * i - 3
+        m = m + 1
+        cl_lrf_ws%sx(m)  = x(i3 + 1)
+        cl_lrf_ws%sy(m)  = x(i3 + 2)
+        cl_lrf_ws%sz(m)  = x(i3 + 3)
+        cl_lrf_ws%sq(m)  = dble(crg(i))
+        cl_lrf_ws%srx(m) = x(il3 + 1)
+        cl_lrf_ws%sry(m) = x(il3 + 2)
+        cl_lrf_ws%srz(m) = x(il3 + 3)
+      end do
+      cg_a1(ig) = m
+    end do
+    cl_lrf_ws%nsol_act = m
+  end if
 
-        r2 = ( x(i3+1) -x(j3+1) )**2 &
-          +( x(i3+2) -x(j3+2) )**2 &
-          +( x(i3+3) -x(j3+3) )**2
+  allocate(wat_not_near(n_act), near_w(n_act))
+  wat_not_near = 1.0_8
+  cap_edges = max(1024, 32 * n_act)
+  n_edges = 0
+  allocate(edge_kw(cap_edges), edge_ig(cap_edges))
 
-        if ( r2 .le. rcut2 ) then
-          ! inside cutoff, raise the flag
-          inside = 1
-        end if
+  ! 1. Near pair list + water -> solute SIMD LRF accumulation
+  igloop: do ig = calculation_assignment%pw%start, calculation_assignment%pw%end
+    is = cgp(ig)%iswitch
+    if (excl(is)) cycle igloop
 
-        ia = ia + 1
+    cx_i  = cgp_bound_cent(1, ig)
+    cy_i  = cgp_bound_cent(2, ig)
+    cz_i  = cgp_bound_cent(3, ig)
+    rad_i = rcut_s + cgp_bound_rad(ig)
+    rb2   = rad_i * rad_i
+    call cell_grid_query_bounds(cl_grid_wat, cx_i, cy_i, cz_i, ix0, ix1, iy0, iy1, iz0, iz1)
+
+    n_near_w = 0
+    do jz = iz0, iz1
+      do jy = iy0, iy1
+        do jx = ix0, ix1
+          c = jx + cl_grid_wat%nx * (jy + cl_grid_wat%ny * jz)
+          do k = cl_grid_wat%cell_start(c), cl_grid_wat%cell_start(c + 1) - 1
+            wx_k = cl_grid_wat%px(k)
+            wy_k = cl_grid_wat%py(k)
+            wz_k = cl_grid_wat%pz(k)
+            r2 = (cx_i - wx_k)**2 + (cy_i - wy_k)**2 + (cz_i - wz_k)**2
+            if (r2 > rb2) cycle
+
+            k_w = cl_grid_wat%pidx(k)
+            ja  = cl_lrf_ws%w_ja(k_w)
+
+            inside = 0
+            ia = cgp(ig)%first
+            do while ((ia .le. cgp(ig)%last) .and. (inside .eq. 0))
+              i  = cgpatom(ia)
+              i3 = 3 * i - 3
+              r2 = (x(i3+1) - wx_k)**2 + (x(i3+2) - wy_k)**2 + (x(i3+3) - wz_k)**2
+              if (r2 .le. rcut2) inside = 1
+              ia = ia + 1
+            end do
+            if (inside .eq. 0) cycle
+
+            n_near_w = n_near_w + 1
+            near_w(n_near_w) = k_w
+            wat_not_near(k_w) = 0.0_8
+
+            if (cg_a0(ig) <= cg_a1(ig)) then
+              if (n_edges == cap_edges) then
+                new_cap = cap_edges * 2
+                allocate(tmp_e(new_cap))
+                tmp_e(1:n_edges) = edge_kw(1:n_edges)
+                call move_alloc(tmp_e, edge_kw)
+                allocate(tmp_e(new_cap))
+                tmp_e(1:n_edges) = edge_ig(1:n_edges)
+                call move_alloc(tmp_e, edge_ig)
+                cap_edges = new_cap
+              end if
+              n_edges = n_edges + 1
+              edge_kw(n_edges) = k_w
+              edge_ig(n_edges) = ig
+            end if
+
+            ialoop: do ia = cgp(ig)%first, cgp(ig)%last
+              i = cgpatom(ia)
+              if (iqatom(i) /= 0) cycle ialoop
+              if (nbpw_pair > calculation_assignment%pw%max - 3) call reallocate_nonbondlist_pw
+
+              nbpw_pair = nbpw_pair + 3
+              nbpw(nbpw_pair-2)%i = i
+              nbpw(nbpw_pair-2)%j = ja
+              nbpw(nbpw_pair-2)%LJcod = ljcod(iac(i),iac(ja))
+              nbpw(nbpw_pair-1)%i = i
+              nbpw(nbpw_pair-1)%j = ja+1
+              nbpw(nbpw_pair-1)%LJcod = ljcod(iac(i),iac(ja+1))
+              nbpw(nbpw_pair  )%i = i
+              nbpw(nbpw_pair  )%j = ja+2
+              nbpw(nbpw_pair  )%LJcod = ljcod(iac(i),iac(ja+2))
+            end do ialoop
+          end do
+        end do
+      end do
+    end do
+
+    il  = cgpatom(cgp(ig)%last)
+    il3 = 3 * il - 3
+    ilx = x(il3 + 1); ily = x(il3 + 2); ilz = x(il3 + 3)
+    icx = lrf(ig)%cgp_cent(1); icy = lrf(ig)%cgp_cent(2); icz = lrf(ig)%cgp_cent(3)
+    acc_i = 0.0_8
+    call lrf_accum_waters_excl_simd(n_act, &
+      cl_lrf_ws%wx1, cl_lrf_ws%wy1, cl_lrf_ws%wz1, &
+      cl_lrf_ws%wx2, cl_lrf_ws%wy2, cl_lrf_ws%wz2, &
+      cl_lrf_ws%wx3, cl_lrf_ws%wy3, cl_lrf_ws%wz3, &
+      cl_lrf_ws%wq1, cl_lrf_ws%wq2, cl_lrf_ws%wq3, &
+      wat_not_near, ilx, ily, ilz, icx, icy, icz, RcLRF2, acc_i)
+    call lrf_unpack_add(acc_i, lrf(ig)%phi0, lrf(ig)%phi1, lrf(ig)%phi2, lrf(ig)%phi3)
+
+    do m = 1, n_near_w
+      wat_not_near(near_w(m)) = 1.0_8
+    end do
+  end do igloop
+
+  deallocate(wat_not_near, near_w)
+
+  ! 2. Solute -> water SIMD LRF accumulation using sparse near-CG CSR per water
+  if (n_sol > 0) then
+    allocate(csr_start(n_act + 1), csr_cnt(n_act), csr_ig(max(1, n_edges)))
+    csr_cnt = 0
+    do m = 1, n_edges
+      csr_cnt(edge_kw(m)) = csr_cnt(edge_kw(m)) + 1
+    end do
+    csr_start(1) = 1
+    do k_w = 1, n_act
+      csr_start(k_w + 1) = csr_start(k_w) + csr_cnt(k_w)
+      csr_cnt(k_w) = csr_start(k_w)
+    end do
+    do m = 1, n_edges
+      k_w = edge_kw(m)
+      pos = csr_cnt(k_w)
+      csr_cnt(k_w) = pos + 1
+      csr_ig(pos) = edge_ig(m)
+    end do
+    deallocate(csr_cnt)
+
+    allocate(atom_not_near(n_sol))
+    atom_not_near = 1.0_8
+    do k_w = 1, n_act
+      do m = csr_start(k_w), csr_start(k_w + 1) - 1
+        ig = csr_ig(m)
+        atom_not_near(cg_a0(ig):cg_a1(ig)) = 0.0_8
       end do
 
-      if ( inside .eq. 1 ) then
+      jg = cl_lrf_ws%w_cgp(k_w)
+      acc_w = 0.0_8
+      call lrf_accum_atoms_excl_simd(n_sol, &
+        cl_lrf_ws%sx, cl_lrf_ws%sy, cl_lrf_ws%sz, cl_lrf_ws%sq, &
+        cl_lrf_ws%srx, cl_lrf_ws%sry, cl_lrf_ws%srz, &
+        atom_not_near, &
+        cl_lrf_ws%wx1(k_w), cl_lrf_ws%wy1(k_w), cl_lrf_ws%wz1(k_w), &
+        cl_lrf_ws%wcx(k_w), cl_lrf_ws%wcy(k_w), cl_lrf_ws%wcz(k_w), &
+        RcLRF2, acc_w)
+      call lrf_unpack_add(acc_w, lrf(jg)%phi0, lrf(jg)%phi1, lrf(jg)%phi2, lrf(jg)%phi3)
 
-        ialoop:       do ia = cgp(ig)%first, cgp(ig)%last
+      do m = csr_start(k_w), csr_start(k_w + 1) - 1
+        ig = csr_ig(m)
+        atom_not_near(cg_a0(ig):cg_a1(ig)) = 1.0_8
+      end do
+    end do
+    deallocate(atom_not_near, csr_start, csr_ig)
+  end if
 
-          !             --- q-atom ? ---
-          i = cgpatom(ia)
-          if ( iqatom(i)/=0 ) cycle ialoop
+  deallocate(cg_a0, cg_a1, edge_kw, edge_ig)
 
-          ! if out of space then make more space
-          if (nbpw_pair > calculation_assignment%pw%max-3) call reallocate_nonbondlist_pw
-
-          nbpw_pair = nbpw_pair + 3
-          nbpw(nbpw_pair-2)%i = i
-          nbpw(nbpw_pair-2)%j = ja
-          nbpw(nbpw_pair-2)%LJcod = ljcod(iac(i),iac(ja))
-          nbpw(nbpw_pair-1)%i = i
-          nbpw(nbpw_pair-1)%j = ja+1
-          nbpw(nbpw_pair-1)%LJcod = ljcod(iac(i),iac(ja+1))
-          nbpw(nbpw_pair  )%i = i
-          nbpw(nbpw_pair  )%j = ja+2
-          nbpw(nbpw_pair  )%LJcod = ljcod(iac(i),iac(ja+2))
-
-        end do ialoop
-
-      elseif(r2 <= RcLRF2) then
-        ! outside pw-cutoff but inside LRF cut-off: use LRF
-
-        ialoop2:      do ia = cgp(ig)%first, cgp(ig)%last
-
-          !              --- q-atom ? ---
-          i = cgpatom(ia)
-          if ( iqatom(i)/=0 ) cycle ialoop2
-
-          i3 = i*3-3
-          !jg = ncgp + iw
-          jg = iwhich_cgp(ja)
-
-          dr(1) = x(i3+1) - lrf(jg)%cgp_cent(1)
-          dr(2) = x(i3+2) - lrf(jg)%cgp_cent(2)
-          dr(3) = x(i3+3) - lrf(jg)%cgp_cent(3)
-          r2 = dr(1)*dr(1) + dr(2)*dr(2) + dr(3)*dr(3)
-
-          field0=crg(i)/(r2*sqrt(r2))
-          lrf(jg)%phi0=lrf(jg)%phi0+field0*r2
-          lrf(jg)%phi1(1)=lrf(jg)%phi1(1)-field0*dr(1)
-          lrf(jg)%phi1(2)=lrf(jg)%phi1(2)-field0*dr(2)
-          lrf(jg)%phi1(3)=lrf(jg)%phi1(3)-field0*dr(3)
-          field1=3.*field0/r2
-          lrf(jg)%phi2(1)=lrf(jg)%phi2(1)+field1*dr(1)*dr(1)-field0
-          lrf(jg)%phi2(2)=lrf(jg)%phi2(2)+field1*dr(1)*dr(2)
-          lrf(jg)%phi2(3)=lrf(jg)%phi2(3)+field1*dr(1)*dr(3)
-          lrf(jg)%phi2(4)=lrf(jg)%phi2(4)+field1*dr(2)*dr(1)
-          lrf(jg)%phi2(5)=lrf(jg)%phi2(5)+field1*dr(2)*dr(2)-field0
-          lrf(jg)%phi2(6)=lrf(jg)%phi2(6)+field1*dr(2)*dr(3)
-          lrf(jg)%phi2(7)=lrf(jg)%phi2(7)+field1*dr(3)*dr(1)
-          lrf(jg)%phi2(8)=lrf(jg)%phi2(8)+field1*dr(3)*dr(2)
-          lrf(jg)%phi2(9)=lrf(jg)%phi2(9)+field1*dr(3)*dr(3)-field0
-          field2=-field1/r2
-          lrf(jg)%phi3(1 )=lrf(jg)%phi3(1 ) +field2*(5.*dr(1)*dr(1)*dr(1)-r2*3.*dr(1))
-          lrf(jg)%phi3(2 )=lrf(jg)%phi3(2 ) +field2*(5.*dr(1)*dr(1)*dr(2)-r2*dr(2))
-          lrf(jg)%phi3(3 )=lrf(jg)%phi3(3 ) +field2*(5.*dr(1)*dr(1)*dr(3)-r2*dr(3))
-          lrf(jg)%phi3(4 )=lrf(jg)%phi3(4 ) +field2*(5.*dr(1)*dr(2)*dr(1)-r2*dr(2))
-          lrf(jg)%phi3(5 )=lrf(jg)%phi3(5 ) +field2*(5.*dr(1)*dr(2)*dr(2)-r2*dr(1))
-          lrf(jg)%phi3(6 )=lrf(jg)%phi3(6 ) +field2*(5.*dr(1)*dr(2)*dr(3))
-          lrf(jg)%phi3(7 )=lrf(jg)%phi3(7 ) +field2*(5.*dr(1)*dr(3)*dr(1)-r2*dr(3))
-          lrf(jg)%phi3(8 )=lrf(jg)%phi3(8 ) +field2*(5.*dr(1)*dr(3)*dr(2))
-          lrf(jg)%phi3(9 )=lrf(jg)%phi3(9 ) +field2*(5.*dr(1)*dr(3)*dr(3)-r2*dr(1))
-          lrf(jg)%phi3(10)=lrf(jg)%phi3(10) +field2*(5.*dr(2)*dr(1)*dr(1)-r2*dr(2))
-          lrf(jg)%phi3(11)=lrf(jg)%phi3(11) +field2*(5.*dr(2)*dr(1)*dr(2)-r2*dr(1))
-          lrf(jg)%phi3(12)=lrf(jg)%phi3(12) +field2*(5.*dr(2)*dr(1)*dr(3))
-          lrf(jg)%phi3(13)=lrf(jg)%phi3(13) +field2*(5.*dr(2)*dr(2)*dr(1)-r2*dr(1))
-          lrf(jg)%phi3(14)=lrf(jg)%phi3(14) +field2*(5.*dr(2)*dr(2)*dr(2)-r2*3.*dr(2))
-          lrf(jg)%phi3(15)=lrf(jg)%phi3(15) +field2*(5.*dr(2)*dr(2)*dr(3)-r2*dr(3))
-          lrf(jg)%phi3(16)=lrf(jg)%phi3(16) +field2*(5.*dr(2)*dr(3)*dr(1))
-          lrf(jg)%phi3(17)=lrf(jg)%phi3(17) +field2*(5.*dr(2)*dr(3)*dr(2)-r2*dr(3))
-          lrf(jg)%phi3(18)=lrf(jg)%phi3(18) +field2*(5.*dr(2)*dr(3)*dr(3)-r2*dr(2))
-          lrf(jg)%phi3(19)=lrf(jg)%phi3(19) +field2*(5.*dr(3)*dr(1)*dr(1)-r2*dr(3))
-          lrf(jg)%phi3(20)=lrf(jg)%phi3(20) +field2*(5.*dr(3)*dr(1)*dr(2))
-          lrf(jg)%phi3(21)=lrf(jg)%phi3(21) +field2*(5.*dr(3)*dr(1)*dr(3)-r2*dr(1))
-          lrf(jg)%phi3(22)=lrf(jg)%phi3(22) +field2*(5.*dr(3)*dr(2)*dr(1))
-          lrf(jg)%phi3(23)=lrf(jg)%phi3(23) +field2*(5.*dr(3)*dr(2)*dr(2)-r2*dr(3))
-          lrf(jg)%phi3(24)=lrf(jg)%phi3(24) +field2*(5.*dr(3)*dr(2)*dr(3)-r2*dr(2))
-          lrf(jg)%phi3(25)=lrf(jg)%phi3(25) +field2*(5.*dr(3)*dr(3)*dr(1)-r2*dr(1))
-          lrf(jg)%phi3(26)=lrf(jg)%phi3(26) +field2*(5.*dr(3)*dr(3)*dr(2)-r2*dr(2))
-          lrf(jg)%phi3(27)=lrf(jg)%phi3(27)         +field2*(5.*dr(3)*dr(3)*dr(3)-r2*3.*dr(3))
-
-        end do ialoop2
-
-        jaloop2:   do ja = 1, 3
-
-          j = nat_solute + 3*iw-3 + ja
-
-          j3 = j*3-3
-
-          dr(1) = x(j3+1) - lrf(ig)%cgp_cent(1)
-          dr(2) = x(j3+2) - lrf(ig)%cgp_cent(2)
-          dr(3) = x(j3+3) - lrf(ig)%cgp_cent(3)
-          r2 = dr(1)*dr(1) + dr(2)*dr(2) + dr(3)*dr(3)
-
-          field0=crg(j)/(r2*sqrt(r2))
-          lrf(ig)%phi0=lrf(ig)%phi0+field0*r2
-          lrf(ig)%phi1(1)=lrf(ig)%phi1(1)-field0*dr(1)
-          lrf(ig)%phi1(2)=lrf(ig)%phi1(2)-field0*dr(2)
-          lrf(ig)%phi1(3)=lrf(ig)%phi1(3)-field0*dr(3)
-          field1=3.*field0/r2
-          lrf(ig)%phi2(1)=lrf(ig)%phi2(1)+field1*dr(1)*dr(1)-field0
-          lrf(ig)%phi2(2)=lrf(ig)%phi2(2)+field1*dr(1)*dr(2)
-          lrf(ig)%phi2(3)=lrf(ig)%phi2(3)+field1*dr(1)*dr(3)
-          lrf(ig)%phi2(4)=lrf(ig)%phi2(4)+field1*dr(2)*dr(1)
-          lrf(ig)%phi2(5)=lrf(ig)%phi2(5)+field1*dr(2)*dr(2)-field0
-          lrf(ig)%phi2(6)=lrf(ig)%phi2(6)+field1*dr(2)*dr(3)
-          lrf(ig)%phi2(7)=lrf(ig)%phi2(7)+field1*dr(3)*dr(1)
-          lrf(ig)%phi2(8)=lrf(ig)%phi2(8)+field1*dr(3)*dr(2)
-          lrf(ig)%phi2(9)=lrf(ig)%phi2(9)+field1*dr(3)*dr(3)-field0
-          field2=-field1/r2
-          lrf(ig)%phi3(1 )=lrf(ig)%phi3(1 ) +field2*(5.*dr(1)*dr(1)*dr(1)-r2*3.*dr(1))
-          lrf(ig)%phi3(2 )=lrf(ig)%phi3(2 ) +field2*(5.*dr(1)*dr(1)*dr(2)-r2*dr(2))
-          lrf(ig)%phi3(3 )=lrf(ig)%phi3(3 ) +field2*(5.*dr(1)*dr(1)*dr(3)-r2*dr(3))
-          lrf(ig)%phi3(4 )=lrf(ig)%phi3(4 ) +field2*(5.*dr(1)*dr(2)*dr(1)-r2*dr(2))
-          lrf(ig)%phi3(5 )=lrf(ig)%phi3(5 ) +field2*(5.*dr(1)*dr(2)*dr(2)-r2*dr(1))
-          lrf(ig)%phi3(6 )=lrf(ig)%phi3(6 ) +field2*(5.*dr(1)*dr(2)*dr(3))
-          lrf(ig)%phi3(7 )=lrf(ig)%phi3(7 ) +field2*(5.*dr(1)*dr(3)*dr(1)-r2*dr(3))
-          lrf(ig)%phi3(8 )=lrf(ig)%phi3(8 ) +field2*(5.*dr(1)*dr(3)*dr(2))
-          lrf(ig)%phi3(9 )=lrf(ig)%phi3(9 ) +field2*(5.*dr(1)*dr(3)*dr(3)-r2*dr(1))
-          lrf(ig)%phi3(10)=lrf(ig)%phi3(10) +field2*(5.*dr(2)*dr(1)*dr(1)-r2*dr(2))
-          lrf(ig)%phi3(11)=lrf(ig)%phi3(11) +field2*(5.*dr(2)*dr(1)*dr(2)-r2*dr(1))
-          lrf(ig)%phi3(12)=lrf(ig)%phi3(12) +field2*(5.*dr(2)*dr(1)*dr(3))
-          lrf(ig)%phi3(13)=lrf(ig)%phi3(13) +field2*(5.*dr(2)*dr(2)*dr(1)-r2*dr(1))
-          lrf(ig)%phi3(14)=lrf(ig)%phi3(14) +field2*(5.*dr(2)*dr(2)*dr(2)-r2*3.*dr(2))
-          lrf(ig)%phi3(15)=lrf(ig)%phi3(15) +field2*(5.*dr(2)*dr(2)*dr(3)-r2*dr(3))
-          lrf(ig)%phi3(16)=lrf(ig)%phi3(16) +field2*(5.*dr(2)*dr(3)*dr(1))
-          lrf(ig)%phi3(17)=lrf(ig)%phi3(17) +field2*(5.*dr(2)*dr(3)*dr(2)-r2*dr(3))
-          lrf(ig)%phi3(18)=lrf(ig)%phi3(18) +field2*(5.*dr(2)*dr(3)*dr(3)-r2*dr(2))
-          lrf(ig)%phi3(19)=lrf(ig)%phi3(19) +field2*(5.*dr(3)*dr(1)*dr(1)-r2*dr(3))
-          lrf(ig)%phi3(20)=lrf(ig)%phi3(20) +field2*(5.*dr(3)*dr(1)*dr(2))
-          lrf(ig)%phi3(21)=lrf(ig)%phi3(21) +field2*(5.*dr(3)*dr(1)*dr(3)-r2*dr(1))
-          lrf(ig)%phi3(22)=lrf(ig)%phi3(22) +field2*(5.*dr(3)*dr(2)*dr(1))
-          lrf(ig)%phi3(23)=lrf(ig)%phi3(23) +field2*(5.*dr(3)*dr(2)*dr(2)-r2*dr(3))
-          lrf(ig)%phi3(24)=lrf(ig)%phi3(24) +field2*(5.*dr(3)*dr(2)*dr(3)-r2*dr(2))
-          lrf(ig)%phi3(25)=lrf(ig)%phi3(25) +field2*(5.*dr(3)*dr(3)*dr(1)-r2*dr(1))
-          lrf(ig)%phi3(26)=lrf(ig)%phi3(26) +field2*(5.*dr(3)*dr(3)*dr(2)-r2*dr(2))
-          lrf(ig)%phi3(27)=lrf(ig)%phi3(27) +field2*(5.*dr(3)*dr(3)*dr(3)-r2*3.*dr(3))
-
-        end do jaloop2
-
-      end if
-
-    end do iwloop
-
-  end do igloop
 #if defined (PROFILING)
   profile(4)%time = profile(4)%time + rtime() - start_loop_time
 #endif
@@ -9446,10 +9531,12 @@ end subroutine nbpwlist_box
 
 subroutine nbpwlist_lrf
    ! local variables
-  integer                                         :: i,ig,iw,jg,ia,ja,i3,j3,is,is3,k,n_act
+  integer                                         :: i,ig,iw,jg,ia,ja,i3,j3,is,is3,k,m,n_act,n_sol
+  integer                                         :: ix0,ix1,iy0,iy1,iz0,iz1
+  integer                                         :: jx,jy,jz,c
   real(8)                                         :: rcut_s,rcut2,r2,RcLRF2
   real(8)                                         :: xi,yi,zi,dx,dy,dz
-  real(8)                                         :: icx,icy,icz,jcx,jcy,jcz,acc_i(20)
+  real(8)                                         :: icx,icy,icz,acc_i(20),acc_w(20)
   integer                                         :: LJ_code
 
 #if defined (PROFILING)
@@ -9463,7 +9550,14 @@ subroutine nbpwlist_lrf
   rcut2  = rcut_s * rcut_s
   RcLRF2 = RcLRF * RcLRF
 
-  call lrf_sym_prepare(cl_lrf_ws, ncgp, nwat)
+  if (nwat <= 0 .or. ncgp_solute <= 0) then
+#if defined (PROFILING)
+    profile(4)%time = profile(4)%time + rtime() - start_loop_time
+#endif
+    return
+  end if
+
+  call lrf_sym_prepare(cl_lrf_ws, 0, nwat)
   n_act = 0
   do iw = 1, nwat
     ja = nat_solute + 3*iw - 2
@@ -9477,79 +9571,142 @@ subroutine nbpwlist_lrf
     cl_lrf_ws%wx1(n_act) = x(j3+1); cl_lrf_ws%wy1(n_act) = x(j3+2); cl_lrf_ws%wz1(n_act) = x(j3+3)
     cl_lrf_ws%wx2(n_act) = x(j3+4); cl_lrf_ws%wy2(n_act) = x(j3+5); cl_lrf_ws%wz2(n_act) = x(j3+6)
     cl_lrf_ws%wx3(n_act) = x(j3+7); cl_lrf_ws%wy3(n_act) = x(j3+8); cl_lrf_ws%wz3(n_act) = x(j3+9)
-    cl_lrf_ws%wq1(n_act) = crg(ja)
-    cl_lrf_ws%wq2(n_act) = crg(ja+1)
-    cl_lrf_ws%wq3(n_act) = crg(ja+2)
+    cl_lrf_ws%wq1(n_act) = dble(crg(ja))
+    cl_lrf_ws%wq2(n_act) = dble(crg(ja+1))
+    cl_lrf_ws%wq3(n_act) = dble(crg(ja+2))
     cl_lrf_ws%wcx(n_act) = lrf(jg)%cgp_cent(1)
     cl_lrf_ws%wcy(n_act) = lrf(jg)%cgp_cent(2)
     cl_lrf_ws%wcz(n_act) = lrf(jg)%cgp_cent(3)
   end do
 
   if (n_act > 0) then
+    ! 1. Near solute-solvent pair list via O(N) 3D linked-cell grid
+    call cell_grid_build(cl_grid_wat, n_act, cl_lrf_ws%wx1(1:n_act), &
+                         cl_lrf_ws%wy1(1:n_act), cl_lrf_ws%wz1(1:n_act), &
+                         cl_lrf_ws%w_iw(1:n_act), rcut_s)
+
     igloop: do ig = calculation_assignment%pw%start, calculation_assignment%pw%end
       is = cgp(ig)%iswitch
-      if ( excl(is) ) cycle igloop
-      is3 = 3*is - 3
-      xi = x(is3+1); yi = x(is3+2); zi = x(is3+3)
-      icx = lrf(ig)%cgp_cent(1); icy = lrf(ig)%cgp_cent(2); icz = lrf(ig)%cgp_cent(3)
-      acc_i = 0.0_8
+      if (excl(is)) cycle igloop
+      is3 = 3 * is - 3
+      xi = x(is3 + 1); yi = x(is3 + 2); zi = x(is3 + 3)
+      call cell_grid_query_bounds(cl_grid_wat, xi, yi, zi, ix0, ix1, iy0, iy1, iz0, iz1)
 
-      iwloop: do k = 1, n_act
-        dx = xi - cl_lrf_ws%wx1(k)
-        dy = yi - cl_lrf_ws%wy1(k)
-        dz = zi - cl_lrf_ws%wz1(k)
-        r2 = dx*dx + dy*dy + dz*dz
+      do jz = iz0, iz1
+        do jy = iy0, iy1
+          do jx = ix0, ix1
+            c = jx + cl_grid_wat%nx * (jy + cl_grid_wat%ny * jz)
+            do k = cl_grid_wat%cell_start(c), cl_grid_wat%cell_start(c + 1) - 1
+              dx = xi - cl_grid_wat%px(k)
+              dy = yi - cl_grid_wat%py(k)
+              dz = zi - cl_grid_wat%pz(k)
+              r2 = dx*dx + dy*dy + dz*dz
+              if (r2 .gt. rcut2) cycle
 
-        if ( r2 .le. rcut2 ) then
-          iw = cl_lrf_ws%w_iw(k)
-          ialoop: do ia = cgp(ig)%first, cgp(ig)%last
-            i = cgpatom(ia)
-            if ( iqatom(i)/=0 ) cycle ialoop
-            if (nbpw_pair .gt. calculation_assignment%pw%max - 3) call reallocate_nonbondlist_pw
+              iw = cl_grid_wat%pidx(k)
+              ialoop: do ia = cgp(ig)%first, cgp(ig)%last
+                i = cgpatom(ia)
+                if (iqatom(i) /= 0) cycle ialoop
+                if (nbpw_pair .gt. calculation_assignment%pw%max - 3) call reallocate_nonbondlist_pw
 
-            jaloop: do ja = nat_solute + 3*iw-2, nat_solute + 3*iw
-              LJ_code = ljcod(iac(i),iac(ja))
-              if((crg(i) * crg(ja) == 0.) &
-                .and. &
-                (iaclib(iac(i))%avdw(LJ_code)*iaclib(iac(ja))%avdw(LJ_code) == 0.) &
-                .and. &
-                (iaclib(iac(i))%bvdw(LJ_code)*iaclib(iac(ja))%bvdw(LJ_code) == 0.)) &
-                cycle jaloop
+                jaloop: do ja = nat_solute + 3*iw - 2, nat_solute + 3*iw
+                  LJ_code = ljcod(iac(i),iac(ja))
+                  if ((crg(i) * crg(ja) == 0.) &
+                    .and. &
+                    (iaclib(iac(i))%avdw(LJ_code)*iaclib(iac(ja))%avdw(LJ_code) == 0.) &
+                    .and. &
+                    (iaclib(iac(i))%bvdw(LJ_code)*iaclib(iac(ja))%bvdw(LJ_code) == 0.)) &
+                    cycle jaloop
 
-              nbpw_pair = nbpw_pair + 1
-              nbpw(nbpw_pair)%i = i
-              nbpw(nbpw_pair)%j = ja
-              nbpw(nbpw_pair)%LJcod = LJ_code
-            end do jaloop
-          end do ialoop
-
-        else if ( r2 .le. RcLRF2 ) then
-          jg  = cl_lrf_ws%w_cgp(k)
-          jcx = cl_lrf_ws%wcx(k); jcy = cl_lrf_ws%wcy(k); jcz = cl_lrf_ws%wcz(k)
-
-          do ia = cgp(ig)%first, cgp(ig)%last
-            i = cgpatom(ia)
-            if ( iqatom(i)/=0 ) cycle
-            i3 = 3*i - 3
-            call lrf_accum_atom(x(i3+1) - jcx, x(i3+2) - jcy, x(i3+3) - jcz, &
-                                dble(crg(i)), cl_lrf_ws%sym(:, jg))
+                  nbpw_pair = nbpw_pair + 1
+                  nbpw(nbpw_pair)%i = i
+                  nbpw(nbpw_pair)%j = ja
+                  nbpw(nbpw_pair)%LJcod = LJ_code
+                end do jaloop
+              end do ialoop
+            end do
           end do
-
-          call lrf_accum_solute_water_lrf( &
-            cl_lrf_ws%wx1(k), cl_lrf_ws%wy1(k), cl_lrf_ws%wz1(k), &
-            cl_lrf_ws%wx2(k), cl_lrf_ws%wy2(k), cl_lrf_ws%wz2(k), &
-            cl_lrf_ws%wx3(k), cl_lrf_ws%wy3(k), cl_lrf_ws%wz3(k), &
-            cl_lrf_ws%wq1(k), cl_lrf_ws%wq2(k), cl_lrf_ws%wq3(k), &
-            icx, icy, icz, acc_i)
-        end if
-      end do iwloop
-
-      cl_lrf_ws%sym(:, ig) = cl_lrf_ws%sym(:, ig) + acc_i
+        end do
+      end do
     end do igloop
 
-    do k = 1, ncgp
-      call lrf_unpack_add(cl_lrf_ws%sym(:, k), lrf(k)%phi0, lrf(k)%phi1, lrf(k)%phi2, lrf(k)%phi3)
+    ! 2a. Far-field LRF (waters -> solute CGs), one-sided branch-free SIMD
+#ifdef _OPENMP
+    !$omp parallel do default(none) &
+    !$omp shared(calculation_assignment, cgp, excl, x, lrf, cl_lrf_ws, n_act, rcut2, RcLRF2) &
+    !$omp private(ig, is, is3, xi, yi, zi, icx, icy, icz, acc_i) schedule(static)
+#endif
+    do ig = calculation_assignment%pw%start, calculation_assignment%pw%end
+      is = cgp(ig)%iswitch
+      if (excl(is)) cycle
+      is3 = 3 * is - 3
+      xi = x(is3 + 1); yi = x(is3 + 2); zi = x(is3 + 3)
+      icx = lrf(ig)%cgp_cent(1); icy = lrf(ig)%cgp_cent(2); icz = lrf(ig)%cgp_cent(3)
+      acc_i = 0.0_8
+      call lrf_accum_waters_range_simd(n_act, &
+        cl_lrf_ws%wx1, cl_lrf_ws%wy1, cl_lrf_ws%wz1, &
+        cl_lrf_ws%wx2, cl_lrf_ws%wy2, cl_lrf_ws%wz2, &
+        cl_lrf_ws%wx3, cl_lrf_ws%wy3, cl_lrf_ws%wz3, &
+        cl_lrf_ws%wq1, cl_lrf_ws%wq2, cl_lrf_ws%wq3, &
+        xi, yi, zi, icx, icy, icz, rcut2, RcLRF2, acc_i)
+      call lrf_unpack_add(acc_i, lrf(ig)%phi0, lrf(ig)%phi1, lrf(ig)%phi2, lrf(ig)%phi3)
     end do
+#ifdef _OPENMP
+    !$omp end parallel do
+#endif
+
+    ! 2b. Far-field LRF (owned solute atoms -> waters), one-sided branch-free SIMD
+    n_sol = 0
+    do ig = calculation_assignment%pw%start, calculation_assignment%pw%end
+      if (excl(cgp(ig)%iswitch)) cycle
+      do ia = cgp(ig)%first, cgp(ig)%last
+        if (iqatom(cgpatom(ia)) == 0) n_sol = n_sol + 1
+      end do
+    end do
+
+    if (n_sol > 0) then
+      call lrf_sym_prepare_solute(cl_lrf_ws, n_sol)
+      m = 0
+      do ig = calculation_assignment%pw%start, calculation_assignment%pw%end
+        is = cgp(ig)%iswitch
+        if (excl(is)) cycle
+        is3 = 3 * is - 3
+        do ia = cgp(ig)%first, cgp(ig)%last
+          i = cgpatom(ia)
+          if (iqatom(i) /= 0) cycle
+          i3 = 3 * i - 3
+          m = m + 1
+          cl_lrf_ws%sx(m)  = x(i3 + 1)
+          cl_lrf_ws%sy(m)  = x(i3 + 2)
+          cl_lrf_ws%sz(m)  = x(i3 + 3)
+          cl_lrf_ws%sq(m)  = dble(crg(i))
+          cl_lrf_ws%srx(m) = x(is3 + 1)
+          cl_lrf_ws%sry(m) = x(is3 + 2)
+          cl_lrf_ws%srz(m) = x(is3 + 3)
+        end do
+      end do
+      cl_lrf_ws%nsol_act = m
+
+#ifdef _OPENMP
+      !$omp parallel do default(none) &
+      !$omp shared(n_act, n_sol, cl_lrf_ws, lrf, rcut2, RcLRF2) &
+      !$omp private(k, jg, acc_w) schedule(static)
+#endif
+      do k = 1, n_act
+        jg = cl_lrf_ws%w_cgp(k)
+        acc_w = 0.0_8
+        call lrf_accum_atoms_range_simd(n_sol, &
+          cl_lrf_ws%sx, cl_lrf_ws%sy, cl_lrf_ws%sz, cl_lrf_ws%sq, &
+          cl_lrf_ws%srx, cl_lrf_ws%sry, cl_lrf_ws%srz, &
+          cl_lrf_ws%wx1(k), cl_lrf_ws%wy1(k), cl_lrf_ws%wz1(k), &
+          cl_lrf_ws%wcx(k), cl_lrf_ws%wcy(k), cl_lrf_ws%wcz(k), &
+          rcut2, RcLRF2, acc_w)
+        call lrf_unpack_add(acc_w, lrf(jg)%phi0, lrf(jg)%phi1, lrf(jg)%phi2, lrf(jg)%phi3)
+      end do
+#ifdef _OPENMP
+      !$omp end parallel do
+#endif
+    end if
   end if
 
 #if defined (PROFILING)
@@ -10885,11 +11042,11 @@ end subroutine nbwwlist_box
 
 subroutine nbwwlist_lrf
    ! local variables
-  integer                                         :: ig,jg,iw,jw,ja,j3,k,k_i,k_j,n_act
+  integer                                         :: ig,jg,iw,jw,ja,j3,k,k_i,n_act
+  integer                                         :: ix0,ix1,iy0,iy1,iz0,iz1
+  integer                                         :: jx,jy,jz,c
   real(8)                                         :: rcut_s,rcut2,r2,RcLRF2
-  real(8)                                         :: ix1,iy1,iz1,ix2,iy2,iz2,ix3,iy3,iz3
-  real(8)                                         :: iq1,iq2,iq3,icx,icy,icz
-  real(8)                                         :: dx,dy,dz,acc_i(20)
+  real(8)                                         :: xi,yi,zi,dx,dy,dz,acc_i(20)
   integer, allocatable                            :: iw_to_k(:)
 
 #if defined (PROFILING)
@@ -10904,7 +11061,7 @@ subroutine nbwwlist_lrf
   rcut2  = rcut_s * rcut_s
   RcLRF2 = RcLRF * RcLRF
 
-  call lrf_sym_prepare(cl_lrf_ws, ncgp, nwat)
+  call lrf_sym_prepare(cl_lrf_ws, 0, nwat)
   allocate(iw_to_k(max(1, nwat)))
   iw_to_k = 0
   n_act = 0
@@ -10921,55 +11078,50 @@ subroutine nbwwlist_lrf
     cl_lrf_ws%wx1(n_act) = x(j3+1); cl_lrf_ws%wy1(n_act) = x(j3+2); cl_lrf_ws%wz1(n_act) = x(j3+3)
     cl_lrf_ws%wx2(n_act) = x(j3+4); cl_lrf_ws%wy2(n_act) = x(j3+5); cl_lrf_ws%wz2(n_act) = x(j3+6)
     cl_lrf_ws%wx3(n_act) = x(j3+7); cl_lrf_ws%wy3(n_act) = x(j3+8); cl_lrf_ws%wz3(n_act) = x(j3+9)
-    cl_lrf_ws%wq1(n_act) = crg(ja)
-    cl_lrf_ws%wq2(n_act) = crg(ja+1)
-    cl_lrf_ws%wq3(n_act) = crg(ja+2)
+    cl_lrf_ws%wq1(n_act) = dble(crg(ja))
+    cl_lrf_ws%wq2(n_act) = dble(crg(ja+1))
+    cl_lrf_ws%wq3(n_act) = dble(crg(ja+2))
     cl_lrf_ws%wcx(n_act) = lrf(jg)%cgp_cent(1)
     cl_lrf_ws%wcy(n_act) = lrf(jg)%cgp_cent(2)
     cl_lrf_ws%wcz(n_act) = lrf(jg)%cgp_cent(3)
   end do
 
+  ! 1. Near water-water pair list via O(N) 3D linked-cell grid
+  if (n_act > 0) then
+    call cell_grid_build(cl_grid_wat, n_act, cl_lrf_ws%wx1(1:n_act), &
+                         cl_lrf_ws%wy1(1:n_act), cl_lrf_ws%wz1(1:n_act), &
+                         cl_lrf_ws%w_iw(1:n_act), rcut_s)
+  end if
+
   iwloop: do iw = calculation_assignment%ww%start, calculation_assignment%ww%end
     k_i = iw_to_k(iw)
-    if (k_i > 0) then
-      ig  = cl_lrf_ws%w_cgp(k_i)
-      ix1 = cl_lrf_ws%wx1(k_i); iy1 = cl_lrf_ws%wy1(k_i); iz1 = cl_lrf_ws%wz1(k_i)
-      ix2 = cl_lrf_ws%wx2(k_i); iy2 = cl_lrf_ws%wy2(k_i); iz2 = cl_lrf_ws%wz2(k_i)
-      ix3 = cl_lrf_ws%wx3(k_i); iy3 = cl_lrf_ws%wy3(k_i); iz3 = cl_lrf_ws%wz3(k_i)
-      iq1 = cl_lrf_ws%wq1(k_i); iq2 = cl_lrf_ws%wq2(k_i); iq3 = cl_lrf_ws%wq3(k_i)
-      icx = cl_lrf_ws%wcx(k_i); icy = cl_lrf_ws%wcy(k_i); icz = cl_lrf_ws%wcz(k_i)
-      acc_i = 0.0_8
+    if (k_i > 0 .and. n_act > 0) then
+      xi = cl_lrf_ws%wx1(k_i); yi = cl_lrf_ws%wy1(k_i); zi = cl_lrf_ws%wz1(k_i)
+      call cell_grid_query_bounds(cl_grid_wat, xi, yi, zi, ix0, ix1, iy0, iy1, iz0, iz1)
 
-      jwloop: do k_j = 1, n_act
-        jw = cl_lrf_ws%w_iw(k_j)
-        if ( ((iw .gt. jw) .and. (mod(iw+jw,2) .eq. 0)) .or. &
-          ((iw .lt. jw) .and. (mod(iw+jw,2) .eq. 1)) .or. &
-          (iw .eq. jw) ) cycle jwloop
+      do jz = iz0, iz1
+        do jy = iy0, iy1
+          do jx = ix0, ix1
+            c = jx + cl_grid_wat%nx * (jy + cl_grid_wat%ny * jz)
+            do k = cl_grid_wat%cell_start(c), cl_grid_wat%cell_start(c + 1) - 1
+              jw = cl_grid_wat%pidx(k)
+              if (((iw .gt. jw) .and. (mod(iw+jw,2) .eq. 0)) .or. &
+                  ((iw .lt. jw) .and. (mod(iw+jw,2) .eq. 1)) .or. (iw .eq. jw)) cycle
 
-        dx = ix1 - cl_lrf_ws%wx1(k_j)
-        dy = iy1 - cl_lrf_ws%wy1(k_j)
-        dz = iz1 - cl_lrf_ws%wz1(k_j)
-        r2 = dx*dx + dy*dy + dz*dz
-
-        if ( r2 .le. rcut2 ) then
-          nbww_pair = nbww_pair + 1
-          nbww_true_pair = nbww_true_pair + 9
-          nbww(nbww_pair) = cl_lrf_ws%w_ja(k_j)
-          if (nbww_pair .ge. calculation_assignment%ww%max) call reallocate_nonbondlist_ww
-        else if ( r2 .le. RcLRF2 ) then
-          jg = cl_lrf_ws%w_cgp(k_j)
-          call lrf_accum_water_pair( &
-            ix1, iy1, iz1, ix2, iy2, iz2, ix3, iy3, iz3, iq1, iq2, iq3, icx, icy, icz, acc_i, &
-            cl_lrf_ws%wx1(k_j), cl_lrf_ws%wy1(k_j), cl_lrf_ws%wz1(k_j), &
-            cl_lrf_ws%wx2(k_j), cl_lrf_ws%wy2(k_j), cl_lrf_ws%wz2(k_j), &
-            cl_lrf_ws%wx3(k_j), cl_lrf_ws%wy3(k_j), cl_lrf_ws%wz3(k_j), &
-            cl_lrf_ws%wq1(k_j), cl_lrf_ws%wq2(k_j), cl_lrf_ws%wq3(k_j), &
-            cl_lrf_ws%wcx(k_j), cl_lrf_ws%wcy(k_j), cl_lrf_ws%wcz(k_j), &
-            cl_lrf_ws%sym(:, jg))
-        end if
-      end do jwloop
-
-      cl_lrf_ws%sym(:, ig) = cl_lrf_ws%sym(:, ig) + acc_i
+              dx = xi - cl_grid_wat%px(k)
+              dy = yi - cl_grid_wat%py(k)
+              dz = zi - cl_grid_wat%pz(k)
+              r2 = dx*dx + dy*dy + dz*dz
+              if (r2 .le. rcut2) then
+                nbww_true_pair = nbww_true_pair + 9
+                nbww_pair = nbww_pair + 1
+                nbww(nbww_pair) = nat_solute + 3*jw - 2
+                if (nbww_pair .ge. calculation_assignment%ww%max) call reallocate_nonbondlist_ww
+              end if
+            end do
+          end do
+        end do
+      end do
     end if
 
     nbww_pair = nbww_pair + 1
@@ -10977,9 +11129,33 @@ subroutine nbwwlist_lrf
     if (nbww_pair .ge. calculation_assignment%ww%max) call reallocate_nonbondlist_ww
   end do iwloop
 
-  do k = 1, ncgp
-    call lrf_unpack_add(cl_lrf_ws%sym(:, k), lrf(k)%phi0, lrf(k)%phi1, lrf(k)%phi2, lrf(k)%phi3)
-  end do
+  ! 2. Far-field LRF tensors via one-sided, branch-free SIMD accumulation
+  if (n_act > 1) then
+#ifdef _OPENMP
+    !$omp parallel do default(none) &
+    !$omp shared(calculation_assignment, iw_to_k, cl_lrf_ws, lrf, n_act, rcut2, RcLRF2) &
+    !$omp private(iw, k_i, ig, acc_i) schedule(static)
+#endif
+    do iw = calculation_assignment%ww%start, calculation_assignment%ww%end
+      k_i = iw_to_k(iw)
+      if (k_i <= 0) cycle
+      ig = cl_lrf_ws%w_cgp(k_i)
+      acc_i = 0.0_8
+      call lrf_accum_waters_range_simd(n_act, &
+        cl_lrf_ws%wx1, cl_lrf_ws%wy1, cl_lrf_ws%wz1, &
+        cl_lrf_ws%wx2, cl_lrf_ws%wy2, cl_lrf_ws%wz2, &
+        cl_lrf_ws%wx3, cl_lrf_ws%wy3, cl_lrf_ws%wz3, &
+        cl_lrf_ws%wq1, cl_lrf_ws%wq2, cl_lrf_ws%wq3, &
+        cl_lrf_ws%wx1(k_i), cl_lrf_ws%wy1(k_i), cl_lrf_ws%wz1(k_i), &
+        cl_lrf_ws%wcx(k_i), cl_lrf_ws%wcy(k_i), cl_lrf_ws%wcz(k_i), &
+        rcut2, RcLRF2, acc_i)
+      call lrf_unpack_add(acc_i, lrf(ig)%phi0, lrf(ig)%phi1, lrf(ig)%phi2, lrf(ig)%phi3)
+    end do
+#ifdef _OPENMP
+    !$omp end parallel do
+#endif
+  end if
+
   deallocate(iw_to_k)
 
 #if defined (PROFILING)
@@ -16567,16 +16743,34 @@ subroutine pot_energy_nonbonds(calc_energy)
           end if
         end if
       case(VDW_ARITHMETIC)
-        if (.not. neq_q_only_eval) call nonbon2_pp
+        if (.not. neq_q_only_eval) then
+          if (fast_nonbond) then
+            call nonbond_pp_fast(x, d, 3*natom, E%pp%el, E%pp%vdw, do_energy, nb_mixed_precision)
+          else
+            call nonbon2_pp
+          end if
+        end if
         call nonbon2_qp
         if(natom > nat_solute) then !if any solvent
-          if (.not. neq_q_only_eval) call nonbon2_pw
+          if (.not. neq_q_only_eval) then
+            if (fast_nonbond) then
+              call nonbond_pw_fast(x, d, 3*natom, E%pw%el, E%pw%vdw, do_energy, nb_mixed_precision)
+            else
+              call nonbon2_pw
+            end if
+          end if
           if(lambda_dependent_softcore()) then
             call nonbon2_qw_softcore
           else
             call nonbon2_qw !no SPC-specific optimized routines here
           end if
-          if (.not. neq_q_only_eval) call nonbon2_ww
+          if (.not. neq_q_only_eval) then
+            if (fast_nonbond .and. solvent_type == SOLVENT_SPC) then
+              call nonbond_ww_spc_fast(x, d, 3*natom, nat_solute, E%ww%el, E%ww%vdw, do_energy, nb_mixed_precision)
+            else
+              call nonbon2_ww
+            end if
+          end if
         end if
     end select
 

@@ -9,12 +9,15 @@ module CELL_LIST
 
   public :: cell_grid_t
   public :: cell_grid_build, cell_grid_query_bounds, cell_grid_free
-  public :: lrf_sym_t, lrf_sym_prepare, lrf_sym_free
+  public :: lrf_sym_t, lrf_sym_prepare, lrf_sym_prepare_solute, lrf_sym_free
   public :: lrf_accum_atom, lrf_accum_water_pair, lrf_accum_solute_water_lrf
+  public :: lrf_accum_waters_range_simd, lrf_accum_waters_excl_simd
+  public :: lrf_accum_atoms_range_simd, lrf_accum_atoms_excl_simd
   public :: lrf_unpack_add
   public :: verlet_check_rebuild
 
   integer, parameter :: MAX_CELLS_PER_DIM = 128
+  integer, parameter :: LRF_SIMD_VL       = 16
 
   type :: cell_grid_t
     integer :: npts   = 0
@@ -55,6 +58,10 @@ module CELL_LIST
     real(8), allocatable :: wx3(:), wy3(:), wz3(:)
     real(8), allocatable :: wq1(:), wq2(:), wq3(:)
     real(8), allocatable :: wcx(:), wcy(:), wcz(:)
+    ! Contiguous SoA active solute-atom cache for fast SIMD LRF loops
+    integer :: nsol_act = 0
+    real(8), allocatable :: sx(:), sy(:), sz(:), sq(:)
+    real(8), allocatable :: srx(:), sry(:), srz(:)
   end type lrf_sym_t
 
 contains
@@ -201,9 +208,30 @@ contains
     if (allocated(ws%wx3))   deallocate(ws%wx3, ws%wy3, ws%wz3)
     if (allocated(ws%wq1))   deallocate(ws%wq1, ws%wq2, ws%wq3)
     if (allocated(ws%wcx))   deallocate(ws%wcx, ws%wcy, ws%wcz)
+    if (allocated(ws%sx))    deallocate(ws%sx, ws%sy, ws%sz, ws%sq)
+    if (allocated(ws%srx))   deallocate(ws%srx, ws%sry, ws%srz)
     ws%ncgp = 0
     ws%nwat_act = 0
+    ws%nsol_act = 0
   end subroutine lrf_sym_free
+
+  subroutine lrf_sym_prepare_solute(ws, nsol)
+    type(lrf_sym_t), intent(inout) :: ws
+    integer, intent(in)            :: nsol
+
+    ws%nsol_act = 0
+    if (nsol <= 0) return
+
+    if (.not. allocated(ws%sx)) then
+      allocate(ws%sx(nsol), ws%sy(nsol), ws%sz(nsol), ws%sq(nsol))
+      allocate(ws%srx(nsol), ws%sry(nsol), ws%srz(nsol))
+    else if (size(ws%sx) < nsol) then
+      deallocate(ws%sx, ws%sy, ws%sz, ws%sq)
+      deallocate(ws%srx, ws%sry, ws%srz)
+      allocate(ws%sx(nsol), ws%sy(nsol), ws%sz(nsol), ws%sq(nsol))
+      allocate(ws%srx(nsol), ws%sry(nsol), ws%srz(nsol))
+    end if
+  end subroutine lrf_sym_prepare_solute
 
   subroutine lrf_sym_prepare(ws, ncgp, nwat)
     type(lrf_sym_t), intent(inout) :: ws
@@ -320,6 +348,434 @@ contains
     call lrf_accum_atom(jx2 - icx, jy2 - icy, jz2 - icz, jq2, acc_i)
     call lrf_accum_atom(jx3 - icx, jy3 - icy, jz3 - icz, jq3, acc_i)
   end subroutine lrf_accum_solute_water_lrf
+
+  !----------------------------------------------------------------------------
+  ! One-sided, branch-free SIMD LRF accumulation of 3-atom waters onto a single
+  ! target CG center (cx, cy, cz), including all waters k with:
+  !   rcut2 < ||(wx1(k), wy1(k), wz1(k)) - (rx, ry, rz)||^2 <= rclrf2.
+  ! Uses lane-blocked accumulators v(VL, 20) with zero scalar FP reductions
+  ! inside the inner lane loop so -O3 auto-vectorizes without -ffast-math.
+  !----------------------------------------------------------------------------
+  pure subroutine lrf_accum_waters_range_simd( &
+      n, wx1, wy1, wz1, wx2, wy2, wz2, wx3, wy3, wz3, wq1, wq2, wq3, &
+      rx, ry, rz, cx, cy, cz, rcut2, rclrf2, acc)
+    integer, intent(in)    :: n
+    real(8), intent(in)    :: wx1(*), wy1(*), wz1(*)
+    real(8), intent(in)    :: wx2(*), wy2(*), wz2(*)
+    real(8), intent(in)    :: wx3(*), wy3(*), wz3(*)
+    real(8), intent(in)    :: wq1(*), wq2(*), wq3(*)
+    real(8), intent(in)    :: rx, ry, rz, cx, cy, cz, rcut2, rclrf2
+    real(8), intent(inout) :: acc(20)
+
+    integer, parameter :: VL = LRF_SIMD_VL
+    real(8) :: v(VL, 20), m(VL), or2
+    real(8) :: dx, dy, dz, dx2, dy2, dz2, r2, inv_r, inv_r2
+    real(8) :: f0, f1, f1_2, f2_5, f1_dx, f1_dy, f1_dz, t_dx, t_dy, t_dz, qm
+    real(8) :: s1, s2, s3, s4, s5, s6, s7, s8, s9, s10
+    real(8) :: s11, s12, s13, s14, s15, s16, s17, s18, s19, s20
+    integer :: base, lane, k, n_vec
+
+    if (n <= 0) return
+    v = 0.0_8
+    n_vec = (n / VL) * VL
+
+    do base = 0, n_vec - VL, VL
+      do lane = 1, VL
+        k = base + lane
+        dx = wx1(k) - rx; dy = wy1(k) - ry; dz = wz1(k) - rz
+        or2 = dx * dx + dy * dy + dz * dz
+        if (or2 > rcut2 .and. or2 <= rclrf2) then
+          m(lane) = 1.0_8
+        else
+          m(lane) = 0.0_8
+        end if
+      end do
+      if (sum(m) == 0.0_8) cycle
+
+      do lane = 1, VL
+        k = base + lane
+        ! Atom 1 (O)
+        dx = wx1(k) - cx; dy = wy1(k) - cy; dz = wz1(k) - cz
+        dx2 = dx * dx; dy2 = dy * dy; dz2 = dz * dz
+        r2 = m(lane) * (dx2 + dy2 + dz2) + (1.0_8 - m(lane))
+        qm = m(lane) * wq1(k)
+        inv_r = 1.0_8 / sqrt(r2); inv_r2 = inv_r * inv_r
+        f0 = qm * inv_r * inv_r2; f1 = 3.0_8 * f0 * inv_r2; f1_2 = 2.0_8 * f1
+        f2_5 = -5.0_8 * f1 * inv_r2
+        f1_dx = f1 * dx; f1_dy = f1 * dy; f1_dz = f1 * dz
+        t_dx = f2_5 * dx2 + f1; t_dy = f2_5 * dy2 + f1; t_dz = f2_5 * dz2 + f1
+        s1  = qm * inv_r
+        s2  = -f0 * dx; s3 = -f0 * dy; s4 = -f0 * dz
+        s5  = f1_dx * dx - f0; s6 = f1_dx * dy; s7 = f1_dx * dz
+        s8  = f1_dy * dy - f0; s9 = f1_dy * dz; s10 = f1_dz * dz - f0
+        s11 = (t_dx + f1_2) * dx; s12 = t_dx * dy; s13 = t_dx * dz
+        s14 = t_dy * dx; s15 = (f2_5 * dx * dy) * dz; s16 = t_dz * dx
+        s17 = (t_dy + f1_2) * dy; s18 = t_dy * dz; s19 = t_dz * dy; s20 = (t_dz + f1_2) * dz
+
+        ! Atom 2 (H1)
+        dx = wx2(k) - cx; dy = wy2(k) - cy; dz = wz2(k) - cz
+        dx2 = dx * dx; dy2 = dy * dy; dz2 = dz * dz
+        r2 = m(lane) * (dx2 + dy2 + dz2) + (1.0_8 - m(lane))
+        qm = m(lane) * wq2(k)
+        inv_r = 1.0_8 / sqrt(r2); inv_r2 = inv_r * inv_r
+        f0 = qm * inv_r * inv_r2; f1 = 3.0_8 * f0 * inv_r2; f1_2 = 2.0_8 * f1
+        f2_5 = -5.0_8 * f1 * inv_r2
+        f1_dx = f1 * dx; f1_dy = f1 * dy; f1_dz = f1 * dz
+        t_dx = f2_5 * dx2 + f1; t_dy = f2_5 * dy2 + f1; t_dz = f2_5 * dz2 + f1
+        s1  = s1  + qm * inv_r
+        s2  = s2  - f0 * dx; s3 = s3 - f0 * dy; s4 = s4 - f0 * dz
+        s5  = s5  + f1_dx * dx - f0; s6 = s6 + f1_dx * dy; s7 = s7 + f1_dx * dz
+        s8  = s8  + f1_dy * dy - f0; s9 = s9 + f1_dy * dz; s10 = s10 + f1_dz * dz - f0
+        s11 = s11 + (t_dx + f1_2) * dx; s12 = s12 + t_dx * dy; s13 = s13 + t_dx * dz
+        s14 = s14 + t_dy * dx; s15 = s15 + (f2_5 * dx * dy) * dz; s16 = s16 + t_dz * dx
+        s17 = s17 + (t_dy + f1_2) * dy; s18 = s18 + t_dy * dz; s19 = s19 + t_dz * dy; s20 = s20 + (t_dz + f1_2) * dz
+
+        ! Atom 3 (H2)
+        dx = wx3(k) - cx; dy = wy3(k) - cy; dz = wz3(k) - cz
+        dx2 = dx * dx; dy2 = dy * dy; dz2 = dz * dz
+        r2 = m(lane) * (dx2 + dy2 + dz2) + (1.0_8 - m(lane))
+        qm = m(lane) * wq3(k)
+        inv_r = 1.0_8 / sqrt(r2); inv_r2 = inv_r * inv_r
+        f0 = qm * inv_r * inv_r2; f1 = 3.0_8 * f0 * inv_r2; f1_2 = 2.0_8 * f1
+        f2_5 = -5.0_8 * f1 * inv_r2
+        f1_dx = f1 * dx; f1_dy = f1 * dy; f1_dz = f1 * dz
+        t_dx = f2_5 * dx2 + f1; t_dy = f2_5 * dy2 + f1; t_dz = f2_5 * dz2 + f1
+        v(lane, 1)  = v(lane, 1)  + (s1  + qm * inv_r)
+        v(lane, 2)  = v(lane, 2)  + (s2  - f0 * dx)
+        v(lane, 3)  = v(lane, 3)  + (s3  - f0 * dy)
+        v(lane, 4)  = v(lane, 4)  + (s4  - f0 * dz)
+        v(lane, 5)  = v(lane, 5)  + (s5  + f1_dx * dx - f0)
+        v(lane, 6)  = v(lane, 6)  + (s6  + f1_dx * dy)
+        v(lane, 7)  = v(lane, 7)  + (s7  + f1_dx * dz)
+        v(lane, 8)  = v(lane, 8)  + (s8  + f1_dy * dy - f0)
+        v(lane, 9)  = v(lane, 9)  + (s9  + f1_dy * dz)
+        v(lane, 10) = v(lane, 10) + (s10 + f1_dz * dz - f0)
+        v(lane, 11) = v(lane, 11) + (s11 + (t_dx + f1_2) * dx)
+        v(lane, 12) = v(lane, 12) + (s12 + t_dx * dy)
+        v(lane, 13) = v(lane, 13) + (s13 + t_dx * dz)
+        v(lane, 14) = v(lane, 14) + (s14 + t_dy * dx)
+        v(lane, 15) = v(lane, 15) + (s15 + (f2_5 * dx * dy) * dz)
+        v(lane, 16) = v(lane, 16) + (s16 + t_dz * dx)
+        v(lane, 17) = v(lane, 17) + (s17 + (t_dy + f1_2) * dy)
+        v(lane, 18) = v(lane, 18) + (s18 + t_dy * dz)
+        v(lane, 19) = v(lane, 19) + (s19 + t_dz * dy)
+        v(lane, 20) = v(lane, 20) + (s20 + (t_dz + f1_2) * dz)
+      end do
+    end do
+
+    do lane = 1, 20
+      acc(lane) = acc(lane) + sum(v(:, lane))
+    end do
+
+    do k = n_vec + 1, n
+      dx = wx1(k) - rx; dy = wy1(k) - ry; dz = wz1(k) - rz
+      or2 = dx * dx + dy * dy + dz * dz
+      if (or2 > rcut2 .and. or2 <= rclrf2) then
+        call lrf_accum_atom(wx1(k) - cx, wy1(k) - cy, wz1(k) - cz, wq1(k), acc)
+        call lrf_accum_atom(wx2(k) - cx, wy2(k) - cy, wz2(k) - cz, wq2(k), acc)
+        call lrf_accum_atom(wx3(k) - cx, wy3(k) - cy, wz3(k) - cz, wq3(k), acc)
+      end if
+    end do
+  end subroutine lrf_accum_waters_range_simd
+
+  !----------------------------------------------------------------------------
+  ! One-sided, branch-free SIMD LRF accumulation of 3-atom waters onto (cx,cy,cz),
+  ! including all waters k with:
+  !   not_near(k) == 1.0_8  AND  ||(wx1(k),wy1(k),wz1(k)) - (rx,ry,rz)||^2 <= rclrf2.
+  !----------------------------------------------------------------------------
+  pure subroutine lrf_accum_waters_excl_simd( &
+      n, wx1, wy1, wz1, wx2, wy2, wz2, wx3, wy3, wz3, wq1, wq2, wq3, &
+      not_near, rx, ry, rz, cx, cy, cz, rclrf2, acc)
+    integer, intent(in)    :: n
+    real(8), intent(in)    :: wx1(*), wy1(*), wz1(*)
+    real(8), intent(in)    :: wx2(*), wy2(*), wz2(*)
+    real(8), intent(in)    :: wx3(*), wy3(*), wz3(*)
+    real(8), intent(in)    :: wq1(*), wq2(*), wq3(*), not_near(*)
+    real(8), intent(in)    :: rx, ry, rz, cx, cy, cz, rclrf2
+    real(8), intent(inout) :: acc(20)
+
+    integer, parameter :: VL = LRF_SIMD_VL
+    real(8) :: v(VL, 20), m(VL), or2
+    real(8) :: dx, dy, dz, dx2, dy2, dz2, r2, inv_r, inv_r2
+    real(8) :: f0, f1, f1_2, f2_5, f1_dx, f1_dy, f1_dz, t_dx, t_dy, t_dz, qm
+    real(8) :: s1, s2, s3, s4, s5, s6, s7, s8, s9, s10
+    real(8) :: s11, s12, s13, s14, s15, s16, s17, s18, s19, s20
+    integer :: base, lane, k, n_vec
+
+    if (n <= 0) return
+    v = 0.0_8
+    n_vec = (n / VL) * VL
+
+    do base = 0, n_vec - VL, VL
+      do lane = 1, VL
+        k = base + lane
+        dx = wx1(k) - rx; dy = wy1(k) - ry; dz = wz1(k) - rz
+        or2 = dx * dx + dy * dy + dz * dz
+        if (or2 <= rclrf2) then
+          m(lane) = not_near(k)
+        else
+          m(lane) = 0.0_8
+        end if
+      end do
+      if (sum(m) == 0.0_8) cycle
+
+      do lane = 1, VL
+        k = base + lane
+        ! Atom 1 (O)
+        dx = wx1(k) - cx; dy = wy1(k) - cy; dz = wz1(k) - cz
+        dx2 = dx * dx; dy2 = dy * dy; dz2 = dz * dz
+        r2 = m(lane) * (dx2 + dy2 + dz2) + (1.0_8 - m(lane))
+        qm = m(lane) * wq1(k)
+        inv_r = 1.0_8 / sqrt(r2); inv_r2 = inv_r * inv_r
+        f0 = qm * inv_r * inv_r2; f1 = 3.0_8 * f0 * inv_r2; f1_2 = 2.0_8 * f1
+        f2_5 = -5.0_8 * f1 * inv_r2
+        f1_dx = f1 * dx; f1_dy = f1 * dy; f1_dz = f1 * dz
+        t_dx = f2_5 * dx2 + f1; t_dy = f2_5 * dy2 + f1; t_dz = f2_5 * dz2 + f1
+        s1  = qm * inv_r
+        s2  = -f0 * dx; s3 = -f0 * dy; s4 = -f0 * dz
+        s5  = f1_dx * dx - f0; s6 = f1_dx * dy; s7 = f1_dx * dz
+        s8  = f1_dy * dy - f0; s9 = f1_dy * dz; s10 = f1_dz * dz - f0
+        s11 = (t_dx + f1_2) * dx; s12 = t_dx * dy; s13 = t_dx * dz
+        s14 = t_dy * dx; s15 = (f2_5 * dx * dy) * dz; s16 = t_dz * dx
+        s17 = (t_dy + f1_2) * dy; s18 = t_dy * dz; s19 = t_dz * dy; s20 = (t_dz + f1_2) * dz
+
+        ! Atom 2 (H1)
+        dx = wx2(k) - cx; dy = wy2(k) - cy; dz = wz2(k) - cz
+        dx2 = dx * dx; dy2 = dy * dy; dz2 = dz * dz
+        r2 = m(lane) * (dx2 + dy2 + dz2) + (1.0_8 - m(lane))
+        qm = m(lane) * wq2(k)
+        inv_r = 1.0_8 / sqrt(r2); inv_r2 = inv_r * inv_r
+        f0 = qm * inv_r * inv_r2; f1 = 3.0_8 * f0 * inv_r2; f1_2 = 2.0_8 * f1
+        f2_5 = -5.0_8 * f1 * inv_r2
+        f1_dx = f1 * dx; f1_dy = f1 * dy; f1_dz = f1 * dz
+        t_dx = f2_5 * dx2 + f1; t_dy = f2_5 * dy2 + f1; t_dz = f2_5 * dz2 + f1
+        s1  = s1  + qm * inv_r
+        s2  = s2  - f0 * dx; s3 = s3 - f0 * dy; s4 = s4 - f0 * dz
+        s5  = s5  + f1_dx * dx - f0; s6 = s6 + f1_dx * dy; s7 = s7 + f1_dx * dz
+        s8  = s8  + f1_dy * dy - f0; s9 = s9 + f1_dy * dz; s10 = s10 + f1_dz * dz - f0
+        s11 = s11 + (t_dx + f1_2) * dx; s12 = s12 + t_dx * dy; s13 = s13 + t_dx * dz
+        s14 = s14 + t_dy * dx; s15 = s15 + (f2_5 * dx * dy) * dz; s16 = s16 + t_dz * dx
+        s17 = s17 + (t_dy + f1_2) * dy; s18 = s18 + t_dy * dz; s19 = s19 + t_dz * dy; s20 = s20 + (t_dz + f1_2) * dz
+
+        ! Atom 3 (H2)
+        dx = wx3(k) - cx; dy = wy3(k) - cy; dz = wz3(k) - cz
+        dx2 = dx * dx; dy2 = dy * dy; dz2 = dz * dz
+        r2 = m(lane) * (dx2 + dy2 + dz2) + (1.0_8 - m(lane))
+        qm = m(lane) * wq3(k)
+        inv_r = 1.0_8 / sqrt(r2); inv_r2 = inv_r * inv_r
+        f0 = qm * inv_r * inv_r2; f1 = 3.0_8 * f0 * inv_r2; f1_2 = 2.0_8 * f1
+        f2_5 = -5.0_8 * f1 * inv_r2
+        f1_dx = f1 * dx; f1_dy = f1 * dy; f1_dz = f1 * dz
+        t_dx = f2_5 * dx2 + f1; t_dy = f2_5 * dy2 + f1; t_dz = f2_5 * dz2 + f1
+        v(lane, 1)  = v(lane, 1)  + (s1  + qm * inv_r)
+        v(lane, 2)  = v(lane, 2)  + (s2  - f0 * dx)
+        v(lane, 3)  = v(lane, 3)  + (s3  - f0 * dy)
+        v(lane, 4)  = v(lane, 4)  + (s4  - f0 * dz)
+        v(lane, 5)  = v(lane, 5)  + (s5  + f1_dx * dx - f0)
+        v(lane, 6)  = v(lane, 6)  + (s6  + f1_dx * dy)
+        v(lane, 7)  = v(lane, 7)  + (s7  + f1_dx * dz)
+        v(lane, 8)  = v(lane, 8)  + (s8  + f1_dy * dy - f0)
+        v(lane, 9)  = v(lane, 9)  + (s9  + f1_dy * dz)
+        v(lane, 10) = v(lane, 10) + (s10 + f1_dz * dz - f0)
+        v(lane, 11) = v(lane, 11) + (s11 + (t_dx + f1_2) * dx)
+        v(lane, 12) = v(lane, 12) + (s12 + t_dx * dy)
+        v(lane, 13) = v(lane, 13) + (s13 + t_dx * dz)
+        v(lane, 14) = v(lane, 14) + (s14 + t_dy * dx)
+        v(lane, 15) = v(lane, 15) + (s15 + (f2_5 * dx * dy) * dz)
+        v(lane, 16) = v(lane, 16) + (s16 + t_dz * dx)
+        v(lane, 17) = v(lane, 17) + (s17 + (t_dy + f1_2) * dy)
+        v(lane, 18) = v(lane, 18) + (s18 + t_dy * dz)
+        v(lane, 19) = v(lane, 19) + (s19 + t_dz * dy)
+        v(lane, 20) = v(lane, 20) + (s20 + (t_dz + f1_2) * dz)
+      end do
+    end do
+
+    do lane = 1, 20
+      acc(lane) = acc(lane) + sum(v(:, lane))
+    end do
+
+    do k = n_vec + 1, n
+      if (not_near(k) > 0.5_8) then
+        dx = wx1(k) - rx; dy = wy1(k) - ry; dz = wz1(k) - rz
+        or2 = dx * dx + dy * dy + dz * dz
+        if (or2 <= rclrf2) then
+          call lrf_accum_atom(wx1(k) - cx, wy1(k) - cy, wz1(k) - cz, wq1(k), acc)
+          call lrf_accum_atom(wx2(k) - cx, wy2(k) - cy, wz2(k) - cz, wq2(k), acc)
+          call lrf_accum_atom(wx3(k) - cx, wy3(k) - cy, wz3(k) - cz, wq3(k), acc)
+        end if
+      end if
+    end do
+  end subroutine lrf_accum_waters_excl_simd
+
+  !----------------------------------------------------------------------------
+  ! One-sided, branch-free SIMD LRF accumulation of flattened solute atoms
+  ! onto target center (cx, cy, cz), including all atoms k with:
+  !   rcut2 < ||(arx(k), ary(k), arz(k)) - (rx, ry, rz)||^2 <= rclrf2.
+  !----------------------------------------------------------------------------
+  pure subroutine lrf_accum_atoms_range_simd( &
+      n, ax, ay, az, aq, arx, ary, arz, &
+      rx, ry, rz, cx, cy, cz, rcut2, rclrf2, acc)
+    integer, intent(in)    :: n
+    real(8), intent(in)    :: ax(*), ay(*), az(*), aq(*)
+    real(8), intent(in)    :: arx(*), ary(*), arz(*)
+    real(8), intent(in)    :: rx, ry, rz, cx, cy, cz, rcut2, rclrf2
+    real(8), intent(inout) :: acc(20)
+
+    integer, parameter :: VL = LRF_SIMD_VL
+    real(8) :: v(VL, 20), m(VL), sr2
+    real(8) :: dx, dy, dz, dx2, dy2, dz2, r2, inv_r, inv_r2
+    real(8) :: f0, f1, f1_2, f2_5, f1_dx, f1_dy, f1_dz, t_dx, t_dy, t_dz, qm
+    integer :: base, lane, k, n_vec
+
+    if (n <= 0) return
+    v = 0.0_8
+    n_vec = (n / VL) * VL
+
+    do base = 0, n_vec - VL, VL
+      do lane = 1, VL
+        k = base + lane
+        dx = arx(k) - rx; dy = ary(k) - ry; dz = arz(k) - rz
+        sr2 = dx * dx + dy * dy + dz * dz
+        if (sr2 > rcut2 .and. sr2 <= rclrf2) then
+          m(lane) = 1.0_8
+        else
+          m(lane) = 0.0_8
+        end if
+      end do
+      if (sum(m) == 0.0_8) cycle
+
+      do lane = 1, VL
+        k = base + lane
+        dx = ax(k) - cx; dy = ay(k) - cy; dz = az(k) - cz
+        dx2 = dx * dx; dy2 = dy * dy; dz2 = dz * dz
+        r2 = m(lane) * (dx2 + dy2 + dz2) + (1.0_8 - m(lane))
+        qm = m(lane) * aq(k)
+        inv_r = 1.0_8 / sqrt(r2); inv_r2 = inv_r * inv_r
+        f0 = qm * inv_r * inv_r2; f1 = 3.0_8 * f0 * inv_r2; f1_2 = 2.0_8 * f1
+        f2_5 = -5.0_8 * f1 * inv_r2
+        f1_dx = f1 * dx; f1_dy = f1 * dy; f1_dz = f1 * dz
+        t_dx = f2_5 * dx2 + f1; t_dy = f2_5 * dy2 + f1; t_dz = f2_5 * dz2 + f1
+        v(lane, 1)  = v(lane, 1)  + qm * inv_r
+        v(lane, 2)  = v(lane, 2)  - f0 * dx
+        v(lane, 3)  = v(lane, 3)  - f0 * dy
+        v(lane, 4)  = v(lane, 4)  - f0 * dz
+        v(lane, 5)  = v(lane, 5)  + f1_dx * dx - f0
+        v(lane, 6)  = v(lane, 6)  + f1_dx * dy
+        v(lane, 7)  = v(lane, 7)  + f1_dx * dz
+        v(lane, 8)  = v(lane, 8)  + f1_dy * dy - f0
+        v(lane, 9)  = v(lane, 9)  + f1_dy * dz
+        v(lane, 10) = v(lane, 10) + f1_dz * dz - f0
+        v(lane, 11) = v(lane, 11) + (t_dx + f1_2) * dx
+        v(lane, 12) = v(lane, 12) + t_dx * dy
+        v(lane, 13) = v(lane, 13) + t_dx * dz
+        v(lane, 14) = v(lane, 14) + t_dy * dx
+        v(lane, 15) = v(lane, 15) + (f2_5 * dx * dy) * dz
+        v(lane, 16) = v(lane, 16) + t_dz * dx
+        v(lane, 17) = v(lane, 17) + (t_dy + f1_2) * dy
+        v(lane, 18) = v(lane, 18) + t_dy * dz
+        v(lane, 19) = v(lane, 19) + t_dz * dy
+        v(lane, 20) = v(lane, 20) + (t_dz + f1_2) * dz
+      end do
+    end do
+
+    do lane = 1, 20
+      acc(lane) = acc(lane) + sum(v(:, lane))
+    end do
+
+    do k = n_vec + 1, n
+      dx = arx(k) - rx; dy = ary(k) - ry; dz = arz(k) - rz
+      sr2 = dx * dx + dy * dy + dz * dz
+      if (sr2 > rcut2 .and. sr2 <= rclrf2) then
+        call lrf_accum_atom(ax(k) - cx, ay(k) - cy, az(k) - cz, aq(k), acc)
+      end if
+    end do
+  end subroutine lrf_accum_atoms_range_simd
+
+  !----------------------------------------------------------------------------
+  ! One-sided, branch-free SIMD LRF accumulation of flattened solute atoms
+  ! onto target center (cx, cy, cz), including all atoms k with:
+  !   not_near(k) == 1.0_8  AND  ||(arx(k),ary(k),arz(k)) - (rx,ry,rz)||^2 <= rclrf2.
+  !----------------------------------------------------------------------------
+  pure subroutine lrf_accum_atoms_excl_simd( &
+      n, ax, ay, az, aq, arx, ary, arz, &
+      not_near, rx, ry, rz, cx, cy, cz, rclrf2, acc)
+    integer, intent(in)    :: n
+    real(8), intent(in)    :: ax(*), ay(*), az(*), aq(*)
+    real(8), intent(in)    :: arx(*), ary(*), arz(*), not_near(*)
+    real(8), intent(in)    :: rx, ry, rz, cx, cy, cz, rclrf2
+    real(8), intent(inout) :: acc(20)
+
+    integer, parameter :: VL = LRF_SIMD_VL
+    real(8) :: v(VL, 20), m(VL), sr2
+    real(8) :: dx, dy, dz, dx2, dy2, dz2, r2, inv_r, inv_r2
+    real(8) :: f0, f1, f1_2, f2_5, f1_dx, f1_dy, f1_dz, t_dx, t_dy, t_dz, qm
+    integer :: base, lane, k, n_vec
+
+    if (n <= 0) return
+    v = 0.0_8
+    n_vec = (n / VL) * VL
+
+    do base = 0, n_vec - VL, VL
+      do lane = 1, VL
+        k = base + lane
+        dx = arx(k) - rx; dy = ary(k) - ry; dz = arz(k) - rz
+        sr2 = dx * dx + dy * dy + dz * dz
+        if (sr2 <= rclrf2) then
+          m(lane) = not_near(k)
+        else
+          m(lane) = 0.0_8
+        end if
+      end do
+      if (sum(m) == 0.0_8) cycle
+
+      do lane = 1, VL
+        k = base + lane
+        dx = ax(k) - cx; dy = ay(k) - cy; dz = az(k) - cz
+        dx2 = dx * dx; dy2 = dy * dy; dz2 = dz * dz
+        r2 = m(lane) * (dx2 + dy2 + dz2) + (1.0_8 - m(lane))
+        qm = m(lane) * aq(k)
+        inv_r = 1.0_8 / sqrt(r2); inv_r2 = inv_r * inv_r
+        f0 = qm * inv_r * inv_r2; f1 = 3.0_8 * f0 * inv_r2; f1_2 = 2.0_8 * f1
+        f2_5 = -5.0_8 * f1 * inv_r2
+        f1_dx = f1 * dx; f1_dy = f1 * dy; f1_dz = f1 * dz
+        t_dx = f2_5 * dx2 + f1; t_dy = f2_5 * dy2 + f1; t_dz = f2_5 * dz2 + f1
+        v(lane, 1)  = v(lane, 1)  + qm * inv_r
+        v(lane, 2)  = v(lane, 2)  - f0 * dx
+        v(lane, 3)  = v(lane, 3)  - f0 * dy
+        v(lane, 4)  = v(lane, 4)  - f0 * dz
+        v(lane, 5)  = v(lane, 5)  + f1_dx * dx - f0
+        v(lane, 6)  = v(lane, 6)  + f1_dx * dy
+        v(lane, 7)  = v(lane, 7)  + f1_dx * dz
+        v(lane, 8)  = v(lane, 8)  + f1_dy * dy - f0
+        v(lane, 9)  = v(lane, 9)  + f1_dy * dz
+        v(lane, 10) = v(lane, 10) + f1_dz * dz - f0
+        v(lane, 11) = v(lane, 11) + (t_dx + f1_2) * dx
+        v(lane, 12) = v(lane, 12) + t_dx * dy
+        v(lane, 13) = v(lane, 13) + t_dx * dz
+        v(lane, 14) = v(lane, 14) + t_dy * dx
+        v(lane, 15) = v(lane, 15) + (f2_5 * dx * dy) * dz
+        v(lane, 16) = v(lane, 16) + t_dz * dx
+        v(lane, 17) = v(lane, 17) + (t_dy + f1_2) * dy
+        v(lane, 18) = v(lane, 18) + t_dy * dz
+        v(lane, 19) = v(lane, 19) + t_dz * dy
+        v(lane, 20) = v(lane, 20) + (t_dz + f1_2) * dz
+      end do
+    end do
+
+    do lane = 1, 20
+      acc(lane) = acc(lane) + sum(v(:, lane))
+    end do
+
+    do k = n_vec + 1, n
+      if (not_near(k) > 0.5_8) then
+        dx = arx(k) - rx; dy = ary(k) - ry; dz = arz(k) - rz
+        sr2 = dx * dx + dy * dy + dz * dz
+        if (sr2 <= rclrf2) then
+          call lrf_accum_atom(ax(k) - cx, ay(k) - cy, az(k) - cz, aq(k), acc)
+        end if
+      end if
+    end do
+  end subroutine lrf_accum_atoms_excl_simd
 
   ! Unpack 20 symmetric components and ADD to full Q6 phi0, phi1(3), phi2(9), phi3(27)
   pure subroutine lrf_unpack_add(s, phi0, phi1, phi2, phi3)
