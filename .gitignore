@@ -238,3 +238,6 @@ benchmark/FEP_ligand_binding/2.Q7/2.water/
 !test/q6/**
 test/q6/**/__pycache__/
 test/*.png
+
+# Local private developer notes (untracked)
+dev_ias/
