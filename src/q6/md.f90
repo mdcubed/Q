@@ -51,7 +51,6 @@ module md
   character*(*), parameter  :: md_date = '2015-02-22'
   real, parameter           :: rho_wat = 0.0335  ! molecules / A**3
   real, parameter           :: boltz = 0.001986
-  real(8), parameter        :: born_ke = 332.0637_8 ! kcal*A/(mol*e**2)
   real(8), parameter        :: angle_cosine_limit = 0.999_8
   real(8), parameter        :: dihedral_sin_threshold = 1.0e-6_8
   real(8)                   :: pi, deg2rad !set in sub startup
@@ -107,6 +106,17 @@ module md
   logical                   :: constrain_solvent, constrain_solute
   logical                   :: constrain_hydrogens
   logical                   :: separate_scaling
+  ! Thermostat algorithm:
+  !   'berendsen' (default): legacy weak-coupling Berendsen thermostat.
+  !   'csvr':                Bussi-Donadio-Parrinello (JCP 126, 014101, 2007)
+  !                          canonical sampling through velocity rescaling.
+  character(len=16)         :: thermostat = 'berendsen'
+  integer                   :: csvr_seed = 1
+  ! Dedicated deterministic PRNG state for CSVR (L'Ecuyer MRG32k3a + Box-Muller cache).
+  real(8), private          :: csvr_s10 = 12345.0_8, csvr_s11 = 12345.0_8, csvr_s12 = 12345.0_8
+  real(8), private          :: csvr_s20 = 12345.0_8, csvr_s21 = 12345.0_8, csvr_s22 = 12345.0_8
+  logical, private          :: csvr_has_spare = .false.
+  real(8), private          :: csvr_spare = 0.0_8
   ! Thermostat treatment of restrained atoms outside the simulation sphere
   ! (excl(i), spherical boundary only). Excluded atoms are integrated under
   ! their positional restraints but do not contribute to Tfree:
@@ -1934,6 +1944,10 @@ subroutine get_fep
       call die('failure to load FEP file.')
     end if
 
+    if (nqshake > 0 .and. (n_foreign_lambda > 0 .or. .not. equilibrium_simulation .or. neq_abfe_active)) then
+      call die('lambda-dependent Q-atom constraints ([shake_constraints], nqshake > 0) are not supported with [foreign_lambdas] or NEQ switching')
+    end if
+
     !Adapt LJ parameters to topology
     !If arithmetic combination rule take sqrt(epsilon) now
     if (qvdw_flag .and. ivdw_rule .eq. 2 ) then
@@ -2953,6 +2967,8 @@ subroutine init_nodes
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast iout_cycle')
   call MPI_Bcast(iene_cycle, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast iene_cycle')
+  call MPI_Bcast(thermostat, len(thermostat), MPI_CHARACTER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast thermostat')
 
   if (nodeid .eq. 0) then
     call centered_heading('End of initiation', '-')
@@ -2976,7 +2992,8 @@ subroutine init_shake
 !!!-------------------------------------------------------------------------------
   !locals
   integer :: mol, b, ia, ja, constr, angle
-  real(8) :: exclshk
+  real(8) :: exclshk, exclshk_solvent
+  integer :: nexats_solvent
   integer :: src, trg
   integer :: solute_shake_constraints
 
@@ -2986,7 +3003,8 @@ subroutine init_shake
 
   shake_mol(:)%nconstraints = 0
   mol = 0
-  exclshk = 0.
+  exclshk = 0.0_8
+  exclshk_solvent = 0.0_8
 
   !count bonds to be constrained in each molecule
   !also count shake constraints involving excluded atoms
@@ -3006,8 +3024,12 @@ subroutine init_shake
       shake_mol(mol)%nconstraints = shake_mol(mol)%nconstraints + 1
 
       if( .not. use_PBC ) then
-        if(excl(ia)) exclshk = exclshk + 0.5
-        if(excl(ja)) exclshk = exclshk + 0.5
+        if(excl(ia)) exclshk = exclshk + 0.5_8
+        if(excl(ja)) exclshk = exclshk + 0.5_8
+        if (ia > nat_solute .and. ja > nat_solute) then
+          if(excl(ia)) exclshk_solvent = exclshk_solvent + 0.5_8
+          if(excl(ja)) exclshk_solvent = exclshk_solvent + 0.5_8
+        end if
       end if
 
     end if
@@ -3118,13 +3140,19 @@ subroutine init_shake
 100 format(/,'Number of shake constraints             = ',i10)
 101 format('No. molecules with shake constraints    = ',i10)
   ! calculate #degrees of freedom
+  if (.not. use_PBC .and. natom > nat_solute) then
+    nexats_solvent = count(excl(nat_solute+1:natom))
+  else
+    nexats_solvent = 0
+  end if
   Ndegf=3*natom-shake_constraints    !changed from Ndegf=3*natom-3-shake_constraints, center of mass position is NOT CONstrained in the simulation, but IS constrained for initial temperatures....
   Ndegfree=Ndegf-3*nexats+exclshk
 
   Ndegf_solvent = Ndegf - 3*nat_solute + solute_shake_constraints
   Ndegf_solute = Ndegf - Ndegf_solvent
 
-  Ndegfree_solvent = 3*(natom - nat_solute) - (shake_constraints - solute_shake_constraints)
+  Ndegfree_solvent = 3*(natom - nat_solute) - (shake_constraints - solute_shake_constraints) &
+                     - 3*nexats_solvent + nint(exclshk_solvent)
   Ndegfree_solute = Ndegfree - Ndegfree_solvent
 
   if (Ndegfree_solvent*Ndegfree_solute .eq. 0) then    ! if either solvent or solute have 0 degrees of freedom, turn off separate scaling (in case it's on) and do not print detailed temperatures
@@ -3159,6 +3187,7 @@ subroutine init_constraints
 !!  first; legacy SHAKE then receives every requested bond that remains.
 !!-------------------------------------------------------------------------------
   real(8) :: settle_excluded_constraints, lincs_excluded_constraints
+  real(8) :: lincs_excluded_solvent_constraints
   real(8) :: initial_lincs_error
   integer :: failed_lincs_constraint
   logical :: initialized_lincs
@@ -3170,12 +3199,13 @@ subroutine init_constraints
   lincs_solvent_constraints = 0
   settle_excluded_constraints = 0.0d0
   lincs_excluded_constraints = 0.0d0
+  lincs_excluded_solvent_constraints = 0.0d0
 
   if ((solute_constraint_algorithm == CONSTRAINT_LINCS .and. &
        (constrain_solute .or. constrain_hydrogens .or. nqshake > 0)) .or. &
       (solvent_constraint_algorithm == CONSTRAINT_LINCS .and. &
        (constrain_solvent .or. constrain_hydrogens) .and. nwat > 0)) then
-    call init_lincs(lincs_excluded_constraints)
+    call init_lincs(lincs_excluded_constraints, lincs_excluded_solvent_constraints)
   end if
 
   if (solvent_constraint_algorithm == CONSTRAINT_SETTLE .and. &
@@ -3198,16 +3228,20 @@ subroutine init_constraints
   end if
 
   ! init_shake computes the temperature degrees of freedom for its own set.
-  ! Account here for constraints claimed first by LINCS and SETTLE.
+  ! Account here for constraints claimed first by LINCS and SETTLE, including
+  ! excluded solvent constraints so Ndegfree_solvent matches active solvent KE.
   Ndegf = Ndegf - lincs_constraints - settle_constraints
   Ndegfree = Ndegfree - lincs_constraints - settle_constraints + &
              nint(lincs_excluded_constraints+settle_excluded_constraints)
   Ndegf_solvent = Ndegf_solvent - lincs_solvent_constraints - settle_constraints
-  ! Preserve SHAKE's existing solvent/solute temperature partitioning: excluded
-  ! constraint compensation is applied to the total, not the solvent subtotal.
-  Ndegfree_solvent = Ndegfree_solvent - lincs_solvent_constraints - settle_constraints
+  Ndegfree_solvent = Ndegfree_solvent - lincs_solvent_constraints - settle_constraints + &
+                     nint(lincs_excluded_solvent_constraints+settle_excluded_constraints)
   Ndegf_solute = Ndegf - Ndegf_solvent
   Ndegfree_solute = Ndegfree - Ndegfree_solvent
+  if (Ndegfree_solvent <= 0 .or. Ndegfree_solute <= 0) then
+    detail_temps = .false.
+    separate_scaling = .false.
+  end if
   constraint_count = shake_constraints + lincs_constraints + settle_constraints
 
   write(*,100) lincs_constraints, settle_constraints, shake_constraints, constraint_count
@@ -3216,12 +3250,13 @@ subroutine init_constraints
 end subroutine init_constraints
 
 
-subroutine init_lincs(excluded_constraints)
+subroutine init_lincs(excluded_constraints, excluded_solvent_constraints)
 !!-------------------------------------------------------------------------------
 !!  Collect every requested bond owned by LINCS, including lambda-weighted FEP
 !!  constraints, then remove those bonds from bonded-force and SHAKE processing.
 !!-------------------------------------------------------------------------------
   real(8), intent(out) :: excluded_constraints
+  real(8), intent(out) :: excluded_solvent_constraints
 
   integer :: b, k, ia, ja, angle, count, maximum_constraints
   integer, allocatable :: atom_i(:), atom_j(:)
@@ -3236,6 +3271,7 @@ subroutine init_lincs(excluded_constraints)
 
   count = 0
   excluded_constraints = 0.0d0
+  excluded_solvent_constraints = 0.0d0
   do b = 1, nbonds
     if (bnd(b)%cod <= 0) cycle
     ia = bnd(b)%i
@@ -3264,6 +3300,10 @@ subroutine init_lincs(excluded_constraints)
     if (.not. use_PBC) then
       if (excl(ia)) excluded_constraints = excluded_constraints+0.5d0
       if (excl(ja)) excluded_constraints = excluded_constraints+0.5d0
+      if (ia > nat_solute .and. ja > nat_solute) then
+        if (excl(ia)) excluded_solvent_constraints = excluded_solvent_constraints+0.5d0
+        if (excl(ja)) excluded_solvent_constraints = excluded_solvent_constraints+0.5d0
+      end if
     end if
     bnd(b)%cod = -1
   end do
@@ -3684,6 +3724,7 @@ logical function initialize()
     else
       equilibrium_simulation = .false.
       write(*,'(a)') 'Using non-equilibrium lambda scaling'
+      write(*,'(a)') 'NEQ lambda_scaling v2: FP64 schedule, full work integral over steps 0..nsteps-1'
       if (.not. prm_get_string_by_key('scaling_parameter', scaling_parameter)) then
         scaling_parameter = 'sigmoidal'
         write(*,'(a)') 'No scaling_parameter provided, using default (sigmoidal)'
@@ -3761,9 +3802,21 @@ logical function initialize()
       write(*,'(a)') 'Solute and solvent atoms coupled together to heat bath.'
     end if
 
+    yes = prm_get_string_by_key('thermostat', thermostat, 'berendsen')
+    call locase(thermostat)
+    select case (trim(thermostat))
+    case ('berendsen')
+      write(*,'(a)') 'Thermostat          = Berendsen'
+    case ('csvr')
+      write(*,'(a)') 'Thermostat          = CSVR (Bussi-Donadio-Parrinello)'
+    case default
+      write(*,'(a)') '>>> ERROR: thermostat must be berendsen or csvr.'
+      initialize = .false.
+    end select
+
     has_excluded_thermostat = prm_get_string_by_key('excluded_thermostat', excluded_thermostat)
     if (.not. has_excluded_thermostat) then
-      if (.not. box .and. stepsize > 2.0_8) then
+      if (trim(thermostat) == 'berendsen' .and. .not. box .and. stepsize > 2.0_8) then
         excluded_thermostat = 'none'
       else
         excluded_thermostat = 'separate'
@@ -3773,14 +3826,15 @@ logical function initialize()
     select case (trim(excluded_thermostat))
     case ('separate')
       write(*,'(a)') 'Excluded atoms coupled to their own heat bath.'
-      if (.not. box .and. stepsize > 2.0_8) then
+      if (trim(thermostat) == 'berendsen' .and. .not. box .and. stepsize > 2.0_8) then
         write(*,'(a)') '>>> WARNING: excluded_thermostat separate with stepsize > 2.0 fs can cause'
         write(*,'(a)') '             Berendsen parametric resonance on non-collisional excluded'
         write(*,'(a)') '             atoms (especially with small bath_coupling); consider'
         write(*,'(a)') '             excluded_thermostat none.'
       end if
     case ('none')
-      if (.not. has_excluded_thermostat .and. .not. box .and. stepsize > 2.0_8) then
+      if (.not. has_excluded_thermostat .and. trim(thermostat) == 'berendsen' .and. &
+          .not. box .and. stepsize > 2.0_8) then
         write(*,'(a)') 'Excluded atoms are not coupled to a heat bath (default for stepsize > 2.0 fs'
         write(*,'(a)') '             to avoid Berendsen parametric resonance on non-collisional excluded'
         write(*,'(a)') '             modes; set excluded_thermostat separate explicitly to override).'
@@ -3847,7 +3901,8 @@ logical function initialize()
       end if
     end if
 
-    yes = prm_get_integer_by_key('random_seed', iseed, 1) 
+    yes = prm_get_integer_by_key('random_seed', iseed, 1)
+    csvr_seed = iseed
     if(.not. prm_get_real8_by_key('initial_temperature', Tmaxw)) then
       iseed = 0 !set iseed = 0 if no initial temp
       need_restart = .true.
@@ -3856,6 +3911,10 @@ logical function initialize()
     write(*,'(a)') 'Initial velocities will be generated from Maxwells distribution'
     if (iseed > 0) write (*,15) Tmaxw
     if (iseed > 0) write (*,16) iseed
+    if (trim(thermostat) == 'csvr') then
+      call csvr_seed_rng(csvr_seed)
+      write (*,'(a,i10)') 'CSVR RNG seed       =', csvr_seed
+    end if
 15  format ('Maxwell temperature =',f10.2)
 16  format ('Random number seed  =',i10)
 
@@ -5367,25 +5426,46 @@ subroutine temperature(Temp,Tscale_solute,Tscale_solvent,Ekinmax)
     end if
 
 
-    if (separate_scaling) then
-      if ( Tfree_solvent .ne. 0 ) Tscale_solvent = Temp0/Tfree_solvent - 1.0
-      Tscale_solvent = sqrt ( 1 + dt/tau_T * Tscale_solvent )
-      if ( Tfree_solute .ne. 0 ) Tscale_solute = Temp0/Tfree_solute - 1.0
-      Tscale_solute = sqrt ( 1 + dt/tau_T * Tscale_solute )
-    else
-      if ( Tfree .ne. 0 ) Tscale_solvent = Temp0/Tfree - 1.0
-      Tscale_solvent = sqrt ( 1 + dt/tau_T * Tscale_solvent )
-      Tscale_solute = Tscale_solvent
-    end if
+    if (trim(thermostat) == 'csvr') then
+      if (separate_scaling) then
+        Tscale_solvent = csvr_scale_factor(Tfree_solvent, Temp0, Ndegfree_solvent, dt, tau_T)
+        Tscale_solute  = csvr_scale_factor(Tfree_solute,  Temp0, Ndegfree_solute,  dt, tau_T)
+      else
+        Tscale_solvent = csvr_scale_factor(Tfree, Temp0, Ndegfree, dt, tau_T)
+        Tscale_solute  = Tscale_solvent
+      end if
 
-    ! Excluded atoms (solute and solvent) form one group with its own bath.
-    ! Ndegf - Ndegfree = 3*nexats - (constraints involving excluded atoms).
-    Texcl = 0.0_8
-    Tscale_excl = 1.0_8
-    if ( .not. use_PBC .and. Ndegf > Ndegfree ) then
-      Texcl = 2.0*(Texcl_solute_ekin + Texcl_solvent_ekin)/boltz/real(Ndegf - Ndegfree)
-      if ( trim(excluded_thermostat) == 'separate' .and. Texcl > 0.0_8 ) then
-        Tscale_excl = sqrt ( 1 + dt/tau_T * (Temp0/Texcl - 1.0) )
+      ! Excluded atoms (solute and solvent) form one group with its own bath.
+      ! Ndegf - Ndegfree = 3*nexats - (constraints involving excluded atoms).
+      Texcl = 0.0_8
+      Tscale_excl = 1.0_8
+      if ( .not. use_PBC .and. Ndegf > Ndegfree ) then
+        Texcl = 2.0*(Texcl_solute_ekin + Texcl_solvent_ekin)/boltz/real(Ndegf - Ndegfree)
+        if ( trim(excluded_thermostat) == 'separate' .and. Texcl > 0.0_8 ) then
+          Tscale_excl = csvr_scale_factor(Texcl, Temp0, Ndegf - Ndegfree, dt, tau_T)
+        end if
+      end if
+    else
+      if (separate_scaling) then
+        if ( Tfree_solvent .ne. 0 ) Tscale_solvent = Temp0/Tfree_solvent - 1.0
+        Tscale_solvent = sqrt ( 1 + dt/tau_T * Tscale_solvent )
+        if ( Tfree_solute .ne. 0 ) Tscale_solute = Temp0/Tfree_solute - 1.0
+        Tscale_solute = sqrt ( 1 + dt/tau_T * Tscale_solute )
+      else
+        if ( Tfree .ne. 0 ) Tscale_solvent = Temp0/Tfree - 1.0
+        Tscale_solvent = sqrt ( 1 + dt/tau_T * Tscale_solvent )
+        Tscale_solute = Tscale_solvent
+      end if
+
+      ! Excluded atoms (solute and solvent) form one group with its own bath.
+      ! Ndegf - Ndegfree = 3*nexats - (constraints involving excluded atoms).
+      Texcl = 0.0_8
+      Tscale_excl = 1.0_8
+      if ( .not. use_PBC .and. Ndegf > Ndegfree ) then
+        Texcl = 2.0*(Texcl_solute_ekin + Texcl_solvent_ekin)/boltz/real(Ndegf - Ndegfree)
+        if ( trim(excluded_thermostat) == 'separate' .and. Texcl > 0.0_8 ) then
+          Tscale_excl = sqrt ( 1 + dt/tau_T * (Temp0/Texcl - 1.0) )
+        end if
       end if
     end if
 
@@ -5393,6 +5473,229 @@ subroutine temperature(Temp,Tscale_solute,Tscale_solvent,Ekinmax)
 180 format ('>>> WARNING: hot atom, i =',i10,' Temp(i)=',f10.2)
 
 end subroutine temperature
+
+
+!-------------------------------------------------------------------------------
+subroutine csvr_seed_rng(seed)
+!!------------------------------------------------------------------------------
+!!  Initialize the dedicated deterministic L'Ecuyer MRG32k3a PRNG stream used
+!!  exclusively by the Bussi-Donadio-Parrinello CSVR thermostat.
+!!------------------------------------------------------------------------------
+  integer, intent(in) :: seed
+  integer, parameter  :: IM = 2147483647
+  integer, parameter  :: IA = 48271
+  integer, parameter  :: IQ = 44488
+  integer, parameter  :: IR = 3399
+  real(8), parameter  :: m1 = 4294967087.0_8
+  real(8), parameter  :: m2 = 4294944443.0_8
+  integer             :: i, k, st, hi, lo
+  real(8)             :: dummy
+
+  ! Map any 32-bit integer seed (including 0 or negative) into [1, IM-1]
+  ! without signed-integer overflow.
+  if (seed == 0) then
+    st = 123456789
+  else if (seed < 0) then
+    st = mod(-(seed + 1), IM - 1) + 1
+  else
+    st = mod(seed, IM - 1) + 1
+  end if
+
+  ! Schrage's method for Park-Miller LCG populates the 6 MRG32k3a state words.
+  do i = 1, 6
+    hi = st / IQ
+    lo = mod(st, IQ)
+    st = IA * lo - IR * hi
+    if (st <= 0) st = st + IM
+    select case (i)
+    case (1); csvr_s10 = real(st, 8)
+    case (2); csvr_s11 = real(st, 8)
+    case (3); csvr_s12 = real(st, 8)
+    case (4); csvr_s20 = real(st, 8)
+    case (5); csvr_s21 = real(st, 8)
+    case (6); csvr_s22 = real(st, 8)
+    end select
+  end do
+
+  csvr_s10 = mod(csvr_s10, m1 - 1.0_8) + 1.0_8
+  csvr_s11 = mod(csvr_s11, m1 - 1.0_8) + 1.0_8
+  csvr_s12 = mod(csvr_s12, m1 - 1.0_8) + 1.0_8
+  csvr_s20 = mod(csvr_s20, m2 - 1.0_8) + 1.0_8
+  csvr_s21 = mod(csvr_s21, m2 - 1.0_8) + 1.0_8
+  csvr_s22 = mod(csvr_s22, m2 - 1.0_8) + 1.0_8
+
+  csvr_has_spare = .false.
+  csvr_spare = 0.0_8
+
+  ! Warm up state so adjacent seeds diverge immediately.
+  do k = 1, 16
+    dummy = csvr_uniform()
+  end do
+end subroutine csvr_seed_rng
+
+
+!-------------------------------------------------------------------------------
+real(8) function csvr_uniform()
+!!------------------------------------------------------------------------------
+!!  L'Ecuyer MRG32k3a uniform generator in the strict open interval (0, 1).
+!!  All intermediate products stay below 6.1e15 < 2**53 so IEEE-754 real(8)
+!!  arithmetic is exact and overflow-free on every compiler.
+!!------------------------------------------------------------------------------
+  real(8), parameter :: m1   = 4294967087.0_8
+  real(8), parameter :: m2   = 4294944443.0_8
+  real(8), parameter :: a12  = 1403580.0_8
+  real(8), parameter :: a13n = 810728.0_8
+  real(8), parameter :: a21  = 527612.0_8
+  real(8), parameter :: a23n = 1370589.0_8
+  real(8), parameter :: norm = 1.0_8 / 4294967088.0_8
+  real(8)            :: p1, p2, z
+
+  p1 = a12 * csvr_s11 - a13n * csvr_s10
+  p1 = p1 - floor(p1 / m1) * m1
+  if (p1 < 0.0_8) p1 = p1 + m1
+  if (p1 >= m1) p1 = p1 - m1
+  csvr_s10 = csvr_s11
+  csvr_s11 = csvr_s12
+  csvr_s12 = p1
+
+  p2 = a21 * csvr_s22 - a23n * csvr_s20
+  p2 = p2 - floor(p2 / m2) * m2
+  if (p2 < 0.0_8) p2 = p2 + m2
+  if (p2 >= m2) p2 = p2 - m2
+  csvr_s20 = csvr_s21
+  csvr_s21 = csvr_s22
+  csvr_s22 = p2
+
+  z = p1 - p2
+  if (z <= 0.0_8) z = z + m1
+  csvr_uniform = z * norm
+end function csvr_uniform
+
+
+!-------------------------------------------------------------------------------
+real(8) function csvr_randn()
+!!------------------------------------------------------------------------------
+!!  Exact standard normal N(0, 1) variate via Box-Muller with spare cache.
+!!------------------------------------------------------------------------------
+  real(8), parameter :: two_pi = 6.283185307179586476925286766559_8
+  real(8)            :: u1, u2, radius, theta
+
+  if (csvr_has_spare) then
+    csvr_randn = csvr_spare
+    csvr_has_spare = .false.
+    return
+  end if
+
+  u1 = csvr_uniform()
+  u2 = csvr_uniform()
+  radius = sqrt(-2.0_8 * log(u1))
+  theta  = two_pi * u2
+  csvr_randn = radius * cos(theta)
+  csvr_spare = radius * sin(theta)
+  csvr_has_spare = .true.
+end function csvr_randn
+
+
+!-------------------------------------------------------------------------------
+real(8) function csvr_gamma(alpha)
+!!------------------------------------------------------------------------------
+!!  Exact Gamma(alpha, scale=1) variate via Marsaglia & Tsang (2000),
+!!  ACM Trans. Math. Softw. 26(3), 363-372.
+!!------------------------------------------------------------------------------
+  real(8), intent(in) :: alpha
+  real(8)             :: a_eff, d_mt, c_mt, x, v, u, x2
+
+  if (alpha < 1.0_8) then
+    a_eff = alpha + 1.0_8
+  else
+    a_eff = alpha
+  end if
+
+  d_mt = a_eff - 1.0_8 / 3.0_8
+  c_mt = 1.0_8 / sqrt(9.0_8 * d_mt)
+
+  do
+    do
+      x = csvr_randn()
+      v = 1.0_8 + c_mt * x
+      if (v > 0.0_8) exit
+    end do
+    v = v * v * v
+    u = csvr_uniform()
+    x2 = x * x
+    if (u < 1.0_8 - 0.0331_8 * x2 * x2) exit
+    if (log(u) < 0.5_8 * x2 + d_mt * (1.0_8 - v + log(v))) exit
+  end do
+
+  csvr_gamma = d_mt * v
+  if (alpha < 1.0_8) then
+    u = csvr_uniform()
+    csvr_gamma = csvr_gamma * (u ** (1.0_8 / alpha))
+  end if
+end function csvr_gamma
+
+
+!-------------------------------------------------------------------------------
+real(8) function csvr_sumnoises(nn)
+!!------------------------------------------------------------------------------
+!!  Sum of nn independent squared standard normal variates ~ chi^2(nn).
+!!------------------------------------------------------------------------------
+  integer, intent(in) :: nn
+  real(8)             :: r
+
+  if (nn <= 0) then
+    csvr_sumnoises = 0.0_8
+  else if (nn == 1) then
+    r = csvr_randn()
+    csvr_sumnoises = r * r
+  else if (nn == 2) then
+    csvr_sumnoises = -2.0_8 * log(csvr_uniform())
+  else
+    csvr_sumnoises = 2.0_8 * csvr_gamma(0.5_8 * real(nn, 8))
+  end if
+end function csvr_sumnoises
+
+
+!-------------------------------------------------------------------------------
+real(8) function csvr_scale_factor(T_curr, T_target, ndof, dt_in, tau_in)
+!!------------------------------------------------------------------------------
+!!  Exact Bussi-Donadio-Parrinello (JCP 126, 014101, 2007) stochastic velocity
+!!  rescaling factor alpha = sign * sqrt(K_new / K_curr) for a group with
+!!  ndof degrees of freedom at temperature T_curr coupled to T_target.
+!!------------------------------------------------------------------------------
+  real(8), intent(in) :: T_curr, T_target, dt_in, tau_in
+  integer, intent(in) :: ndof
+  real(8)             :: x_ratio, c_exp, one_minus_c, a_coef, b_coef
+  real(8)             :: r1, s_chi2, alpha2
+
+  if (ndof <= 0 .or. T_curr <= 0.0_8 .or. T_target <= 0.0_8 .or. &
+      tau_in <= 0.0_8 .or. dt_in <= 0.0_8) then
+    csvr_scale_factor = 1.0_8
+    return
+  end if
+
+  x_ratio = dt_in / tau_in
+  if (x_ratio < 1.0e-6_8) then
+    one_minus_c = x_ratio * (1.0_8 - 0.5_8 * x_ratio + x_ratio * x_ratio / 6.0_8)
+    c_exp = 1.0_8 - one_minus_c
+  else
+    c_exp = exp(-x_ratio)
+    one_minus_c = 1.0_8 - c_exp
+  end if
+
+  r1 = csvr_randn()
+  s_chi2 = csvr_sumnoises(ndof - 1)
+
+  a_coef = sqrt(c_exp)
+  b_coef = sqrt(one_minus_c * (T_target / T_curr) / real(ndof, 8))
+  alpha2 = (a_coef + b_coef * r1)**2 + b_coef * b_coef * s_chi2
+
+  if (a_coef + b_coef * r1 < 0.0_8) then
+    csvr_scale_factor = -sqrt(alpha2)
+  else
+    csvr_scale_factor = sqrt(alpha2)
+  end if
+end function csvr_scale_factor
 
 
 !-------------------------------------------------------------------------------
@@ -6276,6 +6579,9 @@ subroutine md_run
   real(8)                         :: Temp,Tlast
   real(8)                         :: Ekinmax
   real(8)                         :: Tscale_solute,Tscale_solvent
+#if defined(USE_MPI)
+  real(8)                         :: tscale_bcast(3)
+#endif
   real(8)                         :: scale_i
   logical                         :: split_excl
   logical                         :: do_calc_energy
@@ -6337,6 +6643,18 @@ subroutine md_run
     !store old Temp
     Tlast = Temp
   end if
+#if defined(USE_MPI)
+  if (nodeid .eq. 0) then
+    tscale_bcast = (/ Tscale_solute, Tscale_solvent, Tscale_excl /)
+  end if
+  call MPI_Bcast(tscale_bcast, 3, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('md_run/MPI_Bcast initial Tscale')
+  if (nodeid .ne. 0) then
+    Tscale_solute  = tscale_bcast(1)
+    Tscale_solvent = tscale_bcast(2)
+    Tscale_excl    = tscale_bcast(3)
+  end if
+#endif
 
   if (nodeid .eq. 0) then
     ! master node only: print initial temperatures
@@ -6708,13 +7026,10 @@ subroutine md_run
     end if
 #endif
 
-    ! NEQ work integral. NOTE: the window (istep in [2, nsteps-2]) drops the first two
-    ! steps and the final step -- kept verbatim from the original NEQ engine; whether
-    ! this truncation is intentional (it shifts the BAR free energy) is unresolved.
+    ! NEQ work integral: sum over every step istep = 0..nsteps-1 for exact
+    ! telescoping across the switching schedule.
     if (.not. equilibrium_simulation) then
-      if (istep >= 2 .and. istep <= nsteps-2) then
-        work_accumulated = work_accumulated + dU_dlambda * dlambda
-      end if
+      work_accumulated = work_accumulated + dU_dlambda * dlambda
     end if
 
     if(nodeid .eq. 0) then
@@ -6736,45 +7051,89 @@ subroutine md_run
       split_excl = (.not. use_PBC) .and. nexats > 0 .and. &
         trim(excluded_thermostat) /= 'legacy'
 
-      !solute atoms first
-      do i=1,nat_solute
-        i3=i*3-3
-        scale_i = Tscale_solute
-        if (split_excl) then
-          if (excl(i)) scale_i = Tscale_excl
-        end if
-        v(i3+1)= ( v(i3+1)-d(i3+1)*winv(i)*dt ) * scale_i
-        xx(i3+1) = x(i3+1)
-        x(i3+1) = x(i3+1) + v(i3+1)*dt
+      if (trim(thermostat) == 'csvr') then
+        ! CSVR: rescale v(t - dt/2) directly (the exact velocities whose KE
+        ! was evaluated in temperature()), then apply the leap-frog force kick
+        ! and position drift. This avoids 1-step-lagged parametric resonance
+        ! and yields exact canonical sampling.
+        do i=1,nat_solute
+          i3=i*3-3
+          scale_i = Tscale_solute
+          if (split_excl) then
+            if (excl(i)) scale_i = Tscale_excl
+          end if
+          v(i3+1)= v(i3+1)*scale_i - d(i3+1)*winv(i)*dt
+          xx(i3+1) = x(i3+1)
+          x(i3+1) = x(i3+1) + v(i3+1)*dt
 
-        v(i3+2)= ( v(i3+2)-d(i3+2)*winv(i)*dt ) * scale_i
-        xx(i3+2) = x(i3+2)
-        x(i3+2) = x(i3+2) + v(i3+2)*dt
+          v(i3+2)= v(i3+2)*scale_i - d(i3+2)*winv(i)*dt
+          xx(i3+2) = x(i3+2)
+          x(i3+2) = x(i3+2) + v(i3+2)*dt
 
-        v(i3+3)= ( v(i3+3)-d(i3+3)*winv(i)*dt ) * scale_i
-        xx(i3+3) = x(i3+3)
-        x(i3+3) = x(i3+3) + v(i3+3)*dt
-      end do
+          v(i3+3)= v(i3+3)*scale_i - d(i3+3)*winv(i)*dt
+          xx(i3+3) = x(i3+3)
+          x(i3+3) = x(i3+3) + v(i3+3)*dt
+        end do
 
-      !now solvent atoms
-      do i=nat_solute+1,natom
-        i3=i*3-3
-        scale_i = Tscale_solvent
-        if (split_excl) then
-          if (excl(i)) scale_i = Tscale_excl
-        end if
-        v(i3+1)= ( v(i3+1)-d(i3+1)*winv(i)*dt ) * scale_i
-        xx(i3+1) = x(i3+1)
-        x(i3+1) = x(i3+1) + v(i3+1)*dt
+        do i=nat_solute+1,natom
+          i3=i*3-3
+          scale_i = Tscale_solvent
+          if (split_excl) then
+            if (excl(i)) scale_i = Tscale_excl
+          end if
+          v(i3+1)= v(i3+1)*scale_i - d(i3+1)*winv(i)*dt
+          xx(i3+1) = x(i3+1)
+          x(i3+1) = x(i3+1) + v(i3+1)*dt
 
-        v(i3+2)= ( v(i3+2)-d(i3+2)*winv(i)*dt ) * scale_i
-        xx(i3+2) = x(i3+2)
-        x(i3+2) = x(i3+2) + v(i3+2)*dt
+          v(i3+2)= v(i3+2)*scale_i - d(i3+2)*winv(i)*dt
+          xx(i3+2) = x(i3+2)
+          x(i3+2) = x(i3+2) + v(i3+2)*dt
 
-        v(i3+3)= ( v(i3+3)-d(i3+3)*winv(i)*dt ) * scale_i
-        xx(i3+3) = x(i3+3)
-        x(i3+3) = x(i3+3) + v(i3+3)*dt
-      end do
+          v(i3+3)= v(i3+3)*scale_i - d(i3+3)*winv(i)*dt
+          xx(i3+3) = x(i3+3)
+          x(i3+3) = x(i3+3) + v(i3+3)*dt
+        end do
+      else
+        !solute atoms first
+        do i=1,nat_solute
+          i3=i*3-3
+          scale_i = Tscale_solute
+          if (split_excl) then
+            if (excl(i)) scale_i = Tscale_excl
+          end if
+          v(i3+1)= ( v(i3+1)-d(i3+1)*winv(i)*dt ) * scale_i
+          xx(i3+1) = x(i3+1)
+          x(i3+1) = x(i3+1) + v(i3+1)*dt
+
+          v(i3+2)= ( v(i3+2)-d(i3+2)*winv(i)*dt ) * scale_i
+          xx(i3+2) = x(i3+2)
+          x(i3+2) = x(i3+2) + v(i3+2)*dt
+
+          v(i3+3)= ( v(i3+3)-d(i3+3)*winv(i)*dt ) * scale_i
+          xx(i3+3) = x(i3+3)
+          x(i3+3) = x(i3+3) + v(i3+3)*dt
+        end do
+
+        !now solvent atoms
+        do i=nat_solute+1,natom
+          i3=i*3-3
+          scale_i = Tscale_solvent
+          if (split_excl) then
+            if (excl(i)) scale_i = Tscale_excl
+          end if
+          v(i3+1)= ( v(i3+1)-d(i3+1)*winv(i)*dt ) * scale_i
+          xx(i3+1) = x(i3+1)
+          x(i3+1) = x(i3+1) + v(i3+1)*dt
+
+          v(i3+2)= ( v(i3+2)-d(i3+2)*winv(i)*dt ) * scale_i
+          xx(i3+2) = x(i3+2)
+          x(i3+2) = x(i3+2) + v(i3+2)*dt
+
+          v(i3+3)= ( v(i3+3)-d(i3+3)*winv(i)*dt ) * scale_i
+          xx(i3+3) = x(i3+3)
+          x(i3+3) = x(i3+3) + v(i3+3)*dt
+        end do
+      end if
 #if defined (PROFILING)
       profile(11)%time = profile(11)%time + rtime() - start_loop_time1
 #endif
@@ -6801,6 +7160,18 @@ subroutine md_run
 #endif
 
     end if
+#if defined(USE_MPI)
+    if (nodeid .eq. 0) then
+      tscale_bcast = (/ Tscale_solute, Tscale_solvent, Tscale_excl /)
+    end if
+    call MPI_Bcast(tscale_bcast, 3, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+    if (ierr .ne. 0) call die('md_run/MPI_Bcast Tscale')
+    if (nodeid .ne. 0) then
+      Tscale_solute  = tscale_bcast(1)
+      Tscale_solvent = tscale_bcast(2)
+      Tscale_excl    = tscale_bcast(3)
+    end if
+#endif
 
 
     !change volume
@@ -11687,8 +12058,6 @@ subroutine nonbon2_pw
     iaci = iac(i)
     iacj = iac(j)
     iLJ  = nbpw(ip)%LJcod
-    crg(i)   = crg(i)
-    crg(j)   = crg(j)
     aLJ  = iaclib(iaci)%avdw(iLJ)+iaclib(iacj)%avdw(iLJ)
     bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
     aLJ  = aLJ*aLJ
@@ -11767,8 +12136,6 @@ subroutine nonbon2_pw_box
     iaci = iac(i)
     iacj = iac(j)
     iLJ  = nbpw(ip)%LJcod
-    crg(i)   = crg(i)
-    crg(j)   = crg(j)
     aLJ  = iaclib(iaci)%avdw(iLJ)+iaclib(iacj)%avdw(iLJ)
     bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
     aLJ  = aLJ*aLJ
@@ -12932,7 +13299,6 @@ subroutine nonbon2_ww
       i    = nat_solute+3*(iw-1)+ia
       i3   = i*3-3
       iaci = iac(i)
-      crg(i)   = crg(i)
 
       ip = ipstart
       do while (nbww(ip) .ne. 0)
@@ -12943,7 +13309,6 @@ subroutine nonbon2_ww
         j3   = j*3-3
         iacj = iac(j)
         iLJ  = ljcod(iac(i),iac(j))
-        crg(j)   = crg(j)
         aLJ  = iaclib(iaci)%avdw(iLJ)+iaclib(iacj)%avdw(iLJ)
         bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
         aLJ  = aLJ*aLJ
@@ -12974,7 +13339,6 @@ subroutine nonbon2_ww
         j3   = j3 + 3
         iacj = iac(j)
         iLJ  = ljcod(iac(i),iac(j))
-        crg(j)   = crg(j)
         aLJ  = iaclib(iaci)%avdw(iLJ)+iaclib(iacj)%avdw(iLJ)
         bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
         aLJ  = aLJ*aLJ
@@ -13005,7 +13369,6 @@ subroutine nonbon2_ww
         j3   = j3 + 3
         iacj = iac(j)
         iLJ  = ljcod(iac(i),iac(j))
-        crg(j)   = crg(j)
         aLJ  = iaclib(iaci)%avdw(iLJ)+iaclib(iacj)%avdw(iLJ)
         bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
         aLJ  = aLJ*aLJ
@@ -13065,7 +13428,6 @@ subroutine nonbon2_ww_box
       i    = nat_solute+3*(iw-1)+ia
       i3   = i*3-3
       iaci = iac(i)
-      crg(i)   = crg(i)
 
       ip = ipstart
       do while (nbww(ip) .ne. 0)
@@ -13076,7 +13438,6 @@ subroutine nonbon2_ww_box
         j3   = j*3-3
         iacj = iac(j)
         iLJ  = ljcod(iac(i),iac(j))
-        crg(j)   = crg(j)
         aLJ  = iaclib(iaci)%avdw(iLJ)+iaclib(iacj)%avdw(iLJ)
         bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
         aLJ  = aLJ*aLJ
@@ -13122,7 +13483,6 @@ subroutine nonbon2_ww_box
         j3   = j3 + 3
         iacj = iac(j)
         iLJ  = ljcod(iac(i),iac(j))
-        crg(j)   = crg(j)
         aLJ  = iaclib(iaci)%avdw(iLJ)+iaclib(iacj)%avdw(iLJ)
         bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
         aLJ  = aLJ*aLJ
@@ -13157,7 +13517,6 @@ subroutine nonbon2_ww_box
         j3   = j3 + 3
         iacj = iac(j)
         iLJ  = ljcod(iac(i),iac(j))
-        crg(j)   = crg(j)
         aLJ  = iaclib(iaci)%avdw(iLJ)+iaclib(iacj)%avdw(iLJ)
         bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
         aLJ  = aLJ*aLJ
@@ -16264,7 +16623,8 @@ subroutine pot_energy(calc_energy)
       call pot_energy_bonds
     end if
 #if defined (PROFILING)
-    profile(8)%time = profile(8)%time + rtime() - start_loop_time1
+    start_loop_time3 = rtime()
+    profile(8)%time = profile(8)%time + start_loop_time3 - start_loop_time1
 #endif
 
     ! The SCAAS boundary is part of the physical model and remains active in
@@ -16313,7 +16673,7 @@ subroutine pot_energy(calc_energy)
       call qimproper (istate)
     end do
 #if defined (PROFILING)
-    profile(9)%time = profile(9)%time + rtime() - start_loop_time1 - profile(8)%time
+    profile(9)%time = profile(9)%time + rtime() - start_loop_time3
 #endif
 #if defined(USE_MPI)
   else  !Slave nodes
@@ -16410,14 +16770,14 @@ end subroutine pot_energy
 
 !-----------------------------------------------------------------------
 ! Sigmoidal rescaling for fast-switching, normalised so u=0 -> 0 and u=1 -> 1.
-real function sigmoid_rescale(u, L)
+real(8) function sigmoid_rescale(u, L)
   implicit none
-  real,    intent(in) :: u   ! switch progress in [0,1]
+  real(8), intent(in) :: u   ! switch progress in [0,1]
   real(8), intent(in) :: L   ! steepness parameter
-  real :: s, s0, s1
-  s  = 1.0 / (1.0 + exp(-(2.0*u - 1.0)*L))   ! raw sigmoid
-  s0 = 1.0 / (1.0 + exp(+L))                 ! sigmoid at u=0
-  s1 = 1.0 / (1.0 + exp(-L))                 ! sigmoid at u=1
+  real(8) :: s, s0, s1
+  s  = 1.0_8 / (1.0_8 + exp(-(2.0_8*u - 1.0_8)*L))   ! raw sigmoid
+  s0 = 1.0_8 / (1.0_8 + exp(+L))                     ! sigmoid at u=0
+  s1 = 1.0_8 / (1.0_8 + exp(-L))                     ! sigmoid at u=1
   sigmoid_rescale = (s - s0) / (s1 - s0)
 end function sigmoid_rescale
 
@@ -16429,10 +16789,10 @@ subroutine schedule_lambda(step, endpoint1, lam)
   integer, intent(in)  :: step
   real(8), intent(in)  :: endpoint1
   real(8), intent(out) :: lam(2)
-  real :: ratio
-  ratio = real(step) / real(nsteps)
+  real(8) :: ratio
+  ratio = real(step, 8) / real(nsteps, 8)
   if (scaling_parameter == 'sigmoidal') ratio = sigmoid_rescale(ratio, L_sigmoid)
-  lam(1) = endpoint1 * (1-ratio) + (1-endpoint1)*ratio
+  lam(1) = endpoint1 * (1.0_8 - ratio) + (1.0_8 - endpoint1) * ratio
   lam(2) = 1.0_8 - lam(1)
 end subroutine schedule_lambda
 
@@ -16903,25 +17263,25 @@ subroutine prep_sim
   end if
 
   if( use_PBC ) then
-    !compute masses of all molecules
+    !prepare array of masses (1/winv reflects HMR if active)
+    allocate( mass(1:natom) )
+    mass(:) = 1.0_8 / dble(winv(:))
+
+    !compute inverse masses of all molecules from mass(:) (= 1/winv)
     allocate( mol_mass(1:nmol) )
-    mol_mass(:) = 0.0
+    mol_mass(:) = 0.0_8
 
     do i = 1,nmol-1 !all molecules but the last
       do j = istart_mol(i), istart_mol(i+1)-1 !all atoms of molecule
-        mol_mass(i) = mol_mass(i) + iaclib(iac(j))%mass
+        mol_mass(i) = mol_mass(i) + mass(j)
       end do
     end do
 
     do j = istart_mol(nmol), natom !last molecule
-      mol_mass(nmol) = mol_mass(nmol) + iaclib(iac(j))%mass
+      mol_mass(nmol) = mol_mass(nmol) + mass(j)
     end do
 
-    mol_mass(:) = 1./mol_mass(:)
-
-    !prepare array of masses
-    allocate( mass(1:natom) )
-    mass(:) = 1.0/winv(:)
+    mol_mass(:) = 1.0_8 / mol_mass(:)
 
   end if
 
@@ -18195,7 +18555,7 @@ subroutine init_perstate_born
   if (nstates <= 0) call die('perstate_born_correction requires alchemical states')
   if (rwat <= 0.0_8) call die('perstate_born_correction requires a positive solvent radius')
 
-  born_C = born_coefficient(born_ke, born_eps, rwat)
+  born_C = born_coefficient(coulomb_constant, born_eps, rwat)
 
   if (allocated(born_self_state)) deallocate(born_self_state)
   allocate(born_self_state(nstates), stat=alloc_status)
@@ -18204,6 +18564,7 @@ subroutine init_perstate_born
   write(*,'(a)') 'Per-state exterior Born term           : ON'
   write(*,'(a,f10.4)') 'Born solvent radius                    = ', rwat
   write(*,'(a,f10.2)') 'Born dielectric                        = ', born_eps
+  write(*,'(a,f10.4)') 'Born Coulomb constant                  = ', coulomb_constant
   write(*,'(a,f10.4)') 'Born coefficient                       = ', born_C
   do istate = 1, nstates
     q_sphere = born_crg_env + q_region_state(istate)

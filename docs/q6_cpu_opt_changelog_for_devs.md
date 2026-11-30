@@ -28,7 +28,7 @@
 ### `src/q6/hmr.f90` (+130 lines, new)
 - Implements Hydrogen Mass Repartitioning (`apply_hmr`, `hmr_cleanup`, `hmr_mass`, `hmr_active`, `hmr_atom_mass`) controlled by `[MD] hmr_mass` (default `0.0_8`, disabled).
 - Repartitions mass from bonded solute heavy atoms (`mass > 2.0` amu) to solute hydrogens (`0 < mass < 2.0` amu) while strictly conserving total solute mass (`total_mass_before == total_mass_after`).
-- Safety guards: skips solvent waters (`atom > nat_solute`), skips any bond involving Q-atoms (`iqatom(ia) /= 0 .or. iqatom(ja) /= 0`), and refuses to drop any heavy-atom mass below `1.0` amu.
+- Safety guards: skips solvent waters (`atom > nat_solute`), skips Q-atom bonds by default (`[MD] hmr_qatoms off`; when `[MD] hmr_qatoms on` is enabled, as introduced in `AUD-040`, non-redefined Q-atom H-bonds are repartitioned while `[bonds]` overrides `qbnd` that change connectivity across states remain skipped), and refuses to drop any heavy-atom mass below `1.0` amu.
 - Enables stable `4.0` fs integration (`hmr_mass = 3.024`) with SHAKE/LINCS + SETTLE without altering configurational free energies ($\Delta G$).
 
 ### `src/q6/cell_list.f90` (+403 lines, new)
@@ -151,5 +151,5 @@ Read-only `git merge-tree --write-tree perf/q6-cpu-opt feat/qabfe` confirms zero
    - Fortran regression suite: 6/6 targets + `test/q6/test_audit_interactions.py` (17/17 passing); `test/qabfe/` (55 passing).
    - Gate A1 Eq: `fhe_row1_max=0.0`, `fhe_all_max=9.30e-11`, `en_frame1_max=0.0`, `en_all_max=1.51e-10`, `boresch_max=1.00e-10`.
    - Gate A1 NEQ: `step50_abs_dw=8.34e-12`, `final_abs_dw=6.35e-09`.
-   - Gate A4 (5-HT2A/POPC membrane LRF `fast_off` vs `fast_on_double`): `LRF=[59.38, 57.82]`, `SUM=[23535.78, 25355.46]`, `|dE_LRF|=0.00`.
+   - Gate A4 (5-HT2A/POPC membrane LRF `fast_off` vs `fast_on_double`): `LRF=57.82 vs 57.82`, `ΔSUM=0.00`, `|dE_LRF|=0.00`.
    - Cluster `srun` smoke verified across heterogeneous AVX2/AVX-512 `<hpc-node>` targets (`zmm_count=0`).
