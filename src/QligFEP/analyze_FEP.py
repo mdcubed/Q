@@ -9,7 +9,12 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
-from QligFEP.analysis_qc import summarize_cycle_closure_qc, summarize_fep_system_qc
+from QligFEP.analysis_qc import (
+    extract_mapping_anchors,
+    solve_cycle_closure_mle,
+    summarize_cycle_closure_qc,
+    summarize_fep_system_qc,
+)
 
 from .analysis_plotting import create_ddG_plot, prepare_df
 from .IO import (
@@ -680,6 +685,15 @@ def parse_arguments() -> argparse.Namespace:
         action="store_true",
         help="Generate FEP replicate and cycle-closure quality-control CSV files.",
     )
+    parser.add_argument(
+        "--network-mle",
+        dest="network_mle",
+        action="store_true",
+        help=(
+            "Run weighted least-squares / MLE cycle-closure solver for node dG, node SE, "
+            "and cycle-corrected edge ddG, writing JSON and CSV outputs."
+        ),
+    )
 
     parser.add_argument(
         "-log",
@@ -817,6 +831,81 @@ def main(args: argparse.Namespace):
         verbose_qEnergies.to_csv(f"{args.target}_qEnergies_verbose.csv", index=False)
         verbose_dgBar.to_csv(f"{args.target}_dgBar_verbose.csv", index=False)
         pd.DataFrame(fep_reader.run_data).to_csv(f"{args.target}_run_data.csv", index=False)
+
+    if getattr(args, "network_mle", False):
+        run_network_mle(
+            fep_reader,
+            target=args.target,
+            method=args.method,
+            output_dir=Path.cwd(),
+        )
+
+
+def run_network_mle(
+    fep_reader: FepReader,
+    *,
+    target: str,
+    method: str = "ddGbar",
+    output_dir: str | Path | None = None,
+) -> dict:
+    """Solve network MLE cycle closure from ``FepReader`` results and write JSON/CSV outputs."""
+    out_dir = Path(output_dir) if output_dir is not None else Path.cwd()
+    mapping = getattr(fep_reader, "mapping_json", None) or {}
+    anchors = extract_mapping_anchors(mapping)
+    mle_solution = solve_cycle_closure_mle(
+        fep_reader.data,
+        anchors=anchors or None,
+        method=method,
+    )
+
+    payload = {
+        "target": target,
+        "method": method,
+        "anchors": anchors,
+        **mle_solution,
+    }
+    json_path = out_dir / f"{target}_network_mle.json"
+    json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    node_rows = [
+        {
+            "node_id": nid,
+            "dg": info["dg"],
+            "sem": info["sem"],
+            "dg_exp": anchors.get(nid),
+            "component": info["component"],
+            "anchored": info["anchored"],
+            "n_edges": info["n_edges"],
+        }
+        for nid, info in sorted(mle_solution["nodes"].items())
+    ]
+    nodes_df = pd.DataFrame(
+        node_rows,
+        columns=["node_id", "dg", "sem", "dg_exp", "component", "anchored", "n_edges"],
+    )
+    nodes_df.to_csv(out_dir / f"{target}_network_mle_nodes.csv", index=False)
+
+    edge_rows = [
+        {
+            "edge_id": edge["edge_id"],
+            "from": edge["from"],
+            "to": edge["to"],
+            "ddg": edge["ddg"],
+            "sem": edge["sem"],
+            "ddg_ccc": edge["ddg_ccc"],
+            "sem_ccc": edge["sem_ccc"],
+            "residual": edge["residual"],
+            "active": edge["active"],
+        }
+        for edge in mle_solution["edges"]
+    ]
+    edges_df = pd.DataFrame(
+        edge_rows,
+        columns=["edge_id", "from", "to", "ddg", "sem", "ddg_ccc", "sem_ccc", "residual", "active"],
+    )
+    edges_df.to_csv(out_dir / f"{target}_network_mle_edges.csv", index=False)
+
+    return payload
 
 
 def main_exe():
