@@ -354,11 +354,30 @@ def test_format_prm_roundtrip_multiterm_polar_h_and_negative_improper() -> None:
     assert float(opts["scale_14"]) == pytest.approx(0.833333)
     assert float(opts["coulomb_constant"]) == pytest.approx(332.0637)
 
-    # Polar H eps >= 6 significant digits (never truncated to 0.000)
-    vdw_by_type = {row[0]: [float(x) for x in row[1:]] for row in sections["atom_types"]}
+    # Polar H eps >= 6 significant digits (never truncated to 0.000) and rmin_half >= 6 decimals
+    vdw_rows_by_type = {row[0]: row[1:] for row in sections["atom_types"]}
+    vdw_by_type = {k: [float(x) for x in v] for k, v in vdw_rows_by_type.items()}
     assert vdw_by_type["h3"][2] == pytest.approx(1.2320587e-5, rel=1e-6)
     assert vdw_by_type["h3"][4] == pytest.approx(0.5 * vdw_by_type["h3"][2], rel=1e-6)
-    assert vdw_by_type["c1"][0] == pytest.approx(1.9080, abs=1e-4)
+    assert vdw_by_type["c1"][0] == pytest.approx(1.9080, abs=1e-6)
+    assert len(vdw_rows_by_type["c1"][0].split(".")[1]) >= 6
+    assert len(vdw_rows_by_type["c1"][3].split(".")[1]) >= 6
+
+    # Non-round 6-decimal rmin_half roundtrips cleanly in both vdW and 1-4 columns
+    ps_hi = QParameterSet(
+        ligand_name="hi_prec",
+        atoms=(
+            QAtom(0, "C1", "c1", "C", 6, 0.0, 12.01078, 1.908123, 0.086, 0.043),
+        ),
+    )
+    prm_hi = format_prm(ps_hi)
+    hi_row = next(
+        ln.split()
+        for ln in prm_hi.splitlines()
+        if ln.strip().startswith("c1 ")
+    )
+    assert hi_row[1] == "1.908123"
+    assert hi_row[4] == "1.908123"
 
     # Bond & angle precision
     assert float(sections["bonds"][0][2]) == pytest.approx(676.2222, abs=1e-4)

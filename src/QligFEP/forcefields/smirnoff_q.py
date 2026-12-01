@@ -944,8 +944,8 @@ def format_prm(
         eps_s = _fmt_eps(atom.eps)
         eps14_s = _fmt_eps(atom.eps14)
         lines.append(
-            f"{atom.type:<10s}{atom.rmin_half:>12.4f}{0.0:>8.1f}{eps_s:>15s}"
-            f"{atom.rmin_half:>12.4f}{eps14_s:>15s}{atom.mass:>11.4f}"
+            f"{atom.type:<10s}{atom.rmin_half:>12.6f}{0.0:>8.1f}{eps_s:>15s}"
+            f"{atom.rmin_half:>12.6f}{eps14_s:>15s}{atom.mass:>11.4f}"
         )
     lines.append("! End ligand vdW parameters")
     lines.append("")
