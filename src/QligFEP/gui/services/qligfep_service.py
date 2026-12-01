@@ -18,6 +18,7 @@ import numpy as np
 from scipy.optimize import brentq
 from scipy.special import logsumexp
 
+from QligFEP.forcefields.registry import default_forcefield, list_forcefields
 from QligFEP.settings.settings import CLUSTER_DICT
 
 from ..cache import ProjectCache
@@ -27,8 +28,8 @@ KB_KCAL = 0.0019872041
 DEFAULT_TEMPERATURE_K = 298.15
 WORK_TAIL_BYTES = 256 * 1024
 
-QLIGFEP_FORCE_FIELDS: Tuple[str, ...] = ("OPLS2015", "OPLS2005", "AMBER14sb")
-QLIGFEP_FORCE_FIELD: str = QLIGFEP_FORCE_FIELDS[0]
+QLIGFEP_FORCE_FIELDS: Tuple[str, ...] = list_forcefields("qligfep")
+QLIGFEP_FORCE_FIELD: str = default_forcefield("qligfep")
 
 ESTIMATOR_LABELS = {
     "dGbar": "BAR",

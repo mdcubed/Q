@@ -28,6 +28,7 @@ import numpy as np
 from scipy.special import logsumexp
 from scipy.stats import gaussian_kde
 
+from ..forcefields.registry import default_forcefield
 from ..IO import get_force_field_paths
 from ..logger import logger
 from ..pdb_utils import pdb_parse_out
@@ -481,7 +482,7 @@ class QNEQABFEConfig:
     out_dir: Path = Path("qabfe_neq_run")
 
     mode: Literal["abfe", "hydration"] = "abfe"
-    forcefield: str = "AMBER14sb"
+    forcefield: str = default_forcefield("qabfe")
     charge_mode: Literal["auto", "coion", "pb", "none"] = "auto"
     softcore_method: Literal["beutler", "gapsys"] = "beutler"
     sphere_radius: float = 25.0

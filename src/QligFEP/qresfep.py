@@ -33,6 +33,7 @@ from dataclasses import replace as dc_replace
 from pathlib import Path
 
 from . import amino_acids
+from .forcefields.registry import default_forcefield, get_forcefield, list_forcefields
 from .functions import euclidian_overlap, resfep_lambda_ladder, sphere_solute_density
 from .IO import AA, get_force_field_paths, read_prm, replace, run_qprep
 from .logger import logger
@@ -57,23 +58,22 @@ from .templates import (
 #: Force fields the hybrid construction supports. Backbone charges, glycine CA/HA charges and
 #: types are read from the selected library. The first entry, the force field of the published
 #: QresFEP-2 protocol, is the default.
-QRESFEP_FORCE_FIELDS = ("OPLSAAM", "AMBER14sb")
-QRESFEP_FORCE_FIELD = QRESFEP_FORCE_FIELDS[0]
+QRESFEP_FORCE_FIELDS = list_forcefields("qresfep")
+QRESFEP_FORCE_FIELD = default_forcefield("qresfep")
 
 #: Residue and atom names of the reference-peptide caps where a library differs from the
-#: OPLSAAM names the templates use.
+#: reference cap template names.
 _CAP_NAMES = {
-    "AMBER14sb": {
-        "ACE": ("ACE", {"HH31": "H1", "HH32": "H2", "HH33": "H3"}),
-        "NMA": ("NME", {"CA": "C", "HA1": "H1", "HA2": "H2", "HA3": "H3"}),
-    },
+    ff_id: get_forcefield(ff_id).qresfep_caps
+    for ff_id in QRESFEP_FORCE_FIELDS
+    if get_forcefield(ff_id).qresfep_caps
 }
 
-#: Chloride residue name of each library (sodium is SOD in both).
-_CHLORIDE = {"OPLSAAM": "CLA", "AMBER14sb": "CHL"}
+#: Chloride residue name of each library (sodium comes from the registry).
+_CHLORIDE = {ff_id: get_forcefield(ff_id).ion_names["Cl-"] for ff_id in QRESFEP_FORCE_FIELDS}
 
 #: Ghost type of the FEP files, for libraries whose .prm does not define one.
-_DUMMY_TYPE = ("DUM", "0.0000", "0.0000", "0.0000", "0.0000", "1.0080")
+_DUMMY_TYPE = get_forcefield(QRESFEP_FORCE_FIELD).dummy_type
 
 #: The two stages of a dual-topology mutation, in the order they must run.
 FEP_STAGES = ("FEP1.fep", "FEP2.fep")
@@ -318,6 +318,7 @@ class QresFEP:
             raise MutationError(
                 f"QresFEP supports {', '.join(QRESFEP_FORCE_FIELDS)}, got {self.force_field!r}"
             )
+        self._ff_spec = get_forcefield(self.force_field)
         if softcore_method not in SOFTCORE_METHODS:
             raise MutationError(f"Unsupported softcore method: {softcore_method!r}")
         if timestep not in {"1fs", "2fs", "3fs", "4fs"}:
@@ -895,11 +896,11 @@ class QresFEP:
         except PeptideBuildError as error:
             raise MutationError(str(error)) from error
 
-        renames = _CAP_NAMES.get(self.force_field, {})
+        renames = self._ff_spec.qresfep_caps
         serial = itertools.count(1)
         for atom in peptide:
             atom[1] = next(serial)
-            if atom[4] in renames:  # the cap templates carry OPLSAAM names
+            if atom[4] in renames:  # the cap templates carry reference-template cap names
                 residue_name, atom_names = renames[atom[4]]
                 atom[2] = atom_names.get(atom[2], atom[2])
                 atom[4] = residue_name
@@ -939,7 +940,11 @@ class QresFEP:
         # Kept clear of the boundary shell, where the radial restraints act.
         placement_radius = int(self.radius) - 11
         positions = minimize_coulomb_on_sphere(abs(charge), placement_radius, self.center)
-        ion = _CHLORIDE[self.force_field] if charge < 0 else "SOD"
+        ion = (
+            self._ff_spec.ion_names["Cl-"]
+            if charge < 0
+            else self._ff_spec.ion_names.get("Na+", "SOD")
+        )
         serial = first_free_serial
         for residue, (x, y, z) in enumerate(positions, start=6):
             serial += 1
@@ -1387,8 +1392,9 @@ class QresFEP:
         lj_parameters = {}
         lines += ["", "[atom_types]"]
         types = [entry.split() for entry in vdw_parameters if len(entry.split()) >= 7]
-        if not any(tokens[0] == _DUMMY_TYPE[0] for tokens in types):  # e.g. AMBER14sb.prm
-            types.append([_DUMMY_TYPE[0], _DUMMY_TYPE[1], "0.0", *_DUMMY_TYPE[2:]])
+        dummy_type = self._ff_spec.dummy_type
+        if not any(tokens[0] == dummy_type[0] for tokens in types):  # e.g. libraries whose .prm omits DUM
+            types.append([dummy_type[0], dummy_type[1], "0.0", *dummy_type[2:]])
         for tokens in types:
             try:
                 lj_parameters[tokens[0]] = (float(tokens[1]), float(tokens[3]))

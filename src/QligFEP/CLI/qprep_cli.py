@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from .. import sphere_prep
+from ..forcefields.registry import default_forcefield, get_forcefield, list_forcefields
 from ..IO import (
     get_force_field_paths,
     parse_lib,
@@ -57,7 +58,7 @@ class Neutralizer:
         center_coords: Coordinates,
         radius: float = 25.0,
         boundary_offset: float = 3.0,
-        force_field: str = "AMBER14sb",
+        force_field: str = default_forcefield("qprep"),
     ) -> None:
         self.center = np.asarray(center_coords, dtype=float)
         self.radius = float(radius)
@@ -122,7 +123,7 @@ class Neutralizer:
         "N": {"H": ("H1", "HT1", "H2", "HT2")},
         "C": {"O": ("OT1",)},
     } # fmt: skip
-    # OPLS2005 uses punctuated names when the terminal ARG/LYS side chain
+    # Legacy OPLS parameter files use punctuated names when the terminal ARG/LYS side chain
     # remains charged; the unpunctuated forms retain only the terminal charge.
     _TERMINAL_SIDECHAIN_NEUTRAL_FORMS = {
         "ARG": {"NAR+": "NARG", "CAR+": "CARG"},
@@ -299,9 +300,10 @@ class Neutralizer:
         dna_residues = sorted(set(df["residue_name"]) & self._DNA_RESIDUES)
         unsupported_dna = [name for name in dna_residues if name not in self.residue_library]
         if unsupported_dna:
+            dna_ffs = ", ".join(list_forcefields("dna"))
             raise ValueError(
                 f"{self.force_field} does not provide DNA residue templates for "
-                f"{', '.join(unsupported_dna)}; DNA preparation is only supported with AMBER14sb."
+                f"{', '.join(unsupported_dna)}; DNA preparation is only supported with {dna_ffs}."
             )
 
         self.stats["original_total_charge"] = self._total_library_charge(df)
@@ -608,7 +610,7 @@ class Neutralizer:
         """Find the internal template after removing an N- or C-terminal charge.
 
         Selection uses template charge and atom-set similarity, which also covers
-        the historical OPLS2005 names such as NAR+, NLYP, CAR+, and CLYP.
+        historical punctuated terminal names such as NAR+, NLYP, CAR+, and CLYP.
         """
         source_atoms = set(self._library_atom_names(terminal_name))
         target_charge = self._template_charge(terminal_name) - terminal_charge
@@ -977,15 +979,17 @@ def parse_arguments() -> argparse.Namespace:
         required=True,
         help="input protein to run qprep",
     )
+    default_ff = default_forcefield("qprep")
+    available_ffs = ", ".join(list_forcefields())
     parser.add_argument(
         "-FF",
         "--forcefield",
         dest="FF",
-        default="AMBER14sb",
+        default=default_ff,
         help=(
             "Protein forcefield to be used. Valid inputs: existing path to a forcefield file without the extensions"
             "(either .lib, .prm, or Path without the extensions will work) or one of the following: "
-            "OPLS2005, OPLS2015, AMBER14sb, CHARMM36. Defaults to AMBER14sb."
+            f"{available_ffs}. Defaults to {default_ff}."
         ),
     )
     parser.add_argument(
@@ -1203,13 +1207,13 @@ def main(
         processing_steps.append("neutralized out-of-sphere residues")
         logger.info("Charged residues neutralized")
 
-    # Step 4: POPC lipid renaming (only for AMBER14sb with POP residues)
+    # Step 4: POPC lipid renaming (only for force fields with POP/Lipid21 support)
     lipid_conversion_performed = False
     pop_count = 0
-    if args.FF == "AMBER14sb":
+    if get_forcefield(args.FF).supports_popc:
         has_pop, pop_count = has_pop_residues(pdb_data)
         if has_pop:
-            logger.info(f"Detected {pop_count} POP lipid residue(s) with AMBER14sb forcefield")
+            logger.info(f"Detected {pop_count} POP lipid residue(s) with {args.FF} forcefield")
             # Check if POP atoms are already in Q/Lipid21 convention (e.g., from memprep -oqc)
             # Pymemdyn uses N4/P8; Q/Lipid21 uses N31/P31 — these never overlap
             pop_atoms = set(pdb_data[pdb_data["residue_name"] == "POP"]["atom_name"])
@@ -1220,7 +1224,7 @@ def main(
                     "POP atoms already in Q/Lipid21 convention (e.g., from memprep -oqc) — skipping conversion"
                 )
             elif pymemdyn_markers & pop_atoms:
-                logger.info("Converting pymemdyn POPC atom names to unified format compatible with AMBER14sb")
+                logger.info(f"Converting pymemdyn POPC atom names to unified format compatible with {args.FF}")
                 pdb_data = convert_pymemdyn_to_unified_dataframe(pdb_data)
                 processing_steps.append("renamed lipid atoms to match Amber14sb convention")
                 lipid_conversion_performed = True

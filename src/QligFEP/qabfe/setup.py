@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 import numpy as np
 
+from ..forcefields.registry import default_forcefield
 from ..IO import get_force_field_paths
 from ..logger import logger
 from ..pdb_utils import pdb_parse_in, pdb_parse_out
@@ -254,7 +255,7 @@ class QABFEConfig:
     out_dir: Path = Path("qabfe_run")
 
     mode: Literal["abfe", "hydration"] = "abfe"
-    forcefield: str = "AMBER14sb"
+    forcefield: str = default_forcefield("qabfe")
     charge_mode: Literal["auto", "coion", "pb", "none"] = "auto"
     softcore_method: Literal["beutler", "gapsys"] = "beutler"
     foreign_targets: Literal["all", "adjacent"] = "all"

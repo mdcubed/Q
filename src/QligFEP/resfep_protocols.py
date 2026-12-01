@@ -1,5 +1,7 @@
 """Named protocol settings for residue FEP."""
 
+from .forcefields.registry import default_forcefield
+
 DEFAULT_PRODUCTION_STEPS = 10_000
 
 MANUSCRIPT_SEEDS = (
@@ -16,7 +18,7 @@ MANUSCRIPT_SEEDS = (
 )
 
 MANUSCRIPT_SETTINGS = {
-    "force_field": "OPLSAAM",
+    "force_field": default_forcefield("qresfep"),
     "tripeptide_flanks": "A",
     "windows": 50,
     "sampling": "exponential",

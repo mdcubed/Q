@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ..forcefields.registry import default_forcefield, list_forcefields
 from ..logger import logger, setup_logger
 from ..pipeline.qabfe_batch import analyze_qabfe_batch, run_qabfe_batch
 from ..qabfe.analysis import analyze_abfe
@@ -26,8 +27,8 @@ def _add_common_abfe_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-ff",
         "--ff",
-        default="AMBER14sb",
-        choices=["AMBER14sb", "OPLS2015", "OPLS2005", "OPLSAAM", "CHARMM36"],
+        default=default_forcefield("qabfe"),
+        choices=list(list_forcefields("qabfe")),
         help="Force field",
     )
     parser.add_argument(

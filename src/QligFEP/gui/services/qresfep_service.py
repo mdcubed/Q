@@ -24,13 +24,14 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from QligFEP.forcefields.registry import default_forcefield, list_forcefields
 from QligFEP.gui.cache import ProjectCache
 from QligFEP.gui.components.mol_viewer import build_mol_viewer_spec
 from QligFEP.gui.tabs.cluster_tab import get_all_profiles
 from QligFEP.resfep_protocols import DEFAULT_PRODUCTION_STEPS
 
-QRESFEP_FORCE_FIELDS = ("OPLSAAM", "AMBER14sb")
-QRESFEP_FORCE_FIELD = QRESFEP_FORCE_FIELDS[0]
+QRESFEP_FORCE_FIELDS = list_forcefields("qresfep")
+QRESFEP_FORCE_FIELD = default_forcefield("qresfep")
 QRESFEP_PROTOCOLS: Dict[str, Dict[str, Any]] = {
     "qresfep2": {
         "windows": 50,

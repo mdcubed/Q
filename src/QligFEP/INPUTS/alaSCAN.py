@@ -3,6 +3,8 @@ import shlex
 import os
 from subprocess import check_output
 
+from QligFEP.forcefields.registry import default_forcefield
+
 mutations = [
                 MUTATIONS
             ]
@@ -10,7 +12,7 @@ SYSTEMS
 systems.append('apo')
 executable = 'python /home/jespers/software/qligfep-p3/qligfep/QresFEP.py' + ' '
 options = {
-           '-f'    : 'OPLS2015',      # Forcefield
+           '-f'    : default_forcefield('qlie'),      # Forcefield
            '-l'     : '1',             # starting point
            '-T'     : '298',           # Temperature
            '-r'     : '10',            # Total repeats

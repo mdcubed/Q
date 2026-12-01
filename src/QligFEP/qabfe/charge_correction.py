@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 from scipy.spatial import cKDTree
 
+from ..forcefields import WaterModel, default_forcefield, get_forcefield, get_water_model
 from ..logger import logger
 
 APBS_BIN = "/projects/ilfgrid/apps/pymol/bin/apbs"
@@ -88,32 +89,12 @@ LIPID_RESNAMES = frozenset({"POP", "POPC"})
 
 # Joung & Cheatham (2008) J. Phys. Chem. B 112, 9020 TIP3P parameters (R* = Rmin/2 in A, eps in kcal/mol)
 JOUNG_CHEATHAM_TIP3P = {
-    "Na+": {"r_star": 1.3690, "eps": 0.0874393, "mass": 22.9900, "charge": 1.0, "q_name": "SOD"},
-    "Cl-": {"r_star": 2.5130, "eps": 0.0355910, "mass": 35.4500, "charge": -1.0, "q_name": "CHL"},
+    sym: ion.to_jc_dict() for sym, ion in get_water_model("TIP3P_JC").ions.items()
 }
 
-# OPLS geometric LJ parameters matching QligFEP/FF/OPLS2015.prm (Avdw, Bvdw in kcal/mol * A^n)
+# OPLS geometric LJ parameters matching QligFEP OPLS .prm files (Avdw, Bvdw in kcal/mol * A^n)
 OPLS_IONS = {
-    "Na+": {
-        "avdw1": 1036.9613,
-        "avdw2": 1036.9613,
-        "bvdw1": 6.8099,
-        "avdw3": 733.2424,
-        "bvdw23": 4.8153,
-        "mass": 22.9898,
-        "charge": 1.0,
-        "q_name": "SOD",
-    },
-    "Cl-": {
-        "avdw1": 7112.3885,
-        "avdw2": 7112.3885,
-        "bvdw1": 109.4806,
-        "avdw3": 5029.2181,
-        "bvdw23": 77.4145,
-        "mass": 35.4500,
-        "charge": -1.0,
-        "q_name": "CLA",
-    },
+    sym: ion.to_opls_dict() for sym, ion in get_water_model("TIP3P_OPLS").ions.items()
 }
 
 
@@ -324,8 +305,15 @@ def build_coion_water_leg_position(
     center: Sequence[float],
     r_ion: float,
     direction: Sequence[float] = (1.0, 0.0, 0.0),
+    *,
+    water_model: str | WaterModel | None = None,
 ) -> dict[str, Any]:
-    """Place a TIP3P co-ion water at identical radial distance `r_ion` in the water sphere."""
+    """Place a co-ion water at identical radial distance `r_ion` in the water sphere."""
+    wm = (
+        water_model
+        if isinstance(water_model, WaterModel)
+        else get_water_model(water_model or "TIP3P_JC")
+    )
     center_arr = np.asarray(center, dtype=float)
     dir_arr = np.asarray(direction, dtype=float)
     norm = float(np.linalg.norm(dir_arr))
@@ -333,16 +321,7 @@ def build_coion_water_leg_position(
         raise ValueError("direction must be non-zero")
     u = dir_arr / norm
     o_pos = center_arr + float(r_ion) * u
-
-    # TIP3P geometry: O-H = 0.9572 A, H-O-H = 104.52 deg
-    bond_len = 0.9572
-    half_angle = np.radians(104.52 / 2.0)
-    perp = np.cross(u, np.array([0.0, 0.0, 1.0]))
-    if np.linalg.norm(perp) < 1e-6:
-        perp = np.cross(u, np.array([0.0, 1.0, 0.0]))
-    perp = perp / np.linalg.norm(perp)
-    h1_pos = o_pos + bond_len * (u * np.cos(half_angle) + perp * np.sin(half_angle))
-    h2_pos = o_pos + bond_len * (u * np.cos(half_angle) - perp * np.sin(half_angle))
+    h1_pos, h2_pos = wm.hydrogen_positions(o_pos, dir_arr, perp_axis=(0.0, 0.0, 1.0))
 
     return {
         "O": o_pos.tolist(),
@@ -354,13 +333,13 @@ def build_coion_water_leg_position(
 
 def write_cwt_parameters(
     ligand_charge: int | float,
-    forcefield: str = "AMBER14sb",
+    forcefield: str = default_forcefield("qabfe"),
     output_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Generate Q `.lib` and `.prm` definitions for co-alchemical `CWT` water-to-ion swap.
 
-    State 1 (`lambda1=1, lambda2=0`): ligand has charge `q_L`; `CWT` is TIP3P water
-      (`O: -0.834, H1/H2: +0.417`).
+    State 1 (`lambda1=1, lambda2=0`): ligand has charge `q_L`; `CWT` is water
+      (`O: q_O, H1/H2: q_H`).
     State 2 (`lambda1=0, lambda2=1`): ligand is decoupled (`DUM`); `CWT` becomes `Na+`
       (if `q_L > 0`) or `Cl-` (if `q_L < 0`), with `H1/H2 -> DUM` and a gentle oxygen
       position restraint (`k = 2.0 kcal/mol/A^2`).
@@ -369,27 +348,35 @@ def write_cwt_parameters(
     if q_int == 0 or abs(float(ligand_charge) - q_int) > 1e-4:
         raise ValueError(f"Co-ion CWT requires non-zero integer ligand charge, got {ligand_charge}")
 
-    ff_upper = forcefield.upper()
-    is_amber = "AMBER" in ff_upper
-    is_opls = "OPLS" in ff_upper
-    if not (is_amber or is_opls):
+    try:
+        spec = get_forcefield(forcefield)
+    except FileNotFoundError as exc:
+        raise ValueError(f"Unsupported forcefield for CWT parameters: {forcefield!r}") from exc
+    wm = get_water_model(spec.water_model)
+    if wm.id == "TIP3P_CHARMM":
         raise ValueError(f"Unsupported forcefield for CWT parameters: {forcefield!r}")
 
     ion_key = "Na+" if q_int > 0 else "Cl-"
     n_cwt = abs(q_int)
     restraint_force = 2.0
+    o_type, h_type = wm.atom_types
+    ion_param = wm.ions[ion_key]
 
-    if is_amber:
-        o_type, h_type = "OW", "HW"
-        ion_info = JOUNG_CHEATHAM_TIP3P[ion_key]
+    if wm.lj_rule == "arithmetic":
         ion_type = f"CWT_{'NA' if q_int > 0 else 'CL'}"
-        r_star = ion_info["r_star"]
-        eps = ion_info["eps"]
-        mass = ion_info["mass"]
+        r_star = float(ion_param.r_star)
+        eps = float(ion_param.eps)
+        mass = float(ion_param.mass)
+        o_r_star = wm.o_lj["r_star"]
+        o_eps = wm.o_lj["eps"]
+        o_mass = wm.o_lj["mass"]
+        h_r_star = wm.h_lj["r_star"]
+        h_eps = wm.h_lj["eps"]
+        h_mass = wm.h_lj["mass"]
         prm_atom_types = [
             f"{ion_type:<13}{r_star:>10.4f}{0.0:>11.1f}{eps:>11.7f}{r_star:>11.4f}{eps / 2.0:>11.7f}{mass:>11.4f}",
-            f"{'OW':<13}{1.7683:>10.4f}{0.0:>11.1f}{0.1520:>11.4f}{1.7683:>11.4f}{0.0760:>11.4f}{16.0000:>11.4f}",
-            f"{'HW':<13}{0.0:>10.1f}{0.0:>11.1f}{0.0:>11.1f}{0.0:>11.1f}{0.0:>11.1f}{1.0080:>11.4f}",
+            f"{o_type:<13}{o_r_star:>10.4f}{0.0:>11.1f}{o_eps:>11.4f}{o_r_star:>11.4f}{o_eps / 2.0:>11.4f}{o_mass:>11.4f}",
+            f"{h_type:<13}{h_r_star:>10.1f}{0.0:>11.1f}{h_eps:>11.1f}{h_r_star:>11.1f}{h_eps / 2.0:>11.1f}{h_mass:>11.4f}",
             f"{'DUM':<13}{0.0:>10.1f}{0.0:>11.1f}{0.0:>11.1f}{0.0:>11.1f}{0.0:>11.1f}{1.0080:>11.4f}",
         ]
         fep_ion_line = (
@@ -397,36 +384,52 @@ def write_cwt_parameters(
             f"{r_star:<10.4f}{eps / 2.0:<10.7f}{mass:<10.4f}"
         )
         fep_water_lines = [
-            f"{'OW':<10}{'1.7683':<10}{'0.1520':<10}{'0':<10}{'0':<10}{'1.7683':<10}{'0.0760':<10}{'16.0000':<10}",
-            f"{'HW':<10}{'0.0000':<10}{'0.0000':<10}{'0':<10}{'0':<10}{'0.0000':<10}{'0.0000':<10}{'1.0080':<10}",
+            f"{o_type:<10}{f'{o_r_star:.4f}':<10}{f'{o_eps:.4f}':<10}{'0':<10}{'0':<10}{f'{o_r_star:.4f}':<10}{f'{o_eps / 2.0:.4f}':<10}{f'{o_mass:.4f}':<10}",
+            f"{h_type:<10}{f'{h_r_star:.4f}':<10}{f'{h_eps:.4f}':<10}{'0':<10}{'0':<10}{f'{h_r_star:.4f}':<10}{f'{h_eps / 2.0:.4f}':<10}{f'{h_mass:.4f}':<10}",
         ]
     else:
-        o_type, h_type = "OT", "HT"
-        ion_info = OPLS_IONS[ion_key]
-        ion_type = ion_info["q_name"]
+        ion_type = ion_param.q_name
+        avdw1 = float(ion_param.avdw1)
+        avdw2 = float(ion_param.avdw2)
+        bvdw1 = float(ion_param.bvdw1)
+        avdw3 = float(ion_param.avdw3)
+        bvdw23 = float(ion_param.bvdw23)
+        mass = float(ion_param.mass)
+        o_a1 = wm.o_lj["avdw1"]
+        o_a2 = wm.o_lj["avdw2"]
+        o_b1 = wm.o_lj["bvdw1"]
+        o_a3 = wm.o_lj["avdw3"]
+        o_b23 = wm.o_lj["bvdw23"]
+        o_mass = wm.o_lj["mass"]
+        h_a1 = wm.h_lj["avdw1"]
+        h_a2 = wm.h_lj["avdw2"]
+        h_b1 = wm.h_lj["bvdw1"]
+        h_a3 = wm.h_lj["avdw3"]
+        h_b23 = wm.h_lj["bvdw23"]
+        h_mass = wm.h_lj["mass"]
         prm_atom_types = [
-            f"{ion_type:<9}{ion_info['avdw1']:>10.4f}{ion_info['avdw2']:>11.4f}"
-            f"{ion_info['bvdw1']:>10.4f}{ion_info['avdw3']:>11.4f}{ion_info['bvdw23']:>10.4f}"
-            f"{ion_info['mass']:>11.4f} 1",
-            f"{'OT':<9}{762.89:>10.4f}{762.89:>11.4f}{24.39:>10.4f}{539.45:>11.4f}{17.25:>10.4f}{15.9994:>11.4f} 1",
-            f"{'HT':<9}{0.0:>10.4f}{0.0:>11.4f}{0.0:>10.4f}{0.0:>11.4f}{0.0:>10.4f}{1.0080:>11.4f} 1",
+            f"{ion_type:<9}{avdw1:>10.4f}{avdw2:>11.4f}"
+            f"{bvdw1:>10.4f}{avdw3:>11.4f}{bvdw23:>10.4f}"
+            f"{mass:>11.4f} 1",
+            f"{o_type:<9}{o_a1:>10.4f}{o_a2:>11.4f}{o_b1:>10.4f}{o_a3:>11.4f}{o_b23:>10.4f}{o_mass:>11.4f} 1",
+            f"{h_type:<9}{h_a1:>10.4f}{h_a2:>11.4f}{h_b1:>10.4f}{h_a3:>11.4f}{h_b23:>10.4f}{h_mass:>11.4f} 1",
             f"{'DUM':<9}{0.0:>10.4f}{0.0:>11.4f}{0.0:>10.4f}{0.0:>11.4f}{0.0:>10.4f}{1.0080:>11.4f} 1",
         ]
         fep_ion_line = (
-            f"{ion_type:<10}{ion_info['avdw1']:<10.4f}{ion_info['avdw2']:<10.4f}{ion_info['bvdw1']:<10.4f}"
-            f"{ion_info['avdw3']:<10.4f}{ion_info['bvdw23']:<10.4f}{'0':<10}{ion_info['mass']:<10.4f}"
+            f"{ion_type:<10}{avdw1:<10.4f}{avdw2:<10.4f}{bvdw1:<10.4f}"
+            f"{avdw3:<10.4f}{bvdw23:<10.4f}{'0':<10}{mass:<10.4f}"
         )
         fep_water_lines = [
-            f"{'OT':<10}{'762.89':<10}{'762.89':<10}{'24.39':<10}{'539.45':<10}{'17.25':<10}{'0':<10}{'15.9994':<10}",
-            f"{'HT':<10}{'0.0000':<10}{'0.0000':<10}{'0.0000':<10}{'0.0000':<10}{'0.0000':<10}{'0':<10}{'1.0080':<10}",
+            f"{o_type:<10}{f'{o_a1:.2f}':<10}{f'{o_a2:.2f}':<10}{f'{o_b1:.2f}':<10}{f'{o_a3:.2f}':<10}{f'{o_b23:.2f}':<10}{'0':<10}{f'{o_mass:.4f}':<10}",
+            f"{h_type:<10}{f'{h_a1:.4f}':<10}{f'{h_a2:.4f}':<10}{f'{h_b1:.4f}':<10}{f'{h_a3:.4f}':<10}{f'{h_b23:.4f}':<10}{'0':<10}{f'{h_mass:.4f}':<10}",
         ]
 
     lib_text = (
-        "{CWT} !Co-alchemical counter-water (TIP3P geometry); solute residue for Q ABFE\n"
+        f"{{CWT}} !Co-alchemical counter-water ({wm.name} geometry); solute residue for Q ABFE\n"
         "    [atoms]\n"
-        f"         1 O       {o_type:<8s}   -0.8340\n"
-        f"         2 H1      {h_type:<8s}    0.4170\n"
-        f"         3 H2      {h_type:<8s}    0.4170\n"
+        f"         1 O       {o_type:<8s}   {wm.q_O:.4f}\n"
+        f"         2 H1      {h_type:<8s}    {wm.q_H:.4f}\n"
+        f"         3 H2      {h_type:<8s}    {wm.q_H:.4f}\n"
         "    [bonds]\n"
         "       O    H1\n"
         "       O    H2\n"
@@ -439,13 +442,13 @@ def write_cwt_parameters(
         "[atom_types]\n"
         + "\n".join(prm_atom_types)
         + "\n\n[bonds]\n"
-        + f"{h_type:<13}{h_type:<13}1106.0     1.5136\n"
-        + f"{h_type:<13}{o_type:<13}1106.0     0.9572\n"
-        + f"{'DUM':<13}{'DUM':<13}1106.0     1.5136\n"
-        + f"{'DUM':<13}{ion_type:<13}1106.0     0.9572\n"
+        + f"{h_type:<13}{h_type:<13}{wm.k_bond:.1f}     {wm.r_HH:.4f}\n"
+        + f"{h_type:<13}{o_type:<13}{wm.k_bond:.1f}     {wm.r_OH:.4f}\n"
+        + f"{'DUM':<13}{'DUM':<13}{wm.k_bond:.1f}     {wm.r_HH:.4f}\n"
+        + f"{'DUM':<13}{ion_type:<13}{wm.k_bond:.1f}     {wm.r_OH:.4f}\n"
         + "\n[angles]\n"
-        + f"{h_type:<13}{h_type:<13}{o_type:<13}0.0     127.74\n"
-        + f"{h_type:<13}{o_type:<13}{h_type:<13}200.0     104.52\n"
+        + f"{h_type:<13}{h_type:<13}{o_type:<13}0.0     {wm.angle_HHO:.2f}\n"
+        + f"{h_type:<13}{o_type:<13}{h_type:<13}{wm.k_angle:.1f}     {wm.angle_HOH:.2f}\n"
     )
 
     if output_dir is not None:
@@ -459,7 +462,7 @@ def write_cwt_parameters(
         "n_cwt": n_cwt,
         "ion_species": ion_key,
         "ion_type": ion_type,
-        "ion_charge": float(ion_info["charge"]),
+        "ion_charge": float(ion_param.charge),
         "water_atom_types": (o_type, h_type),
         "restraint_force_kcal_A2": restraint_force,
         "lib_text": lib_text,
@@ -468,8 +471,8 @@ def write_cwt_parameters(
         "qatoms_per_cwt": [
             {
                 "atom_name": "O",
-                "charge_s1": -0.834,
-                "charge_s2": float(ion_info["charge"]),
+                "charge_s1": wm.q_O,
+                "charge_s2": float(ion_param.charge),
                 "type_s1": o_type,
                 "type_s2": ion_type,
                 "softcore_s1": 0,
@@ -477,7 +480,7 @@ def write_cwt_parameters(
             },
             {
                 "atom_name": "H1",
-                "charge_s1": 0.417,
+                "charge_s1": wm.q_H,
                 "charge_s2": 0.0,
                 "type_s1": h_type,
                 "type_s2": "DUM",
@@ -486,7 +489,7 @@ def write_cwt_parameters(
             },
             {
                 "atom_name": "H2",
-                "charge_s1": 0.417,
+                "charge_s1": wm.q_H,
                 "charge_s2": 0.0,
                 "type_s1": h_type,
                 "type_s2": "DUM",

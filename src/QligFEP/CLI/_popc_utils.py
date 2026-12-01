@@ -9,7 +9,7 @@ def atom_element_mapping():
     Returns:
         dict: {atom_name: element_symbol}
     """
-    # Based on AMBER14sb_popc-only.lib atom types and molecular weights
+    # Based on Lipid21 POPC library atom types and molecular weights
     element_mapping = {
         # Carbon atoms (molecular weight ~12.01)
         "C1": "C",

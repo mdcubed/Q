@@ -2,6 +2,7 @@
 
 import argparse
 
+from ..forcefields.registry import default_forcefield
 from ..logger import setup_logger
 from ..openff2Q import OpenFF2Q
 
@@ -94,7 +95,7 @@ def parse_arguments() -> argparse.Namespace:
         "-pff",
         "--protein-forcefield",
         dest="pff",
-        default="AMBER14sb",
+        default=default_forcefield("qparams"),
         help=(
             "To be used with -pcof. Passing a protein forcefield will create both .prm and .lib "
             "files containing the cofactors' and the protein parameters."

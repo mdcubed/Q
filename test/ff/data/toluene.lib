@@ -1,0 +1,49 @@
+{LIG}    ! atoms no 15   total charge 0.000
+
+[info]
+ SYBYLtype RESIDUE
+
+[atoms]
+   1   C1        c1            -0.165
+   2   C2        c2             0.000
+   3   C3        c3            -0.115
+   4   C4        c4            -0.115
+   5   C5        c5            -0.115
+   6   C6        c6            -0.115
+   7   C7        c7            -0.115
+   8   H8        h8             0.055
+   9   H9        h9             0.055
+  10   H10       h10            0.055
+  11   H11       h11            0.115
+  12   H12       h12            0.115
+  13   H13       h13            0.115
+  14   H14       h14            0.115
+  15   H15       h15            0.115
+
+[bonds]
+C1        C2
+C2        C3
+C3        C4
+C4        C5
+C5        C6
+C6        C7
+C7        C2
+C1        H8
+C1        H9
+C1        H10
+C3        H11
+C4        H12
+C5        H13
+C6        H14
+C7        H15
+
+[impropers]
+C1        C2        C3        C7
+C2        C3        C4        H11
+C3        C4        C5        H12
+C4        C5        C6        H13
+C5        C6        C7        H14
+C6        C7        C2        H15
+
+[charge_groups]
+C1 C2 C3 C4 C5 C6 C7 H8 H9 H10 H11 H12 H13 H14 H15
