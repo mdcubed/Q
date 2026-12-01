@@ -12,7 +12,7 @@ from typing import Optional
 
 from ..IO import parse_qprep_total_charge
 from ..logger import logger, setup_logger
-from ..qligfep import normalize_sphere_radius, validate_per_leg_radii
+from ..qligfep import check_qprep_missing_parameters, normalize_sphere_radius, validate_per_leg_radii
 from .parser_base import parse_arguments
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -220,7 +220,12 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
             command = create_call(**call_kwargs)
             logger.info(f"Submitting the command:\n{command}")
             dst = sys_dir / f"FEP_{lig1}_{lig2}"
-            os.system(command)  # noqa: S605 - command built from validated args
+            rc = os.system(command)  # noqa: S605 - command built from validated args
+            if rc not in (0, None):
+                raise RuntimeError(f"qligfep failed (exit {rc}) for {lig1}->{lig2} ({system})")
+            qprep_out_file = temp_dir / "inputfiles" / "qprep.out"
+            if qprep_out_file.is_file():
+                check_qprep_missing_parameters(qprep_out_file, args.FF)
             shutil.move(temp_dir, dst)
 
 

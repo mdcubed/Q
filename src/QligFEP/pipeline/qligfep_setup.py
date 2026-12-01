@@ -27,10 +27,27 @@ import shutil
 import subprocess
 import sys
 
-from QligFEP.forcefields.registry import default_forcefield, list_forcefields
+from QligFEP.forcefields.registry import default_forcefield, get_forcefield, list_forcefields
 
 STAGES = ('align', 'convert', 'sphere', 'ligands', 'network', 'fep')
 FORCE_FIELDS = list_forcefields('qligfep')
+QPREP_MISSING_PARAM_RE = re.compile(
+    r'missing improper|missing torsion|missing bond|missing angle|not found|>{5}\s*ERROR|missing parameters',
+    re.IGNORECASE,
+)
+
+
+def check_qprep_output(qprep_out_path):
+    """Return any missing-parameter or fatal error lines in a qprep output file."""
+    text = Path(qprep_out_path).read_text(encoding='utf-8', errors='replace')
+    return [line.strip() for line in text.splitlines() if QPREP_MISSING_PARAM_RE.search(line)]
+
+
+def resolve_ligand_offxml(ff, ligand_ff=None):
+    """Return explicit ``--ligand-ff`` or the registry ``ligand_offxml`` for ``ff``."""
+    if ligand_ff:
+        return str(ligand_ff)
+    return get_forcefield(ff).ligand_offxml
 JOB_FILES = ('qligfep_setup.slurm',)
 # --neq: the NEQ2 protocol of the tutorials (5 forward + 5 reverse 100 ps switches per replicate)
 NEQ_ARGS = ['--neq', '--neq-reps', '5', '--neq-steps', '50000', '--neq-eq-steps', '1000',
@@ -107,6 +124,8 @@ def parser():
     g.add_argument('--allow-misaligned', action='store_true',
                    help='continue when an edge\'s poses share fewer than half of their core atoms within 0.95 Å')
     g.add_argument('--am1bcc', action='store_true', help='AM1-BCC charges instead of NAGL (slower; for unusual chemistry)')
+    g.add_argument('--ligand-ff', default=None, metavar='OFFXML',
+                   help='OpenFF .offxml for ligand parameterization (defaults to the selected --ff registry ligand_offxml)')
     g.add_argument('--edges', nargs='+', metavar='A:B',
                    help='perturbations as FROM:TO ligand names (default: the single edge for two ligands, LOMAP otherwise)')
     g.add_argument('--network', type=Path, help='existing QligFEP mapping JSON (lomap.json/mapping.json) to use as is')
@@ -200,9 +219,9 @@ class Library:
     """Residues of a Q .lib with elements inferred from the .prm masses."""
 
     def __init__(self, ff):
-        from QligFEP.settings.settings import FF_DIR
+        spec = get_forcefield(ff)
         self.ff = ff
-        self.lib_path, self.prm_path = FF_DIR / (ff + '.lib'), FF_DIR / (ff + '.prm')
+        self.lib_path, self.prm_path = spec.lib, spec.prm
         masses, section = {}, None
         for line in self.prm_path.read_text().splitlines():
             text = line.split('!')[0].strip()
@@ -769,10 +788,8 @@ def load_and_align_intermediates(smi_path, ligands, seed=42):
 
 
 def force_field_vdw_rule(ff):
-    """'geometric' or 'arithmetic' from the [options] of the Q force field's .prm."""
-    from QligFEP.settings.settings import FF_DIR
-    match = re.search(r'^\s*vdw_rule\s+(\w+)', (FF_DIR / (ff + '.prm')).read_text(), re.M)
-    return match.group(1).lower() if match else 'arithmetic'
+    """'geometric' or 'arithmetic' from the force-field registry or .prm [options]."""
+    return get_forcefield(ff).vdw_rule
 
 
 def lj_to_geometric(prm):
@@ -821,9 +838,15 @@ def stage_ligands(args, out, ligands, center):
         single.write(ligand['mol'])
         single.close()
     writer.close()
-    command = ['qparams', '-i', combined.name, '-p', args.nproc] + (['-am1bcc'] if args.am1bcc else [])
+    spec = get_forcefield(args.ff)
+    ligand_offxml = resolve_ligand_offxml(args.ff, getattr(args, 'ligand_ff', None))
+    command = ['qparams', '-i', combined.name, '-p', args.nproc]
+    if ligand_offxml:
+        command += ['-ff', ligand_offxml]
+    if args.am1bcc:
+        command += ['-am1bcc']
     run(command, stage, stage / 'qparams.log')
-    geometric = force_field_vdw_rule(args.ff) == 'geometric'
+    geometric = spec.vdw_rule == 'geometric'
     if geometric:
         for ligand in ligands:
             lj_to_geometric(stage / (ligand['name'] + '.prm'))
@@ -849,7 +872,8 @@ def stage_ligands(args, out, ligands, center):
         distance = float(np.linalg.norm(reference - np.array(center), axis=1).max())
         checks.append({'name': name, 'atoms': len(reference), 'formal_charge': ligand['charge'], 'smiles': ligand['smiles'],
                        'max_dist_from_center': round(distance, 2), 'order_deviation': deviation,
-                       'lj_form': 'A/B (converted)' if geometric else 'R*/eps'})
+                       'lj_form': 'A/B (converted)' if geometric else 'R*/eps',
+                       'ligand_ff': ligand_offxml})
         if distance > args.radius - 5.0:
             log('WARNING: ligand {} reaches {:.1f} Å from the centre (sphere radius {}): too close to the boundary'
                 .format(name, distance, args.radius))
@@ -1093,6 +1117,10 @@ def stage_sphere(args, out, converted, center, poses):
     qprep_out = (stage / 'qprep.out').read_text(errors='replace')
     if 'qprep ended normally' not in text and 'ended normally' not in qprep_out:
         raise RuntimeError('qprep did not end normally; see ' + str(stage / 'qprep.out'))
+    bad_qprep = check_qprep_output(stage / 'qprep.out')
+    if bad_qprep:
+        raise RuntimeError('qprep reported missing parameters/errors in {}:\n  {}'.format(
+            stage / 'qprep.out', '\n  '.join(bad_qprep[:20])))
     # setupFEP writes protein.pdb verbatim and takes all solvent from water.pdb: drop HOH here so the
     # preserved waters are not duplicated, and check they were last (atom/residue offsets).
     processed = (stage / 'protein_processed.pdb').read_text().splitlines()
@@ -1436,9 +1464,14 @@ def stage_fep(args, out, ligands):
                 problems.append('{}: no FEP_submit.sh/run script'.format(directory.relative_to(stage)))
             elif not (inputs / 'eq1.inp').is_file():
                 problems.append('{}: no Q inputs'.format(directory.relative_to(stage)))
-            elif not (inputs / 'dualtop.top').is_file() or not (inputs / 'complexnotexcluded.pdb').is_file() or \
-                    re.search(r'ERROR', (inputs / 'qprep.out').read_text(errors='replace')):
-                problems.append('{}: qprep topology missing or qprep.out reports an ERROR'.format(directory.relative_to(stage)))
+            elif not (inputs / 'dualtop.top').is_file() or not (inputs / 'complexnotexcluded.pdb').is_file():
+                problems.append('{}: qprep topology missing'.format(directory.relative_to(stage)))
+            else:
+                qprep_out_path = inputs / 'qprep.out'
+                bad_qprep = check_qprep_output(qprep_out_path) if qprep_out_path.is_file() else ['qprep.out missing']
+                if bad_qprep or (qprep_out_path.is_file() and re.search(r'ERROR', qprep_out_path.read_text(errors='replace'))):
+                    detail = '; '.join(bad_qprep[:5]) if bad_qprep else 'qprep.out reports an ERROR'
+                    problems.append('{}: {}'.format(directory.relative_to(stage), detail))
     if problems:
         raise RuntimeError('setupFEP did not complete:\n  ' + '\n  '.join(problems) + '\nsee ' + str(stage / 'setupFEP.log'))
     legs = {leg: sorted(p.name for p in (stage / leg).glob('FEP_*')) for leg in legs_dirs}

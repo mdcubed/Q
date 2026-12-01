@@ -20,7 +20,7 @@ import numpy as np
 from scipy.optimize import brentq
 from scipy.special import logsumexp
 
-from QligFEP.forcefields.registry import default_forcefield, list_forcefields
+from QligFEP.forcefields.registry import default_forcefield, get_forcefield, list_forcefields
 from QligFEP.settings.settings import CLUSTER_DICT
 
 from ..cache import ProjectCache
@@ -32,6 +32,15 @@ WORK_TAIL_BYTES = 256 * 1024
 
 QLIGFEP_FORCE_FIELDS: Tuple[str, ...] = list_forcefields("qligfep")
 QLIGFEP_FORCE_FIELD: str = default_forcefield("qligfep")
+
+
+def qligfep_forcefield_options() -> List[Dict[str, str]]:
+    """Return QligFEP force-field dropdown options sourced from the registry with status."""
+    options: List[Dict[str, str]] = []
+    for ff_id in list_forcefields("qligfep"):
+        spec = get_forcefield(ff_id)
+        options.append({"label": f"{spec.id} ({spec.status})", "value": spec.id})
+    return options
 
 ESTIMATOR_LABELS = {
     "dGbar": "BAR",
