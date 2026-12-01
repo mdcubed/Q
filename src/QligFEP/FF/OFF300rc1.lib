@@ -1,0 +1,4415 @@
+*---- QligFEP provenance -------------------------------------------------------
+* Generated : by QligFEP 2.1.0, git db8498d7a1f8
+* Generator : scripts/build_rosemary_library.py
+* Date      : 2026-11-02, 00:00:00 UTC
+* ForceField: openff_unconstrained-3.0.0-rc1.offxml
+* OFFXML_SHA256: 576d670323deb7c9d5c00a6ff0b98c2fcf433ef6aaf2411b6087ea337cad960d
+* Toolkit   : 0.19.0
+* Interchange: 0.5.5
+* NAGL      : 0.6.1
+* NAGL_Model: openff-gnn-am1bcc-1.0.0.pt
+* TypedSummary: 212 atom_types, 472 bonds, 1451 angles, 6555 torsion_lines, 561 impropers
+*--------------------------------------------------------------------------------
+{ACE} ! charge: 0.000000; raw_nagl_residual: +0.080336 [RESIDUAL>0.05]
+    [atoms]
+          1  H1     R03M         0.053497
+          2  CH3    R013        -0.189456
+          3  H2     R03M         0.053497
+          4  H3     R03M         0.053497
+          5  C      R000         0.651729
+          6  O      R05F        -0.622764
+    [bonds]
+        H1    CH3
+        CH3   H2
+        CH3   H3
+        CH3   C
+        C     O
+    [impropers]
+        C     CH3   O     +N
+        C     O     +N    CH3
+        C     +N    CH3   O
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NHE} ! charge: 0.000000; raw_nagl_residual: -0.045320
+    [atoms]
+          1  N      R04K        -0.664770
+          2  HN1    R040         0.332385
+          3  HN2    R040         0.332385
+    [bonds]
+        N     HN1
+        N     HN2
+    [impropers]
+        N     -C    HN1   HN2
+        N     HN1   HN2   -C
+        N     HN2   -C    HN1
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{NME} ! charge: 0.000000; raw_nagl_residual: -0.038842
+    [atoms]
+          1  N      R04L        -0.569182
+          2  H      R041         0.320587
+          3  C      R014         0.088957
+          4  H1     R03S         0.053213
+          5  H2     R03S         0.053213
+          6  H3     R03S         0.053212
+    [bonds]
+        N     H
+        N     C
+        C     H1
+        C     H2
+        C     H3
+    [impropers]
+        N     -C    H     C
+        N     H     C     -C
+        N     C     -C    H
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{ALA} ! charge: 0.000000; raw_nagl_residual: -0.041494
+    [atoms]
+          1  N      R04M        -0.563723
+          2  H      R042         0.325639
+          3  CA     R015         0.045547
+          4  HA     R03T         0.089618
+          5  CB     R016        -0.105959
+          6  HB1    R03N         0.055396
+          7  HB2    R03N         0.055395
+          8  HB3    R03N         0.055395
+          9  C      R001         0.647221
+         10  O      R05G        -0.604529
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB1
+        CB    HB2
+        CB    HB3
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{ARG} ! charge: 1.000000; raw_nagl_residual: -0.098710 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R04M        -0.560702
+          2  H      R042         0.326445
+          3  CA     R015         0.046126
+          4  HA     R03T         0.092964
+          5  CB     R016        -0.098668
+          6  HB2    R03N         0.072290
+          7  HB3    R03N         0.072290
+          8  CG     R017        -0.101500
+          9  HG2    R03N         0.074252
+         10  HG3    R03N         0.074252
+         11  CD     R018         0.026784
+         12  HD2    R03S         0.078270
+         13  HD3    R03S         0.078270
+         14  NE     R04N        -0.386483
+         15  HE     R043         0.323864
+         16  CZ     R002         0.515493
+         17  NH1    R04O        -0.505090
+         18  HH11   R044         0.329879
+         19  HH12   R044         0.329879
+         20  NH2    R04P        -0.505090
+         21  HH21   R045         0.329879
+         22  HH22   R045         0.329879
+         23  C      R001         0.644357
+         24  O      R05G        -0.587640
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG2
+        CG    HG3
+        CG    CD
+        CD    HD2
+        CD    HD3
+        CD    NE
+        NE    HE
+        NE    CZ
+        CZ    NH1
+        CZ    NH2
+        NH1   HH11
+        NH1   HH12
+        NH2   HH21
+        NH2   HH22
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        NE    CD    HE    CZ
+        NE    HE    CZ    CD
+        NE    CZ    CD    HE
+        CZ    NE    NH1   NH2
+        CZ    NH1   NH2   NE
+        CZ    NH2   NE    NH1
+        NH1   CZ    HH11  HH12
+        NH1   HH11  HH12  CZ
+        NH1   HH12  CZ    HH11
+        NH2   CZ    HH21  HH22
+        NH2   HH21  HH22  CZ
+        NH2   HH22  CZ    HH21
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{ARN} ! charge: 0.000000; raw_nagl_residual: -0.049008
+    [atoms]
+          1  N      R04M        -0.563656
+          2  H      R042         0.321139
+          3  CA     R015         0.044130
+          4  HA     R03T         0.087819
+          5  CB     R016        -0.095254
+          6  HB2    R03N         0.064096
+          7  HB3    R03N         0.064096
+          8  CG     R017        -0.099600
+          9  HG2    R03N         0.055236
+         10  HG3    R03N         0.055236
+         11  CD     R019         0.197481
+         12  HD2    R03S         0.058560
+         13  HD3    R03S         0.058560
+         14  NE     R04Q        -0.815048
+         15  HE     R046         0.388289
+         16  CZ     R003         0.754305
+         17  NH1    R04R        -0.932823
+         18  HH11   R047         0.396107
+         19  HH12   R047         0.396107
+         20  NH2    R04S        -0.863201
+         21  HH21   R048         0.388273
+         22  C      R001         0.638097
+         23  O      R05G        -0.597949
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG2
+        CG    HG3
+        CG    CD
+        CD    HD2
+        CD    HD3
+        CD    NE
+        NE    HE
+        NE    CZ
+        CZ    NH1
+        CZ    NH2
+        NH1   HH11
+        NH1   HH12
+        NH2   HH21
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        NE    CD    HE    CZ
+        NE    HE    CZ    CD
+        NE    CZ    CD    HE
+        CZ    NE    NH1   NH2
+        CZ    NH1   NH2   NE
+        CZ    NH2   NE    NH1
+        NH1   CZ    HH11  HH12
+        NH1   HH11  HH12  CZ
+        NH1   HH12  CZ    HH11
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{ASH} ! charge: 0.000000; raw_nagl_residual: -0.071804 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R04M        -0.558642
+          2  H      R042         0.322569
+          3  CA     R01A         0.059787
+          4  HA     R03T         0.113951
+          5  CB     R01B        -0.140561
+          6  HB2    R03M         0.099394
+          7  HB3    R03M         0.099394
+          8  CG     R004         0.643413
+          9  OD1    R05H        -0.538275
+         10  OD2    R05T        -0.600939
+         11  HD2    R04J         0.452351
+         12  C      R001         0.644465
+         13  O      R05G        -0.596907
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    OD1
+        CG    OD2
+        OD2   HD2
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CG    CB    OD1   OD2
+        CG    OD1   OD2   CB
+        CG    OD2   CB    OD1
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{ASN} ! charge: 0.000000; raw_nagl_residual: -0.063331 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R04M        -0.555360
+          2  H      R042         0.319488
+          3  CA     R01C         0.065695
+          4  HA     R03T         0.121118
+          5  CB     R01D        -0.170835
+          6  HB2    R03M         0.084067
+          7  HB3    R03M         0.084067
+          8  CG     R005         0.664943
+          9  OD1    R05I        -0.605204
+         10  ND2    R04T        -0.673045
+         11  HD21   R040         0.317458
+         12  HD22   R040         0.317458
+         13  C      R001         0.639678
+         14  O      R05G        -0.609528
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    OD1
+        CG    ND2
+        ND2   HD21
+        ND2   HD22
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CG    CB    OD1   ND2
+        CG    OD1   ND2   CB
+        CG    ND2   CB    OD1
+        ND2   CG    HD21  HD22
+        ND2   HD21  HD22  CG
+        ND2   HD22  CG    HD21
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{ASP} ! charge: -1.000000; raw_nagl_residual: +0.060935 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R04M        -0.552160
+          2  H      R042         0.300992
+          3  CA     R01E         0.087832
+          4  HA     R03T         0.098534
+          5  CB     R01F        -0.220119
+          6  HB2    R03O         0.036503
+          7  HB3    R03O         0.036503
+          8  CG     R006         0.912360
+          9  OD1    R05J        -0.839425
+         10  OD2    R05J        -0.839425
+         11  C      R001         0.647769
+         12  O      R05G        -0.669364
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    OD1
+        CG    OD2
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CG    CB    OD1   OD2
+        CG    OD1   OD2   CB
+        CG    OD2   CB    OD1
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{CYM} ! charge: -1.000000; raw_nagl_residual: +0.164568 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R04M        -0.574672
+          2  H      R042         0.288544
+          3  CA     R015        -0.038113
+          4  HA     R03T         0.056114
+          5  CB     R016         0.333522
+          6  HB3    R03U        -0.046272
+          7  HB2    R03U        -0.046272
+          8  SG     R05V        -0.955654
+          9  C      R001         0.631952
+         10  O      R05G        -0.649149
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB3
+        CB    HB2
+        CB    SG
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{CYS} ! charge: 0.000000; raw_nagl_residual: -0.051624 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R04M        -0.565227
+          2  H      R042         0.327410
+          3  CA     R015         0.055395
+          4  HA     R03T         0.096768
+          5  CB     R016        -0.022902
+          6  HB2    R03U         0.090687
+          7  HB3    R03U         0.090687
+          8  SG     R05V        -0.331335
+          9  HG     R03E         0.199720
+         10  C      R001         0.649130
+         11  O      R05G        -0.590333
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    SG
+        SG    HG
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{CYX} ! charge: 0.000000; raw_nagl_residual: -0.061172 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R04U        -0.564257
+          2  H      R049         0.329501
+          3  CA     R01G         0.056165
+          4  HA     R03T         0.107836
+          5  CB     R016        -0.036931
+          6  HB2    R03U         0.095362
+          7  HB3    R03U         0.095362
+          8  SG     R05V        -0.140362
+          9  C      R007         0.650156
+         10  O      R05K        -0.592832
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    SG
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{GLH} ! charge: 0.000000; raw_nagl_residual: -0.053167 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R04M        -0.556327
+          2  H      R042         0.322098
+          3  CA     R015         0.035516
+          4  HA     R03T         0.091221
+          5  CB     R016        -0.086963
+          6  HB2    R03N         0.084031
+          7  HB3    R03N         0.084031
+          8  CG     R01H        -0.134508
+          9  HG2    R03M         0.088721
+         10  HG3    R03M         0.088720
+         11  CD     R004         0.644673
+         12  OE1    R05H        -0.543249
+         13  OE2    R05T        -0.608336
+         14  HE2    R04J         0.447269
+         15  C      R001         0.639347
+         16  O      R05G        -0.596244
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG2
+        CG    HG3
+        CG    CD
+        CD    OE1
+        CD    OE2
+        OE2   HE2
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CD    CG    OE1   OE2
+        CD    OE1   OE2   CG
+        CD    OE2   CG    OE1
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{GLN} ! charge: 0.000000; raw_nagl_residual: -0.043590
+    [atoms]
+          1  N      R04M        -0.556923
+          2  H      R042         0.321228
+          3  CA     R015         0.037508
+          4  HA     R03T         0.089942
+          5  CB     R016        -0.082247
+          6  HB2    R03N         0.081341
+          7  HB3    R03N         0.081341
+          8  CG     R01I        -0.164650
+          9  HG2    R03M         0.068789
+         10  HG3    R03M         0.068788
+         11  CD     R005         0.668924
+         12  OE1    R05I        -0.598805
+         13  NE2    R04T        -0.682705
+         14  HE21   R040         0.313065
+         15  HE22   R040         0.313065
+         16  C      R001         0.640298
+         17  O      R05G        -0.598959
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG2
+        CG    HG3
+        CG    CD
+        CD    OE1
+        CD    NE2
+        NE2   HE21
+        NE2   HE22
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CD    CG    OE1   NE2
+        CD    OE1   NE2   CG
+        CD    NE2   CG    OE1
+        NE2   CD    HE21  HE22
+        NE2   HE21  HE22  CD
+        NE2   HE22  CD    HE21
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{GLU} ! charge: -1.000000; raw_nagl_residual: +0.028323
+    [atoms]
+          1  N      R04M        -0.554153
+          2  H      R042         0.310436
+          3  CA     R015         0.052072
+          4  HA     R03T         0.091808
+          5  CB     R01J        -0.084767
+          6  HB2    R03N         0.065338
+          7  HB3    R03N         0.065338
+          8  CG     R01K        -0.208793
+          9  HG2    R03O         0.023617
+         10  HG3    R03O         0.023617
+         11  CD     R006         0.915828
+         12  OE1    R05J        -0.837149
+         13  OE2    R05J        -0.837149
+         14  C      R001         0.627360
+         15  O      R05G        -0.653403
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG2
+        CG    HG3
+        CG    CD
+        CD    OE1
+        CD    OE2
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CD    CG    OE1   OE2
+        CD    OE1   OE2   CG
+        CD    OE2   CG    OE1
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{GLY} ! charge: 0.000000; raw_nagl_residual: -0.041182
+    [atoms]
+          1  N      R04V        -0.560189
+          2  H      R04A         0.327764
+          3  CA     R01L         0.030961
+          4  HA2    R03T         0.076316
+          5  HA3    R03T         0.076316
+          6  C      R008         0.642642
+          7  O      R05L        -0.593810
+    [bonds]
+        N     H
+        N     CA
+        CA    HA2
+        CA    HA3
+        CA    C
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{HID} ! charge: 0.000000; raw_nagl_residual: -0.051690 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R04M        -0.562257
+          2  H      R042         0.316743
+          3  CA     R01M         0.035980
+          4  HA     R03T         0.094871
+          5  CB     R01N        -0.014765
+          6  HB2    R03P         0.077279
+          7  HB3    R03P         0.077278
+          8  CG     R009        -0.245093
+          9  ND1    R04W        -0.312441
+         10  HD1    R04B         0.307055
+         11  CE1    R00A         0.406417
+         12  HE1    R03I         0.065204
+         13  NE2    R04X        -0.660230
+         14  CD2    R00B         0.317609
+         15  HD2    R03K         0.048156
+         16  C      R001         0.650497
+         17  O      R05G        -0.602303
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    ND1
+        CG    CD2
+        ND1   HD1
+        ND1   CE1
+        CE1   HE1
+        CE1   NE2
+        NE2   CD2
+        CD2   HD2
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CG    CB    ND1   CD2
+        CG    ND1   CD2   CB
+        CG    CD2   CB    ND1
+        ND1   CG    HD1   CE1
+        ND1   HD1   CE1   CG
+        ND1   CE1   CG    HD1
+        CD2   CG    NE2   HD2
+        CD2   NE2   HD2   CG
+        CD2   HD2   CG    NE2
+        CE1   ND1   HE1   NE2
+        CE1   HE1   NE2   ND1
+        CE1   NE2   ND1   HE1
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{HIE} ! charge: 0.000000; raw_nagl_residual: -0.037840
+    [atoms]
+          1  N      R04M        -0.560431
+          2  H      R042         0.316190
+          3  CA     R01O         0.040965
+          4  HA     R03T         0.094490
+          5  CB     R01P        -0.105464
+          6  HB2    R03P         0.073761
+          7  HB3    R03P         0.073761
+          8  CG     R00C         0.290254
+          9  ND1    R04Y        -0.654803
+         10  CE1    R00D         0.398765
+         11  HE1    R03I         0.065743
+         12  NE2    R04Z        -0.320219
+         13  HE2    R04C         0.305090
+         14  CD2    R00E        -0.240650
+         15  HD2    R03L         0.180599
+         16  C      R001         0.648600
+         17  O      R05G        -0.606651
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    ND1
+        CG    CD2
+        ND1   CE1
+        CE1   HE1
+        CE1   NE2
+        NE2   HE2
+        NE2   CD2
+        CD2   HD2
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CG    CB    ND1   CD2
+        CG    ND1   CD2   CB
+        CG    CD2   CB    ND1
+        CD2   CG    NE2   HD2
+        CD2   NE2   HD2   CG
+        CD2   HD2   CG    NE2
+        CE1   ND1   HE1   NE2
+        CE1   HE1   NE2   ND1
+        CE1   NE2   ND1   HE1
+        NE2   CE1   HE2   CD2
+        NE2   HE2   CD2   CE1
+        NE2   CD2   CE1   HE2
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{HIP} ! charge: 1.000000; raw_nagl_residual: -0.137274 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R04M        -0.562621
+          2  H      R042         0.327942
+          3  CA     R01M         0.056507
+          4  HA     R03T         0.104587
+          5  CB     R01N        -0.039107
+          6  HB2    R03P         0.102288
+          7  HB3    R03P         0.102288
+          8  CG     R009        -0.021292
+          9  ND1    R050        -0.138496
+         10  HD1    R04B         0.362808
+         11  CE1    R00F         0.005665
+         12  HE1    R03J         0.262120
+         13  NE2    R051        -0.123374
+         14  HE2    R04D         0.358393
+         15  CD2    R00G        -0.107494
+         16  HD2    R03K         0.244500
+         17  C      R001         0.658508
+         18  O      R05G        -0.593222
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    ND1
+        CG    CD2
+        ND1   HD1
+        ND1   CE1
+        CE1   HE1
+        CE1   NE2
+        NE2   HE2
+        NE2   CD2
+        CD2   HD2
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CG    CB    ND1   CD2
+        CG    ND1   CD2   CB
+        CG    CD2   CB    ND1
+        ND1   CG    HD1   CE1
+        ND1   HD1   CE1   CG
+        ND1   CE1   CG    HD1
+        CD2   CG    NE2   HD2
+        CD2   NE2   HD2   CG
+        CD2   HD2   CG    NE2
+        CE1   ND1   HE1   NE2
+        CE1   HE1   NE2   ND1
+        CE1   NE2   ND1   HE1
+        NE2   CE1   HE2   CD2
+        NE2   HE2   CD2   CE1
+        NE2   CD2   CE1   HE2
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{HYP} ! charge: 0.000000; raw_nagl_residual: -0.044867
+    [atoms]
+          1  N      R052        -0.471024
+          2  CD     R01Q         0.092070
+          3  HD22   R03U         0.063389
+          4  HD23   R03U         0.063389
+          5  CG     R01R         0.129245
+          6  HG     R03U         0.050473
+          7  OD1    R05T        -0.575156
+          8  HD1    R04J         0.408492
+          9  CB     R01S        -0.114543
+         10  HB2    R03N         0.078152
+         11  HB3    R03N         0.078152
+         12  CA     R01T         0.056386
+         13  HA     R03V         0.073527
+         14  C      R00H         0.646321
+         15  O      R05G        -0.578873
+    [bonds]
+        N     CD
+        N     CA
+        CD    HD22
+        CD    HD23
+        CD    CG
+        CG    HG
+        CG    OD1
+        CG    CB
+        OD1   HD1
+        CB    HB2
+        CB    HB3
+        CB    CA
+        CA    HA
+        CA    C
+        C     O
+    [impropers]
+        N     -C    CD    CA
+        N     CD    CA    -C
+        N     CA    -C    CD
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{ILE} ! charge: 0.000000; raw_nagl_residual: -0.035604
+    [atoms]
+          1  N      R053        -0.565266
+          2  H      R042         0.319071
+          3  CA     R01U         0.055169
+          4  HA     R03T         0.087153
+          5  CB     R01V        -0.073482
+          6  HB     R03N         0.063498
+          7  CG2    R01W        -0.095807
+          8  HG21   R03N         0.043887
+          9  HG22   R03N         0.043887
+         10  HG23   R03N         0.043887
+         11  CG1    R01W        -0.084164
+         12  HG12   R03N         0.047147
+         13  HG13   R03N         0.047147
+         14  CD1    R01W        -0.090226
+         15  HD11   R03N         0.037961
+         16  HD12   R03N         0.037961
+         17  HD13   R03N         0.037961
+         18  C      R00I         0.639693
+         19  O      R05G        -0.595477
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB
+        CB    CG2
+        CB    CG1
+        CG2   HG21
+        CG2   HG22
+        CG2   HG23
+        CG1   HG12
+        CG1   HG13
+        CG1   CD1
+        CD1   HD11
+        CD1   HD12
+        CD1   HD13
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{LEU} ! charge: 0.000000; raw_nagl_residual: -0.034846
+    [atoms]
+          1  N      R04M        -0.555129
+          2  H      R042         0.319167
+          3  CA     R015         0.041753
+          4  HA     R03T         0.090541
+          5  CB     R016        -0.092083
+          6  HB2    R03N         0.061322
+          7  HB3    R03N         0.061322
+          8  CG     R01W        -0.071825
+          9  HG     R03N         0.055196
+         10  CD1    R01W        -0.088253
+         11  HD11   R03N         0.038339
+         12  HD12   R03N         0.038339
+         13  HD13   R03N         0.038339
+         14  CD2    R01W        -0.088253
+         15  HD21   R03N         0.038339
+         16  HD22   R03N         0.038339
+         17  HD23   R03N         0.038338
+         18  C      R001         0.634926
+         19  O      R05G        -0.598717
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG
+        CG    CD1
+        CG    CD2
+        CD1   HD11
+        CD1   HD12
+        CD1   HD13
+        CD2   HD21
+        CD2   HD22
+        CD2   HD23
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{LYN} ! charge: 0.000000; raw_nagl_residual: -0.038489
+    [atoms]
+          1  N      R04M        -0.565472
+          2  H      R042         0.320407
+          3  CA     R015         0.045371
+          4  HA     R03T         0.085977
+          5  CB     R016        -0.095838
+          6  HB2    R03N         0.059970
+          7  HB3    R03N         0.059970
+          8  CG     R01W        -0.075961
+          9  HG2    R03N         0.047971
+         10  HG3    R03N         0.047971
+         11  CD     R01X        -0.094688
+         12  HD2    R03N         0.049023
+         13  HD3    R03N         0.049023
+         14  CE     R01Y         0.171274
+         15  HE2    R03W         0.032651
+         16  HE3    R03W         0.032651
+         17  NZ     R054        -0.918002
+         18  HZ2    R04E         0.355598
+         19  HZ3    R04E         0.355598
+         20  C      R001         0.637322
+         21  O      R05G        -0.600816
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG2
+        CG    HG3
+        CG    CD
+        CD    HD2
+        CD    HD3
+        CD    CE
+        CE    HE2
+        CE    HE3
+        CE    NZ
+        NZ    HZ2
+        NZ    HZ3
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{LYS} ! charge: 1.000000; raw_nagl_residual: -0.091153 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R04M        -0.558310
+          2  H      R042         0.327106
+          3  CA     R015         0.055122
+          4  HA     R03T         0.094676
+          5  CB     R016        -0.098658
+          6  HB2    R03N         0.070916
+          7  HB3    R03N         0.070916
+          8  CG     R01W        -0.086919
+          9  HG2    R03N         0.068082
+         10  HG3    R03N         0.068082
+         11  CD     R01Z        -0.106845
+         12  HD2    R03N         0.077896
+         13  HD3    R03N         0.077896
+         14  CE     R020         0.096386
+         15  HE2    R03Z         0.118450
+         16  HE3    R03Z         0.118450
+         17  NZ     R055        -0.834588
+         18  HZ1    R04F         0.463819
+         19  HZ2    R04F         0.463819
+         20  HZ3    R04F         0.463819
+         21  C      R001         0.644001
+         22  O      R05G        -0.594116
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG2
+        CG    HG3
+        CG    CD
+        CD    HD2
+        CD    HD3
+        CD    CE
+        CE    HE2
+        CE    HE3
+        CE    NZ
+        NZ    HZ1
+        NZ    HZ2
+        NZ    HZ3
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{MET} ! charge: 0.000000; raw_nagl_residual: -0.048333
+    [atoms]
+          1  N      R04M        -0.559422
+          2  H      R042         0.321317
+          3  CA     R015         0.043029
+          4  HA     R03T         0.089006
+          5  CB     R016        -0.087337
+          6  HB2    R03N         0.069729
+          7  HB3    R03N         0.069729
+          8  CG     R01W        -0.022285
+          9  HG2    R03U         0.072833
+         10  HG3    R03U         0.072833
+         11  SD     R05V        -0.270138
+         12  CE     R01W        -0.036703
+         13  HE1    R03U         0.063833
+         14  HE2    R03U         0.063833
+         15  HE3    R03U         0.063833
+         16  C      R001         0.641254
+         17  O      R05G        -0.595344
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG2
+        CG    HG3
+        CG    SD
+        SD    CE
+        CE    HE1
+        CE    HE2
+        CE    HE3
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{PHE} ! charge: 0.000000; raw_nagl_residual: -0.042214
+    [atoms]
+          1  N      R04M        -0.560882
+          2  H      R042         0.313656
+          3  CA     R021         0.040713
+          4  HA     R03T         0.094599
+          5  CB     R022        -0.046880
+          6  HB2    R03Q         0.068591
+          7  HB3    R03Q         0.068591
+          8  CG     R00J        -0.088210
+          9  CD1    R00K        -0.116973
+         10  HD1    R03F         0.136417
+         11  CE1    R00L        -0.119973
+         12  HE1    R03G         0.132819
+         13  CZ     R00M        -0.131978
+         14  HZ     R03G         0.135075
+         15  CE2    R00L        -0.119973
+         16  HE2    R03G         0.132819
+         17  CD2    R00K        -0.116972
+         18  HD2    R03F         0.136417
+         19  C      R001         0.644691
+         20  O      R05G        -0.602547
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    CD1
+        CG    CD2
+        CD1   HD1
+        CD1   CE1
+        CE1   HE1
+        CE1   CZ
+        CZ    HZ
+        CZ    CE2
+        CE2   HE2
+        CE2   CD2
+        CD2   HD2
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CG    CB    CD1   CD2
+        CG    CD1   CD2   CB
+        CG    CD2   CB    CD1
+        CD1   CG    HD1   CE1
+        CD1   HD1   CE1   CG
+        CD1   CE1   CG    HD1
+        CD2   CG    CE2   HD2
+        CD2   CE2   HD2   CG
+        CD2   HD2   CG    CE2
+        CE1   CD1   HE1   CZ
+        CE1   HE1   CZ    CD1
+        CE1   CZ    CD1   HE1
+        CZ    CE1   HZ    CE2
+        CZ    HZ    CE2   CE1
+        CZ    CE2   CE1   HZ
+        CE2   CZ    HE2   CD2
+        CE2   HE2   CD2   CZ
+        CE2   CD2   CZ    HE2
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{PRO} ! charge: 0.000000; raw_nagl_residual: -0.039770
+    [atoms]
+          1  N      R052        -0.467365
+          2  CD     R01Q         0.103622
+          3  HD2    R03U         0.051936
+          4  HD3    R03U         0.051936
+          5  CG     R01R        -0.091794
+          6  HG2    R03N         0.060648
+          7  HG3    R03N         0.060648
+          8  CB     R01S        -0.091075
+          9  HB2    R03N         0.065985
+         10  HB3    R03N         0.065985
+         11  CA     R01T         0.051109
+         12  HA     R03V         0.081316
+         13  C      R00H         0.638440
+         14  O      R05G        -0.581391
+    [bonds]
+        N     CD
+        N     CA
+        CD    HD2
+        CD    HD3
+        CD    CG
+        CG    HG2
+        CG    HG3
+        CG    CB
+        CB    HB2
+        CB    HB3
+        CB    CA
+        CA    HA
+        CA    C
+        C     O
+    [impropers]
+        N     -C    CD    CA
+        N     CD    CA    -C
+        N     CA    -C    CD
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{SER} ! charge: 0.000000; raw_nagl_residual: -0.037414
+    [atoms]
+          1  N      R04M        -0.563790
+          2  H      R042         0.326400
+          3  CA     R015         0.049895
+          4  HA     R03T         0.102693
+          5  CB     R016         0.117901
+          6  HB2    R03U         0.044756
+          7  HB3    R03U         0.044756
+          8  OG     R05T        -0.594053
+          9  HG     R04J         0.415284
+         10  C      R001         0.648192
+         11  O      R05G        -0.592034
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    OG
+        OG    HG
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{THR} ! charge: 0.000000; raw_nagl_residual: -0.030185
+    [atoms]
+          1  N      R053        -0.552798
+          2  H      R042         0.326269
+          3  CA     R01U         0.042822
+          4  HA     R03T         0.098958
+          5  CB     R01V         0.138883
+          6  HB     R03U         0.047949
+          7  CG2    R01W        -0.131091
+          8  HG21   R03N         0.051172
+          9  HG22   R03N         0.051172
+         10  HG23   R03N         0.051172
+         11  OG1    R05T        -0.591473
+         12  HG1    R04J         0.412963
+         13  C      R00I         0.641801
+         14  O      R05G        -0.587799
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB
+        CB    CG2
+        CB    OG1
+        CG2   HG21
+        CG2   HG22
+        CG2   HG23
+        OG1   HG1
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{TRP} ! charge: 0.000000; raw_nagl_residual: -0.038199
+    [atoms]
+          1  N      R04M        -0.563118
+          2  H      R042         0.314383
+          3  CA     R023         0.036632
+          4  HA     R03T         0.088436
+          5  CB     R024        -0.024858
+          6  HB2    R03R         0.068407
+          7  HB3    R03R         0.068407
+          8  CG     R00N        -0.140594
+          9  CD1    R00O         0.010201
+         10  HD1    R03L         0.168781
+         11  NE1    R056        -0.576514
+         12  HE1    R04G         0.453433
+         13  CE2    R00P         0.091813
+         14  CZ2    R00Q        -0.151002
+         15  HZ2    R03G         0.135409
+         16  CH2    R00R        -0.110027
+         17  HH2    R03G         0.133562
+         18  CZ3    R00M        -0.159315
+         19  HZ3    R03G         0.132005
+         20  CE3    R00S        -0.074895
+         21  HE3    R03G         0.138327
+         22  CD2    R00T        -0.080313
+         23  C      R001         0.648675
+         24  O      R05G        -0.607835
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    CD1
+        CG    CD2
+        CD1   HD1
+        CD1   NE1
+        NE1   HE1
+        NE1   CE2
+        CE2   CZ2
+        CE2   CD2
+        CZ2   HZ2
+        CZ2   CH2
+        CH2   HH2
+        CH2   CZ3
+        CZ3   HZ3
+        CZ3   CE3
+        CE3   HE3
+        CE3   CD2
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CG    CB    CD1   CD2
+        CG    CD1   CD2   CB
+        CG    CD2   CB    CD1
+        CD1   CG    HD1   NE1
+        CD1   HD1   NE1   CG
+        CD1   NE1   CG    HD1
+        CD2   CG    CE2   CE3
+        CD2   CE2   CE3   CG
+        CD2   CE3   CG    CE2
+        NE1   CD1   HE1   CE2
+        NE1   HE1   CE2   CD1
+        NE1   CE2   CD1   HE1
+        CE2   NE1   CZ2   CD2
+        CE2   CZ2   CD2   NE1
+        CE2   CD2   NE1   CZ2
+        CZ2   CE2   HZ2   CH2
+        CZ2   HZ2   CH2   CE2
+        CZ2   CH2   CE2   HZ2
+        CH2   CZ2   HH2   CZ3
+        CH2   HH2   CZ3   CZ2
+        CH2   CZ3   CZ2   HH2
+        CZ3   CH2   HZ3   CE3
+        CZ3   HZ3   CE3   CH2
+        CZ3   CE3   CH2   HZ3
+        CE3   CZ3   HE3   CD2
+        CE3   HE3   CD2   CZ3
+        CE3   CD2   CZ3   HE3
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{TYR} ! charge: 0.000000; raw_nagl_residual: -0.040638
+    [atoms]
+          1  N      R04M        -0.561189
+          2  H      R042         0.313349
+          3  CA     R021         0.039921
+          4  HA     R03T         0.094292
+          5  CB     R022        -0.040991
+          6  HB2    R03Q         0.067648
+          7  HB3    R03Q         0.067648
+          8  CG     R00J        -0.118449
+          9  CD1    R00K        -0.082893
+         10  HD1    R03F         0.136503
+         11  CE1    R00L        -0.175342
+         12  HE1    R03G         0.143806
+         13  CZ     R00U         0.125048
+         14  OH     R05T        -0.494715
+         15  HH     R04J         0.421760
+         16  CE2    R00L        -0.175342
+         17  HE2    R03G         0.143806
+         18  CD2    R00K        -0.082893
+         19  HD2    R03F         0.136503
+         20  C      R001         0.644384
+         21  O      R05G        -0.602854
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    CD1
+        CG    CD2
+        CD1   HD1
+        CD1   CE1
+        CE1   HE1
+        CE1   CZ
+        CZ    OH
+        CZ    CE2
+        OH    HH
+        CE2   HE2
+        CE2   CD2
+        CD2   HD2
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CG    CB    CD1   CD2
+        CG    CD1   CD2   CB
+        CG    CD2   CB    CD1
+        CD1   CG    HD1   CE1
+        CD1   HD1   CE1   CG
+        CD1   CE1   CG    HD1
+        CD2   CG    CE2   HD2
+        CD2   CE2   HD2   CG
+        CD2   HD2   CG    CE2
+        CE1   CD1   HE1   CZ
+        CE1   HE1   CZ    CD1
+        CE1   CZ    CD1   HE1
+        CZ    CE1   OH    CE2
+        CZ    OH    CE2   CE1
+        CZ    CE2   CE1   OH
+        CE2   CZ    HE2   CD2
+        CE2   HE2   CD2   CZ
+        CE2   CD2   CZ    HE2
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{VAL} ! charge: 0.000000; raw_nagl_residual: -0.033678
+    [atoms]
+          1  N      R053        -0.567366
+          2  H      R042         0.321489
+          3  CA     R01U         0.062515
+          4  HA     R03T         0.085556
+          5  CB     R01V        -0.082227
+          6  HB     R03N         0.066368
+          7  CG1    R01W        -0.095494
+          8  HG11   R03N         0.043341
+          9  HG12   R03N         0.043341
+         10  HG13   R03N         0.043341
+         11  CG2    R01W        -0.095494
+         12  HG21   R03N         0.043341
+         13  HG22   R03N         0.043341
+         14  HG23   R03N         0.043341
+         15  C      R00I         0.640389
+         16  O      R05G        -0.595782
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB
+        CB    CG1
+        CB    CG2
+        CG1   HG11
+        CG1   HG12
+        CG1   HG13
+        CG2   HG21
+        CG2   HG22
+        CG2   HG23
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{NALA} ! charge: 1.000000; raw_nagl_residual: -0.088748 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.825734
+          2  H1     R04H         0.473970
+          3  H2     R04H         0.473970
+          4  H3     R04H         0.473970
+          5  CA     R025         0.050915
+          6  HA     R03Z         0.129297
+          7  CB     R026        -0.122126
+          8  HB1    R03N         0.095915
+          9  HB2    R03N         0.095914
+         10  HB3    R03N         0.095914
+         11  C      R00V         0.644892
+         12  O      R05M        -0.586897
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB1
+        CB    HB2
+        CB    HB3
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NARG} ! charge: 2.000000; raw_nagl_residual: -0.096353 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.841091
+          2  H1     R04H         0.471972
+          3  H2     R04H         0.471972
+          4  H3     R04H         0.471972
+          5  CA     R025         0.055232
+          6  HA     R03Z         0.116923
+          7  CB     R026        -0.103856
+          8  HB2    R03N         0.099058
+          9  HB3    R03N         0.099058
+         10  CG     R017        -0.097100
+         11  HG2    R03N         0.070757
+         12  HG3    R03N         0.070757
+         13  CD     R018         0.028242
+         14  HD2    R03S         0.088827
+         15  HD3    R03S         0.088827
+         16  NE     R04N        -0.394924
+         17  HE     R043         0.324126
+         18  CZ     R002         0.556959
+         19  NH1    R04O        -0.502252
+         20  HH11   R044         0.332716
+         21  HH12   R044         0.332716
+         22  NH2    R04P        -0.502252
+         23  HH21   R045         0.332716
+         24  HH22   R045         0.332716
+         25  C      R00V         0.643621
+         26  O      R05M        -0.547692
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG2
+        CG    HG3
+        CG    CD
+        CD    HD2
+        CD    HD3
+        CD    NE
+        NE    HE
+        NE    CZ
+        CZ    NH1
+        CZ    NH2
+        NH1   HH11
+        NH1   HH12
+        NH2   HH21
+        NH2   HH22
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        NE    CD    HE    CZ
+        NE    HE    CZ    CD
+        NE    CZ    CD    HE
+        CZ    NE    NH1   NH2
+        CZ    NH1   NH2   NE
+        CZ    NH2   NE    NH1
+        NH1   CZ    HH11  HH12
+        NH1   HH11  HH12  CZ
+        NH1   HH12  CZ    HH11
+        NH2   CZ    HH21  HH22
+        NH2   HH21  HH22  CZ
+        NH2   HH22  CZ    HH21
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NASN} ! charge: 1.000000; raw_nagl_residual: -0.066164 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.815805
+          2  H1     R04H         0.470302
+          3  H2     R04H         0.470302
+          4  H3     R04H         0.470302
+          5  CA     R027         0.062623
+          6  HA     R03Z         0.142045
+          7  CB     R028        -0.193803
+          8  HB2    R03M         0.124301
+          9  HB3    R03M         0.124301
+         10  CG     R005         0.657382
+         11  OD1    R05I        -0.638172
+         12  ND2    R04T        -0.622305
+         13  HD21   R040         0.341450
+         14  HD22   R040         0.341450
+         15  C      R00V         0.643147
+         16  O      R05M        -0.577520
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    OD1
+        CG    ND2
+        ND2   HD21
+        ND2   HD22
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CG    CB    OD1   ND2
+        CG    OD1   ND2   CB
+        CG    ND2   CB    OD1
+        ND2   CG    HD21  HD22
+        ND2   HD21  HD22  CG
+        ND2   HD22  CG    HD21
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NASP} ! charge: 0.000000; raw_nagl_residual: -0.016623
+    [atoms]
+          1  N      R057        -0.868120
+          2  H1     R04H         0.456503
+          3  H2     R04H         0.456503
+          4  H3     R04H         0.456503
+          5  CA     R029         0.050836
+          6  HA     R03Z         0.125068
+          7  CB     R02A        -0.238614
+          8  HB2    R03O         0.082955
+          9  HB3    R03O         0.082955
+         10  CG     R006         0.907918
+         11  OD1    R05J        -0.775400
+         12  OD2    R05J        -0.775400
+         13  C      R00V         0.659406
+         14  O      R05M        -0.621113
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    OD1
+        CG    OD2
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CG    CB    OD1   OD2
+        CG    OD1   OD2   CB
+        CG    OD2   CB    OD1
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NCYS} ! charge: 1.000000; raw_nagl_residual: -0.077177 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.825595
+          2  H1     R04H         0.472335
+          3  H2     R04H         0.472335
+          4  H3     R04H         0.472335
+          5  CA     R025         0.059890
+          6  HA     R03Z         0.125546
+          7  CB     R026        -0.047357
+          8  HB2    R03U         0.123362
+          9  HB3    R03U         0.123362
+         10  SG     R05V        -0.311836
+         11  HG     R03E         0.250495
+         12  C      R00V         0.652017
+         13  O      R05M        -0.566889
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    SG
+        SG    HG
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NCYX} ! charge: 1.000000; raw_nagl_residual: -0.099915 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.828260
+          2  H1     R04H         0.478052
+          3  H2     R04H         0.478052
+          4  H3     R04H         0.478052
+          5  CA     R025         0.066810
+          6  HA     R03Z         0.133614
+          7  CB     R026        -0.078780
+          8  HB2    R03U         0.124193
+          9  HB3    R03U         0.124193
+         10  SG     R05V        -0.070533
+         11  C      R00W         0.660279
+         12  O      R05N        -0.565672
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    SG
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NGLN} ! charge: 1.000000; raw_nagl_residual: -0.075801 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.834574
+          2  H1     R04H         0.467799
+          3  H2     R04H         0.467799
+          4  H3     R04H         0.467799
+          5  CA     R025         0.033144
+          6  HA     R03Z         0.114606
+          7  CB     R026        -0.088282
+          8  HB2    R03N         0.111140
+          9  HB3    R03N         0.111139
+         10  CG     R01I        -0.163945
+         11  HG2    R03M         0.078555
+         12  HG3    R03M         0.078555
+         13  CD     R005         0.670930
+         14  OE1    R05I        -0.578480
+         15  NE2    R04T        -0.661112
+         16  HE21   R040         0.327633
+         17  HE22   R040         0.327633
+         18  C      R00V         0.639028
+         19  O      R05M        -0.569367
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG2
+        CG    HG3
+        CG    CD
+        CD    OE1
+        CD    NE2
+        NE2   HE21
+        NE2   HE22
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CD    CG    OE1   NE2
+        CD    OE1   NE2   CG
+        CD    NE2   CG    OE1
+        NE2   CD    HE21  HE22
+        NE2   HE21  HE22  CD
+        NE2   HE22  CD    HE21
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NGLU} ! charge: 0.000000; raw_nagl_residual: -0.044534
+    [atoms]
+          1  N      R057        -0.843859
+          2  H1     R04H         0.458485
+          3  H2     R04H         0.458485
+          4  H3     R04H         0.458485
+          5  CA     R025         0.009552
+          6  HA     R03Z         0.101328
+          7  CB     R02B        -0.073711
+          8  HB2    R03N         0.109302
+          9  HB3    R03N         0.109302
+         10  CG     R01K        -0.222895
+         11  HG2    R03O         0.037810
+         12  HG3    R03O         0.037810
+         13  CD     R006         0.927854
+         14  OE1    R05J        -0.795374
+         15  OE2    R05J        -0.795374
+         16  C      R00V         0.644491
+         17  O      R05M        -0.621691
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG2
+        CG    HG3
+        CG    CD
+        CD    OE1
+        CD    OE2
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CD    CG    OE1   OE2
+        CD    OE1   OE2   CG
+        CD    OE2   CG    OE1
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NGLY} ! charge: 1.000000; raw_nagl_residual: -0.095352 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R058        -0.813063
+          2  H1     R04I         0.477364
+          3  H2     R04I         0.477364
+          4  H3     R04I         0.477364
+          5  CA     R02C         0.029724
+          6  HA2    R03Z         0.136665
+          7  HA3    R03Z         0.136665
+          8  C      R00X         0.649192
+          9  O      R05O        -0.571275
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA2
+        CA    HA3
+        CA    C
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NHID} ! charge: 1.000000; raw_nagl_residual: -0.067633 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.827574
+          2  H1     R04H         0.467303
+          3  H2     R04H         0.467303
+          4  H3     R04H         0.467302
+          5  CA     R02D         0.039921
+          6  HA     R03Z         0.118684
+          7  CB     R02E        -0.011836
+          8  HB2    R03P         0.105430
+          9  HB3    R03P         0.105430
+         10  CG     R009        -0.306551
+         11  ND1    R04W        -0.295261
+         12  HD1    R04B         0.314978
+         13  CE1    R00A         0.439090
+         14  HE1    R03I         0.079668
+         15  NE2    R04X        -0.640096
+         16  CD2    R00B         0.345634
+         17  HD2    R03K         0.056920
+         18  C      R00V         0.653807
+         19  O      R05M        -0.580152
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    ND1
+        CG    CD2
+        ND1   HD1
+        ND1   CE1
+        CE1   HE1
+        CE1   NE2
+        NE2   CD2
+        CD2   HD2
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CG    CB    ND1   CD2
+        CG    ND1   CD2   CB
+        CG    CD2   CB    ND1
+        ND1   CG    HD1   CE1
+        ND1   HD1   CE1   CG
+        ND1   CE1   CG    HD1
+        CD2   CG    NE2   HD2
+        CD2   NE2   HD2   CG
+        CD2   HD2   CG    NE2
+        CE1   ND1   HE1   NE2
+        CE1   HE1   NE2   ND1
+        CE1   NE2   ND1   HE1
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NHIE} ! charge: 1.000000; raw_nagl_residual: -0.064120 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.828827
+          2  H1     R04H         0.466626
+          3  H2     R04H         0.466626
+          4  H3     R04H         0.466625
+          5  CA     R02F         0.048196
+          6  HA     R03Z         0.115806
+          7  CB     R02G        -0.097565
+          8  HB2    R03P         0.102445
+          9  HB3    R03P         0.102445
+         10  CG     R00C         0.233425
+         11  ND1    R04Y        -0.663004
+         12  CE1    R00D         0.430917
+         13  HE1    R03I         0.079443
+         14  NE2    R04Z        -0.297504
+         15  HE2    R04C         0.320018
+         16  CD2    R00E        -0.205310
+         17  HD2    R03L         0.194165
+         18  C      R00V         0.654245
+         19  O      R05M        -0.588772
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    ND1
+        CG    CD2
+        ND1   CE1
+        CE1   HE1
+        CE1   NE2
+        NE2   HE2
+        NE2   CD2
+        CD2   HD2
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CG    CB    ND1   CD2
+        CG    ND1   CD2   CB
+        CG    CD2   CB    ND1
+        CD2   CG    NE2   HD2
+        CD2   NE2   HD2   CG
+        CD2   HD2   CG    NE2
+        CE1   ND1   HE1   NE2
+        CE1   HE1   NE2   ND1
+        CE1   NE2   ND1   HE1
+        NE2   CE1   HE2   CD2
+        NE2   HE2   CD2   CE1
+        NE2   CD2   CE1   HE2
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NHIP} ! charge: 2.000000; raw_nagl_residual: -0.119828 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.822508
+          2  H1     R04H         0.479336
+          3  H2     R04H         0.479336
+          4  H3     R04H         0.479335
+          5  CA     R02D         0.054518
+          6  HA     R03Z         0.127044
+          7  CB     R02E        -0.033183
+          8  HB2    R03P         0.127973
+          9  HB3    R03P         0.127973
+         10  CG     R009        -0.110211
+         11  ND1    R050        -0.131193
+         12  HD1    R04B         0.373426
+         13  CE1    R00F         0.030583
+         14  HE1    R03J         0.278376
+         15  NE2    R051        -0.106052
+         16  HE2    R04D         0.370100
+         17  CD2    R00G        -0.075379
+         18  HD2    R03K         0.252574
+         19  C      R00V         0.661492
+         20  O      R05M        -0.563540
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    ND1
+        CG    CD2
+        ND1   HD1
+        ND1   CE1
+        CE1   HE1
+        CE1   NE2
+        NE2   HE2
+        NE2   CD2
+        CD2   HD2
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CG    CB    ND1   CD2
+        CG    ND1   CD2   CB
+        CG    CD2   CB    ND1
+        ND1   CG    HD1   CE1
+        ND1   HD1   CE1   CG
+        ND1   CE1   CG    HD1
+        CD2   CG    NE2   HD2
+        CD2   NE2   HD2   CG
+        CD2   HD2   CG    NE2
+        CE1   ND1   HE1   NE2
+        CE1   HE1   NE2   ND1
+        CE1   NE2   ND1   HE1
+        NE2   CE1   HE2   CD2
+        NE2   HE2   CD2   CE1
+        NE2   CD2   CE1   HE2
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NILE} ! charge: 1.000000; raw_nagl_residual: -0.077183 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.831366
+          2  H1     R04H         0.468344
+          3  H2     R04H         0.468344
+          4  H3     R04H         0.468344
+          5  CA     R025         0.047678
+          6  HA     R03Z         0.118934
+          7  CB     R026        -0.074414
+          8  HB     R03N         0.091688
+          9  CG2    R01W        -0.109439
+         10  HG21   R03N         0.064434
+         11  HG22   R03N         0.064434
+         12  HG23   R03N         0.064434
+         13  CG1    R01W        -0.091923
+         14  HG12   R03N         0.061867
+         15  HG13   R03N         0.061867
+         16  CD1    R01W        -0.093287
+         17  HD11   R03N         0.053532
+         18  HD12   R03N         0.053531
+         19  HD13   R03N         0.053531
+         20  C      R00V         0.650038
+         21  O      R05M        -0.590571
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB
+        CB    CG2
+        CB    CG1
+        CG2   HG21
+        CG2   HG22
+        CG2   HG23
+        CG1   HG12
+        CG1   HG13
+        CG1   CD1
+        CD1   HD11
+        CD1   HD12
+        CD1   HD13
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NLEU} ! charge: 1.000000; raw_nagl_residual: -0.078427 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.836151
+          2  H1     R04H         0.469329
+          3  H2     R04H         0.469329
+          4  H3     R04H         0.469329
+          5  CA     R025         0.047293
+          6  HA     R03Z         0.116324
+          7  CB     R026        -0.099321
+          8  HB2    R03N         0.093832
+          9  HB3    R03N         0.093832
+         10  CG     R01W        -0.065145
+         11  HG     R03N         0.051409
+         12  CD1    R01W        -0.100727
+         13  HD11   R03N         0.055486
+         14  HD12   R03N         0.055486
+         15  HD13   R03N         0.055486
+         16  CD2    R01W        -0.100727
+         17  HD21   R03N         0.055486
+         18  HD22   R03N         0.055486
+         19  HD23   R03N         0.055486
+         20  C      R00V         0.642949
+         21  O      R05M        -0.584471
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG
+        CG    CD1
+        CG    CD2
+        CD1   HD11
+        CD1   HD12
+        CD1   HD13
+        CD2   HD21
+        CD2   HD22
+        CD2   HD23
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NLYS} ! charge: 2.000000; raw_nagl_residual: -0.091512 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.821116
+          2  H1     R04H         0.472089
+          3  H2     R04H         0.472089
+          4  H3     R04H         0.472089
+          5  CA     R025         0.051865
+          6  HA     R03Z         0.126639
+          7  CB     R026        -0.089429
+          8  HB2    R03N         0.094425
+          9  HB3    R03N         0.094425
+         10  CG     R01W        -0.083792
+         11  HG2    R03N         0.071333
+         12  HG3    R03N         0.071333
+         13  CD     R01Z        -0.108979
+         14  HD2    R03N         0.089305
+         15  HD3    R03N         0.089305
+         16  CE     R020         0.109129
+         17  HE2    R03Z         0.126819
+         18  HE3    R03Z         0.126819
+         19  NZ     R055        -0.828528
+         20  HZ1    R04F         0.466894
+         21  HZ2    R04F         0.466894
+         22  HZ3    R04F         0.466894
+         23  C      R00V         0.643746
+         24  O      R05M        -0.580248
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG2
+        CG    HG3
+        CG    CD
+        CD    HD2
+        CD    HD3
+        CD    CE
+        CE    HE2
+        CE    HE3
+        CE    NZ
+        NZ    HZ1
+        NZ    HZ2
+        NZ    HZ3
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NMET} ! charge: 1.000000; raw_nagl_residual: -0.082496 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.829649
+          2  H1     R04H         0.470187
+          3  H2     R04H         0.470187
+          4  H3     R04H         0.470187
+          5  CA     R025         0.044518
+          6  HA     R03Z         0.114940
+          7  CB     R026        -0.088532
+          8  HB2    R03N         0.106981
+          9  HB3    R03N         0.106981
+         10  CG     R01W        -0.049707
+         11  HG2    R03U         0.080796
+         12  HG3    R03U         0.080796
+         13  SD     R05V        -0.220232
+         14  CE     R01W        -0.040832
+         15  HE1    R03U         0.075257
+         16  HE2    R03U         0.075256
+         17  HE3    R03U         0.075256
+         18  C      R00V         0.640396
+         19  O      R05M        -0.582786
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG2
+        CG    HG3
+        CG    SD
+        SD    CE
+        CE    HE1
+        CE    HE2
+        CE    HE3
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NPHE} ! charge: 1.000000; raw_nagl_residual: -0.069899 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.833363
+          2  H1     R04H         0.467286
+          3  H2     R04H         0.467286
+          4  H3     R04H         0.467286
+          5  CA     R02H         0.048349
+          6  HA     R03Z         0.118894
+          7  CB     R02I        -0.044147
+          8  HB2    R03Q         0.094938
+          9  HB3    R03Q         0.094938
+         10  CG     R00J        -0.137484
+         11  CD1    R00K        -0.118724
+         12  HD1    R03F         0.127440
+         13  CE1    R00L        -0.095256
+         14  HE1    R03G         0.154573
+         15  CZ     R00M        -0.091644
+         16  HZ     R03G         0.141390
+         17  CE2    R00L        -0.095256
+         18  HE2    R03G         0.154573
+         19  CD2    R00K        -0.118724
+         20  HD2    R03F         0.127440
+         21  C      R00V         0.656215
+         22  O      R05M        -0.586010
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    CD1
+        CG    CD2
+        CD1   HD1
+        CD1   CE1
+        CE1   HE1
+        CE1   CZ
+        CZ    HZ
+        CZ    CE2
+        CE2   HE2
+        CE2   CD2
+        CD2   HD2
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CG    CB    CD1   CD2
+        CG    CD1   CD2   CB
+        CG    CD2   CB    CD1
+        CD1   CG    HD1   CE1
+        CD1   HD1   CE1   CG
+        CD1   CE1   CG    HD1
+        CD2   CG    CE2   HD2
+        CD2   CE2   HD2   CG
+        CD2   HD2   CG    CE2
+        CE1   CD1   HE1   CZ
+        CE1   HE1   CZ    CD1
+        CE1   CZ    CD1   HE1
+        CZ    CE1   HZ    CE2
+        CZ    HZ    CE2   CE1
+        CZ    CE2   CE1   HZ
+        CE2   CZ    HE2   CD2
+        CE2   HE2   CD2   CZ
+        CE2   CD2   CZ    HE2
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NPRO} ! charge: 1.000000; raw_nagl_residual: -0.071923 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R059        -0.755750
+          2  H2     R04H         0.467571
+          3  H3     R04H         0.467571
+          4  CD     R02J         0.118373
+          5  HD2    R03Z         0.115383
+          6  HD3    R03Z         0.115383
+          7  CG     R02K        -0.096125
+          8  HG2    R03N         0.103835
+          9  HG3    R03N         0.103835
+         10  CB     R02L        -0.096097
+         11  HB2    R03N         0.107222
+         12  HB3    R03N         0.107222
+         13  CA     R02M         0.043435
+         14  HA     R03Z         0.121845
+         15  C      R00Y         0.655706
+         16  O      R05M        -0.579409
+    [bonds]
+        N     H2
+        N     H3
+        N     CD
+        N     CA
+        CD    HD2
+        CD    HD3
+        CD    CG
+        CG    HG2
+        CG    HG3
+        CG    CB
+        CB    HB2
+        CB    HB3
+        CB    CA
+        CA    HA
+        CA    C
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NSER} ! charge: 1.000000; raw_nagl_residual: -0.068804 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.822983
+          2  H1     R04H         0.471456
+          3  H2     R04H         0.471456
+          4  H3     R04H         0.471456
+          5  CA     R025         0.014569
+          6  HA     R03Z         0.140243
+          7  CB     R026         0.132681
+          8  HB2    R03U         0.076623
+          9  HB3    R03U         0.076623
+         10  OG     R05T        -0.565130
+         11  HG     R04J         0.453767
+         12  C      R00V         0.653942
+         13  O      R05M        -0.574703
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    OG
+        OG    HG
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NTHR} ! charge: 1.000000; raw_nagl_residual: -0.060448 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.814744
+          2  H1     R04H         0.470737
+          3  H2     R04H         0.470737
+          4  H3     R04H         0.470737
+          5  CA     R025         0.039596
+          6  HA     R03Z         0.118863
+          7  CB     R026         0.141802
+          8  HB     R03U         0.094096
+          9  CG2    R01W        -0.135409
+         10  HG21   R03N         0.070180
+         11  HG22   R03N         0.070180
+         12  HG23   R03N         0.070180
+         13  OG1    R05T        -0.601126
+         14  HG1    R04J         0.452279
+         15  C      R00V         0.653911
+         16  O      R05M        -0.572019
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB
+        CB    CG2
+        CB    OG1
+        CG2   HG21
+        CG2   HG22
+        CG2   HG23
+        OG1   HG1
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NTRP} ! charge: 1.000000; raw_nagl_residual: -0.058055 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.832965
+          2  H1     R04H         0.465220
+          3  H2     R04H         0.465220
+          4  H3     R04H         0.465220
+          5  CA     R02N         0.042010
+          6  HA     R03Z         0.110733
+          7  CB     R02O        -0.007938
+          8  HB2    R03R         0.092271
+          9  HB3    R03R         0.092271
+         10  CG     R00N        -0.199946
+         11  CD1    R00O         0.006777
+         12  HD1    R03L         0.162539
+         13  NE1    R056        -0.541497
+         14  HE1    R04G         0.465831
+         15  CE2    R00P         0.100380
+         16  CZ2    R00Q        -0.117014
+         17  HZ2    R03G         0.140273
+         18  CH2    R00R        -0.105163
+         19  HH2    R03G         0.138426
+         20  CZ3    R00M        -0.125393
+         21  HZ3    R03G         0.136869
+         22  CE3    R00S        -0.075352
+         23  HE3    R03G         0.139177
+         24  CD2    R00T        -0.086212
+         25  C      R00V         0.653853
+         26  O      R05M        -0.585590
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    CD1
+        CG    CD2
+        CD1   HD1
+        CD1   NE1
+        NE1   HE1
+        NE1   CE2
+        CE2   CZ2
+        CE2   CD2
+        CZ2   HZ2
+        CZ2   CH2
+        CH2   HH2
+        CH2   CZ3
+        CZ3   HZ3
+        CZ3   CE3
+        CE3   HE3
+        CE3   CD2
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CG    CB    CD1   CD2
+        CG    CD1   CD2   CB
+        CG    CD2   CB    CD1
+        CD1   CG    HD1   NE1
+        CD1   HD1   NE1   CG
+        CD1   NE1   CG    HD1
+        CD2   CG    CE2   CE3
+        CD2   CE2   CE3   CG
+        CD2   CE3   CG    CE2
+        NE1   CD1   HE1   CE2
+        NE1   HE1   CE2   CD1
+        NE1   CE2   CD1   HE1
+        CE2   NE1   CZ2   CD2
+        CE2   CZ2   CD2   NE1
+        CE2   CD2   NE1   CZ2
+        CZ2   CE2   HZ2   CH2
+        CZ2   HZ2   CH2   CE2
+        CZ2   CH2   CE2   HZ2
+        CH2   CZ2   HH2   CZ3
+        CH2   HH2   CZ3   CZ2
+        CH2   CZ3   CZ2   HH2
+        CZ3   CH2   HZ3   CE3
+        CZ3   HZ3   CE3   CH2
+        CZ3   CE3   CH2   HZ3
+        CE3   CZ3   HE3   CD2
+        CE3   HE3   CD2   CZ3
+        CE3   CD2   CZ3   HE3
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NTYR} ! charge: 1.000000; raw_nagl_residual: -0.069738 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.833535
+          2  H1     R04H         0.467115
+          3  H2     R04H         0.467114
+          4  H3     R04H         0.467114
+          5  CA     R02H         0.047253
+          6  HA     R03Z         0.118722
+          7  CB     R02I        -0.034945
+          8  HB2    R03Q         0.093971
+          9  HB3    R03Q         0.093971
+         10  CG     R00J        -0.169534
+         11  CD1    R00K        -0.083941
+         12  HD1    R03F         0.121426
+         13  CE1    R00L        -0.150743
+         14  HE1    R03G         0.161994
+         15  CZ     R00U         0.175475
+         16  OH     R05T        -0.488264
+         17  HH     R04J         0.428210
+         18  CE2    R00L        -0.150743
+         19  HE2    R03G         0.161994
+         20  CD2    R00K        -0.083941
+         21  HD2    R03F         0.121426
+         22  C      R00V         0.656043
+         23  O      R05M        -0.586182
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    CD1
+        CG    CD2
+        CD1   HD1
+        CD1   CE1
+        CE1   HE1
+        CE1   CZ
+        CZ    OH
+        CZ    CE2
+        OH    HH
+        CE2   HE2
+        CE2   CD2
+        CD2   HD2
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+        CG    CB    CD1   CD2
+        CG    CD1   CD2   CB
+        CG    CD2   CB    CD1
+        CD1   CG    HD1   CE1
+        CD1   HD1   CE1   CG
+        CD1   CE1   CG    HD1
+        CD2   CG    CE2   HD2
+        CD2   CE2   HD2   CG
+        CD2   HD2   CG    CE2
+        CE1   CD1   HE1   CZ
+        CE1   HE1   CZ    CD1
+        CE1   CZ    CD1   HE1
+        CZ    CE1   OH    CE2
+        CZ    OH    CE2   CE1
+        CZ    CE2   CE1   OH
+        CE2   CZ    HE2   CD2
+        CE2   HE2   CD2   CZ
+        CE2   CD2   CZ    HE2
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{NVAL} ! charge: 1.000000; raw_nagl_residual: -0.077826 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R057        -0.826177
+          2  H1     R04H         0.469096
+          3  H2     R04H         0.469096
+          4  H3     R04H         0.469096
+          5  CA     R025         0.047268
+          6  HA     R03Z         0.120620
+          7  CB     R026        -0.073077
+          8  HB     R03N         0.092194
+          9  CG1    R01W        -0.106331
+         10  HG11   R03N         0.064026
+         11  HG12   R03N         0.064026
+         12  HG13   R03N         0.064026
+         13  CG2    R01W        -0.106331
+         14  HG21   R03N         0.064026
+         15  HG22   R03N         0.064026
+         16  HG23   R03N         0.064025
+         17  C      R00V         0.649698
+         18  O      R05M        -0.589307
+    [bonds]
+        N     H1
+        N     H2
+        N     H3
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB
+        CB    CG1
+        CB    CG2
+        CG1   HG11
+        CG1   HG12
+        CG1   HG13
+        CG2   HG21
+        CG2   HG22
+        CG2   HG23
+        C     O
+    [impropers]
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        tail C
+*--------------------------------------------------------------------------------
+{CALA} ! charge: -1.000000; raw_nagl_residual: +0.045832
+    [atoms]
+          1  N      R05A        -0.533624
+          2  H      R042         0.314099
+          3  CA     R02P        -0.049929
+          4  HA     R03X         0.047025
+          5  CB     R02Q        -0.094584
+          6  HB1    R03N         0.023395
+          7  HB2    R03N         0.023395
+          8  HB3    R03N         0.023395
+          9  C      R00Z         0.908912
+         10  O      R05P        -0.831042
+         11  OXT    R05P        -0.831042
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB1
+        CB    HB2
+        CB    HB3
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CARG} ! charge: 0.000000; raw_nagl_residual: +0.003587
+    [atoms]
+          1  N      R05A        -0.518137
+          2  H      R042         0.314792
+          3  CA     R02P        -0.031302
+          4  HA     R03X         0.063606
+          5  CB     R02Q        -0.071049
+          6  HB2    R03N         0.036216
+          7  HB3    R03N         0.036216
+          8  CG     R017        -0.093705
+          9  HG2    R03N         0.069678
+         10  HG3    R03N         0.069678
+         11  CD     R018         0.022341
+         12  HD2    R03S         0.063813
+         13  HD3    R03S         0.063813
+         14  NE     R04N        -0.402052
+         15  HE     R043         0.315676
+         16  CZ     R002         0.507304
+         17  NH1    R04O        -0.513278
+         18  HH11   R044         0.321691
+         19  HH12   R044         0.321691
+         20  NH2    R04P        -0.513278
+         21  HH21   R045         0.321691
+         22  HH22   R045         0.321691
+         23  C      R00Z         0.921230
+         24  O      R05P        -0.814163
+         25  OXT    R05P        -0.814163
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG2
+        CG    HG3
+        CG    CD
+        CD    HD2
+        CD    HD3
+        CD    NE
+        NE    HE
+        NE    CZ
+        CZ    NH1
+        CZ    NH2
+        NH1   HH11
+        NH1   HH12
+        NH2   HH21
+        NH2   HH22
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+        NE    CD    HE    CZ
+        NE    HE    CZ    CD
+        NE    CZ    CD    HE
+        CZ    NE    NH1   NH2
+        CZ    NH1   NH2   NE
+        CZ    NH2   NE    NH1
+        NH1   CZ    HH11  HH12
+        NH1   HH11  HH12  CZ
+        NH1   HH12  CZ    HH11
+        NH2   CZ    HH21  HH22
+        NH2   HH21  HH22  CZ
+        NH2   HH22  CZ    HH21
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CASN} ! charge: -1.000000; raw_nagl_residual: +0.003732
+    [atoms]
+          1  N      R05A        -0.538033
+          2  H      R042         0.301906
+          3  CA     R02R        -0.005225
+          4  HA     R03X         0.078870
+          5  CB     R02S        -0.165389
+          6  HB2    R03M         0.059481
+          7  HB3    R03M         0.059481
+          8  CG     R005         0.672034
+          9  OD1    R05I        -0.610906
+         10  ND2    R04T        -0.709625
+         11  HD21   R040         0.289158
+         12  HD22   R040         0.289158
+         13  C      R00Z         0.907176
+         14  O      R05P        -0.814043
+         15  OXT    R05P        -0.814043
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    OD1
+        CG    ND2
+        ND2   HD21
+        ND2   HD22
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+        CG    CB    OD1   ND2
+        CG    OD1   ND2   CB
+        CG    ND2   CB    OD1
+        ND2   CG    HD21  HD22
+        ND2   HD21  HD22  CG
+        ND2   HD22  CG    HD21
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CASP} ! charge: -2.000000; raw_nagl_residual: +0.084920 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R05A        -0.518345
+          2  H      R042         0.301108
+          3  CA     R02T        -0.002089
+          4  HA     R03X         0.061736
+          5  CB     R02U        -0.210903
+          6  HB2    R03O         0.021281
+          7  HB3    R03O         0.021280
+          8  CG     R006         0.899621
+          9  OD1    R05J        -0.865248
+         10  OD2    R05J        -0.865248
+         11  C      R00Z         0.889337
+         12  O      R05P        -0.866265
+         13  OXT    R05P        -0.866265
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    OD1
+        CG    OD2
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+        CG    CB    OD1   OD2
+        CG    OD1   OD2   CB
+        CG    OD2   CB    OD1
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CCYS} ! charge: -1.000000; raw_nagl_residual: +0.036996
+    [atoms]
+          1  N      R05A        -0.528777
+          2  H      R042         0.313432
+          3  CA     R02P        -0.053872
+          4  HA     R03X         0.063855
+          5  CB     R02Q         0.033786
+          6  HB2    R03U         0.059317
+          7  HB3    R03U         0.059317
+          8  SG     R05V        -0.403907
+          9  HG     R03E         0.181678
+         10  C      R00Z         0.907391
+         11  O      R05P        -0.816110
+         12  OXT    R05P        -0.816110
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    SG
+        SG    HG
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CCYX} ! charge: -1.000000; raw_nagl_residual: +0.041971
+    [atoms]
+          1  N      R05B        -0.541852
+          2  H      R049         0.308653
+          3  CA     R02V        -0.044449
+          4  HA     R03X         0.066437
+          5  CB     R02Q         0.020524
+          6  HB2    R03U         0.072950
+          7  HB3    R03U         0.072950
+          8  SG     R05V        -0.220843
+          9  C      R00Z         0.906022
+         10  O      R05P        -0.820196
+         11  OXT    R05P        -0.820196
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    SG
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CGLN} ! charge: -1.000000; raw_nagl_residual: +0.029249
+    [atoms]
+          1  N      R05A        -0.522267
+          2  H      R042         0.301833
+          3  CA     R02P        -0.042571
+          4  HA     R03X         0.056782
+          5  CB     R02W        -0.068076
+          6  HB2    R03N         0.054084
+          7  HB3    R03N         0.054084
+          8  CG     R01I        -0.139161
+          9  HG2    R03M         0.058697
+         10  HG3    R03M         0.058697
+         11  CD     R005         0.658479
+         12  OE1    R05I        -0.641227
+         13  NE2    R04T        -0.702199
+         14  HE21   R040         0.303184
+         15  HE22   R040         0.303184
+         16  C      R00Z         0.914191
+         17  O      R05P        -0.823857
+         18  OXT    R05P        -0.823857
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG2
+        CG    HG3
+        CG    CD
+        CD    OE1
+        CD    NE2
+        NE2   HE21
+        NE2   HE22
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+        CD    CG    OE1   NE2
+        CD    OE1   NE2   CG
+        CD    NE2   CG    OE1
+        NE2   CD    HE21  HE22
+        NE2   HE21  HE22  CD
+        NE2   HE22  CD    HE21
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CGLU} ! charge: -2.000000; raw_nagl_residual: +0.076126 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R05A        -0.537499
+          2  H      R042         0.291290
+          3  CA     R02P        -0.020622
+          4  HA     R03X         0.041793
+          5  CB     R02Q        -0.057146
+          6  HB2    R03N         0.039997
+          7  HB3    R03N         0.039996
+          8  CG     R01K        -0.184110
+          9  HG2    R03O         0.013266
+         10  HG3    R03O         0.013266
+         11  CD     R006         0.899076
+         12  OE1    R05J        -0.867783
+         13  OE2    R05J        -0.867783
+         14  C      R00Z         0.902107
+         15  O      R05P        -0.852924
+         16  OXT    R05P        -0.852924
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG2
+        CG    HG3
+        CG    CD
+        CD    OE1
+        CD    OE2
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+        CD    CG    OE1   OE2
+        CD    OE1   OE2   CG
+        CD    OE2   CG    OE1
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CGLY} ! charge: -1.000000; raw_nagl_residual: +0.050563 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R05C        -0.535698
+          2  H      R04A         0.304287
+          3  CA     R02X        -0.056268
+          4  HA2    R03X         0.026456
+          5  HA3    R03X         0.026456
+          6  C      R010         0.904571
+          7  O      R05Q        -0.834902
+          8  OXT    R05Q        -0.834902
+    [bonds]
+        N     H
+        N     CA
+        CA    HA2
+        CA    HA3
+        CA    C
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CHID} ! charge: -1.000000; raw_nagl_residual: +0.020674
+    [atoms]
+          1  N      R05A        -0.528330
+          2  H      R042         0.305789
+          3  CA     R02Y        -0.030166
+          4  HA     R03X         0.064618
+          5  CB     R02Z        -0.017869
+          6  HB2    R03P         0.054949
+          7  HB3    R03P         0.054949
+          8  CG     R009        -0.177593
+          9  ND1    R04W        -0.336668
+         10  HD1    R04B         0.283139
+         11  CE1    R00A         0.364365
+         12  HE1    R03I         0.054203
+         13  NE2    R04X        -0.688886
+         14  CD2    R00B         0.286642
+         15  HD2    R03K         0.034863
+         16  C      R00Z         0.911320
+         17  O      R05P        -0.817662
+         18  OXT    R05P        -0.817663
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    ND1
+        CG    CD2
+        ND1   HD1
+        ND1   CE1
+        CE1   HE1
+        CE1   NE2
+        NE2   CD2
+        CD2   HD2
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+        CG    CB    ND1   CD2
+        CG    ND1   CD2   CB
+        CG    CD2   CB    ND1
+        ND1   CG    HD1   CE1
+        ND1   HD1   CE1   CG
+        ND1   CE1   CG    HD1
+        CD2   CG    NE2   HD2
+        CD2   NE2   HD2   CG
+        CD2   HD2   CG    NE2
+        CE1   ND1   HE1   NE2
+        CE1   HE1   NE2   ND1
+        CE1   NE2   ND1   HE1
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CHIE} ! charge: -1.000000; raw_nagl_residual: +0.032593
+    [atoms]
+          1  N      R05A        -0.526832
+          2  H      R042         0.304183
+          3  CA     R030        -0.023343
+          4  HA     R03X         0.061894
+          5  CB     R031        -0.101495
+          6  HB2    R03P         0.049508
+          7  HB3    R03P         0.049508
+          8  CG     R00C         0.335939
+          9  ND1    R04Y        -0.667496
+         10  CE1    R00D         0.355290
+         11  HE1    R03I         0.054330
+         12  NE2    R04Z        -0.355697
+         13  HE2    R04C         0.293678
+         14  CD2    R00E        -0.265432
+         15  HD2    R03L         0.170390
+         16  C      R00Z         0.908837
+         17  O      R05P        -0.821631
+         18  OXT    R05P        -0.821631
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    ND1
+        CG    CD2
+        ND1   CE1
+        CE1   HE1
+        CE1   NE2
+        NE2   HE2
+        NE2   CD2
+        CD2   HD2
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+        CG    CB    ND1   CD2
+        CG    ND1   CD2   CB
+        CG    CD2   CB    ND1
+        CD2   CG    NE2   HD2
+        CD2   NE2   HD2   CG
+        CD2   HD2   CG    NE2
+        CE1   ND1   HE1   NE2
+        CE1   HE1   NE2   ND1
+        CE1   NE2   ND1   HE1
+        NE2   CE1   HE2   CD2
+        NE2   HE2   CD2   CE1
+        NE2   CD2   CE1   HE2
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CHIP} ! charge: 0.000000; raw_nagl_residual: -0.013989
+    [atoms]
+          1  N      R05A        -0.523655
+          2  H      R042         0.314687
+          3  CA     R02Y        -0.060165
+          4  HA     R03X         0.085431
+          5  CB     R02Z        -0.021384
+          6  HB2    R03P         0.073403
+          7  HB3    R03P         0.073403
+          8  CG     R009         0.046241
+          9  ND1    R050        -0.146394
+         10  HD1    R04B         0.339414
+         11  CE1    R00F        -0.037528
+         12  HE1    R03J         0.248127
+         13  NE2    R051        -0.158304
+         14  HE2    R04D         0.344401
+         15  CD2    R00G        -0.128208
+         16  HD2    R03K         0.219662
+         17  C      R00Z         0.928445
+         18  O      R05P        -0.798788
+         19  OXT    R05P        -0.798788
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    ND1
+        CG    CD2
+        ND1   HD1
+        ND1   CE1
+        CE1   HE1
+        CE1   NE2
+        NE2   HE2
+        NE2   CD2
+        CD2   HD2
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+        CG    CB    ND1   CD2
+        CG    ND1   CD2   CB
+        CG    CD2   CB    ND1
+        ND1   CG    HD1   CE1
+        ND1   HD1   CE1   CG
+        ND1   CE1   CG    HD1
+        CD2   CG    NE2   HD2
+        CD2   NE2   HD2   CG
+        CD2   HD2   CG    NE2
+        CE1   ND1   HE1   NE2
+        CE1   HE1   NE2   ND1
+        CE1   NE2   ND1   HE1
+        NE2   CE1   HE2   CD2
+        NE2   HE2   CD2   CE1
+        NE2   CD2   CE1   HE2
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CHYP} ! charge: -1.000000; raw_nagl_residual: -0.025892
+    [atoms]
+          1  N      R05D        -0.460247
+          2  CD     R01Q         0.087524
+          3  HD22   R03U         0.036959
+          4  HD23   R03U         0.036959
+          5  CG     R01R         0.122914
+          6  HG     R03U         0.034029
+          7  OD1    R05T        -0.594848
+          8  HD1    R04J         0.396921
+          9  CB     R032        -0.106740
+         10  HB2    R03N         0.055531
+         11  HB3    R03N         0.055530
+         12  CA     R033        -0.017201
+         13  HA     R03Y         0.058140
+         14  C      R011         0.921429
+         15  O      R05P        -0.813450
+         16  OXT    R05P        -0.813450
+    [bonds]
+        N     CD
+        N     CA
+        CD    HD22
+        CD    HD23
+        CD    CG
+        CG    HG
+        CG    OD1
+        CG    CB
+        OD1   HD1
+        CB    HB2
+        CB    HB3
+        CB    CA
+        CA    HA
+        CA    C
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    CD    CA
+        N     CD    CA    -C
+        N     CA    -C    CD
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CILE} ! charge: -1.000000; raw_nagl_residual: +0.039881
+    [atoms]
+          1  N      R05A        -0.525766
+          2  H      R042         0.309266
+          3  CA     R02P        -0.028794
+          4  HA     R03X         0.053727
+          5  CB     R02Q        -0.069725
+          6  HB     R03N         0.037863
+          7  CG2    R01W        -0.091820
+          8  HG21   R03N         0.027501
+          9  HG22   R03N         0.027501
+         10  HG23   R03N         0.027501
+         11  CG1    R01W        -0.080583
+         12  HG12   R03N         0.031235
+         13  HG13   R03N         0.031235
+         14  CD1    R01W        -0.091222
+         15  HD11   R03N         0.024090
+         16  HD12   R03N         0.024090
+         17  HD13   R03N         0.024090
+         18  C      R00Z         0.913827
+         19  O      R05P        -0.822008
+         20  OXT    R05P        -0.822008
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB
+        CB    CG2
+        CB    CG1
+        CG2   HG21
+        CG2   HG22
+        CG2   HG23
+        CG1   HG12
+        CG1   HG13
+        CG1   CD1
+        CD1   HD11
+        CD1   HD12
+        CD1   HD13
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CLEU} ! charge: -1.000000; raw_nagl_residual: +0.035643
+    [atoms]
+          1  N      R05A        -0.523551
+          2  H      R042         0.307496
+          3  CA     R02P        -0.029383
+          4  HA     R03X         0.051601
+          5  CB     R02Q        -0.065321
+          6  HB2    R03N         0.027019
+          7  HB3    R03N         0.027019
+          8  CG     R01W        -0.076970
+          9  HG     R03N         0.062751
+         10  CD1    R01W        -0.086450
+         11  HD11   R03N         0.021857
+         12  HD12   R03N         0.021857
+         13  HD13   R03N         0.021857
+         14  CD2    R01W        -0.086450
+         15  HD21   R03N         0.021857
+         16  HD22   R03N         0.021857
+         17  HD23   R03N         0.021857
+         18  C      R00Z         0.914103
+         19  O      R05P        -0.826503
+         20  OXT    R05P        -0.826503
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG
+        CG    CD1
+        CG    CD2
+        CD1   HD11
+        CD1   HD12
+        CD1   HD13
+        CD2   HD21
+        CD2   HD22
+        CD2   HD23
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CLYS} ! charge: 0.000000; raw_nagl_residual: +0.000906
+    [atoms]
+          1  N      R05A        -0.517449
+          2  H      R042         0.315931
+          3  CA     R02P        -0.019449
+          4  HA     R03X         0.057636
+          5  CB     R02Q        -0.071915
+          6  HB2    R03N         0.036307
+          7  HB3    R03N         0.036307
+          8  CG     R01W        -0.089243
+          9  HG2    R03N         0.059434
+         10  HG3    R03N         0.059434
+         11  CD     R01Z        -0.102527
+         12  HD2    R03N         0.063645
+         13  HD3    R03N         0.063645
+         14  CE     R020         0.082249
+         15  HE2    R03Z         0.110431
+         16  HE3    R03Z         0.110431
+         17  NZ     R055        -0.842608
+         18  HZ1    R04F         0.455800
+         19  HZ2    R04F         0.455799
+         20  HZ3    R04F         0.455799
+         21  C      R00Z         0.921385
+         22  O      R05P        -0.820521
+         23  OXT    R05P        -0.820521
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG2
+        CG    HG3
+        CG    CD
+        CD    HD2
+        CD    HD3
+        CD    CE
+        CE    HE2
+        CE    HE3
+        CE    NZ
+        NZ    HZ1
+        NZ    HZ2
+        NZ    HZ3
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CMET} ! charge: -1.000000; raw_nagl_residual: +0.031632
+    [atoms]
+          1  N      R05A        -0.523630
+          2  H      R042         0.309608
+          3  CA     R02P        -0.040390
+          4  HA     R03X         0.057048
+          5  CB     R02Q        -0.066746
+          6  HB2    R03N         0.045890
+          7  HB3    R03N         0.045890
+          8  CG     R01W         0.019142
+          9  HG2    R03U         0.057681
+         10  HG3    R03U         0.057681
+         11  SD     R05V        -0.339089
+         12  CE     R01W        -0.054091
+         13  HE1    R03U         0.053709
+         14  HE2    R03U         0.053709
+         15  HE3    R03U         0.053709
+         16  C      R00Z         0.913583
+         17  O      R05P        -0.821852
+         18  OXT    R05P        -0.821852
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    HG2
+        CG    HG3
+        CG    SD
+        SD    CE
+        CE    HE1
+        CE    HE2
+        CE    HE3
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CPHE} ! charge: -1.000000; raw_nagl_residual: +0.028980
+    [atoms]
+          1  N      R05A        -0.526595
+          2  H      R042         0.307075
+          3  CA     R034        -0.021549
+          4  HA     R03X         0.060177
+          5  CB     R035        -0.046045
+          6  HB2    R03Q         0.044733
+          7  HB3    R03Q         0.044733
+          8  CG     R00J        -0.043636
+          9  CD1    R00K        -0.135279
+         10  HD1    R03F         0.137881
+         11  CE1    R00L        -0.162243
+         12  HE1    R03G         0.123540
+         13  CZ     R00M        -0.141257
+         14  HZ     R03G         0.125796
+         15  CE2    R00L        -0.162243
+         16  HE2    R03G         0.123540
+         17  CD2    R00K        -0.135279
+         18  HD2    R03F         0.137881
+         19  C      R00Z         0.911272
+         20  O      R05P        -0.821251
+         21  OXT    R05P        -0.821251
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    CD1
+        CG    CD2
+        CD1   HD1
+        CD1   CE1
+        CE1   HE1
+        CE1   CZ
+        CZ    HZ
+        CZ    CE2
+        CE2   HE2
+        CE2   CD2
+        CD2   HD2
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+        CG    CB    CD1   CD2
+        CG    CD1   CD2   CB
+        CG    CD2   CB    CD1
+        CD1   CG    HD1   CE1
+        CD1   HD1   CE1   CG
+        CD1   CE1   CG    HD1
+        CD2   CG    CE2   HD2
+        CD2   CE2   HD2   CG
+        CD2   HD2   CG    CE2
+        CE1   CD1   HE1   CZ
+        CE1   HE1   CZ    CD1
+        CE1   CZ    CD1   HE1
+        CZ    CE1   HZ    CE2
+        CZ    HZ    CE2   CE1
+        CZ    CE2   CE1   HZ
+        CE2   CZ    HE2   CD2
+        CE2   HE2   CD2   CZ
+        CE2   CD2   CZ    HE2
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CPRO} ! charge: -1.000000; raw_nagl_residual: -0.012284
+    [atoms]
+          1  N      R05D        -0.462728
+          2  CD     R01Q         0.104408
+          3  HD2    R03U         0.024045
+          4  HD3    R03U         0.024045
+          5  CG     R01R        -0.088857
+          6  HG2    R03N         0.037418
+          7  HG3    R03N         0.037418
+          8  CB     R032        -0.074706
+          9  HB2    R03N         0.041401
+         10  HB3    R03N         0.041401
+         11  CA     R033        -0.029568
+         12  HA     R03Y         0.061238
+         13  C      R011         0.917585
+         14  O      R05P        -0.816550
+         15  OXT    R05P        -0.816550
+    [bonds]
+        N     CD
+        N     CA
+        CD    HD2
+        CD    HD3
+        CD    CG
+        CG    HG2
+        CG    HG3
+        CG    CB
+        CB    HB2
+        CB    HB3
+        CB    CA
+        CA    HA
+        CA    C
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    CD    CA
+        N     CD    CA    -C
+        N     CA    -C    CD
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CSER} ! charge: -1.000000; raw_nagl_residual: +0.040439
+    [atoms]
+          1  N      R05A        -0.517925
+          2  H      R042         0.315154
+          3  CA     R02P        -0.067495
+          4  HA     R03X         0.063331
+          5  CB     R02Q         0.126797
+          6  HB2    R03U         0.031344
+          7  HB3    R03U         0.031344
+          8  OG     R05T        -0.626332
+          9  HG     R04J         0.395653
+         10  C      R00Z         0.907549
+         11  O      R05P        -0.829710
+         12  OXT    R05P        -0.829710
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    OG
+        OG    HG
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CTHR} ! charge: -1.000000; raw_nagl_residual: +0.029317
+    [atoms]
+          1  N      R05A        -0.517730
+          2  H      R042         0.313988
+          3  CA     R02P        -0.049352
+          4  HA     R03X         0.065321
+          5  CB     R02Q         0.131428
+          6  HB     R03U         0.050827
+          7  CG2    R01W        -0.118640
+          8  HG21   R03N         0.030896
+          9  HG22   R03N         0.030896
+         10  HG23   R03N         0.030896
+         11  OG1    R05T        -0.624066
+         12  HG1    R04J         0.394131
+         13  C      R00Z         0.908547
+         14  O      R05P        -0.823571
+         15  OXT    R05P        -0.823571
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB
+        CB    CG2
+        CB    OG1
+        CG2   HG21
+        CG2   HG22
+        CG2   HG23
+        OG1   HG1
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CTRP} ! charge: -1.000000; raw_nagl_residual: +0.023656
+    [atoms]
+          1  N      R05A        -0.529879
+          2  H      R042         0.305988
+          3  CA     R036        -0.020911
+          4  HA     R03X         0.063565
+          5  CB     R037        -0.021560
+          6  HB2    R03R         0.051229
+          7  HB3    R03R         0.051229
+          8  CG     R00N        -0.098614
+          9  CD1    R00O        -0.014022
+         10  HD1    R03L         0.163593
+         11  NE1    R056        -0.602432
+         12  HE1    R04G         0.444508
+         13  CE2    R00P         0.050379
+         14  CZ2    R00Q        -0.159927
+         15  HZ2    R03G         0.126483
+         16  CH2    R00R        -0.118952
+         17  HH2    R03G         0.124636
+         18  CZ3    R00M        -0.168240
+         19  HZ3    R03G         0.123079
+         20  CE3    R00S        -0.092203
+         21  HE3    R03G         0.129402
+         22  CD2    R00T        -0.079568
+         23  C      R00Z         0.911229
+         24  O      R05P        -0.819506
+         25  OXT    R05P        -0.819506
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    CD1
+        CG    CD2
+        CD1   HD1
+        CD1   NE1
+        NE1   HE1
+        NE1   CE2
+        CE2   CZ2
+        CE2   CD2
+        CZ2   HZ2
+        CZ2   CH2
+        CH2   HH2
+        CH2   CZ3
+        CZ3   HZ3
+        CZ3   CE3
+        CE3   HE3
+        CE3   CD2
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+        CG    CB    CD1   CD2
+        CG    CD1   CD2   CB
+        CG    CD2   CB    CD1
+        CD1   CG    HD1   NE1
+        CD1   HD1   NE1   CG
+        CD1   NE1   CG    HD1
+        CD2   CG    CE2   CE3
+        CD2   CE2   CE3   CG
+        CD2   CE3   CG    CE2
+        NE1   CD1   HE1   CE2
+        NE1   HE1   CE2   CD1
+        NE1   CE2   CD1   HE1
+        CE2   NE1   CZ2   CD2
+        CE2   CZ2   CD2   NE1
+        CE2   CD2   NE1   CZ2
+        CZ2   CE2   HZ2   CH2
+        CZ2   HZ2   CH2   CE2
+        CZ2   CH2   CE2   HZ2
+        CH2   CZ2   HH2   CZ3
+        CH2   HH2   CZ3   CZ2
+        CH2   CZ3   CZ2   HH2
+        CZ3   CH2   HZ3   CE3
+        CZ3   HZ3   CE3   CH2
+        CZ3   CE3   CH2   HZ3
+        CE3   CZ3   HE3   CD2
+        CE3   HE3   CD2   CZ3
+        CE3   CD2   CZ3   HE3
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CTYR} ! charge: -1.000000; raw_nagl_residual: +0.030669
+    [atoms]
+          1  N      R05A        -0.526891
+          2  H      R042         0.306780
+          3  CA     R034        -0.022568
+          4  HA     R03X         0.059882
+          5  CB     R035        -0.040990
+          6  HB2    R03Q         0.043896
+          7  HB3    R03Q         0.043896
+          8  CG     R00J        -0.066140
+          9  CD1    R00K        -0.100470
+         10  HD1    R03F         0.139607
+         11  CE1    R00L        -0.218695
+         12  HE1    R03G         0.134539
+         13  CZ     R00U         0.115781
+         14  OH     R05T        -0.503984
+         15  HH     R04J         0.412493
+         16  CE2    R00L        -0.218695
+         17  HE2    R03G         0.134539
+         18  CD2    R00K        -0.100470
+         19  HD2    R03F         0.139607
+         20  C      R00Z         0.910977
+         21  O      R05P        -0.821547
+         22  OXT    R05P        -0.821547
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB2
+        CB    HB3
+        CB    CG
+        CG    CD1
+        CG    CD2
+        CD1   HD1
+        CD1   CE1
+        CE1   HE1
+        CE1   CZ
+        CZ    OH
+        CZ    CE2
+        OH    HH
+        CE2   HE2
+        CE2   CD2
+        CD2   HD2
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+        CG    CB    CD1   CD2
+        CG    CD1   CD2   CB
+        CG    CD2   CB    CD1
+        CD1   CG    HD1   CE1
+        CD1   HD1   CE1   CG
+        CD1   CE1   CG    HD1
+        CD2   CG    CE2   HD2
+        CD2   CE2   HD2   CG
+        CD2   HD2   CG    CE2
+        CE1   CD1   HE1   CZ
+        CE1   HE1   CZ    CD1
+        CE1   CZ    CD1   HE1
+        CZ    CE1   OH    CE2
+        CZ    OH    CE2   CE1
+        CZ    CE2   CE1   OH
+        CE2   CZ    HE2   CD2
+        CE2   HE2   CD2   CZ
+        CE2   CD2   CZ    HE2
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{CVAL} ! charge: -1.000000; raw_nagl_residual: +0.037626
+    [atoms]
+          1  N      R05A        -0.526725
+          2  H      R042         0.309882
+          3  CA     R02P        -0.034271
+          4  HA     R03X         0.053481
+          5  CB     R02Q        -0.076586
+          6  HB     R03N         0.052565
+          7  CG1    R01W        -0.089678
+          8  HG11   R03N         0.022376
+          9  HG12   R03N         0.022376
+         10  HG13   R03N         0.022376
+         11  CG2    R01W        -0.089678
+         12  HG21   R03N         0.022376
+         13  HG22   R03N         0.022376
+         14  HG23   R03N         0.022376
+         15  C      R00Z         0.911772
+         16  O      R05P        -0.822509
+         17  OXT    R05P        -0.822509
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    CB
+        CA    C
+        CB    HB
+        CB    CG1
+        CB    CG2
+        CG1   HG11
+        CG1   HG12
+        CG1   HG13
+        CG2   HG21
+        CG2   HG22
+        CG2   HG23
+        C     O
+        C     OXT
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     OXT
+        C     O     OXT   CA
+        C     OXT   CA    O
+    [connections]
+        head N
+*--------------------------------------------------------------------------------
+{TPO} ! charge: -2.000000; raw_nagl_residual: +0.171915 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R053        -0.558842
+          2  H      R042         0.293147
+          3  CA     R01U         0.043788
+          4  HA     R03T         0.077284
+          5  CB     R01V         0.225391
+          6  HB     R03U         0.050337
+          7  CG2    R01W        -0.125097
+          8  HG21   R03N         0.029278
+          9  HG22   R03N         0.029278
+         10  HG23   R03N         0.029278
+         11  OG1    R05S        -0.558451
+         12  P      R05U         1.339677
+         13  O1P    R05R        -0.952114
+         14  O2P    R05R        -0.952114
+         15  O3P    R05R        -0.952114
+         16  C      R00I         0.647244
+         17  O      R05G        -0.665970
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    C
+        CA    CB
+        CB    HB
+        CB    OG1
+        CB    CG2
+        CG2   HG21
+        CG2   HG22
+        CG2   HG23
+        OG1   P
+        P     O1P
+        P     O2P
+        P     O3P
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{SEP} ! charge: -2.000000; raw_nagl_residual: +0.145872 [RESIDUAL>0.05]
+    [atoms]
+          1  N      R04M        -0.550414
+          2  H      R042         0.281286
+          3  CA     R015         0.030030
+          4  HA     R03T         0.078430
+          5  CB     R016         0.200920
+          6  HB2    R03U         0.030278
+          7  HB3    R03U         0.030278
+          8  OG     R05S        -0.553371
+          9  P      R05U         1.343968
+         10  O1P    R05R        -0.948169
+         11  O2P    R05R        -0.948169
+         12  O3P    R05R        -0.948169
+         13  C      R001         0.634587
+         14  O      R05G        -0.681485
+    [bonds]
+        N     H
+        N     CA
+        CA    HA
+        CA    C
+        CA    CB
+        CB    HB3
+        CB    HB2
+        CB    OG
+        OG    P
+        P     O1P
+        P     O3P
+        P     O2P
+        C     O
+    [impropers]
+        N     -C    H     CA
+        N     H     CA    -C
+        N     CA    -C    H
+        C     CA    O     +N
+        C     O     +N    CA
+        C     +N    CA    O
+    [connections]
+        head N
+        tail C
+*--------------------------------------------------------------------------------
+{POP} ! charge: 0.000000; raw_nagl_residual: -0.000000
+    [atoms]
+          1  C11    R004         0.652527
+          2  O12    R05H        -0.547334
+          3  O11    R05S        -0.443437
+          4  C1     R01W         0.134398
+          5  HR     R03U         0.064770
+          6  HS     R03U         0.064770
+          7  C2     R01W         0.128758
+          8  HX     R03U         0.089980
+          9  C3     R01W         0.194116
+         10  HA     R03U         0.044796
+         11  HB     R03U         0.044796
+         12  O31    R05S        -0.585944
+         13  P31    R05U         1.470792
+         14  O32    R05S        -0.552462
+         15  C31    R038         0.209105
+         16  H1A    R03U         0.040060
+         17  H1B    R03U         0.040060
+         18  C32    R039         0.089430
+         19  H2A    R03Z         0.103690
+         20  H2B    R03Z         0.103690
+         21  N31    R05E        -0.595568
+         22  C33    R03A         0.081725
+         23  H3A    R03Z         0.095900
+         24  H3B    R03Z         0.095900
+         25  H3C    R03Z         0.095900
+         26  C34    R03A         0.081725
+         27  H4A    R03Z         0.095900
+         28  H4B    R03Z         0.095900
+         29  H4C    R03Z         0.095900
+         30  C35    R03A         0.081725
+         31  H5A    R03Z         0.095900
+         32  H5B    R03Z         0.095900
+         33  H5C    R03Z         0.095900
+         34  O33    R05R        -0.836992
+         35  O34    R05R        -0.836992
+         36  O21    R05S        -0.428389
+         37  C21    R004         0.659930
+         38  O22    R05H        -0.552917
+         39  C12    R01H        -0.135002
+         40  H2R    R03M         0.078639
+         41  H2S    R03M         0.078639
+         42  C13    R03B        -0.071430
+         43  H3R    R03N         0.055893
+         44  H3S    R03N         0.055893
+         45  C14    R01W        -0.081215
+         46  H4R    R03N         0.042149
+         47  H4S    R03N         0.042149
+         48  C15    R01W        -0.077105
+         49  H5R    R03N         0.039049
+         50  H5S    R03N         0.039049
+         51  C16    R01W        -0.078497
+         52  H6R    R03N         0.039031
+         53  H6S    R03N         0.039031
+         54  C17    R01W        -0.078655
+         55  H7R    R03N         0.038924
+         56  H7S    R03N         0.038924
+         57  C18    R01W        -0.078834
+         58  H8R    R03N         0.038924
+         59  H8S    R03N         0.038924
+         60  C19    R01W        -0.078834
+         61  H9R    R03N         0.038924
+         62  H9S    R03N         0.038924
+         63  C110   R01W        -0.078834
+         64  H10R   R03N         0.038924
+         65  H10S   R03N         0.038924
+         66  C111   R01W        -0.078943
+         67  H11R   R03N         0.038924
+         68  H11S   R03N         0.038924
+         69  C112   R01W        -0.078474
+         70  H12R   R03N         0.038949
+         71  H12S   R03N         0.038949
+         72  C113   R01W        -0.079728
+         73  H13R   R03N         0.038892
+         74  H13S   R03N         0.038892
+         75  C114   R01W        -0.080699
+         76  H14R   R03N         0.039437
+         77  H14S   R03N         0.039437
+         78  C115   R01W        -0.078577
+         79  H15R   R03N         0.038201
+         80  H15S   R03N         0.038201
+         81  C116   R01W        -0.093937
+         82  H16R   R03N         0.033064
+         83  H16S   R03N         0.033064
+         84  H16T   R03N         0.033064
+         85  C22    R01H        -0.143593
+         86  H22R   R03M         0.079015
+         87  H22S   R03M         0.079015
+         88  C23    R03B        -0.070709
+         89  H23R   R03N         0.055725
+         90  H23S   R03N         0.055725
+         91  C24    R01W        -0.081402
+         92  H24R   R03N         0.042344
+         93  H24S   R03N         0.042344
+         94  C25    R01W        -0.076071
+         95  H25R   R03N         0.038847
+         96  H25S   R03N         0.038847
+         97  C26    R01W        -0.078877
+         98  H26R   R03N         0.040611
+         99  H26S   R03N         0.040611
+        100  C27    R03C        -0.072946
+        101  H27R   R03N         0.042010
+        102  H27S   R03N         0.042010
+        103  C28    R03D        -0.048651
+        104  H28R   R03P         0.046108
+        105  H28S   R03P         0.046108
+        106  C29    R012        -0.163229
+        107  H29R   R03H         0.114659
+        108  C210   R012        -0.163229
+        109  H20R   R03H         0.114659
+        110  C211   R03D        -0.048651
+        111  H21R   R03P         0.046108
+        112  H21S   R03P         0.046108
+        113  C212   R03C        -0.073174
+        114  H22A   R03N         0.042010
+        115  H22B   R03N         0.042010
+        116  C213   R01W        -0.079604
+        117  H23A   R03N         0.040462
+        118  H23B   R03N         0.040462
+        119  C214   R01W        -0.076338
+        120  H24A   R03N         0.038417
+        121  H24B   R03N         0.038417
+        122  C215   R01W        -0.079928
+        123  H25A   R03N         0.039092
+        124  H25B   R03N         0.039092
+        125  C216   R01W        -0.080424
+        126  H26A   R03N         0.039437
+        127  H26B   R03N         0.039437
+        128  C217   R01W        -0.078577
+        129  H27A   R03N         0.038201
+        130  H27B   R03N         0.038201
+        131  C218   R01W        -0.093937
+        132  H28A   R03N         0.033064
+        133  H28B   R03N         0.033064
+        134  H28C   R03N         0.033064
+    [bonds]
+        C11   O12
+        C11   O11
+        O11   C1
+        C1    HR
+        C1    HS
+        C1    C2
+        C2    HX
+        C2    C3
+        C2    O21
+        C3    HA
+        C3    HB
+        C3    O31
+        O31   P31
+        P31   O32
+        P31   O33
+        P31   O34
+        O32   C31
+        C31   H1A
+        C31   H1B
+        C31   C32
+        C32   H2A
+        C32   H2B
+        C32   N31
+        N31   C33
+        N31   C34
+        N31   C35
+        C33   H3A
+        C33   H3B
+        C33   H3C
+        C34   H4A
+        C34   H4B
+        C34   H4C
+        C35   H5A
+        C35   H5B
+        C35   H5C
+        O21   C21
+        C21   O22
+        C11   C12
+        C12   H2R
+        C12   H2S
+        C12   C13
+        C13   H3R
+        C13   H3S
+        C13   C14
+        C14   H4R
+        C14   H4S
+        C14   C15
+        C15   H5R
+        C15   H5S
+        C15   C16
+        C16   H6R
+        C16   H6S
+        C16   C17
+        C17   H7R
+        C17   H7S
+        C17   C18
+        C18   H8R
+        C18   H8S
+        C18   C19
+        C19   H9R
+        C19   H9S
+        C19   C110
+        C110  H10R
+        C110  H10S
+        C110  C111
+        C111  H11R
+        C111  H11S
+        C111  C112
+        C112  H12R
+        C112  H12S
+        C112  C113
+        C113  H13R
+        C113  H13S
+        C113  C114
+        C114  H14R
+        C114  H14S
+        C114  C115
+        C115  H15R
+        C115  H15S
+        C115  C116
+        C116  H16R
+        C116  H16S
+        C116  H16T
+        C21   C22
+        C22   H22R
+        C22   H22S
+        C22   C23
+        C23   H23R
+        C23   H23S
+        C23   C24
+        C24   H24R
+        C24   H24S
+        C24   C25
+        C25   H25R
+        C25   H25S
+        C25   C26
+        C26   H26R
+        C26   H26S
+        C26   C27
+        C27   H27R
+        C27   H27S
+        C27   C28
+        C28   H28R
+        C28   H28S
+        C28   C29
+        C29   H29R
+        C29   C210
+        C210  H20R
+        C210  C211
+        C211  H21R
+        C211  H21S
+        C211  C212
+        C212  H22A
+        C212  H22B
+        C212  C213
+        C213  H23A
+        C213  H23B
+        C213  C214
+        C214  H24A
+        C214  H24B
+        C214  C215
+        C215  H25A
+        C215  H25B
+        C215  C216
+        C216  H26A
+        C216  H26B
+        C216  C217
+        C217  H27A
+        C217  H27B
+        C217  C218
+        C218  H28A
+        C218  H28B
+        C218  H28C
+    [impropers]
+        C11   O12   O11   C12
+        C11   O11   C12   O12
+        C11   C12   O12   O11
+        C21   O21   O22   C22
+        C21   O22   C22   O21
+        C21   C22   O21   O22
+        C29   C28   H29R  C210
+        C29   H29R  C210  C28
+        C29   C210  C28   H29R
+        C210  C29   H20R  C211
+        C210  H20R  C211  C29
+        C210  C211  C29   H20R
+    [charge_groups]
+        C11 O12 O11 C1 HR HS C2 HX C3 HA HB O31 P31 O32 C31 H1A H1B C32 H2A H2B N31 C33 H3A H3B H3C C34 H4A H4B H4C C35 H5A H5B H5C O33 O34 O21 C21 O22
+        C12 H2R H2S C13 H3R H3S C14 H4R H4S C15 H5R H5S C16 H6R H6S C17 H7R H7S C18 H8R H8S C19 H9R H9S C110 H10R H10S C111 H11R H11S C112 H12R H12S C113 H13R H13S C114 H14R H14S C115 H15R H15S C116 H16R H16S H16T
+        C22 H22R H22S C23 H23R H23S C24 H24R H24S C25 H25R H25S C26 H26R H26S C27 H27R H27S C28 H28R H28S C29 H29R C210 H20R C211 H21R H21S C212 H22A H22B C213 H23A H23B C214 H24A H24B C215 H25A H25B C216 H26A H26B C217 H27A H27B C218 H28A H28B H28C
+    [connections]
+        head
+        tail
+*--------------------------------------------------------------------------------
+{HOH} !OPC3 water (openff-3.0.0-rc1.offxml)
+    [info]
+        solvent 1
+        density 0.0335
+    [atoms]
+         1 O       OW         -0.895170
+         2 H1      HW          0.447585
+         3 H2      HW          0.447585
+    [bonds]
+       O    H1
+       O    H2
+       H1   H2 !for SETTLE/SHAKE
+*--------------------------------------------------------------------------------
+{CWT} !Co-alchemical counter-water (OPC3 geometry, openff-3.0.0-rc1.offxml); no `solvent 1` flag so qprep treats it as solute
+    [atoms]
+         1 O       OW         -0.895170
+         2 H1      HW          0.447585
+         3 H2      HW          0.447585
+    [bonds]
+       O    H1
+       O    H2
+       H1   H2 !for SETTLE/SHAKE
+    [charge_groups]
+        O  H1  H2
+*--------------------------------------------------------------------------------
+{LIT}            !charge:  1.00 || Li+ OPC3 monovalent ion (openff-3.0.0-rc1.offxml)
+    [atoms]
+         1 LIT    LIT        1.000000
+    [charge_groups]
+        LIT
+*--------------------------------------------------------------------------------
+{SOD}            !charge:  1.00 || Na+ OPC3 monovalent ion (openff-3.0.0-rc1.offxml)
+    [atoms]
+         1 SOD    SOD        1.000000
+    [charge_groups]
+        SOD
+*--------------------------------------------------------------------------------
+{POT}            !charge:  1.00 || K+ OPC3 monovalent ion (openff-3.0.0-rc1.offxml)
+    [atoms]
+         1 POT    POT        1.000000
+    [charge_groups]
+        POT
+*--------------------------------------------------------------------------------
+{RUB}            !charge:  1.00 || Rb+ OPC3 monovalent ion (openff-3.0.0-rc1.offxml)
+    [atoms]
+         1 RUB    RUB        1.000000
+    [charge_groups]
+        RUB
+*--------------------------------------------------------------------------------
+{CES}            !charge:  1.00 || Cs+ OPC3 monovalent ion (openff-3.0.0-rc1.offxml)
+    [atoms]
+         1 CES    CES        1.000000
+    [charge_groups]
+        CES
+*--------------------------------------------------------------------------------
+{FLU}            !charge: -1.00 || F- OPC3 monovalent ion (openff-3.0.0-rc1.offxml)
+    [atoms]
+         1 FLU    FLU       -1.000000
+    [charge_groups]
+        FLU
+*--------------------------------------------------------------------------------
+{CHL}            !charge: -1.00 || Cl- OPC3 monovalent ion (openff-3.0.0-rc1.offxml)
+    [atoms]
+         1 CHL    CHL       -1.000000
+    [charge_groups]
+        CHL
+*--------------------------------------------------------------------------------
+{BRM}            !charge: -1.00 || Br- OPC3 monovalent ion (openff-3.0.0-rc1.offxml)
+    [atoms]
+         1 BRM    BRM       -1.000000
+    [charge_groups]
+        BRM
+*--------------------------------------------------------------------------------
+{IOD}            !charge: -1.00 || I- OPC3 monovalent ion (openff-3.0.0-rc1.offxml)
+    [atoms]
+         1 IOD    IOD       -1.000000
+    [charge_groups]
+        IOD
