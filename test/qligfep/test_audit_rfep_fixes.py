@@ -483,19 +483,24 @@ def test_qligfep_softcore_charge_awareness_and_neq_restraints(tmp_path, monkeypa
     )
     assert flags == {1: (0, 0), 2: (1, 0), 3: (1, 0)}
 
-    # Charge-changing nonlinear FEP in QligFEP must fail closed
+    # Charge-changing nonlinear FEP in QligFEP (Track F6) enables per-state Born correction
     run = QligFEP("a", "b", "AMBER14sb", "water", cluster="ILF", softcore_method="gapsys")
     monkeypatch.setattr("QligFEP.qligfep.read_pdb_to_dataframe", lambda _: __import__("pandas").DataFrame({"residue_name": ["LIG"]}))
-    with pytest.raises(ValueError, match="charge-changing"):
-        run.write_FEP_file(
-            [(1, "1.0", "0.0")],
-            [(1, "C", "DUM")],
-            ["C 1.9 0.1 0 0 1.9 0.05 12.01"],
-            str(tmp_path),
-            1,
-            0,
-            softcore_method="gapsys",
-        )
+    run.write_FEP_file(
+        [(1, "1.0", "0.0")],
+        [(1, "C", "DUM")],
+        ["C 1.9 0.1 0 0 1.9 0.05 12.01"],
+        str(tmp_path),
+        1,
+        0,
+        softcore_method="gapsys",
+    )
+    assert run._charge_changing_nonlinear is True
+    assert run._requires_perstate_born() is True
+    finalized = run._finalize_md_input("[solvent]\npolarization_force 20.0\n")
+    assert "perstate_born_correction  on" in finalized
+    assert "charge_correction         off" in finalized
+    assert "softcore_method gapsys" in (tmp_path / "FEP1.fep").read_text()
 
     # NEQ receives wall_restraints and cw_restraint
     neq_run = QligFEP("a", "b", "AMBER14sb", "water", cluster="ILF", neq=True)
