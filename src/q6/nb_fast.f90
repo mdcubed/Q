@@ -423,21 +423,22 @@ contains
   ! without requiring -ffast-math.
   ! ---------------------------------------------------------------------------
   subroutine nonbond_pair_chunk_dp(npairs, pi, pj, pa, pb, pq, x, d, nat3, &
-                                   e_el, e_vdw, calc_energy)
+                                   e_el, e_vdw, calc_energy, pair_mask, use_mask)
     integer, intent(in)     :: npairs, nat3
     integer, intent(in)     :: pi(:), pj(:)
     real(dp), intent(in)    :: pa(:), pb(:), pq(:)
     real(dp), intent(in)    :: x(:)
     real(dp), intent(inout) :: d(:)
     real(dp), intent(inout) :: e_el, e_vdw
-    logical, intent(in)     :: calc_energy
+    logical, intent(in)     :: calc_energy, use_mask
+    real(dp), intent(in)    :: pair_mask(:)
 
     integer :: base, nlen, k, i3, j3
     integer :: i3_c(NB_CHUNK), j3_c(NB_CHUNK)
     real(dp) :: dx1(NB_CHUNK), dx2(NB_CHUNK), dx3(NB_CHUNK)
     real(dp) :: fx(NB_CHUNK), fy(NB_CHUNK), fz(NB_CHUNK)
     real(dp) :: vel_c(NB_CHUNK), vvdw_c(NB_CHUNK)
-    real(dp) :: inv_r2, inv_r, inv_r6, vel, va, vb, dv
+    real(dp) :: msk, inv_r2, inv_r, inv_r6, vel, va, vb, dv
     real(dp) :: eel_acc, evdw_acc
 #ifdef _OPENMP
     integer :: tid, nthreads, idx_d, t
@@ -445,17 +446,19 @@ contains
 
     if (npairs <= 0) return
 
-    eel_acc  = 0.0_dp
-    evdw_acc = 0.0_dp
+    eel_acc   = 0.0_dp
+    evdw_acc  = 0.0_dp
 
 #ifdef _OPENMP
     nthreads = omp_get_max_threads()
     if (nthreads > 1 .and. npairs >= 4 * NB_CHUNK) then
       call ensure_omp_buffer(nat3, nthreads)
       !$omp parallel default(none) &
-      !$omp shared(npairs, nat3, pi, pj, pa, pb, pq, x, d, d_omp, calc_energy, nthreads) &
+      !$omp shared(npairs, nat3, pi, pj, pa, pb, pq, x, d, d_omp, calc_energy, nthreads, &
+      !$omp        pair_mask, use_mask) &
       !$omp private(base, nlen, k, i3, j3, i3_c, j3_c, dx1, dx2, dx3, fx, fy, fz, &
-      !$omp         vel_c, vvdw_c, inv_r2, inv_r, inv_r6, vel, va, vb, dv, tid, idx_d, t) &
+      !$omp         vel_c, vvdw_c, msk, inv_r2, inv_r, inv_r6, vel, va, vb, dv, &
+      !$omp         tid, idx_d, t) &
       !$omp reduction(+:eel_acc, evdw_acc)
       tid = omp_get_thread_num() + 1
       d_omp(1:nat3, tid) = 0.0_dp
@@ -483,11 +486,20 @@ contains
             va        = pa(base + k) * (inv_r6 * inv_r6)
             vb        = pb(base + k) * inv_r6
             dv        = inv_r2 * (-vel - 12.0_dp * va + 6.0_dp * vb)
-            fx(k)     = dv * dx1(k)
-            fy(k)     = dv * dx2(k)
-            fz(k)     = dv * dx3(k)
-            vel_c(k)  = vel
-            vvdw_c(k) = va - vb
+            if (use_mask) then
+              msk = pair_mask(base + k)
+              fx(k)     = (dv * dx1(k)) * msk
+              fy(k)     = (dv * dx2(k)) * msk
+              fz(k)     = (dv * dx3(k)) * msk
+              vel_c(k)  = vel * msk
+              vvdw_c(k) = (va - vb) * msk
+            else
+              fx(k)     = dv * dx1(k)
+              fy(k)     = dv * dx2(k)
+              fz(k)     = dv * dx3(k)
+              vel_c(k)  = vel
+              vvdw_c(k) = va - vb
+            end if
           end do
 
           do k = 1, nlen
@@ -527,9 +539,16 @@ contains
             va     = pa(base + k) * (inv_r6 * inv_r6)
             vb     = pb(base + k) * inv_r6
             dv     = inv_r2 * (-vel - 12.0_dp * va + 6.0_dp * vb)
-            fx(k)  = dv * dx1(k)
-            fy(k)  = dv * dx2(k)
-            fz(k)  = dv * dx3(k)
+            if (use_mask) then
+              msk = pair_mask(base + k)
+              fx(k) = (dv * dx1(k)) * msk
+              fy(k) = (dv * dx2(k)) * msk
+              fz(k) = (dv * dx3(k)) * msk
+            else
+              fx(k) = dv * dx1(k)
+              fy(k) = dv * dx2(k)
+              fz(k) = dv * dx3(k)
+            end if
           end do
 
           do k = 1, nlen
@@ -585,11 +604,20 @@ contains
           va        = pa(base + k) * (inv_r6 * inv_r6)
           vb        = pb(base + k) * inv_r6
           dv        = inv_r2 * (-vel - 12.0_dp * va + 6.0_dp * vb)
-          fx(k)     = dv * dx1(k)
-          fy(k)     = dv * dx2(k)
-          fz(k)     = dv * dx3(k)
-          vel_c(k)  = vel
-          vvdw_c(k) = va - vb
+          if (use_mask) then
+            msk = pair_mask(base + k)
+            fx(k)     = (dv * dx1(k)) * msk
+            fy(k)     = (dv * dx2(k)) * msk
+            fz(k)     = (dv * dx3(k)) * msk
+            vel_c(k)  = vel * msk
+            vvdw_c(k) = (va - vb) * msk
+          else
+            fx(k)     = dv * dx1(k)
+            fy(k)     = dv * dx2(k)
+            fz(k)     = dv * dx3(k)
+            vel_c(k)  = vel
+            vvdw_c(k) = va - vb
+          end if
         end do
 
         do k = 1, nlen
@@ -629,9 +657,16 @@ contains
           va     = pa(base + k) * (inv_r6 * inv_r6)
           vb     = pb(base + k) * inv_r6
           dv     = inv_r2 * (-vel - 12.0_dp * va + 6.0_dp * vb)
-          fx(k)  = dv * dx1(k)
-          fy(k)  = dv * dx2(k)
-          fz(k)  = dv * dx3(k)
+          if (use_mask) then
+            msk = pair_mask(base + k)
+            fx(k) = (dv * dx1(k)) * msk
+            fy(k) = (dv * dx2(k)) * msk
+            fz(k) = (dv * dx3(k)) * msk
+          else
+            fx(k) = dv * dx1(k)
+            fy(k) = dv * dx2(k)
+            fz(k) = dv * dx3(k)
+          end if
         end do
 
         do k = 1, nlen
@@ -652,21 +687,22 @@ contains
   ! Shared chunked pair-list kernel (mixed precision: FP32 compute, FP64 accum)
   ! ---------------------------------------------------------------------------
   subroutine nonbond_pair_chunk_sp(npairs, pi, pj, pa_sp, pb_sp, pq_sp, x, d, nat3, &
-                                   e_el, e_vdw, calc_energy)
+                                   e_el, e_vdw, calc_energy, pair_mask, use_mask)
     integer, intent(in)     :: npairs, nat3
     integer, intent(in)     :: pi(:), pj(:)
     real(sp), intent(in)    :: pa_sp(:), pb_sp(:), pq_sp(:)
     real(dp), intent(in)    :: x(:)
     real(dp), intent(inout) :: d(:)
     real(dp), intent(inout) :: e_el, e_vdw
-    logical, intent(in)     :: calc_energy
+    logical, intent(in)     :: calc_energy, use_mask
+    real(dp), intent(in)    :: pair_mask(:)
 
     integer :: base, nlen, k, i3, j3
     integer :: i3_c(NB_CHUNK), j3_c(NB_CHUNK)
     real(sp) :: dx1(NB_CHUNK), dx2(NB_CHUNK), dx3(NB_CHUNK)
     real(sp) :: fx(NB_CHUNK), fy(NB_CHUNK), fz(NB_CHUNK)
     real(sp) :: vel_c(NB_CHUNK), vvdw_c(NB_CHUNK)
-    real(sp) :: inv_r2, inv_r, inv_r6, vel, va, vb, dv
+    real(sp) :: msk, inv_r2, inv_r, inv_r6, vel, va, vb, dv
     real(dp) :: fx_d, fy_d, fz_d
     real(dp) :: eel_acc, evdw_acc
 #ifdef _OPENMP
@@ -675,17 +711,18 @@ contains
 
     if (npairs <= 0) return
 
-    eel_acc  = 0.0_dp
-    evdw_acc = 0.0_dp
+    eel_acc   = 0.0_dp
+    evdw_acc  = 0.0_dp
 
 #ifdef _OPENMP
     nthreads = omp_get_max_threads()
     if (nthreads > 1 .and. npairs >= 4 * NB_CHUNK) then
       call ensure_omp_buffer(nat3, nthreads)
       !$omp parallel default(none) &
-      !$omp shared(npairs, nat3, pi, pj, pa_sp, pb_sp, pq_sp, x, d, d_omp, calc_energy, nthreads) &
+      !$omp shared(npairs, nat3, pi, pj, pa_sp, pb_sp, pq_sp, x, d, d_omp, calc_energy, nthreads, &
+      !$omp        pair_mask, use_mask) &
       !$omp private(base, nlen, k, i3, j3, i3_c, j3_c, dx1, dx2, dx3, fx, fy, fz, &
-      !$omp         vel_c, vvdw_c, inv_r2, inv_r, inv_r6, vel, va, vb, dv, &
+      !$omp         vel_c, vvdw_c, msk, inv_r2, inv_r, inv_r6, vel, va, vb, dv, &
       !$omp         fx_d, fy_d, fz_d, tid, idx_d, t) &
       !$omp reduction(+:eel_acc, evdw_acc)
       tid = omp_get_thread_num() + 1
@@ -714,11 +751,20 @@ contains
             va        = pa_sp(base + k) * (inv_r6 * inv_r6)
             vb        = pb_sp(base + k) * inv_r6
             dv        = inv_r2 * (-vel - 12.0_sp * va + 6.0_sp * vb)
-            fx(k)     = dv * dx1(k)
-            fy(k)     = dv * dx2(k)
-            fz(k)     = dv * dx3(k)
-            vel_c(k)  = vel
-            vvdw_c(k) = va - vb
+            if (use_mask) then
+              msk = real(pair_mask(base + k), sp)
+              fx(k)     = (dv * dx1(k)) * msk
+              fy(k)     = (dv * dx2(k)) * msk
+              fz(k)     = (dv * dx3(k)) * msk
+              vel_c(k)  = vel * msk
+              vvdw_c(k) = (va - vb) * msk
+            else
+              fx(k)     = dv * dx1(k)
+              fy(k)     = dv * dx2(k)
+              fz(k)     = dv * dx3(k)
+              vel_c(k)  = vel
+              vvdw_c(k) = va - vb
+            end if
           end do
 
           do k = 1, nlen
@@ -761,9 +807,16 @@ contains
             va     = pa_sp(base + k) * (inv_r6 * inv_r6)
             vb     = pb_sp(base + k) * inv_r6
             dv     = inv_r2 * (-vel - 12.0_sp * va + 6.0_sp * vb)
-            fx(k)  = dv * dx1(k)
-            fy(k)  = dv * dx2(k)
-            fz(k)  = dv * dx3(k)
+            if (use_mask) then
+              msk = real(pair_mask(base + k), sp)
+              fx(k) = (dv * dx1(k)) * msk
+              fy(k) = (dv * dx2(k)) * msk
+              fz(k) = (dv * dx3(k)) * msk
+            else
+              fx(k) = dv * dx1(k)
+              fy(k) = dv * dx2(k)
+              fz(k) = dv * dx3(k)
+            end if
           end do
 
           do k = 1, nlen
@@ -822,11 +875,20 @@ contains
           va        = pa_sp(base + k) * (inv_r6 * inv_r6)
           vb        = pb_sp(base + k) * inv_r6
           dv        = inv_r2 * (-vel - 12.0_sp * va + 6.0_sp * vb)
-          fx(k)     = dv * dx1(k)
-          fy(k)     = dv * dx2(k)
-          fz(k)     = dv * dx3(k)
-          vel_c(k)  = vel
-          vvdw_c(k) = va - vb
+          if (use_mask) then
+            msk = real(pair_mask(base + k), sp)
+            fx(k)     = (dv * dx1(k)) * msk
+            fy(k)     = (dv * dx2(k)) * msk
+            fz(k)     = (dv * dx3(k)) * msk
+            vel_c(k)  = vel * msk
+            vvdw_c(k) = (va - vb) * msk
+          else
+            fx(k)     = dv * dx1(k)
+            fy(k)     = dv * dx2(k)
+            fz(k)     = dv * dx3(k)
+            vel_c(k)  = vel
+            vvdw_c(k) = va - vb
+          end if
         end do
 
         do k = 1, nlen
@@ -869,9 +931,16 @@ contains
           va     = pa_sp(base + k) * (inv_r6 * inv_r6)
           vb     = pb_sp(base + k) * inv_r6
           dv     = inv_r2 * (-vel - 12.0_sp * va + 6.0_sp * vb)
-          fx(k)  = dv * dx1(k)
-          fy(k)  = dv * dx2(k)
-          fz(k)  = dv * dx3(k)
+          if (use_mask) then
+            msk = real(pair_mask(base + k), sp)
+            fx(k) = (dv * dx1(k)) * msk
+            fy(k) = (dv * dx2(k)) * msk
+            fz(k) = (dv * dx3(k)) * msk
+          else
+            fx(k) = dv * dx1(k)
+            fy(k) = dv * dx2(k)
+            fz(k) = dv * dx3(k)
+          end if
         end do
 
         do k = 1, nlen
@@ -894,40 +963,40 @@ contains
   ! ---------------------------------------------------------------------------
   ! Public PP kernel dispatcher
   ! ---------------------------------------------------------------------------
-  subroutine nonbond_pp_fast(x, d, nat3, e_el, e_vdw, calc_energy, mixed_prec)
-    real(dp), intent(in)    :: x(:)
+  subroutine nonbond_pp_fast(x, d, nat3, e_el, e_vdw, calc_energy, mixed_prec, pair_mask, use_mask)
+    real(dp), intent(in)    :: x(:), pair_mask(:)
     real(dp), intent(inout) :: d(:)
     integer, intent(in)     :: nat3
     real(dp), intent(inout) :: e_el, e_vdw
-    logical, intent(in)     :: calc_energy, mixed_prec
+    logical, intent(in)     :: calc_energy, mixed_prec, use_mask
 
     if (n_pp_fast <= 0) return
     if (mixed_prec) then
       call nonbond_pair_chunk_sp(n_pp_fast, pp_i, pp_j, pp_a_sp, pp_b_sp, pp_q_sp, &
-                                 x, d, nat3, e_el, e_vdw, calc_energy)
+                                 x, d, nat3, e_el, e_vdw, calc_energy, pair_mask, use_mask)
     else
       call nonbond_pair_chunk_dp(n_pp_fast, pp_i, pp_j, pp_a, pp_b, pp_q, &
-                                 x, d, nat3, e_el, e_vdw, calc_energy)
+                                 x, d, nat3, e_el, e_vdw, calc_energy, pair_mask, use_mask)
     end if
   end subroutine nonbond_pp_fast
 
   ! ---------------------------------------------------------------------------
   ! Public PW kernel dispatcher
   ! ---------------------------------------------------------------------------
-  subroutine nonbond_pw_fast(x, d, nat3, e_el, e_vdw, calc_energy, mixed_prec)
-    real(dp), intent(in)    :: x(:)
+  subroutine nonbond_pw_fast(x, d, nat3, e_el, e_vdw, calc_energy, mixed_prec, pair_mask, use_mask)
+    real(dp), intent(in)    :: x(:), pair_mask(:)
     real(dp), intent(inout) :: d(:)
     integer, intent(in)     :: nat3
     real(dp), intent(inout) :: e_el, e_vdw
-    logical, intent(in)     :: calc_energy, mixed_prec
+    logical, intent(in)     :: calc_energy, mixed_prec, use_mask
 
     if (n_pw_fast <= 0) return
     if (mixed_prec) then
       call nonbond_pair_chunk_sp(n_pw_fast, pw_i, pw_j, pw_a_sp, pw_b_sp, pw_q_sp, &
-                                 x, d, nat3, e_el, e_vdw, calc_energy)
+                                 x, d, nat3, e_el, e_vdw, calc_energy, pair_mask, use_mask)
     else
       call nonbond_pair_chunk_dp(n_pw_fast, pw_i, pw_j, pw_a, pw_b, pw_q, &
-                                 x, d, nat3, e_el, e_vdw, calc_energy)
+                                 x, d, nat3, e_el, e_vdw, calc_energy, pair_mask, use_mask)
     end if
   end subroutine nonbond_pw_fast
 
@@ -936,12 +1005,14 @@ contains
   ! Zero scalar FP reductions in the SIMD compute loop so GCC vectorizes it
   ! cleanly without requiring -ffast-math.
   ! ---------------------------------------------------------------------------
-  subroutine nonbond_ww_spc_fast_dp(x, d, nat3, nat_solute, e_el, e_vdw, calc_energy)
+  subroutine nonbond_ww_spc_fast_dp(x, d, nat3, nat_solute, e_el, e_vdw, calc_energy, &
+                                    rcut, use_rcut)
     real(dp), intent(in)    :: x(:)
     real(dp), intent(inout) :: d(:)
     integer, intent(in)     :: nat3, nat_solute
     real(dp), intent(inout) :: e_el, e_vdw
-    logical, intent(in)     :: calc_energy
+    logical, intent(in)     :: calc_energy, use_rcut
+    real(dp), intent(in)    :: rcut
 
     integer :: m, iw, iO, i_start, i_end, base, nlen, k, jO
     integer :: jO_c(NB_CHUNK)
@@ -957,7 +1028,7 @@ contains
     real(dp) :: ciH1x(NB_CHUNK), ciH1y(NB_CHUNK), ciH1z(NB_CHUNK)
     real(dp) :: ciH2x(NB_CHUNK), ciH2y(NB_CHUNK), ciH2z(NB_CHUNK)
     real(dp) :: eel_c(NB_CHUNK), evdw_c(NB_CHUNK)
-    real(dp) :: dx, dy, dz, r2, inv_r, r6, vel, va, vb, dv
+    real(dp) :: dx, dy, dz, d2_oo, rcut2_eff, msk, r2, inv_r, r6, vel, va, vb, dv
     real(dp) :: fx, fy, fz
     real(dp) :: sOx, sOy, sOz, sH1x, sH1y, sH1z, sH2x, sH2y, sH2z
     real(dp) :: fOx, fOy, fOz, fH1x, fH1y, fH1z, fH2x, fH2y, fH2z, etot
@@ -974,8 +1045,9 @@ contains
     qOO = ww_qOO
     qOH = ww_qOH
     qHH = ww_qHH
-    eel_acc  = 0.0_dp
-    evdw_acc = 0.0_dp
+    eel_acc   = 0.0_dp
+    evdw_acc  = 0.0_dp
+    rcut2_eff = rcut * rcut
 
 #ifdef _OPENMP
     nthreads = omp_get_max_threads()
@@ -983,14 +1055,15 @@ contains
       call ensure_omp_buffer(nat3, nthreads)
       !$omp parallel default(none) &
       !$omp shared(n_ww_mols, ww_iw_start, ww_start, ww_end, ww_j, nat_solute, nat3, &
-      !$omp        x, d, d_omp, calc_energy, aOO, bOO, qOO, qOH, qHH, nthreads) &
+      !$omp        x, d, d_omp, calc_energy, aOO, bOO, qOO, qOH, qHH, nthreads, &
+      !$omp        rcut2_eff, use_rcut) &
       !$omp private(m, iw, iO, i_start, i_end, base, nlen, k, jO, jO_c, &
       !$omp         xiO, yiO, ziO, xiH1, yiH1, ziH1, xiH2, yiH2, ziH2, &
       !$omp         fiOx, fiOy, fiOz, fiH1x, fiH1y, fiH1z, fiH2x, fiH2y, fiH2z, &
       !$omp         xjO, yjO, zjO, xjH1, yjH1, zjH1, xjH2, yjH2, zjH2, &
       !$omp         fjOx, fjOy, fjOz, fjH1x, fjH1y, fjH1z, fjH2x, fjH2y, fjH2z, &
       !$omp         ciOx, ciOy, ciOz, ciH1x, ciH1y, ciH1z, ciH2x, ciH2y, ciH2z, &
-      !$omp         eel_c, evdw_c, dx, dy, dz, r2, inv_r, r6, vel, va, vb, dv, &
+      !$omp         eel_c, evdw_c, dx, dy, dz, d2_oo, msk, r2, inv_r, r6, vel, va, vb, dv, &
       !$omp         fx, fy, fz, sOx, sOy, sOz, sH1x, sH1y, sH1z, sH2x, sH2y, sH2z, &
       !$omp         fOx, fOy, fOz, fH1x, fH1y, fH1z, fH2x, fH2y, fH2z, etot, &
       !$omp         tid, idx_d, t) &
@@ -1028,13 +1101,16 @@ contains
             !$omp simd
             do k = 1, nlen
               dx = xjO(k) - xiO; dy = yjO(k) - yiO; dz = zjO(k) - ziO
-              r2 = 1.0_dp / (dx*dx + dy*dy + dz*dz); inv_r = sqrt(r2); r6 = r2*r2*r2
+              d2_oo = dx*dx + dy*dy + dz*dz
+              r2 = 1.0_dp / d2_oo; inv_r = sqrt(r2); r6 = r2*r2*r2
               vel = qOO * inv_r; va = aOO * (r6*r6); vb = bOO * r6
               dv = r2 * (-vel - 12.0_dp * va + 6.0_dp * vb)
               fx = dv * dx; fy = dv * dy; fz = dv * dz
               sOx = fx; sOy = fy; sOz = fz
               fOx = fx; fOy = fy; fOz = fz
               etot = vel; evdw_c(k) = va - vb
+              msk = 1.0_dp
+              if (use_rcut) msk = merge(1.0_dp, 0.0_dp, d2_oo <= rcut2_eff)
 
               dx = xjH1(k) - xiO; dy = yjH1(k) - yiO; dz = zjH1(k) - ziO
               r2 = 1.0_dp / (dx*dx + dy*dy + dz*dz); inv_r = sqrt(r2)
@@ -1100,13 +1176,24 @@ contains
               fH2x = fH2x + fx; fH2y = fH2y + fy; fH2z = fH2z + fz
               etot = etot + vel
 
-              ciOx(k)  = sOx;  ciOy(k)  = sOy;  ciOz(k)  = sOz
-              ciH1x(k) = sH1x; ciH1y(k) = sH1y; ciH1z(k) = sH1z
-              ciH2x(k) = sH2x; ciH2y(k) = sH2y; ciH2z(k) = sH2z
-              fjOx(k)  = fOx;  fjOy(k)  = fOy;  fjOz(k)  = fOz
-              fjH1x(k) = fH1x; fjH1y(k) = fH1y; fjH1z(k) = fH1z
-              fjH2x(k) = fH2x; fjH2y(k) = fH2y; fjH2z(k) = fH2z
-              eel_c(k) = etot
+              if (use_rcut) then
+                ciOx(k)   = sOx * msk;  ciOy(k)   = sOy * msk;  ciOz(k)   = sOz * msk
+                ciH1x(k)  = sH1x * msk; ciH1y(k)  = sH1y * msk; ciH1z(k)  = sH1z * msk
+                ciH2x(k)  = sH2x * msk; ciH2y(k)  = sH2y * msk; ciH2z(k)  = sH2z * msk
+                fjOx(k)   = fOx * msk;  fjOy(k)   = fOy * msk;  fjOz(k)   = fOz * msk
+                fjH1x(k)  = fH1x * msk; fjH1y(k)  = fH1y * msk; fjH1z(k)  = fH1z * msk
+                fjH2x(k)  = fH2x * msk; fjH2y(k)  = fH2y * msk; fjH2z(k)  = fH2z * msk
+                eel_c(k)  = etot * msk
+                evdw_c(k) = evdw_c(k) * msk
+              else
+                ciOx(k)  = sOx;  ciOy(k)  = sOy;  ciOz(k)  = sOz
+                ciH1x(k) = sH1x; ciH1y(k) = sH1y; ciH1z(k) = sH1z
+                ciH2x(k) = sH2x; ciH2y(k) = sH2y; ciH2z(k) = sH2z
+                fjOx(k)  = fOx;  fjOy(k)  = fOy;  fjOz(k)  = fOz
+                fjH1x(k) = fH1x; fjH1y(k) = fH1y; fjH1z(k) = fH1z
+                fjH2x(k) = fH2x; fjH2y(k) = fH2y; fjH2z(k) = fH2z
+                eel_c(k) = etot
+              end if
             end do
 
             do k = 1, nlen
@@ -1130,12 +1217,15 @@ contains
             !$omp simd
             do k = 1, nlen
               dx = xjO(k) - xiO; dy = yjO(k) - yiO; dz = zjO(k) - ziO
-              r2 = 1.0_dp / (dx*dx + dy*dy + dz*dz); inv_r = sqrt(r2); r6 = r2*r2*r2
+              d2_oo = dx*dx + dy*dy + dz*dz
+              r2 = 1.0_dp / d2_oo; inv_r = sqrt(r2); r6 = r2*r2*r2
               vel = qOO * inv_r; va = aOO * (r6*r6); vb = bOO * r6
               dv = r2 * (-vel - 12.0_dp * va + 6.0_dp * vb)
               fx = dv * dx; fy = dv * dy; fz = dv * dz
               sOx = fx; sOy = fy; sOz = fz
               fOx = fx; fOy = fy; fOz = fz
+              msk = 1.0_dp
+              if (use_rcut) msk = merge(1.0_dp, 0.0_dp, d2_oo <= rcut2_eff)
 
               dx = xjH1(k) - xiO; dy = yjH1(k) - yiO; dz = zjH1(k) - ziO
               r2 = 1.0_dp / (dx*dx + dy*dy + dz*dz); inv_r = sqrt(r2)
@@ -1193,12 +1283,21 @@ contains
               sH2x = sH2x + fx; sH2y = sH2y + fy; sH2z = sH2z + fz
               fH2x = fH2x + fx; fH2y = fH2y + fy; fH2z = fH2z + fz
 
-              ciOx(k)  = sOx;  ciOy(k)  = sOy;  ciOz(k)  = sOz
-              ciH1x(k) = sH1x; ciH1y(k) = sH1y; ciH1z(k) = sH1z
-              ciH2x(k) = sH2x; ciH2y(k) = sH2y; ciH2z(k) = sH2z
-              fjOx(k)  = fOx;  fjOy(k)  = fOy;  fjOz(k)  = fOz
-              fjH1x(k) = fH1x; fjH1y(k) = fH1y; fjH1z(k) = fH1z
-              fjH2x(k) = fH2x; fjH2y(k) = fH2y; fjH2z(k) = fH2z
+              if (use_rcut) then
+                ciOx(k)  = sOx * msk;  ciOy(k)  = sOy * msk;  ciOz(k)  = sOz * msk
+                ciH1x(k) = sH1x * msk; ciH1y(k) = sH1y * msk; ciH1z(k) = sH1z * msk
+                ciH2x(k) = sH2x * msk; ciH2y(k) = sH2y * msk; ciH2z(k) = sH2z * msk
+                fjOx(k)  = fOx * msk;  fjOy(k)  = fOy * msk;  fjOz(k)  = fOz * msk
+                fjH1x(k) = fH1x * msk; fjH1y(k) = fH1y * msk; fjH1z(k) = fH1z * msk
+                fjH2x(k) = fH2x * msk; fjH2y(k) = fH2y * msk; fjH2z(k) = fH2z * msk
+              else
+                ciOx(k)  = sOx;  ciOy(k)  = sOy;  ciOz(k)  = sOz
+                ciH1x(k) = sH1x; ciH1y(k) = sH1y; ciH1z(k) = sH1z
+                ciH2x(k) = sH2x; ciH2y(k) = sH2y; ciH2z(k) = sH2z
+                fjOx(k)  = fOx;  fjOy(k)  = fOy;  fjOz(k)  = fOz
+                fjH1x(k) = fH1x; fjH1y(k) = fH1y; fjH1z(k) = fH1z
+                fjH2x(k) = fH2x; fjH2y(k) = fH2y; fjH2z(k) = fH2z
+              end if
             end do
 
             do k = 1, nlen
@@ -1277,13 +1376,16 @@ contains
           !$omp simd
           do k = 1, nlen
             dx = xjO(k) - xiO; dy = yjO(k) - yiO; dz = zjO(k) - ziO
-            r2 = 1.0_dp / (dx*dx + dy*dy + dz*dz); inv_r = sqrt(r2); r6 = r2*r2*r2
+            d2_oo = dx*dx + dy*dy + dz*dz
+            r2 = 1.0_dp / d2_oo; inv_r = sqrt(r2); r6 = r2*r2*r2
             vel = qOO * inv_r; va = aOO * (r6*r6); vb = bOO * r6
             dv = r2 * (-vel - 12.0_dp * va + 6.0_dp * vb)
             fx = dv * dx; fy = dv * dy; fz = dv * dz
             sOx = fx; sOy = fy; sOz = fz
             fOx = fx; fOy = fy; fOz = fz
             etot = vel; evdw_c(k) = va - vb
+            msk = 1.0_dp
+            if (use_rcut) msk = merge(1.0_dp, 0.0_dp, d2_oo <= rcut2_eff)
 
             dx = xjH1(k) - xiO; dy = yjH1(k) - yiO; dz = zjH1(k) - ziO
             r2 = 1.0_dp / (dx*dx + dy*dy + dz*dz); inv_r = sqrt(r2)
@@ -1349,13 +1451,24 @@ contains
             fH2x = fH2x + fx; fH2y = fH2y + fy; fH2z = fH2z + fz
             etot = etot + vel
 
-            ciOx(k)  = sOx;  ciOy(k)  = sOy;  ciOz(k)  = sOz
-            ciH1x(k) = sH1x; ciH1y(k) = sH1y; ciH1z(k) = sH1z
-            ciH2x(k) = sH2x; ciH2y(k) = sH2y; ciH2z(k) = sH2z
-            fjOx(k)  = fOx;  fjOy(k)  = fOy;  fjOz(k)  = fOz
-            fjH1x(k) = fH1x; fjH1y(k) = fH1y; fjH1z(k) = fH1z
-            fjH2x(k) = fH2x; fjH2y(k) = fH2y; fjH2z(k) = fH2z
-            eel_c(k) = etot
+            if (use_rcut) then
+              ciOx(k)   = sOx * msk;  ciOy(k)   = sOy * msk;  ciOz(k)   = sOz * msk
+              ciH1x(k)  = sH1x * msk; ciH1y(k)  = sH1y * msk; ciH1z(k)  = sH1z * msk
+              ciH2x(k)  = sH2x * msk; ciH2y(k)  = sH2y * msk; ciH2z(k)  = sH2z * msk
+              fjOx(k)   = fOx * msk;  fjOy(k)   = fOy * msk;  fjOz(k)   = fOz * msk
+              fjH1x(k)  = fH1x * msk; fjH1y(k)  = fH1y * msk; fjH1z(k)  = fH1z * msk
+              fjH2x(k)  = fH2x * msk; fjH2y(k)  = fH2y * msk; fjH2z(k)  = fH2z * msk
+              eel_c(k)  = etot * msk
+              evdw_c(k) = evdw_c(k) * msk
+            else
+              ciOx(k)  = sOx;  ciOy(k)  = sOy;  ciOz(k)  = sOz
+              ciH1x(k) = sH1x; ciH1y(k) = sH1y; ciH1z(k) = sH1z
+              ciH2x(k) = sH2x; ciH2y(k) = sH2y; ciH2z(k) = sH2z
+              fjOx(k)  = fOx;  fjOy(k)  = fOy;  fjOz(k)  = fOz
+              fjH1x(k) = fH1x; fjH1y(k) = fH1y; fjH1z(k) = fH1z
+              fjH2x(k) = fH2x; fjH2y(k) = fH2y; fjH2z(k) = fH2z
+              eel_c(k) = etot
+            end if
           end do
 
           do k = 1, nlen
@@ -1379,12 +1492,15 @@ contains
           !$omp simd
           do k = 1, nlen
             dx = xjO(k) - xiO; dy = yjO(k) - yiO; dz = zjO(k) - ziO
-            r2 = 1.0_dp / (dx*dx + dy*dy + dz*dz); inv_r = sqrt(r2); r6 = r2*r2*r2
+            d2_oo = dx*dx + dy*dy + dz*dz
+            r2 = 1.0_dp / d2_oo; inv_r = sqrt(r2); r6 = r2*r2*r2
             vel = qOO * inv_r; va = aOO * (r6*r6); vb = bOO * r6
             dv = r2 * (-vel - 12.0_dp * va + 6.0_dp * vb)
             fx = dv * dx; fy = dv * dy; fz = dv * dz
             sOx = fx; sOy = fy; sOz = fz
             fOx = fx; fOy = fy; fOz = fz
+            msk = 1.0_dp
+            if (use_rcut) msk = merge(1.0_dp, 0.0_dp, d2_oo <= rcut2_eff)
 
             dx = xjH1(k) - xiO; dy = yjH1(k) - yiO; dz = zjH1(k) - ziO
             r2 = 1.0_dp / (dx*dx + dy*dy + dz*dz); inv_r = sqrt(r2)
@@ -1442,12 +1558,21 @@ contains
             sH2x = sH2x + fx; sH2y = sH2y + fy; sH2z = sH2z + fz
             fH2x = fH2x + fx; fH2y = fH2y + fy; fH2z = fH2z + fz
 
-            ciOx(k)  = sOx;  ciOy(k)  = sOy;  ciOz(k)  = sOz
-            ciH1x(k) = sH1x; ciH1y(k) = sH1y; ciH1z(k) = sH1z
-            ciH2x(k) = sH2x; ciH2y(k) = sH2y; ciH2z(k) = sH2z
-            fjOx(k)  = fOx;  fjOy(k)  = fOy;  fjOz(k)  = fOz
-            fjH1x(k) = fH1x; fjH1y(k) = fH1y; fjH1z(k) = fH1z
-            fjH2x(k) = fH2x; fjH2y(k) = fH2y; fjH2z(k) = fH2z
+            if (use_rcut) then
+              ciOx(k)  = sOx * msk;  ciOy(k)  = sOy * msk;  ciOz(k)  = sOz * msk
+              ciH1x(k) = sH1x * msk; ciH1y(k) = sH1y * msk; ciH1z(k) = sH1z * msk
+              ciH2x(k) = sH2x * msk; ciH2y(k) = sH2y * msk; ciH2z(k) = sH2z * msk
+              fjOx(k)  = fOx * msk;  fjOy(k)  = fOy * msk;  fjOz(k)  = fOz * msk
+              fjH1x(k) = fH1x * msk; fjH1y(k) = fH1y * msk; fjH1z(k) = fH1z * msk
+              fjH2x(k) = fH2x * msk; fjH2y(k) = fH2y * msk; fjH2z(k) = fH2z * msk
+            else
+              ciOx(k)  = sOx;  ciOy(k)  = sOy;  ciOz(k)  = sOz
+              ciH1x(k) = sH1x; ciH1y(k) = sH1y; ciH1z(k) = sH1z
+              ciH2x(k) = sH2x; ciH2y(k) = sH2y; ciH2z(k) = sH2z
+              fjOx(k)  = fOx;  fjOy(k)  = fOy;  fjOz(k)  = fOz
+              fjH1x(k) = fH1x; fjH1y(k) = fH1y; fjH1z(k) = fH1z
+              fjH2x(k) = fH2x; fjH2y(k) = fH2y; fjH2z(k) = fH2z
+            end if
           end do
 
           do k = 1, nlen
@@ -1490,12 +1615,14 @@ contains
   ! Zero scalar FP reductions in the SIMD compute loop; every pair accumulates
   ! forces and energies directly in FP64 during scatter.
   ! ---------------------------------------------------------------------------
-  subroutine nonbond_ww_spc_fast_sp(x, d, nat3, nat_solute, e_el, e_vdw, calc_energy)
+  subroutine nonbond_ww_spc_fast_sp(x, d, nat3, nat_solute, e_el, e_vdw, calc_energy, &
+                                    rcut, use_rcut)
     real(dp), intent(in)    :: x(:)
     real(dp), intent(inout) :: d(:)
     integer, intent(in)     :: nat3, nat_solute
     real(dp), intent(inout) :: e_el, e_vdw
-    logical, intent(in)     :: calc_energy
+    logical, intent(in)     :: calc_energy, use_rcut
+    real(dp), intent(in)    :: rcut
 
     integer :: m, iw, iO, i_start, i_end, base, nlen, k, jO
     integer :: jO_c(NB_CHUNK)
@@ -1512,11 +1639,11 @@ contains
     real(sp) :: ciH1x(NB_CHUNK), ciH1y(NB_CHUNK), ciH1z(NB_CHUNK)
     real(sp) :: ciH2x(NB_CHUNK), ciH2y(NB_CHUNK), ciH2z(NB_CHUNK)
     real(dp) :: eel_c(NB_CHUNK), evdw_c(NB_CHUNK)
-    real(sp) :: dx, dy, dz, r2, inv_r, r6, vel, va, vb, dv
+    real(sp) :: dx, dy, dz, d2_oo, rcut2_eff, msk, r2, inv_r, r6, vel, va, vb, dv
     real(sp) :: fx, fy, fz
     real(sp) :: sOx, sOy, sOz, sH1x, sH1y, sH1z, sH2x, sH2y, sH2z
     real(sp) :: fOx, fOy, fOz, fH1x, fH1y, fH1z, fH2x, fH2y, fH2z
-    real(dp) :: etot
+    real(dp) :: etot, msk_d
     real(sp) :: aOO, bOO, qOO, qOH, qHH
     real(dp) :: eel_acc, evdw_acc
 #ifdef _OPENMP
@@ -1530,8 +1657,9 @@ contains
     qOO = ww_qOO_sp
     qOH = ww_qOH_sp
     qHH = ww_qHH_sp
-    eel_acc  = 0.0_dp
-    evdw_acc = 0.0_dp
+    eel_acc   = 0.0_dp
+    evdw_acc  = 0.0_dp
+    rcut2_eff = real(rcut * rcut, sp)
 
 #ifdef _OPENMP
     nthreads = omp_get_max_threads()
@@ -1539,14 +1667,15 @@ contains
       call ensure_omp_buffer(nat3, nthreads)
       !$omp parallel default(none) &
       !$omp shared(n_ww_mols, ww_iw_start, ww_start, ww_end, ww_j, nat_solute, nat3, &
-      !$omp        x, d, d_omp, calc_energy, aOO, bOO, qOO, qOH, qHH, ww_qOO, ww_qOH, nthreads) &
+      !$omp        x, d, d_omp, calc_energy, aOO, bOO, qOO, qOH, qHH, ww_qOO, ww_qOH, nthreads, &
+      !$omp        rcut2_eff, use_rcut) &
       !$omp private(m, iw, iO, i_start, i_end, base, nlen, k, jO, jO_c, &
       !$omp         xiO, yiO, ziO, dH1x, dH1y, dH1z, dH2x, dH2y, dH2z, &
       !$omp         fiOx, fiOy, fiOz, fiH1x, fiH1y, fiH1z, fiH2x, fiH2y, fiH2z, &
       !$omp         rxO, ryO, rzO, rxH1, ryH1, rzH1, rxH2, ryH2, rzH2, &
       !$omp         fjOx, fjOy, fjOz, fjH1x, fjH1y, fjH1z, fjH2x, fjH2y, fjH2z, &
       !$omp         ciOx, ciOy, ciOz, ciH1x, ciH1y, ciH1z, ciH2x, ciH2y, ciH2z, &
-      !$omp         eel_c, evdw_c, dx, dy, dz, r2, inv_r, r6, vel, va, vb, dv, &
+      !$omp         eel_c, evdw_c, dx, dy, dz, d2_oo, msk, msk_d, r2, inv_r, r6, vel, va, vb, dv, &
       !$omp         fx, fy, fz, sOx, sOy, sOz, sH1x, sH1y, sH1z, sH2x, sH2y, sH2z, &
       !$omp         fOx, fOy, fOz, fH1x, fH1y, fH1z, fH2x, fH2y, fH2z, etot, &
       !$omp         tid, idx_d, t) &
@@ -1594,13 +1723,16 @@ contains
             !$omp simd
             do k = 1, nlen
               dx = rxO(k); dy = ryO(k); dz = rzO(k)
-              r2 = 1.0_sp / (dx*dx + dy*dy + dz*dz); inv_r = sqrt(r2); r6 = r2*r2*r2
+              d2_oo = dx*dx + dy*dy + dz*dz
+              r2 = 1.0_sp / d2_oo; inv_r = sqrt(r2); r6 = r2*r2*r2
               vel = qOO * inv_r; va = aOO * (r6*r6); vb = bOO * r6
               dv = r2 * (-vel - 12.0_sp * va + 6.0_sp * vb)
               fx = dv * dx; fy = dv * dy; fz = dv * dz
               sOx = fx; sOy = fy; sOz = fz
               fOx = fx; fOy = fy; fOz = fz
               etot = ww_qOO * real(inv_r, dp); evdw_c(k) = real(va, dp) - real(vb, dp)
+              msk = 1.0_sp
+              if (use_rcut) msk = merge(1.0_sp, 0.0_sp, d2_oo <= rcut2_eff)
 
               dx = rxH1(k); dy = ryH1(k); dz = rzH1(k)
               r2 = 1.0_sp / (dx*dx + dy*dy + dz*dz); inv_r = sqrt(r2)
@@ -1666,13 +1798,25 @@ contains
               fH2x = fH2x + fx; fH2y = fH2y + fy; fH2z = fH2z + fz
               etot = etot + real(vel, dp)
 
-              ciOx(k)  = sOx;  ciOy(k)  = sOy;  ciOz(k)  = sOz
-              ciH1x(k) = sH1x; ciH1y(k) = sH1y; ciH1z(k) = sH1z
-              ciH2x(k) = sH2x; ciH2y(k) = sH2y; ciH2z(k) = sH2z
-              fjOx(k)  = fOx;  fjOy(k)  = fOy;  fjOz(k)  = fOz
-              fjH1x(k) = fH1x; fjH1y(k) = fH1y; fjH1z(k) = fH1z
-              fjH2x(k) = fH2x; fjH2y(k) = fH2y; fjH2z(k) = fH2z
-              eel_c(k) = etot
+              if (use_rcut) then
+                msk_d = real(msk, dp)
+                ciOx(k)   = sOx * msk;  ciOy(k)   = sOy * msk;  ciOz(k)   = sOz * msk
+                ciH1x(k)  = sH1x * msk; ciH1y(k)  = sH1y * msk; ciH1z(k)  = sH1z * msk
+                ciH2x(k)  = sH2x * msk; ciH2y(k)  = sH2y * msk; ciH2z(k)  = sH2z * msk
+                fjOx(k)   = fOx * msk;  fjOy(k)   = fOy * msk;  fjOz(k)   = fOz * msk
+                fjH1x(k)  = fH1x * msk; fjH1y(k)  = fH1y * msk; fjH1z(k)  = fH1z * msk
+                fjH2x(k)  = fH2x * msk; fjH2y(k)  = fH2y * msk; fjH2z(k)  = fH2z * msk
+                eel_c(k)  = etot * msk_d
+                evdw_c(k) = evdw_c(k) * msk_d
+              else
+                ciOx(k)  = sOx;  ciOy(k)  = sOy;  ciOz(k)  = sOz
+                ciH1x(k) = sH1x; ciH1y(k) = sH1y; ciH1z(k) = sH1z
+                ciH2x(k) = sH2x; ciH2y(k) = sH2y; ciH2z(k) = sH2z
+                fjOx(k)  = fOx;  fjOy(k)  = fOy;  fjOz(k)  = fOz
+                fjH1x(k) = fH1x; fjH1y(k) = fH1y; fjH1z(k) = fH1z
+                fjH2x(k) = fH2x; fjH2y(k) = fH2y; fjH2z(k) = fH2z
+                eel_c(k) = etot
+              end if
             end do
 
             do k = 1, nlen
@@ -1696,12 +1840,15 @@ contains
             !$omp simd
             do k = 1, nlen
               dx = rxO(k); dy = ryO(k); dz = rzO(k)
-              r2 = 1.0_sp / (dx*dx + dy*dy + dz*dz); inv_r = sqrt(r2); r6 = r2*r2*r2
+              d2_oo = dx*dx + dy*dy + dz*dz
+              r2 = 1.0_sp / d2_oo; inv_r = sqrt(r2); r6 = r2*r2*r2
               vel = qOO * inv_r; va = aOO * (r6*r6); vb = bOO * r6
               dv = r2 * (-vel - 12.0_sp * va + 6.0_sp * vb)
               fx = dv * dx; fy = dv * dy; fz = dv * dz
               sOx = fx; sOy = fy; sOz = fz
               fOx = fx; fOy = fy; fOz = fz
+              msk = 1.0_sp
+              if (use_rcut) msk = merge(1.0_sp, 0.0_sp, d2_oo <= rcut2_eff)
 
               dx = rxH1(k); dy = ryH1(k); dz = rzH1(k)
               r2 = 1.0_sp / (dx*dx + dy*dy + dz*dz); inv_r = sqrt(r2)
@@ -1759,12 +1906,21 @@ contains
               sH2x = sH2x + fx; sH2y = sH2y + fy; sH2z = sH2z + fz
               fH2x = fH2x + fx; fH2y = fH2y + fy; fH2z = fH2z + fz
 
-              ciOx(k)  = sOx;  ciOy(k)  = sOy;  ciOz(k)  = sOz
-              ciH1x(k) = sH1x; ciH1y(k) = sH1y; ciH1z(k) = sH1z
-              ciH2x(k) = sH2x; ciH2y(k) = sH2y; ciH2z(k) = sH2z
-              fjOx(k)  = fOx;  fjOy(k)  = fOy;  fjOz(k)  = fOz
-              fjH1x(k) = fH1x; fjH1y(k) = fH1y; fjH1z(k) = fH1z
-              fjH2x(k) = fH2x; fjH2y(k) = fH2y; fjH2z(k) = fH2z
+              if (use_rcut) then
+                ciOx(k)  = sOx * msk;  ciOy(k)  = sOy * msk;  ciOz(k)  = sOz * msk
+                ciH1x(k) = sH1x * msk; ciH1y(k) = sH1y * msk; ciH1z(k) = sH1z * msk
+                ciH2x(k) = sH2x * msk; ciH2y(k) = sH2y * msk; ciH2z(k) = sH2z * msk
+                fjOx(k)  = fOx * msk;  fjOy(k)  = fOy * msk;  fjOz(k)  = fOz * msk
+                fjH1x(k) = fH1x * msk; fjH1y(k) = fH1y * msk; fjH1z(k) = fH1z * msk
+                fjH2x(k) = fH2x * msk; fjH2y(k) = fH2y * msk; fjH2z(k) = fH2z * msk
+              else
+                ciOx(k)  = sOx;  ciOy(k)  = sOy;  ciOz(k)  = sOz
+                ciH1x(k) = sH1x; ciH1y(k) = sH1y; ciH1z(k) = sH1z
+                ciH2x(k) = sH2x; ciH2y(k) = sH2y; ciH2z(k) = sH2z
+                fjOx(k)  = fOx;  fjOy(k)  = fOy;  fjOz(k)  = fOz
+                fjH1x(k) = fH1x; fjH1y(k) = fH1y; fjH1z(k) = fH1z
+                fjH2x(k) = fH2x; fjH2y(k) = fH2y; fjH2z(k) = fH2z
+              end if
             end do
 
             do k = 1, nlen
@@ -1853,13 +2009,16 @@ contains
           !$omp simd
           do k = 1, nlen
             dx = rxO(k); dy = ryO(k); dz = rzO(k)
-            r2 = 1.0_sp / (dx*dx + dy*dy + dz*dz); inv_r = sqrt(r2); r6 = r2*r2*r2
+            d2_oo = dx*dx + dy*dy + dz*dz
+            r2 = 1.0_sp / d2_oo; inv_r = sqrt(r2); r6 = r2*r2*r2
             vel = qOO * inv_r; va = aOO * (r6*r6); vb = bOO * r6
             dv = r2 * (-vel - 12.0_sp * va + 6.0_sp * vb)
             fx = dv * dx; fy = dv * dy; fz = dv * dz
             sOx = fx; sOy = fy; sOz = fz
             fOx = fx; fOy = fy; fOz = fz
             etot = ww_qOO * real(inv_r, dp); evdw_c(k) = real(va, dp) - real(vb, dp)
+            msk = 1.0_sp
+            if (use_rcut) msk = merge(1.0_sp, 0.0_sp, d2_oo <= rcut2_eff)
 
             dx = rxH1(k); dy = ryH1(k); dz = rzH1(k)
             r2 = 1.0_sp / (dx*dx + dy*dy + dz*dz); inv_r = sqrt(r2)
@@ -1925,13 +2084,25 @@ contains
             fH2x = fH2x + fx; fH2y = fH2y + fy; fH2z = fH2z + fz
             etot = etot + real(vel, dp)
 
-            ciOx(k)  = sOx;  ciOy(k)  = sOy;  ciOz(k)  = sOz
-            ciH1x(k) = sH1x; ciH1y(k) = sH1y; ciH1z(k) = sH1z
-            ciH2x(k) = sH2x; ciH2y(k) = sH2y; ciH2z(k) = sH2z
-            fjOx(k)  = fOx;  fjOy(k)  = fOy;  fjOz(k)  = fOz
-            fjH1x(k) = fH1x; fjH1y(k) = fH1y; fjH1z(k) = fH1z
-            fjH2x(k) = fH2x; fjH2y(k) = fH2y; fjH2z(k) = fH2z
-            eel_c(k) = etot
+            if (use_rcut) then
+              msk_d = real(msk, dp)
+              ciOx(k)   = sOx * msk;  ciOy(k)   = sOy * msk;  ciOz(k)   = sOz * msk
+              ciH1x(k)  = sH1x * msk; ciH1y(k)  = sH1y * msk; ciH1z(k)  = sH1z * msk
+              ciH2x(k)  = sH2x * msk; ciH2y(k)  = sH2y * msk; ciH2z(k)  = sH2z * msk
+              fjOx(k)   = fOx * msk;  fjOy(k)   = fOy * msk;  fjOz(k)   = fOz * msk
+              fjH1x(k)  = fH1x * msk; fjH1y(k)  = fH1y * msk; fjH1z(k)  = fH1z * msk
+              fjH2x(k)  = fH2x * msk; fjH2y(k)  = fH2y * msk; fjH2z(k)  = fH2z * msk
+              eel_c(k)  = etot * msk_d
+              evdw_c(k) = evdw_c(k) * msk_d
+            else
+              ciOx(k)  = sOx;  ciOy(k)  = sOy;  ciOz(k)  = sOz
+              ciH1x(k) = sH1x; ciH1y(k) = sH1y; ciH1z(k) = sH1z
+              ciH2x(k) = sH2x; ciH2y(k) = sH2y; ciH2z(k) = sH2z
+              fjOx(k)  = fOx;  fjOy(k)  = fOy;  fjOz(k)  = fOz
+              fjH1x(k) = fH1x; fjH1y(k) = fH1y; fjH1z(k) = fH1z
+              fjH2x(k) = fH2x; fjH2y(k) = fH2y; fjH2z(k) = fH2z
+              eel_c(k) = etot
+            end if
           end do
 
           do k = 1, nlen
@@ -1955,12 +2126,15 @@ contains
           !$omp simd
           do k = 1, nlen
             dx = rxO(k); dy = ryO(k); dz = rzO(k)
-            r2 = 1.0_sp / (dx*dx + dy*dy + dz*dz); inv_r = sqrt(r2); r6 = r2*r2*r2
+            d2_oo = dx*dx + dy*dy + dz*dz
+            r2 = 1.0_sp / d2_oo; inv_r = sqrt(r2); r6 = r2*r2*r2
             vel = qOO * inv_r; va = aOO * (r6*r6); vb = bOO * r6
             dv = r2 * (-vel - 12.0_sp * va + 6.0_sp * vb)
             fx = dv * dx; fy = dv * dy; fz = dv * dz
             sOx = fx; sOy = fy; sOz = fz
             fOx = fx; fOy = fy; fOz = fz
+            msk = 1.0_sp
+            if (use_rcut) msk = merge(1.0_sp, 0.0_sp, d2_oo <= rcut2_eff)
 
             dx = rxH1(k); dy = ryH1(k); dz = rzH1(k)
             r2 = 1.0_sp / (dx*dx + dy*dy + dz*dz); inv_r = sqrt(r2)
@@ -2018,12 +2192,21 @@ contains
             sH2x = sH2x + fx; sH2y = sH2y + fy; sH2z = sH2z + fz
             fH2x = fH2x + fx; fH2y = fH2y + fy; fH2z = fH2z + fz
 
-            ciOx(k)  = sOx;  ciOy(k)  = sOy;  ciOz(k)  = sOz
-            ciH1x(k) = sH1x; ciH1y(k) = sH1y; ciH1z(k) = sH1z
-            ciH2x(k) = sH2x; ciH2y(k) = sH2y; ciH2z(k) = sH2z
-            fjOx(k)  = fOx;  fjOy(k)  = fOy;  fjOz(k)  = fOz
-            fjH1x(k) = fH1x; fjH1y(k) = fH1y; fjH1z(k) = fH1z
-            fjH2x(k) = fH2x; fjH2y(k) = fH2y; fjH2z(k) = fH2z
+            if (use_rcut) then
+              ciOx(k)  = sOx * msk;  ciOy(k)  = sOy * msk;  ciOz(k)  = sOz * msk
+              ciH1x(k) = sH1x * msk; ciH1y(k) = sH1y * msk; ciH1z(k) = sH1z * msk
+              ciH2x(k) = sH2x * msk; ciH2y(k) = sH2y * msk; ciH2z(k) = sH2z * msk
+              fjOx(k)  = fOx * msk;  fjOy(k)  = fOy * msk;  fjOz(k)  = fOz * msk
+              fjH1x(k) = fH1x * msk; fjH1y(k) = fH1y * msk; fjH1z(k) = fH1z * msk
+              fjH2x(k) = fH2x * msk; fjH2y(k) = fH2y * msk; fjH2z(k) = fH2z * msk
+            else
+              ciOx(k)  = sOx;  ciOy(k)  = sOy;  ciOz(k)  = sOz
+              ciH1x(k) = sH1x; ciH1y(k) = sH1y; ciH1z(k) = sH1z
+              ciH2x(k) = sH2x; ciH2y(k) = sH2y; ciH2z(k) = sH2z
+              fjOx(k)  = fOx;  fjOy(k)  = fOy;  fjOz(k)  = fOz
+              fjH1x(k) = fH1x; fjH1y(k) = fH1y; fjH1z(k) = fH1z
+              fjH2x(k) = fH2x; fjH2y(k) = fH2y; fjH2z(k) = fH2z
+            end if
           end do
 
           do k = 1, nlen
@@ -2064,18 +2247,20 @@ contains
   ! ---------------------------------------------------------------------------
   ! Public SPC water-water kernel dispatcher
   ! ---------------------------------------------------------------------------
-  subroutine nonbond_ww_spc_fast(x, d, nat3, nat_solute, e_el, e_vdw, calc_energy, mixed_prec)
+  subroutine nonbond_ww_spc_fast(x, d, nat3, nat_solute, e_el, e_vdw, calc_energy, mixed_prec, &
+                                 rcut, use_rcut)
     real(dp), intent(in)    :: x(:)
     real(dp), intent(inout) :: d(:)
     integer, intent(in)     :: nat3, nat_solute
     real(dp), intent(inout) :: e_el, e_vdw
-    logical, intent(in)     :: calc_energy, mixed_prec
+    logical, intent(in)     :: calc_energy, mixed_prec, use_rcut
+    real(dp), intent(in)    :: rcut
 
     if (n_ww_mols <= 0 .or. n_ww_pairs <= 0) return
     if (mixed_prec) then
-      call nonbond_ww_spc_fast_sp(x, d, nat3, nat_solute, e_el, e_vdw, calc_energy)
+      call nonbond_ww_spc_fast_sp(x, d, nat3, nat_solute, e_el, e_vdw, calc_energy, rcut, use_rcut)
     else
-      call nonbond_ww_spc_fast_dp(x, d, nat3, nat_solute, e_el, e_vdw, calc_energy)
+      call nonbond_ww_spc_fast_dp(x, d, nat3, nat_solute, e_el, e_vdw, calc_energy, rcut, use_rcut)
     end if
   end subroutine nonbond_ww_spc_fast
 

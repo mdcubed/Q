@@ -585,3 +585,92 @@ def test_wp03_qp_std2_parity_and_forces(
     w_off = run_neq("neq_off", neq_off_inp)
     w_on = run_neq("neq_on", neq_on_inp)
     assert abs(w_on - w_off) <= 1.0e-6, f"WP-03 NEQ Gate A1 work diff {abs(w_on - w_off)} > 1e-6"
+
+
+def test_wp10_verlet_cutoff_mask_arithmetic_and_mpi(
+    tmp_path: Path,
+    t4l_legs: dict[str, dict[str, Path | str]],
+    qdyn_debug_forces: Path,
+):
+    """WP-10: VDW_ARITHMETIC + LRF verlet_skin=1.5 matches verlet_skin=0.0 & 2-rank MPI."""
+    leg_dir = Path(t4l_legs["protein"]["dir"])
+    dr = str(t4l_legs["protein"]["dr"])
+
+    d0 = tmp_path / "s0_0"
+    d1 = tmp_path / "s0_15"
+    d1_leg = tmp_path / "s0_15_leg"
+    _, en0 = _run_case(
+        d0,
+        leg_dir,
+        _make_t4l_inp(
+            steps=2,
+            stepsize=0.0,
+            extra_md="fast_nonbond              on\nnb_precision              double\nverlet_skin               0.0",
+            distance_restraints=dr,
+            restart_file="eq.re",
+        ),
+        binary=qdyn_debug_forces,
+    )
+    _, en1 = _run_case(
+        d1,
+        leg_dir,
+        _make_t4l_inp(
+            steps=2,
+            stepsize=0.0,
+            extra_md="fast_nonbond              on\nnb_precision              double\nverlet_skin               1.5",
+            distance_restraints=dr,
+            restart_file="eq.re",
+        ),
+        binary=qdyn_debug_forces,
+    )
+    _, en1_leg = _run_case(
+        d1_leg,
+        leg_dir,
+        _make_t4l_inp(
+            steps=2,
+            stepsize=0.0,
+            extra_md="fast_nonbond              off\nverlet_skin               1.5",
+            distance_restraints=dr,
+            restart_file="eq.re",
+        ),
+        binary=qdyn_debug_forces,
+    )
+
+    for k in ("total", "qw_el", "qw_vdw", "qp_el", "qp_vdw", "qq_el", "qq_vdw", "restraint"):
+        assert float(np.max(np.abs(en1[k][0] - en0[k][0]))) <= 1.0e-12
+        assert float(np.max(np.abs(en1[k][0] - en1_leg[k][0]))) <= 1.0e-12
+
+    f0 = np.fromfile(d0 / "forces_step0.bin", dtype="<f8")
+    f1 = np.fromfile(d1 / "forces_step0.bin", dtype="<f8")
+    f1_leg = np.fromfile(d1_leg / "forces_step0.bin", dtype="<f8")
+    assert float(np.max(np.abs(f1 - f0))) < 1.0e-10
+    assert float(np.max(np.abs(f1 - f1_leg))) < 1.0e-10
+
+    if os.environ.get("Q_TEST_MPI") == "1" and QDYNP.is_file() and shutil.which("mpirun"):
+        _, en_ser = _run_case(
+            tmp_path / "mpi_ref",
+            leg_dir,
+            _make_t4l_inp(
+                steps=11,
+                stepsize=2.0,
+                extra_md="fast_nonbond              on\nnb_precision              double\nverlet_skin               1.5",
+                distance_restraints=dr,
+                restart_file="eq.re",
+            ),
+        )
+        _, en_mpi = _run_case(
+            tmp_path / "mpi_skin15",
+            leg_dir,
+            _make_t4l_inp(
+                steps=11,
+                stepsize=2.0,
+                extra_md="fast_nonbond              on\nnb_precision              double\nverlet_skin               1.5",
+                distance_restraints=dr,
+                restart_file="eq.re",
+            ),
+            binary=QDYNP,
+            mpi_ranks=2,
+        )
+        for k in ("total", "qw_el", "qw_vdw", "qp_el", "qp_vdw"):
+            assert float(np.max(np.abs(en_mpi[k][0] - en_ser[k][0]))) <= 1.0e-9
+            assert float(np.max(np.abs(en_mpi[k][9] - en_ser[k][9]))) <= 1.0e-6

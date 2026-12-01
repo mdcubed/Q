@@ -421,6 +421,14 @@ module md
   real(8), allocatable       :: qw_wx(:,:), qw_wy(:,:), qw_wz(:,:)
   real(8), allocatable       :: qw_fx(:,:), qw_fy(:,:), qw_fz(:,:)
 
+  ! WP-10: Per-charge-group Verlet cutoff masks (.not. use_PBC .and. verlet_skin > 0)
+  integer                    :: n_pp_grp = 0, n_pw_grp = 0
+  integer, allocatable       :: atom_to_cgp(:)
+  integer, allocatable       :: pp_grp_ig(:), pp_grp_jg(:), pp_grp_s(:), pp_grp_e(:)
+  integer, allocatable       :: pw_grp_ig(:), pw_grp_jo(:), pw_grp_s(:), pw_grp_e(:)
+  real(8), allocatable       :: pp_verlet_mask(:), pw_verlet_mask(:)
+  real(8)                    :: verlet_mask_dummy(1) = (/ 1.0_8 /)
+
   !-----------------------------------------------------------------------
   !       Nonbonded pair information
   !-----------------------------------------------------------------------
@@ -792,6 +800,9 @@ subroutine md_deallocate
              qp_px, qp_py, qp_pz, qp_fx, qp_fy, qp_fz, stat=alloc_status)
   deallocate(qw_sc_c12, qw_sc_c6, qw_sc_sig, qw_sc_sig6, qw_sc_on, qw_sc_has_lj, &
              qw_wx, qw_wy, qw_wz, qw_fx, qw_fy, qw_fz, stat=alloc_status)
+  deallocate(atom_to_cgp, pp_grp_ig, pp_grp_jg, pp_grp_s, pp_grp_e, &
+             pw_grp_ig, pw_grp_jo, pw_grp_s, pw_grp_e, &
+             pp_verlet_mask, pw_verlet_mask, stat=alloc_status)
 
   ! watpol arrays
   deallocate(wshell, stat=alloc_status)
@@ -5326,6 +5337,13 @@ subroutine make_pair_lists
       call build_qp_soa_table
     end if
 
+    if (.not. use_PBC .and. verlet_skin > 0.0_8) then
+      call build_verlet_grp_index
+    else
+      n_pp_grp = 0
+      n_pw_grp = 0
+    end if
+
     if (fast_nonbond) then
       if (.not. use_PBC .and. (ivdw_rule == VDW_GEOMETRIC .or. ivdw_rule == VDW_ARITHMETIC)) then
         call nb_fast_build_pp(nbpp, nbpp_pair, iac, iaclib, crg, el14_scale, &
@@ -5348,6 +5366,181 @@ subroutine make_pair_lists
 #endif
 
 end subroutine make_pair_lists
+
+
+subroutine build_verlet_grp_index
+  integer :: ip, ig, jg, jo, cur_ig, cur_jg, cur_jo, ng, cap, ia
+
+  if (.not. allocated(atom_to_cgp)) then
+    allocate(atom_to_cgp(natom))
+    atom_to_cgp = 0
+    do ig = 1, ncgp
+      do ia = cgp(ig)%first, cgp(ig)%last
+        atom_to_cgp(cgpatom(ia)) = ig
+      end do
+    end do
+  end if
+
+  n_pp_grp = 0
+  if (nbpp_pair > 0) then
+    if (.not. allocated(pp_verlet_mask) .or. size(pp_verlet_mask) < nbpp_pair) then
+      cap = max(nbpp_pair, nbpp_pair + nbpp_pair / 4 + 64)
+      if (allocated(pp_verlet_mask)) deallocate(pp_verlet_mask)
+      allocate(pp_verlet_mask(cap))
+    end if
+
+    ng = 1
+    cur_ig = atom_to_cgp(nbpp(1)%i)
+    cur_jg = atom_to_cgp(nbpp(1)%j)
+    do ip = 2, nbpp_pair
+      ig = atom_to_cgp(nbpp(ip)%i)
+      jg = atom_to_cgp(nbpp(ip)%j)
+      if (ig /= cur_ig .or. jg /= cur_jg) then
+        ng = ng + 1
+        cur_ig = ig
+        cur_jg = jg
+      end if
+    end do
+
+    if (.not. allocated(pp_grp_ig) .or. size(pp_grp_ig) < ng) then
+      cap = max(ng, ng + ng / 4 + 64)
+      if (allocated(pp_grp_ig)) deallocate(pp_grp_ig, pp_grp_jg, pp_grp_s, pp_grp_e)
+      allocate(pp_grp_ig(cap), pp_grp_jg(cap), pp_grp_s(cap), pp_grp_e(cap))
+    end if
+
+    ng = 1
+    cur_ig = atom_to_cgp(nbpp(1)%i)
+    cur_jg = atom_to_cgp(nbpp(1)%j)
+    pp_grp_ig(1) = cur_ig
+    pp_grp_jg(1) = cur_jg
+    pp_grp_s(1)  = 1
+    do ip = 2, nbpp_pair
+      ig = atom_to_cgp(nbpp(ip)%i)
+      jg = atom_to_cgp(nbpp(ip)%j)
+      if (ig /= cur_ig .or. jg /= cur_jg) then
+        pp_grp_e(ng) = ip - 1
+        ng = ng + 1
+        cur_ig = ig
+        cur_jg = jg
+        pp_grp_ig(ng) = cur_ig
+        pp_grp_jg(ng) = cur_jg
+        pp_grp_s(ng)  = ip
+      end if
+    end do
+    pp_grp_e(ng) = nbpp_pair
+    n_pp_grp = ng
+  end if
+
+  n_pw_grp = 0
+  if (nbpw_pair > 0) then
+    if (.not. allocated(pw_verlet_mask) .or. size(pw_verlet_mask) < nbpw_pair) then
+      cap = max(nbpw_pair, nbpw_pair + nbpw_pair / 4 + 64)
+      if (allocated(pw_verlet_mask)) deallocate(pw_verlet_mask)
+      allocate(pw_verlet_mask(cap))
+    end if
+
+    ng = 1
+    cur_ig = atom_to_cgp(nbpw(1)%i)
+    cur_jo = nat_solute + 3 * ((nbpw(1)%j - nat_solute - 1) / 3) + 1
+    do ip = 2, nbpw_pair
+      ig = atom_to_cgp(nbpw(ip)%i)
+      jo = nat_solute + 3 * ((nbpw(ip)%j - nat_solute - 1) / 3) + 1
+      if (ig /= cur_ig .or. jo /= cur_jo) then
+        ng = ng + 1
+        cur_ig = ig
+        cur_jo = jo
+      end if
+    end do
+
+    if (.not. allocated(pw_grp_ig) .or. size(pw_grp_ig) < ng) then
+      cap = max(ng, ng + ng / 4 + 64)
+      if (allocated(pw_grp_ig)) deallocate(pw_grp_ig, pw_grp_jo, pw_grp_s, pw_grp_e)
+      allocate(pw_grp_ig(cap), pw_grp_jo(cap), pw_grp_s(cap), pw_grp_e(cap))
+    end if
+
+    ng = 1
+    cur_ig = atom_to_cgp(nbpw(1)%i)
+    cur_jo = nat_solute + 3 * ((nbpw(1)%j - nat_solute - 1) / 3) + 1
+    pw_grp_ig(1) = cur_ig
+    pw_grp_jo(1) = cur_jo
+    pw_grp_s(1)  = 1
+    do ip = 2, nbpw_pair
+      ig = atom_to_cgp(nbpw(ip)%i)
+      jo = nat_solute + 3 * ((nbpw(ip)%j - nat_solute - 1) / 3) + 1
+      if (ig /= cur_ig .or. jo /= cur_jo) then
+        pw_grp_e(ng) = ip - 1
+        ng = ng + 1
+        cur_ig = ig
+        cur_jo = jo
+        pw_grp_ig(ng) = cur_ig
+        pw_grp_jo(ng) = cur_jo
+        pw_grp_s(ng)  = ip
+      end if
+    end do
+    pw_grp_e(ng) = nbpw_pair
+    n_pw_grp = ng
+  end if
+end subroutine build_verlet_grp_index
+
+
+subroutine update_verlet_cgp_masks
+  integer :: g, ig, jg, jo, ia, ja, i, j, i3, j3, jo3
+  real(8) :: rcpp2, rcpw2, r2, wx, wy, wz, val
+  logical :: inside
+
+  rcpp2 = Rcpp * Rcpp
+  rcpw2 = Rcpw * Rcpw
+
+  do g = 1, n_pp_grp
+    ig = pp_grp_ig(g)
+    jg = pp_grp_jg(g)
+    inside = .false.
+    if (iuse_switch_atom == 1) then
+      i3 = 3 * cgp(ig)%iswitch - 3
+      j3 = 3 * cgp(jg)%iswitch - 3
+      r2 = (x(i3+1) - x(j3+1))**2 + (x(i3+2) - x(j3+2))**2 + (x(i3+3) - x(j3+3))**2
+      inside = (r2 <= rcpp2)
+    else
+      ia = cgp(ig)%first
+      do while (ia <= cgp(ig)%last .and. .not. inside)
+        i3 = 3 * cgpatom(ia) - 3
+        ja = cgp(jg)%first
+        do while (ja <= cgp(jg)%last .and. .not. inside)
+          j3 = 3 * cgpatom(ja) - 3
+          r2 = (x(i3+1) - x(j3+1))**2 + (x(i3+2) - x(j3+2))**2 + (x(i3+3) - x(j3+3))**2
+          if (r2 <= rcpp2) inside = .true.
+          ja = ja + 1
+        end do
+        ia = ia + 1
+      end do
+    end if
+    val = merge(1.0_8, 0.0_8, inside)
+    pp_verlet_mask(pp_grp_s(g):pp_grp_e(g)) = val
+  end do
+
+  do g = 1, n_pw_grp
+    ig = pw_grp_ig(g)
+    jo = pw_grp_jo(g)
+    jo3 = 3 * jo - 3
+    wx = x(jo3 + 1); wy = x(jo3 + 2); wz = x(jo3 + 3)
+    inside = .false.
+    if (iuse_switch_atom == 1) then
+      i3 = 3 * cgp(ig)%iswitch - 3
+      r2 = (x(i3+1) - wx)**2 + (x(i3+2) - wy)**2 + (x(i3+3) - wz)**2
+      inside = (r2 <= rcpw2)
+    else
+      ia = cgp(ig)%first
+      do while (ia <= cgp(ig)%last .and. .not. inside)
+        i3 = 3 * cgpatom(ia) - 3
+        r2 = (x(i3+1) - wx)**2 + (x(i3+2) - wy)**2 + (x(i3+3) - wz)**2
+        if (r2 <= rcpw2) inside = .true.
+        ia = ia + 1
+      end do
+    end if
+    val = merge(1.0_8, 0.0_8, inside)
+    pw_verlet_mask(pw_grp_s(g):pw_grp_e(g)) = val
+  end do
+end subroutine update_verlet_cgp_masks
 
 
 subroutine maxwell
@@ -8663,8 +8856,8 @@ subroutine nbpplis2_lrf
   integer                                         :: n_act,n_sol,n_near,il,il3,jl,jl3
   integer                                         :: ix0,ix1,iy0,iy1,iz0,iz1
   integer                                         :: jx,jy,jz,c
-  logical                                         :: inside, cross_mol
-  real(8)                                         :: rcut_s,rcut2,r2,RcLRF2,max_rad,cell_len
+  logical                                         :: inside, lrf_inside, cross_mol
+  real(8)                                         :: rcut_s,rcut2,lrf_rcut2,r2,RcLRF2,max_rad,cell_len
   real(8)                                         :: cx_i,cy_i,cz_i,rad_i,ilx,ily,ilz
   real(8)                                         :: icx,icy,icz,acc_i(20)
   real(8), allocatable                            :: gx(:), gy(:), gz(:), not_near(:)
@@ -8681,8 +8874,9 @@ subroutine nbpplis2_lrf
   nbpp_pair = 0
   rcut_s = Rcpp + verlet_skin
   if (verlet_skin > 0.0_8 .and. rcut_s > RcLRF) rcut_s = RcLRF
-  rcut2  = rcut_s * rcut_s
-  RcLRF2 = RcLRF * RcLRF
+  rcut2     = rcut_s * rcut_s
+  lrf_rcut2 = min(Rcpp, RcLRF)**2
+  RcLRF2    = RcLRF * RcLRF
 
   if (ncgp_solute <= 0) then
 #if defined (PROFILING)
@@ -8773,27 +8967,31 @@ subroutine nbpplis2_lrf
               if (r2 > (rad_i + cgp_bound_rad(jg))**2) cycle
 
               inside = .false.
+              lrf_inside = .false.
               ia = cgp(ig)%first
-              do while ((ia .le. cgp(ig)%last) .and. (.not. inside))
+              do while ((ia .le. cgp(ig)%last) .and. ((.not. inside) .or. (.not. lrf_inside)))
                 i = cgpatom(ia)
                 i3 = 3*i - 3
                 ja = cgp(jg)%first
-                do while ((ja .le. cgp(jg)%last) .and. (.not. inside))
+                do while ((ja .le. cgp(jg)%last) .and. ((.not. inside) .or. (.not. lrf_inside)))
                   j = cgpatom(ja)
                   j3 = 3*j - 3
                   r2 = (x(i3+1) - x(j3+1))**2 &
                     + (x(i3+2) - x(j3+2))**2 &
                     + (x(i3+3) - x(j3+3))**2
                   if (r2 .le. rcut2) inside = .true.
+                  if (r2 .le. lrf_rcut2) lrf_inside = .true.
                   ja = ja + 1
                 end do
                 ia = ia + 1
               end do
               if (.not. inside) cycle
 
-              n_near = n_near + 1
-              near_cgs(n_near) = jg
-              if (cg_a0(jg) <= cg_a1(jg)) not_near(cg_a0(jg):cg_a1(jg)) = 0.0_8
+              if (lrf_inside) then
+                n_near = n_near + 1
+                near_cgs(n_near) = jg
+                if (cg_a0(jg) <= cg_a1(jg)) not_near(cg_a0(jg):cg_a1(jg)) = 0.0_8
+              end if
 
               ! Count each charge group pair once only for near pair list
               if (((ig .gt. jg) .and. (mod(ig+jg,2) .eq. 0)) .or. &
@@ -9295,7 +9493,7 @@ subroutine nbpplist_lrf
 
 #ifdef _OPENMP
     !$omp parallel do default(none) &
-    !$omp shared(calculation_assignment, cgp, excl, x, lrf, cl_lrf_ws, n_sol, rcut2, RcLRF2) &
+    !$omp shared(calculation_assignment, cgp, excl, x, lrf, cl_lrf_ws, n_sol, Rcpp, RcLRF, RcLRF2) &
     !$omp private(ig, is, is3, xi, yi, zi, icx, icy, icz, acc_i) schedule(static)
 #endif
     do ig = calculation_assignment%pp%start, calculation_assignment%pp%end
@@ -9308,7 +9506,7 @@ subroutine nbpplist_lrf
       call lrf_accum_atoms_range_simd(n_sol, &
         cl_lrf_ws%sx, cl_lrf_ws%sy, cl_lrf_ws%sz, cl_lrf_ws%sq, &
         cl_lrf_ws%srx, cl_lrf_ws%sry, cl_lrf_ws%srz, &
-        xi, yi, zi, icx, icy, icz, rcut2, RcLRF2, acc_i)
+        xi, yi, zi, icx, icy, icz, min(Rcpp, RcLRF)**2, RcLRF2, acc_i)
       call lrf_unpack_add(acc_i, lrf(ig)%phi0, lrf(ig)%phi1, lrf(ig)%phi2, lrf(ig)%phi3)
     end do
 #ifdef _OPENMP
@@ -10129,7 +10327,8 @@ subroutine nbpwlis2_lrf
   integer                                         :: n_edges,cap_edges,new_cap,pos
   integer                                         :: ix0,ix1,iy0,iy1,iz0,iz1
   integer                                         :: jx,jy,jz,c
-  real(8)                                         :: rcut_s,rcut2,r2,RcLRF2,max_rad,cell_len
+  integer                                         :: lrf_inside
+  real(8)                                         :: rcut_s,rcut2,lrf_rcut2,r2,RcLRF2,max_rad,cell_len
   real(8)                                         :: cx_i,cy_i,cz_i,rad_i,rb2,wx_k,wy_k,wz_k
   real(8)                                         :: ilx,ily,ilz,icx,icy,icz,acc_i(20),acc_w(20)
   real(8), allocatable                            :: wat_not_near(:), atom_not_near(:)
@@ -10147,8 +10346,9 @@ subroutine nbpwlis2_lrf
   nbpw_pair = 0
   rcut_s = Rcpw + verlet_skin
   if (verlet_skin > 0.0_8 .and. rcut_s > RcLRF) rcut_s = RcLRF
-  rcut2  = rcut_s * rcut_s
-  RcLRF2 = RcLRF * RcLRF
+  rcut2     = rcut_s * rcut_s
+  lrf_rcut2 = min(Rcpw, RcLRF)**2
+  RcLRF2    = RcLRF * RcLRF
 
   if (nwat <= 0 .or. ncgp_solute <= 0) then
 #if defined (PROFILING)
@@ -10270,34 +10470,38 @@ subroutine nbpwlis2_lrf
             ja  = cl_lrf_ws%w_ja(k_w)
 
             inside = 0
+            lrf_inside = 0
             ia = cgp(ig)%first
-            do while ((ia .le. cgp(ig)%last) .and. (inside .eq. 0))
+            do while ((ia .le. cgp(ig)%last) .and. ((inside .eq. 0) .or. (lrf_inside .eq. 0)))
               i  = cgpatom(ia)
               i3 = 3 * i - 3
               r2 = (x(i3+1) - wx_k)**2 + (x(i3+2) - wy_k)**2 + (x(i3+3) - wz_k)**2
               if (r2 .le. rcut2) inside = 1
+              if (r2 .le. lrf_rcut2) lrf_inside = 1
               ia = ia + 1
             end do
             if (inside .eq. 0) cycle
 
-            n_near_w = n_near_w + 1
-            near_w(n_near_w) = k_w
-            wat_not_near(k_w) = 0.0_8
+            if (lrf_inside .ne. 0) then
+              n_near_w = n_near_w + 1
+              near_w(n_near_w) = k_w
+              wat_not_near(k_w) = 0.0_8
 
-            if (cg_a0(ig) <= cg_a1(ig)) then
-              if (n_edges == cap_edges) then
-                new_cap = cap_edges * 2
-                allocate(tmp_e(new_cap))
-                tmp_e(1:n_edges) = edge_kw(1:n_edges)
-                call move_alloc(tmp_e, edge_kw)
-                allocate(tmp_e(new_cap))
-                tmp_e(1:n_edges) = edge_ig(1:n_edges)
-                call move_alloc(tmp_e, edge_ig)
-                cap_edges = new_cap
+              if (cg_a0(ig) <= cg_a1(ig)) then
+                if (n_edges == cap_edges) then
+                  new_cap = cap_edges * 2
+                  allocate(tmp_e(new_cap))
+                  tmp_e(1:n_edges) = edge_kw(1:n_edges)
+                  call move_alloc(tmp_e, edge_kw)
+                  allocate(tmp_e(new_cap))
+                  tmp_e(1:n_edges) = edge_ig(1:n_edges)
+                  call move_alloc(tmp_e, edge_ig)
+                  cap_edges = new_cap
+                end if
+                n_edges = n_edges + 1
+                edge_kw(n_edges) = k_w
+                edge_ig(n_edges) = ig
               end if
-              n_edges = n_edges + 1
-              edge_kw(n_edges) = k_w
-              edge_ig(n_edges) = ig
             end if
 
             ialoop: do ia = cgp(ig)%first, cgp(ig)%last
@@ -10687,7 +10891,7 @@ subroutine nbpwlist_lrf
     ! 2a. Far-field LRF (waters -> solute CGs), one-sided branch-free SIMD
 #ifdef _OPENMP
     !$omp parallel do default(none) &
-    !$omp shared(calculation_assignment, cgp, excl, x, lrf, cl_lrf_ws, n_act, rcut2, RcLRF2) &
+    !$omp shared(calculation_assignment, cgp, excl, x, lrf, cl_lrf_ws, n_act, Rcpw, RcLRF, RcLRF2) &
     !$omp private(ig, is, is3, xi, yi, zi, icx, icy, icz, acc_i) schedule(static)
 #endif
     do ig = calculation_assignment%pw%start, calculation_assignment%pw%end
@@ -10702,7 +10906,7 @@ subroutine nbpwlist_lrf
         cl_lrf_ws%wx2, cl_lrf_ws%wy2, cl_lrf_ws%wz2, &
         cl_lrf_ws%wx3, cl_lrf_ws%wy3, cl_lrf_ws%wz3, &
         cl_lrf_ws%wq1, cl_lrf_ws%wq2, cl_lrf_ws%wq3, &
-        xi, yi, zi, icx, icy, icz, rcut2, RcLRF2, acc_i)
+        xi, yi, zi, icx, icy, icz, min(Rcpw, RcLRF)**2, RcLRF2, acc_i)
       call lrf_unpack_add(acc_i, lrf(ig)%phi0, lrf(ig)%phi1, lrf(ig)%phi2, lrf(ig)%phi3)
     end do
 #ifdef _OPENMP
@@ -10743,7 +10947,7 @@ subroutine nbpwlist_lrf
 
 #ifdef _OPENMP
       !$omp parallel do default(none) &
-      !$omp shared(n_act, n_sol, cl_lrf_ws, lrf, rcut2, RcLRF2) &
+      !$omp shared(n_act, n_sol, cl_lrf_ws, lrf, Rcpw, RcLRF, RcLRF2) &
       !$omp private(k, jg, acc_w) schedule(static)
 #endif
       do k = 1, n_act
@@ -10754,7 +10958,7 @@ subroutine nbpwlist_lrf
           cl_lrf_ws%srx, cl_lrf_ws%sry, cl_lrf_ws%srz, &
           cl_lrf_ws%wx1(k), cl_lrf_ws%wy1(k), cl_lrf_ws%wz1(k), &
           cl_lrf_ws%wcx(k), cl_lrf_ws%wcy(k), cl_lrf_ws%wcz(k), &
-          rcut2, RcLRF2, acc_w)
+          min(Rcpw, RcLRF)**2, RcLRF2, acc_w)
         call lrf_unpack_add(acc_w, lrf(jg)%phi0, lrf(jg)%phi1, lrf(jg)%phi2, lrf(jg)%phi3)
       end do
 #ifdef _OPENMP
@@ -12189,7 +12393,7 @@ subroutine nbwwlist_lrf
   if (n_act > 1) then
 #ifdef _OPENMP
     !$omp parallel do default(none) &
-    !$omp shared(calculation_assignment, iw_to_k, cl_lrf_ws, lrf, n_act, rcut2, RcLRF2) &
+    !$omp shared(calculation_assignment, iw_to_k, cl_lrf_ws, lrf, n_act, Rcww, RcLRF, RcLRF2) &
     !$omp private(iw, k_i, ig, acc_i) schedule(static)
 #endif
     do iw = calculation_assignment%ww%start, calculation_assignment%ww%end
@@ -12204,7 +12408,7 @@ subroutine nbwwlist_lrf
         cl_lrf_ws%wq1, cl_lrf_ws%wq2, cl_lrf_ws%wq3, &
         cl_lrf_ws%wx1(k_i), cl_lrf_ws%wy1(k_i), cl_lrf_ws%wz1(k_i), &
         cl_lrf_ws%wcx(k_i), cl_lrf_ws%wcy(k_i), cl_lrf_ws%wcz(k_i), &
-        rcut2, RcLRF2, acc_i)
+        min(Rcww, RcLRF)**2, RcLRF2, acc_i)
       call lrf_unpack_add(acc_i, lrf(ig)%phi0, lrf(ig)%phi1, lrf(ig)%phi2, lrf(ig)%phi3)
     end do
 #ifdef _OPENMP
@@ -12638,11 +12842,15 @@ subroutine nonbon2_pp
   real(8)                                         :: aLJb,bLJb,dx1b,dx2b,dx3b,r2b,rb,r6b
   real(8)                                         :: Vela,V_aa,V_ba,dva
   real(8)                                         :: Velb,V_ab,V_bb,dvb
+  real(8)                                         :: mska,mskb
+  logical                                         :: apply_rcut
   type(NB_TYPE), pointer          :: pa
   type(NB_TYPE), pointer          :: pb
 
   ! global variables used:
   !  iaclib, x, crg, el14_scale, d, E
+
+  apply_rcut = (.not. use_PBC .and. verlet_skin > 0.0_8)
 
   do ip = 1, nbpp_pair - 1, 2
     ! for every second pair:
@@ -12692,6 +12900,18 @@ subroutine nonbon2_pp
     V_bb  = 2.0*bLJb*aLJb*r6b
     dva   = r2a*( -Vela -12.*V_aa +6.*V_ba )
     dvb   = r2b*( -Velb -12.*V_ab +6.*V_bb )
+    if (apply_rcut) then
+      mska = pp_verlet_mask(ip)
+      mskb = pp_verlet_mask(ip+1)
+      Vela = Vela * mska
+      Velb = Velb * mskb
+      V_aa = V_aa * mska
+      V_ba = V_ba * mska
+      V_ab = V_ab * mskb
+      V_bb = V_bb * mskb
+      dva  = dva * mska
+      dvb  = dvb * mskb
+    end if
 
     ! update d
     d(pa%i*3-2) = d(pa%i*3-2) - dva*dx1a
@@ -12725,27 +12945,29 @@ subroutine nonbon2_pp
     dx2a  = x(pa%j*3-1) - x(pa%i*3-1)
     dx3a  = x(pa%j*3-0) - x(pa%i*3-0)
 
-    r2a   = 1./(dx1a*dx1a + dx2a*dx2a + dx3a*dx3a)
-    ra = sqrt(r2a)
+    if (.not. apply_rcut .or. pp_verlet_mask(ip) > 0.5_8) then
+      r2a   = 1./(dx1a*dx1a + dx2a*dx2a + dx3a*dx3a)
+      ra = sqrt(r2a)
 
-    r6a   = r2a*r2a*r2a
+      r6a   = r2a*r2a*r2a
 
-    Vela  = crg(pa%i)*crg(pa%j)*ra
-    if ( pa%LJcod .eq. 3 ) Vela = Vela*el14_scale
+      Vela  = crg(pa%i)*crg(pa%j)*ra
+      if ( pa%LJcod .eq. 3 ) Vela = Vela*el14_scale
 
-    V_aa  = bLJa*aLJa*aLJa*r6a*r6a 
-    V_ba  = 2.0*bLJa*aLJa*r6a
-    dva   = r2a*( -Vela -12.*V_aa +6.*V_ba )
+      V_aa  = bLJa*aLJa*aLJa*r6a*r6a 
+      V_ba  = 2.0*bLJa*aLJa*r6a
+      dva   = r2a*( -Vela -12.*V_aa +6.*V_ba )
 
-    d(pa%i*3-2) = d(pa%i*3-2) - dva*dx1a
-    d(pa%i*3-1) = d(pa%i*3-1) - dva*dx2a
-    d(pa%i*3-0) = d(pa%i*3-0) - dva*dx3a
-    d(pa%j*3-2) = d(pa%j*3-2) + dva*dx1a
-    d(pa%j*3-1) = d(pa%j*3-1) + dva*dx2a
-    d(pa%j*3-0) = d(pa%j*3-0) + dva*dx3a
+      d(pa%i*3-2) = d(pa%i*3-2) - dva*dx1a
+      d(pa%i*3-1) = d(pa%i*3-1) - dva*dx2a
+      d(pa%i*3-0) = d(pa%i*3-0) - dva*dx3a
+      d(pa%j*3-2) = d(pa%j*3-2) + dva*dx1a
+      d(pa%j*3-1) = d(pa%j*3-1) + dva*dx2a
+      d(pa%j*3-0) = d(pa%j*3-0) + dva*dx3a
 
-    E%pp%el  = E%pp%el + Vela 
-    E%pp%vdw = E%pp%vdw + V_aa - V_ba 
+      E%pp%el  = E%pp%el + Vela 
+      E%pp%vdw = E%pp%vdw + V_aa - V_ba 
+    end if
   end if
 
 end subroutine nonbon2_pp
@@ -12906,12 +13128,18 @@ subroutine nonbon2_pw
   integer                                         :: ip,i,j,i3,j3,iaci,iacj,iLJ
   real(8)                                         :: aLJ,bLJ,dx1,dx2,dx3,r2,r,r6,r12
   real(8)                                         :: Vel,V_a,V_b,dv
+  logical                                         :: apply_rcut
 
   ! global variables used:
   !  iac, crg, iaclib, x, d, E
 
+  apply_rcut = (.not. use_PBC .and. verlet_skin > 0.0_8)
+
   do ip = 1, nbpw_pair
     ! for every assigned pair:
+    if (apply_rcut) then
+      if (pw_verlet_mask(ip) == 0.0_8) cycle
+    end if
     i    = nbpw(ip)%i
     j    = nbpw(ip)%j
     i3   = i*3-3
@@ -15349,19 +15577,23 @@ end subroutine nonbon2_qw_box
 subroutine nonbon2_ww
    ! local variables
   integer                                         :: iw,ip,i,j,i3,j3,ia
-  integer                                         :: iaci,iacj,iLJ,ja
-  real(8)                                         :: aLJ,bLJ
+  integer                                         :: iaci,iacj,iLJ,ja,iO3,jO3
+  real(8)                                         :: aLJ,bLJ,rcww2,d2oo
   integer                                         :: ipstart
   real(8)                                         :: dx1,dx2,dx3,r2,r,r6,r12
   real(8)                                         :: Vel,V_a,V_b,dv
+  logical                                         :: apply_rcut
 
   ! global variables used:
   !  nat_solute, iac, crg, ljcod, iaclib, x, d, E
 
   ipstart = 1
+  apply_rcut = (verlet_skin > 0.0_8)
+  rcww2 = Rcww * Rcww
 
   do iw = calculation_assignment%ww%start, calculation_assignment%ww%end
     ! for every assigned water molecule:
+    iO3 = (nat_solute + 3*(iw-1))*3 + 1
 
     do ia = 1, 3
       ! for every atom of the current water molecule:
@@ -15376,6 +15608,13 @@ subroutine nonbon2_ww
         ! X-O
         j    = nbww(ip)
         j3   = j*3-3
+        if (apply_rcut) then
+          d2oo = (x(j3+1) - x(iO3))**2 + (x(j3+2) - x(iO3+1))**2 + (x(j3+3) - x(iO3+2))**2
+          if (d2oo > rcww2) then
+            ip = ip + 1
+            cycle
+          end if
+        end if
         iacj = iac(j)
         iLJ  = ljcod(iac(i),iac(j))
         aLJ  = iaclib(iaci)%avdw(iLJ)+iaclib(iacj)%avdw(iLJ)
@@ -15634,11 +15873,14 @@ subroutine nonbond_pp
   real(8)                                         :: Vela,V_aa,V_ba,dva
   real(8)                                         :: dx1b,dx2b,dx3b,r2b,rb,r6b
   real(8)                                         :: Velb,V_ab,V_bb,dvb
+  real(8)                                         :: mska,mskb
+  logical                                         :: apply_rcut
 
   ! global variables used:
 
   !  x, crg, el14_scale, iaclib, d, E,
 
+  apply_rcut = (.not. use_PBC .and. verlet_skin > 0.0_8)
 
   do ip = 1, nbpp_pair - 1, 2
     ! for every second pair (two parallel runs to improve performance):
@@ -15682,6 +15924,18 @@ subroutine nonbond_pp
 
     dva   = r2a*( -Vela -12.*V_aa +6.*V_ba )
     dvb   = r2b*( -Velb -12.*V_ab +6.*V_bb )
+    if (apply_rcut) then
+      mska = pp_verlet_mask(ip)
+      mskb = pp_verlet_mask(ip+1)
+      Vela = Vela * mska
+      Velb = Velb * mskb
+      V_aa = V_aa * mska
+      V_ba = V_ba * mska
+      V_ab = V_ab * mskb
+      V_bb = V_bb * mskb
+      dva  = dva * mska
+      dvb  = dvb * mskb
+    end if
 
     ! update d
     d(pa%i*3-2) = d(pa%i*3-2) - dva*dx1a
@@ -15709,25 +15963,27 @@ subroutine nonbond_pp
     dx1a  = x(pa%j*3-2) - x(pa%i*3-2)
     dx2a  = x(pa%j*3-1) - x(pa%i*3-1)
     dx3a  = x(pa%j*3-0) - x(pa%i*3-0)
-    r2a   = 1./(dx1a*dx1a + dx2a*dx2a + dx3a*dx3a)
-    ra   = sqrt(r2a)
-    r6a   = r2a*r2a*r2a
+    if (.not. apply_rcut .or. pp_verlet_mask(ip) > 0.5_8) then
+      r2a   = 1./(dx1a*dx1a + dx2a*dx2a + dx3a*dx3a)
+      ra   = sqrt(r2a)
+      r6a   = r2a*r2a*r2a
 
-    Vela  = crg(pa%i)*crg(pa%j)*ra
-    if ( pa%LJcod .eq. 3 ) Vela = Vela*el14_scale
-    V_aa = r6a*r6a*iaclib(iac(pa%i))%avdw(pa%LJcod)*iaclib(iac(pa%j))%avdw(pa%LJcod)
-    V_ba = r6a*iaclib(iac(pa%i))%bvdw(pa%LJcod)*iaclib(iac(pa%j))%bvdw(pa%LJcod)
-    dva   = r2a*( -Vela -12.*V_aa +6.*V_ba )
+      Vela  = crg(pa%i)*crg(pa%j)*ra
+      if ( pa%LJcod .eq. 3 ) Vela = Vela*el14_scale
+      V_aa = r6a*r6a*iaclib(iac(pa%i))%avdw(pa%LJcod)*iaclib(iac(pa%j))%avdw(pa%LJcod)
+      V_ba = r6a*iaclib(iac(pa%i))%bvdw(pa%LJcod)*iaclib(iac(pa%j))%bvdw(pa%LJcod)
+      dva   = r2a*( -Vela -12.*V_aa +6.*V_ba )
 
-    d(pa%i*3-2) = d(pa%i*3-2) - dva*dx1a
-    d(pa%i*3-1) = d(pa%i*3-1) - dva*dx2a
-    d(pa%i*3-0) = d(pa%i*3-0) - dva*dx3a
-    d(pa%j*3-2) = d(pa%j*3-2) + dva*dx1a
-    d(pa%j*3-1) = d(pa%j*3-1) + dva*dx2a
-    d(pa%j*3-0) = d(pa%j*3-0) + dva*dx3a
+      d(pa%i*3-2) = d(pa%i*3-2) - dva*dx1a
+      d(pa%i*3-1) = d(pa%i*3-1) - dva*dx2a
+      d(pa%i*3-0) = d(pa%i*3-0) - dva*dx3a
+      d(pa%j*3-2) = d(pa%j*3-2) + dva*dx1a
+      d(pa%j*3-1) = d(pa%j*3-1) + dva*dx2a
+      d(pa%j*3-0) = d(pa%j*3-0) + dva*dx3a
 
-    E%pp%el  = E%pp%el + Vela 
-    E%pp%vdw = E%pp%vdw + V_aa - V_ba 
+      E%pp%el  = E%pp%el + Vela 
+      E%pp%vdw = E%pp%vdw + V_aa - V_ba 
+    end if
   end if
 
 end subroutine nonbond_pp
@@ -15875,12 +16131,18 @@ subroutine nonbond_pw
   integer                                         :: ip,i,j,i3,j3,iaci,iacj,iLJ
   real(8)                                         :: aLJ,bLJ,dx1,dx2,dx3,r2,r,r6,r12
   real(8)                                         :: Vel,V_a,V_b,dv
+  logical                                         :: apply_rcut
 
   ! global variables used:
   !  iac, crg, iaclib, x, d, E
 
+  apply_rcut = (.not. use_PBC .and. verlet_skin > 0.0_8)
+
   do ip = 1, nbpw_pair
     ! for every assigned pair:
+    if (apply_rcut) then
+      if (pw_verlet_mask(ip) == 0.0_8) cycle
+    end if
 
     i    = nbpw(ip)%i
     j    = nbpw(ip)%j
@@ -17084,13 +17346,14 @@ subroutine nonbond_ww_spc
    ! local variables
   integer                                         :: iw,ip,i,j,i3,j3, ia
   integer                                         :: ipstart
-  real(8)                                         :: rOX, rH1X, rH2X, r2
+  real(8)                                         :: rOX, rH1X, rH2X, r2, rcww2
   real(8)                                         :: dxOX,  dyOX,  dzOX
   real(8)                                         :: dxH1X, dyH1X, dzH1X
   real(8)                                         :: dxH2X, dyH2X, dzH2X
   real(8)                                         :: Vel,V_a,V_b,dv
   real(8), save                                   :: A_OO, B_OO
   integer                                         ::      iac_ow, iac_hw
+  logical                                         :: apply_rcut
 
   ! global variables used:
   !  iaclib, nat_solute, x, crg_ow, E, d, crg_hw
@@ -17105,6 +17368,8 @@ subroutine nonbond_ww_spc
   end if
 
   ipstart = 1
+  apply_rcut = (verlet_skin > 0.0_8)
+  rcww2 = Rcww * Rcww
 
   do iw = calculation_assignment%ww%start, calculation_assignment%ww%end
     ip = ipstart
@@ -17120,6 +17385,10 @@ subroutine nonbond_ww_spc
       dyOX = x((j3+1))-x((i3+1))
       dzOX = x((j3+2))-x((i3+2))
       rOX = dxOX*dxOX+dyOX*dyOX+dzOX*dzOX
+      if (apply_rcut .and. rOX > rcww2) then
+        ip = ip + 1
+        cycle
+      end if
       ! O-H1 (X=H1)
       j3 = j3 + 3
 
@@ -17578,7 +17847,7 @@ subroutine nonbond_3atomsolvent
    ! local variables
   integer                                         :: iw,ip,i,j,i3,j3, ia
   integer                                         :: ipstart
-  real(8)                                         :: r1X, r2X, r3X, r2
+  real(8)                                         :: r1X, r2X, r3X, r2, rcww2
   real(8)                                         :: dx1X,  dy1X,  dz1X
   real(8)                                         :: dx2X, dy2X, dz2X
   real(8)                                         :: dx3X, dy3X, dz3X
@@ -17587,6 +17856,7 @@ subroutine nonbond_3atomsolvent
   real(8), save                                   :: A_22, B_22, A_23, B_23, A_33, B_33
   real, save                                      :: crg1, crg2, crg3
   integer                                         :: iac1, iac2, iac3
+  logical                                         :: apply_rcut
 
   ! global variables used:
   !  iaclib, nat_solute, x, E, d
@@ -17626,6 +17896,8 @@ subroutine nonbond_3atomsolvent
   end if
 
   ipstart = 1
+  apply_rcut = (verlet_skin > 0.0_8)
+  rcww2 = Rcww * Rcww
 
   do iw = calculation_assignment%ww%start, calculation_assignment%ww%end
     ip = ipstart
@@ -17641,6 +17913,10 @@ subroutine nonbond_3atomsolvent
       dy1X = x((j3+1))-x((i3+1))
       dz1X = x((j3+2))-x((i3+2))
       r1X = dx1X*dx1X+dy1X*dy1X+dz1X*dz1X
+      if (apply_rcut .and. r1X > rcww2) then
+        ip = ip + 1
+        cycle
+      end if
       ! 1-2
       j3 = j3 + 3
       dx2X = x((j3  ))-x((i3  ))
@@ -18997,12 +19273,28 @@ subroutine pot_energy_nonbonds(calc_energy)
 
   else !simulation sphere SBC
 
+    if (.not. neq_q_only_eval .and. verlet_skin > 0.0_8) then
+      call update_verlet_cgp_masks
+    end if
+
     select case(ivdw_rule)
       case(VDW_GEOMETRIC)
         if (.not. neq_q_only_eval) then
           if (fast_nonbond) then
-            call nonbond_pp_fast(x, d, 3*natom, E%pp%el, E%pp%vdw, do_energy, nb_mixed_precision)
-            call nonbond_pw_fast(x, d, 3*natom, E%pw%el, E%pw%vdw, do_energy, nb_mixed_precision)
+            if (verlet_skin > 0.0_8 .and. nbpp_pair > 0) then
+              call nonbond_pp_fast(x, d, 3*natom, E%pp%el, E%pp%vdw, do_energy, nb_mixed_precision, &
+                                   pp_verlet_mask, .true.)
+            else
+              call nonbond_pp_fast(x, d, 3*natom, E%pp%el, E%pp%vdw, do_energy, nb_mixed_precision, &
+                                   verlet_mask_dummy, .false.)
+            end if
+            if (verlet_skin > 0.0_8 .and. nbpw_pair > 0) then
+              call nonbond_pw_fast(x, d, 3*natom, E%pw%el, E%pw%vdw, do_energy, nb_mixed_precision, &
+                                   pw_verlet_mask, .true.)
+            else
+              call nonbond_pw_fast(x, d, 3*natom, E%pw%el, E%pw%vdw, do_energy, nb_mixed_precision, &
+                                   verlet_mask_dummy, .false.)
+            end if
           else
             call nonbond_pp
             call nonbond_pw
@@ -19021,7 +19313,8 @@ subroutine pot_energy_nonbonds(calc_energy)
             !use the optimized SPC routine when possible
             if (.not. neq_q_only_eval) then
               if (fast_nonbond) then
-                call nonbond_ww_spc_fast(x, d, 3*natom, nat_solute, E%ww%el, E%ww%vdw, do_energy, nb_mixed_precision)
+                call nonbond_ww_spc_fast(x, d, 3*natom, nat_solute, E%ww%el, E%ww%vdw, &
+                                         do_energy, nb_mixed_precision, Rcww, verlet_skin > 0.0_8)
               else
                 call nonbond_ww_spc
               end if
@@ -19043,7 +19336,13 @@ subroutine pot_energy_nonbonds(calc_energy)
       case(VDW_ARITHMETIC)
         if (.not. neq_q_only_eval) then
           if (fast_nonbond) then
-            call nonbond_pp_fast(x, d, 3*natom, E%pp%el, E%pp%vdw, do_energy, nb_mixed_precision)
+            if (verlet_skin > 0.0_8 .and. nbpp_pair > 0) then
+              call nonbond_pp_fast(x, d, 3*natom, E%pp%el, E%pp%vdw, do_energy, nb_mixed_precision, &
+                                   pp_verlet_mask, .true.)
+            else
+              call nonbond_pp_fast(x, d, 3*natom, E%pp%el, E%pp%vdw, do_energy, nb_mixed_precision, &
+                                   verlet_mask_dummy, .false.)
+            end if
           else
             call nonbon2_pp
           end if
@@ -19052,7 +19351,13 @@ subroutine pot_energy_nonbonds(calc_energy)
         if(natom > nat_solute) then !if any solvent
           if (.not. neq_q_only_eval) then
             if (fast_nonbond) then
-              call nonbond_pw_fast(x, d, 3*natom, E%pw%el, E%pw%vdw, do_energy, nb_mixed_precision)
+              if (verlet_skin > 0.0_8 .and. nbpw_pair > 0) then
+                call nonbond_pw_fast(x, d, 3*natom, E%pw%el, E%pw%vdw, do_energy, nb_mixed_precision, &
+                                     pw_verlet_mask, .true.)
+              else
+                call nonbond_pw_fast(x, d, 3*natom, E%pw%el, E%pw%vdw, do_energy, nb_mixed_precision, &
+                                     verlet_mask_dummy, .false.)
+              end if
             else
               call nonbon2_pw
             end if
@@ -19066,7 +19371,8 @@ subroutine pot_energy_nonbonds(calc_energy)
           end if
           if (.not. neq_q_only_eval) then
             if (fast_nonbond .and. solvent_type == SOLVENT_SPC) then
-              call nonbond_ww_spc_fast(x, d, 3*natom, nat_solute, E%ww%el, E%ww%vdw, do_energy, nb_mixed_precision)
+              call nonbond_ww_spc_fast(x, d, 3*natom, nat_solute, E%ww%el, E%ww%vdw, &
+                                       do_energy, nb_mixed_precision, Rcww, verlet_skin > 0.0_8)
             else
               call nonbon2_ww
             end if

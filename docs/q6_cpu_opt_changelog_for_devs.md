@@ -180,3 +180,10 @@ Read-only `git merge-tree --write-tree perf/q6-cpu-opt feat/qabfe` confirms zero
 - **Serial T4L 1000-step timing (Apple M3 arm64 NEON, GCC 16.2, `dt=2.0 fs`, `fast_nonbond on`, `nb_precision double`, median of 3, paired against WP-01 baseline):**
   - T4L water leg: `4.913 -> 4.095 ms/step` (`1.200x`).
   - T4L protein leg (`WP-01 -> WP-03`): `10.619 -> 9.628 ms/step` (`1.103x`; vs. `10.368 ms/step` at WP-02).
+
+### WP-10 Step 2: Charge-Group-Neutral Verlet Cutoff Mask (`verlet_skin > 0`)
+- **Engine (`src/q6/nb_fast.f90`, `src/q6/md.f90`):** When `.not. use_PBC .and. verlet_skin > 0.0_8`, spherical classical builders cache pairs out to `R_c + verlet_skin` while kernels evaluate the exact `R_c` Hamiltonian without altering forces/energies or breaking charge-group neutrality:
+  - `WW` (`nonbond_ww_spc_fast`, `nonbond_ww_spc`, `nonbon2_ww`, `nonbond_3atomsolvent`): masks water–water pairs on `r_OO^2 <= Rcww^2`.
+  - `PP`/`PW` (`build_verlet_grp_index`, `update_verlet_cgp_masks`, `nonbond_pair_chunk_dp/sp`, `nonbond_pp`, `nonbon2_pp`, `nonbond_pw`, `nonbon2_pw`): evaluates exact Q6 charge-group inclusion (`iuse_switch_atom` `0` or `1`) into `pp_verlet_mask`/`pw_verlet_mask` (avoiding the `+107.6 kcal/mol` monopole shift observed when splitting boundary water/charge groups atom-by-atom).
+  - `LRF` (`nbpplis2_lrf`, `nbpplist_lrf`, `nbpwlis2_lrf`, `nbpwlist_lrf`, `nbwwlist_lrf`): partitions direct vs. LRF at true `R_c^2` rather than `(R_c + verlet_skin)^2`, eliminating any dead zone between `R_c` and `R_c + verlet_skin`.
+- **Tests:** Fixed `[cut_offs]` typo to `[cut-offs]` in `test/q6/test_perf_opt.py`; added `test_wp10_verlet_cutoff_mask_eliminates_staleness` (`test_perf_opt.py`) and `test_wp10_verlet_cutoff_mask_arithmetic_and_mpi` (`test_amber14sb_fast_paths.py`). Step-0 `verlet_skin 1.5` vs `0.0` parity: `max|dF| = 3.55e-14`, `max|dE| = 0.00e+00`, and 26-step NVE (`non_bond=25, verlet_skin=1.5`) matches zero-staleness (`non_bond=1, verlet_skin=0.0`) within printed precision (`0.00 kcal/mol`).
