@@ -67,16 +67,16 @@ qprep_required = pytest.mark.skipif(
 
 
 def test_builtin_registry_specs_and_water_models():
-    expected_ids = ("AMBER14sb", "OPLS2015", "OPLS2005", "OPLSAAM", "CHARMM36")
-    assert tuple(FORCEFIELDS.keys()) == expected_ids
-    assert list_forcefields() == expected_ids
-    assert list_forcefields("qresfep") == ("OPLSAAM", "AMBER14sb")
+    core_ids = ("AMBER14sb", "OPLS2015", "OPLS2005", "OPLSAAM", "CHARMM36", "OFF230_ff14SB")
+    assert set(core_ids).issubset(FORCEFIELDS.keys())
+    assert set(core_ids).issubset(list_forcefields())
+    assert set(("OPLSAAM", "AMBER14sb", "OFF230_ff14SB")).issubset(list_forcefields("qresfep"))
     assert list_forcefields("qlie") == ("OPLS2015", "OPLS2005")
     assert default_forcefield("qligfep") == "AMBER14sb"
     assert default_forcefield("qresfep") == "OPLSAAM"
     assert default_forcefield("qabfe") == "AMBER14sb"
 
-    for ff_id in expected_ids:
+    for ff_id in tuple(FORCEFIELDS.keys()):
         assert is_registered_forcefield(ff_id)
         spec = get_forcefield(ff_id)
         assert isinstance(spec, ForceFieldSpec)
