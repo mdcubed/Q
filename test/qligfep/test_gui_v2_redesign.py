@@ -503,6 +503,13 @@ def test_build_qligfep_tab_mode_a_b_isolation(tmp_path, monkeypatch):
     setup = repr(build_qligfep_tab(theme="light", mode="setup"))
     for cid in (
         "qlig-mode-a-panel",
+        "qlig-setup-shell",
+        "qlig-step-inputs",
+        "qlig-step-map",
+        "qlig-step-sim",
+        "qlig-step-cluster",
+        "qlig-review-card",
+        "qlig-intermediate-modal",
         "qlig-setup-reset-view-btn",
         "qlig-setup-layout-select",
         "qlig-setup-metrics-badge",
@@ -519,24 +526,35 @@ def test_build_qligfep_tab_mode_a_b_isolation(tmp_path, monkeypatch):
         "qlig-fire-min",
         "qlig-production",
         "qlig-scratch-dir",
-        "qlig-submit-primary-btn",
+        "qlig-write-bundle-btn",
         "md3-toggle-switch",
-        "md3-two-col",
-        "Write Slurm Wrappers & Bundle",
-        "Local Workstation",
+        "md3-setup-shell",
+        "Write Bundle",
+        "Local bundle",
     ):
         assert cid in setup, cid
-    for cid in ("qlig-mode-b-panel", "qlig-triage-grid", "qlig-corr-ddg-plot", "qlig-write-resubmit-btn", "qlig-mode-tabs"):
+    for cid in (
+        "qlig-mode-b-panel",
+        "qlig-triage-grid",
+        "qlig-corr-ddg-plot",
+        "qlig-resub-write-btn",
+        "qlig-mode-tabs",
+        "qlig-submit-primary-btn",
+        "qlig-export-bundle-btn",
+        "Show Manual Submit Commands",
+    ):
         assert cid not in setup, cid
 
     analyze = repr(build_qligfep_tab(theme="light", mode="analyze"))
-    for cid in ("qlig-mode-b-panel", "qlig-map-reset-view-btn", "qlig-map-layout-select", "qlig-triage-grid", "qlig-corr-ddg-plot", "qlig-write-resubmit-btn", "qlig-edge-drawer"):
+    for cid in ("qlig-mode-b-panel", "qlig-summary-strip", "qlig-reset-view-btn", "qlig-layout-select", "qlig-triage-grid", "qlig-add-exp-csv-btn", "qlig-resub-write-btn", "qlig-detail-drawer"):
         assert cid in analyze, cid
-    for cid in ("qlig-mode-a-panel", "qlig-insert-int-btn", "qlig-submit-primary-btn", "qlig-setup-network-store"):
+    for cid in ("qlig-mode-a-panel", "qlig-insert-int-btn", "qlig-write-bundle-btn", "qlig-setup-network-store"):
         assert cid not in analyze, cid
 
     monkeypatch.setattr(direct_mod.shutil, "which", _fake_which({"sbatch"}))
-    assert "Submit Jobs to Cluster Now" in repr(build_qligfep_tab(mode="setup"))
+    hpc_setup = repr(build_qligfep_tab(mode="setup"))
+    assert "Submit to Slurm" in hpc_setup
+    assert "Slurm (HPC)" in hpc_setup
 
 
 @needs_rdkit
@@ -562,7 +580,7 @@ def _closure_dash_mods(fn):
 
 @needs_rdkit
 def test_registered_callbacks_drive_setup_map():
-    """Exercise the real Dash callback: build map, then + Close Cycles updates store, chips & options live."""
+    """Exercise the real Dash callback: build map, then Close Cycles updates store, chips, options & expands Step 2."""
     dash = pytest.importorskip("dash")
     from QligFEP.gui.tabs import qligfep_tab as tab_mod
 
@@ -577,19 +595,21 @@ def test_registered_callbacks_drive_setup_map():
     try:
         smiles_text = ", ".join("{0} {1}".format(l["smiles"], l["name"]) for l in LIGANDS)
         states = [smiles_text, None, "mcs", None, None, None, None, None, None, ["on"]]
-        out = cb(1, 0, 0, 0, 0, *(states + [None, "cose", "light"]))
+        sel = {"nodes": [], "edge": None}
+        out = cb(1, 0, 0, 0, 0, 0, *(states + [None, "cose", sel, "light"]))
         net = out[0]
         assert net["network_metrics"]["n_nodes"] == 4
         assert "Map built" in repr(out[3])
         assert len(out[5]) == 4 and out[5] == out[8]
+        assert out[9] is True
 
         tree = build_perturbation_network(LIGANDS, cycle_closure=False)
         ctx.triggered = [{"prop_id": "qlig-close-cycles-btn.n_clicks", "value": 1}]
-        out2 = cb(1, 0, 0, 1, 0, *(states + [tree, "cose", "light"]))
+        out2 = cb(1, 0, 0, 1, 0, 0, *(states + [tree, "cose", sel, "light"]))
         assert out2[0]["network_metrics"]["n_cycles"] >= 1
         assert "Cycles" in repr(out2[2])
 
         ctx.triggered = [{"prop_id": ".", "value": None}]
-        assert all(v is dash.no_update for v in cb(0, 0, 0, 0, 0, *(states + [tree, "cose", "light"])))
+        assert all(v is dash.no_update for v in cb(0, 0, 0, 0, 0, 0, *(states + [tree, "cose", sel, "light"])))
     finally:
         mods["callback_context"] = real_ctx

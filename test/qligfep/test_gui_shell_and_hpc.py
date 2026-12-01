@@ -157,12 +157,15 @@ class TestMD3AssetsAndAccessibilityAudit:
         # 10-step light ramp
         for hx in ("#DCE6F5", "#C6D2E4", "#AFBED3", "#99A9C2", "#8395B1", "#6C81A0", "#566D8F", "#40587E", "#29446D", "#13305C"):
             assert hx in css
-        # 10-step dark ramp
+        # 10-step dark ramp (kept dormant in CSS)
         for hx in ("#F3EEDF", "#F2E7CC", "#F0E0B9", "#EED9A6", "#EBD293", "#E7CB85", "#E2C47A", "#DEBD6F", "#D9B665", "#D4AF5A"):
             assert hx in css
-        # Graphic elements & typography
-        assert ".md3-ramp-strip" in css
-        assert "height: 6px;" in css
+        # v3 layout & graphic elements & typography
+        assert ".md3-topbar" in css
+        assert "--radius-card: 8px;" in css
+        assert "max-width: 1680px;" in css
+        assert ".md3-ramp-strip" not in css
+        assert ".md3-activity-dock" not in css
         assert ".md3-eyebrow-rule" in css
         assert "width: 56px;" in css
         assert "letter-spacing: 0.15em;" in css
@@ -518,15 +521,12 @@ class TestMockedDashAppShell:
         assert app.layout.id == "md3-root"
         assert getattr(app.layout, "data-md3-theme") == "light"
         assert "QligFEP" in app.qfep_tab_registry["qligfep"].label
-        assert list(app.qfep_tab_registry.keys()) == ["qligfep", "qresfep", "qabfe", "cluster"]
+        assert list(app.qfep_tab_registry.keys()) == ["qligfep", "qresfep", "qabfe"]
         assert "--md3-bg: #FBF9F3" in app.index_string
         assert "data:image/svg+xml;base64," in app.index_string
-        assert len(app.callbacks) >= 20
+        assert len(app.callbacks) >= 15
 
-        # Invoke registered theme toggle callback directly
-        toggle_cb = app.callbacks[0][2]
-        new_theme, root_theme, logo_uri, btn_text = toggle_cb(1, "light")
-        assert new_theme == "dark"
-        assert root_theme == "dark"
-        assert logo_uri == logo_data_uri("dark")
-        assert btn_text == "Light Theme"
+        # Mode switch callback switches to setup on method card click
+        mode_cb = app.callbacks[0][2]
+        fake_dash.callback_context.triggered = [{"prop_id": "md3-method-card-qligfep.n_clicks", "value": 1}]
+        assert mode_cb(1, 0, 0, {}, "analyze") == "setup"

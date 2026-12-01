@@ -493,6 +493,24 @@ class TestModeBManifestCompatibilityAndFigures:
 
 
 class TestMD3ComplianceAndDashSmoke:
+    @staticmethod
+    def _collect_ids(comp) -> set:
+        ids = set()
+        stack = [comp]
+        while stack:
+            cur = stack.pop()
+            if cur is None:
+                continue
+            cid = getattr(cur, "id", None)
+            if isinstance(cid, str):
+                ids.add(cid)
+            children = getattr(cur, "children", None)
+            if isinstance(children, (list, tuple)):
+                stack.extend(children)
+            elif children is not None:
+                stack.append(children)
+        return ids
+
     def test_no_external_cdns_or_gold_in_light_theme(self):
         repo = _repo_root()
         for rel in (
@@ -504,6 +522,118 @@ class TestMD3ComplianceAndDashSmoke:
             assert "https://" not in txt
         light_dict = svc._PLOTLY_THEME["light"]
         assert "#D4AF5A" not in json.dumps(light_dict).upper()
+        assert light_dict["plot_bgcolor"] == "#FFFFFF"
+
+    def test_phase4_qabfe_service_and_table_helpers(self):
+        assert svc.format_qabfe_status_reason({"grade": "good", "qc_flags": []}) == "All QC checks passed"
+        assert svc.format_qabfe_status_reason({"grade": "good", "qc_flags": []}, short=True) == ""
+        assert (
+            svc.format_qabfe_status_reason(
+                {"grade": "bad", "qc_flags": ["MISSING_STAGES", "LOW_OVERLAP"], "n_stages_present": 3, "n_stages_expected": 5},
+                short=True,
+            )
+            == "missing stages (3/5)"
+        )
+        assert "low MBAR overlap" in svc.format_qabfe_status_reason(
+            {"grade": "fair", "qc_flags": ["LOW_OVERLAP"]}
+        )
+
+        run_with_overlap = {
+            "stages": {
+                "complex/2.elec": {"min_adjacent_overlap": 0.08},
+                "water/1.elec": {"min_adjacent_overlap": 0.24},
+            }
+        }
+        assert svc.compute_run_min_overlap(run_with_overlap) == pytest.approx(0.08)
+
+        t_good = {
+            "name": "lig_a",
+            "status": "complete",
+            "grade": "good",
+            "qc_flags": [],
+            "dg_calc_kcal": -9.2,
+            "sem_kcal": 0.3,
+            "dg_exp_kcal": -8.9,
+            "residual_kcal": -0.3,
+            "n_stages_present": 5,
+            "n_stages_expected": 5,
+        }
+        t_bad = {
+            "name": "lig_b",
+            "status": "partial",
+            "grade": "bad",
+            "qc_flags": ["MISSING_STAGES", "LOW_OVERLAP", "HIGH_HYSTERESIS"],
+            "dg_calc_kcal": -6.1,
+            "sem_kcal": 1.1,
+            "dg_exp_kcal": -7.5,
+            "residual_kcal": 1.4,
+            "n_stages_present": 3,
+            "n_stages_expected": 5,
+        }
+        assert svc.qabfe_target_flags(t_bad) == ["missing_stages", "low_overlap", "high_hyst"]
+        batch_stub = {
+            "targets": [t_good, t_bad],
+            "runs": {
+                "lig_a": {"stages": {"water/1.elec": {"min_adjacent_overlap": 0.22}}},
+                "lig_b": {"stages": {"water/1.elec": {"min_adjacent_overlap": 0.01}}},
+            },
+        }
+        stats = svc.compute_qabfe_batch_summary_stats(batch_stub)
+        assert stats["total"] == 2
+        assert stats["good"] == 1
+        assert stats["bad"] == 1
+        assert stats["metrics"]["n_with_exp"] == 1
+        assert stats["metrics"]["mue_kcal"] is not None
+
+        status_counts, flag_opts = qabfe_tab.qabfe_status_and_flag_counts([t_good, t_bad])
+        assert status_counts == {"all": 2, "bad": 1, "fair": 0, "good": 1}
+        flag_map = {opt["value"]: opt["count"] for opt in flag_opts}
+        assert flag_map["low_overlap"] == 1
+        assert flag_map["missing_stages"] == 1
+        assert flag_map["excluded"] == 0
+
+        assert [r["name"] for r in qabfe_tab.filter_qabfe_targets([t_good, t_bad], status_filter="bad")] == ["lig_b"]
+        assert [r["name"] for r in qabfe_tab.filter_qabfe_targets([t_good, t_bad], search_query="lig_a")] == ["lig_a"]
+        assert [
+            r["name"]
+            for r in qabfe_tab.filter_qabfe_targets(
+                [t_good, t_bad], excluded_targets=["lig_b"], show_excluded_only=True
+            )
+        ] == ["lig_b"]
+
+        rows = qabfe_tab.format_qabfe_batch_table_rows(
+            batch_stub,
+            selected_target="lig_a",
+            excluded_targets=["lig_b"],
+        )
+        assert rows[0]["dg_calc_sem"] == "\u22129.20 \u00b1 0.30"
+        assert rows[0]["stages"] == "5/5"
+        assert rows[0]["min_overlap"] == "0.22"
+        assert rows[0]["status_display"] == "● Good"
+        assert rows[0]["selected"] is True
+        assert rows[1]["status_display"] == "✕ Bad"
+        assert "missing stages (3/5)" in rows[1]["status_reason_full"]
+        assert rows[1]["excluded"] is True
+
+        cols = qabfe_tab.build_qabfe_ag_grid_columns()
+        assert [c["field"] for c in cols] == [
+            "name",
+            "dg_calc_sem",
+            "dg_exp",
+            "error",
+            "stages",
+            "min_overlap",
+            "status_display",
+        ]
+
+        fig = svc.build_batch_dg_bar_figure(
+            batch_stub,
+            selected_target="lig_a",
+            theme="light",
+            show_title=False,
+        )
+        assert len(fig["data"]) >= 1
+        assert fig.layout.plot_bgcolor == "#FFFFFF"
 
     @pytest.mark.skipif(not has_dash(), reason="Dash not installed in base Python environment")
     def test_dash_layout_and_callback_registration_smoke(self, tmp_path: Path):
@@ -513,13 +643,179 @@ class TestMD3ComplianceAndDashSmoke:
         _create_synthetic_eq_abfe_run(run_dir, mode="abfe")
 
         app = dash.Dash(__name__, suppress_callback_exceptions=True)
-        app.layout = qabfe_tab.build_qabfe_tab(
+        layout = qabfe_tab.build_qabfe_tab(
             theme="light",
             project_state={"exists": True, "path": str(run_dir), "workflow": "qabfe"},
             mode="analyze",
         )
+        app.layout = layout
         qabfe_tab.register_qabfe_callbacks(app, hpc_backend=OfflineBundleBackend())
 
-        assert len(app.callback_map) == 6
+        ids = self._collect_ids(layout)
+        # Single Run (<=1 target): summary strip + Cycle/Overlap/Convergence/Boresch tabs directly, NO split table
+        assert "qabfe-summary-strip" in ids
+        assert "qabfe-single-tabs" in ids
+        assert "qabfe-results-split" not in ids
+        for deleted_id in (
+            "md3-qabfe-project-dir",
+            "md3-qabfe-exp-path",
+            "md3-qabfe-load-btn",
+            "md3-qabfe-recompute-btn",
+            "md3-qabfe-batch-target-select",
+            "md3-qabfe-analysis-shell",
+            "md3-qabfe-sec-resubmit",
+        ):
+            assert deleted_id not in ids, f"Deleted v2 ID still present: {deleted_id}"
+
+        assert len(app.callback_map) == 16
         resp = app.server.test_client().get("/")
         assert resp.status_code == 200
+
+    @pytest.mark.skipif(not has_dash(), reason="Dash not installed in base Python environment")
+    def test_dash_batch_layout_autoselects_first_target(self, tmp_path: Path):
+        batch_dir = tmp_path / "dash_batch"
+        _create_synthetic_eq_abfe_run(batch_dir / "lig_01", mode="abfe")
+        _create_synthetic_eq_abfe_run(batch_dir / "lig_02", mode="abfe")
+
+        layout = qabfe_tab.build_qabfe_tab(
+            theme="light",
+            project_state={"exists": True, "path": str(batch_dir), "workflow": "qabfe_batch"},
+            mode="analyze",
+        )
+        ids = self._collect_ids(layout)
+        for expected_id in (
+            "qabfe-summary-strip",
+            "qabfe-results-split",
+            "qabfe-add-exp-csv-btn",
+            "qabfe-detail-drawer",
+            "qabfe-resub-modal",
+            "qabfe-recompute-btn",
+            "md3-selected-target-store",
+            "md3-qabfe-run-store",
+        ):
+            assert expected_id in ids, f"Missing expected batch v3 ID: {expected_id}"
+        assert "qabfe-correlation-card" not in ids
+
+        # Walk stores to confirm auto-selection of first valid target
+        stack = [layout]
+        selected_store = None
+        while stack:
+            cur = stack.pop()
+            if getattr(cur, "id", None) == "md3-selected-target-store":
+                selected_store = cur
+                break
+            ch = getattr(cur, "children", None)
+            if isinstance(ch, (list, tuple)):
+                stack.extend(ch)
+            elif ch is not None:
+                stack.append(ch)
+        assert selected_store is not None
+        assert selected_store.data in ("lig_01", "lig_02")
+
+    @pytest.mark.skipif(not has_dash(), reason="Dash not installed in base Python environment")
+    def test_dash_neq_single_run_uses_empty_states_without_empty_axes(self, tmp_path: Path):
+        neq_dir = tmp_path / "dash_neq"
+        manifest = {
+            "protocol": "neq",
+            "mode": "abfe",
+            "temperature_K": 298.15,
+            "dg_restr_on_bulk_kcal": 6.5,
+            "dg_complex_restr_kcal": 1.1,
+            "dg_sym_kcal": -0.41,
+            "dg_charge_kcal": 0.2,
+            "config": {"replicates": 2},
+        }
+        neq_dir.mkdir(parents=True, exist_ok=True)
+        (neq_dir / "run_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        rng = np.random.default_rng(11)
+        for leg, center in (("water", -3.5), ("complex", -9.2)):
+            for rep in (1, 2):
+                for idx in range(4):
+                    _write_work_file(
+                        neq_dir / leg / "forward" / str(rep) / f"sw_{idx}" / "neq.work",
+                        center + float(rng.normal(0.0, 0.5)),
+                    )
+                    _write_work_file(
+                        neq_dir / leg / "reverse" / str(rep) / f"sw_{idx}" / "neq.work",
+                        -center + float(rng.normal(0.0, 0.5)),
+                    )
+
+        layout = qabfe_tab.build_qabfe_tab(
+            theme="light",
+            project_state={"exists": True, "path": str(neq_dir), "workflow": "qabfe"},
+            mode="analyze",
+        )
+        ids = self._collect_ids(layout)
+        assert "qabfe-summary-strip" in ids
+        assert "qabfe-single-tabs" in ids
+        assert "qabfe-results-split" not in ids
+
+        from dash import dcc, html
+
+        run_data = svc.load_qabfe_run(neq_dir, cache=False)
+        overlap_body = qabfe_tab._render_qabfe_diagnostic_tab(
+            html, dcc, "overlap", run_data, theme="light", in_drawer=False
+        )
+        boresch_body = qabfe_tab._render_qabfe_diagnostic_tab(
+            html, dcc, "boresch", run_data, theme="light", in_drawer=False
+        )
+        # Overlap & Boresch not populated in pure hydration/NEQ run without .boresch -> clean empty-state instead of blank axes
+        assert "md3-empty-state" in repr(overlap_body)
+        assert "md3-empty-state" in repr(boresch_body)
+
+    @pytest.mark.skipif(not has_dash(), reason="Dash not installed in base Python environment")
+    def test_dash_qabfe_phase5_setup_stepper_and_review_card(self):
+        layout = qabfe_tab.build_qabfe_tab(theme="light", mode="setup")
+        ids = self._collect_ids(layout)
+        for expected_id in (
+            "qabfe-setup-shell",
+            "qabfe-step-inputs",
+            "qabfe-step-boresch",
+            "qabfe-step-sim",
+            "qabfe-step-cluster",
+            "qabfe-optional-files-group",
+            "qabfe-perf-group",
+            "qabfe-advanced-group",
+            "md3-qabfe-mol-placeholder",
+            "md3-qabfe-review-card",
+            "md3-qabfe-export-btn",
+            "md3-qabfe-review-cli",
+        ):
+            assert expected_id in ids, f"Missing Phase 5 Q-ABFE Setup ID: {expected_id}"
+
+        assert "md3-qabfe-submit-guide" not in ids
+
+        review_state = qabfe_tab._compute_qabfe_review_and_steps(
+            ligand_path="",
+            protein_pdb="",
+            out_dir="qabfe_run",
+            lig_resname="LIG",
+            center_str="",
+            sphere_radius=25.0,
+            mode_val="abfe",
+            protocol_val="eq",
+            charge_mode="auto",
+            softcore="beutler",
+            ff_val="AMBER14sb",
+            timestep="auto",
+            hmr_mass="",
+            fast_nonbond_toggle=["on"],
+            nb_precision="double",
+            cluster_val="ILF_SERIAL",
+            replicates=5,
+            temperature=298.15,
+            n_restr="",
+            n_elec="",
+            n_vdw="",
+            prod_steps=33333,
+            n_switches=100,
+            switch_steps=250000,
+            setup_flags=[],
+            scratch_dir="",
+            hmr_toggle=["on"],
+            hmr_qatoms_toggle=["on"],
+            boresch_state={},
+        )
+        assert review_state["cli_command"].startswith("qabfe ")
+        assert len(review_state["issues"]) >= 2
+        assert review_state["issues"][0]["target_id"] == "md3-qabfe-ligand-path"

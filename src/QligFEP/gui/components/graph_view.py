@@ -1,7 +1,7 @@
 """Interactive perturbation network map (Cytoscape + Plotly fallback) with MD³ styles."""
 
 import math
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import plotly.graph_objects as go
 
@@ -57,7 +57,7 @@ QFEP_SEQUENTIAL_SCALE = "Cividis"
 QFEP_GRAPH_CONFIG = {
     "displayModeBar": "hover",
     "displaylogo": False,
-    "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d", "toggleSpikelines", "hoverClosestCartesian", "hoverCompareCartesian"],
+    "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d", "toggleSpikelines", "hoverClosestCartesian", "hoverCompareCartesian", "sendDataToCloud"],
 }
 
 
@@ -92,7 +92,11 @@ def build_qfep_template() -> go.layout.Template:
                 "font": {"family": QFEP_FONT_FAMILY, "size": 12},
             },
             "colorscale": {"sequential": QFEP_SEQUENTIAL_SCALE, "diverging": QFEP_DIVERGING_SCALE},
-            "hoverlabel": {"font": {"family": QFEP_FONT_FAMILY, "size": 12}},
+            "hoverlabel": {
+                "bgcolor": "#0B1A33",
+                "bordercolor": "#0B1A33",
+                "font": {"family": QFEP_FONT_FAMILY, "size": 12, "color": "#FFFFFF"},
+            },
             "title": {"font": {"family": QFEP_FONT_FAMILY, "size": 14}},
             "margin": {"l": 56, "r": 24, "t": 56, "b": 48},
         }
@@ -180,20 +184,48 @@ def apply_md3_figure_theme(fig: go.Figure, theme: str = "light") -> go.Figure:
     return fig
 
 
-def _format_edge_label(edge: Dict[str, Any], label_mode: str) -> str:
-    """Build edge label matching user-selected toggle mode."""
-    mode = (label_mode or "bar").lower()
+_ESTIMATOR_KEYS = {
+    "CCC-BAR": ("ddg_ccc", "ddg_ccc_sem"),
+    "BAR": ("ddg_bar", "ddg_bar_sem"),
+    "OS": ("ddg_os", "ddg_bar_sem"),
+    "Zwanzig": ("ddg_zwanzig", "ddg_bar_sem"),
+    "NEQ-BAR": ("ddg_neq", "ddg_bar_sem"),
+}
+
+
+def _estimator_ddg_sem(edge: Dict[str, Any], estimator: str = "CCC-BAR") -> Tuple[Optional[float], Optional[float]]:
+    val_key, sem_key = _ESTIMATOR_KEYS.get(estimator, ("ddg_ccc", "ddg_ccc_sem"))
+    val = edge.get(val_key)
+    if val is None and estimator == "NEQ-BAR":
+        val = edge.get("ddg_bar")
+    sem = edge.get(sem_key)
+    return val, sem
+
+
+def _format_edge_label(edge: Dict[str, Any], label_mode: str, estimator: str = "CCC-BAR") -> str:
+    """Build edge label matching user-selected toggle mode and active estimator."""
+    mode = (label_mode or "calc").lower()
+    if mode == "calc":
+        val, sem = _estimator_ddg_sem(edge, estimator)
+        txt = format_signed_kcal(val)
+        return "{0} ± {1:.2f}".format(txt, sem) if sem is not None else txt
     if mode == "ccc":
         val, sem = edge.get("ddg_ccc"), edge.get("ddg_ccc_sem")
         txt = format_signed_kcal(val)
         return "{0} ± {1:.2f}".format(txt, sem) if sem is not None else txt
     if mode == "exp":
         return "Exp: " + format_signed_kcal(edge.get("ddg_exp"))
+    if mode == "error":
+        val, _ = _estimator_ddg_sem(edge, estimator)
+        exp_val = edge.get("ddg_exp")
+        if val is None or exp_val is None or not (math.isfinite(float(val)) and math.isfinite(float(exp_val))):
+            return "Err: \u2014"
+        return "Err: " + format_signed_kcal(float(val) - float(exp_val))
     if mode == "hysteresis":
         h = edge.get("max_hysteresis")
-        return "Hyst: {0:.2f}".format(h) if h is not None else "Hyst: —"
+        return "Hyst: {0:.2f}".format(h) if h is not None else "Hyst: \u2014"
     if mode == "reps":
-        return "W {0}/{1} | P {2}/{3}".format(
+        return "W {0}/{1} \u00b7 P {2}/{3}".format(
             edge.get("water_n_valid", 0),
             edge.get("water_n_expected", 0),
             edge.get("protein_n_valid", 0),
@@ -254,18 +286,23 @@ def build_cytoscape_elements(
     project_payload: Dict[str, Any],
     *,
     label_mode: str = "bar",
+    estimator: str = "CCC-BAR",
     highlighted_cycle: Optional[Sequence[str]] = None,
     excluded_edges: Optional[Iterable[str]] = None,
     excluded_nodes: Optional[Iterable[str]] = None,
     mode: str = "analyze",
+    node_positions: Optional[Mapping[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Convert QligFEP nodes & edges into ``dash-cytoscape`` JSON elements.
 
-    ``mode="analyze"`` (Mode B) labels edges with ΔΔG / CCC / hysteresis / replicate counts and colors
-    them by convergence grade.  ``mode="setup"`` (Mode A) labels edges ``"0.82 (14 MCS)"``, colors
-    them by similarity grade and tags virtual intermediates with ``[INT]`` + a dashed border.
+    ``mode="analyze"`` shows crisp node IDs (with ΔG/Exp in ``tooltip``) and colors edges by
+    convergence grade.  ``mode="setup"`` labels edges ``"0.82 (14 MCS)"``, colors them by
+    similarity grade and tags virtual intermediates with ``[INT]`` + a dashed border.
+    ``mode="extend"`` dims locked completed/partial edges in solid slate and highlights
+    new/missing edges in dashed accent teal.
     """
-    setup = str(mode or "analyze").lower() == "setup"
+    is_extend = str(mode or "analyze").lower() == "extend"
+    setup = str(mode or "analyze").lower() in ("setup", "extend")
     excl_e = set(excluded_edges or ())
     excl_n = set(excluded_nodes or ())
     cycle_nodes = set(highlighted_cycle[:-1] if highlighted_cycle else ())
@@ -286,15 +323,21 @@ def build_cytoscape_elements(
         is_int = bool(node.get("is_intermediate"))
         dg_ccc = node.get("dg_ccc")
         dg_exp = node.get("dg_exp")
-        label_lines = ["{0} {1}".format(INTERMEDIATE_TAG, nid) if is_int else nid]
+        display_id = "{0} {1}".format(INTERMEDIATE_TAG, nid) if is_int else nid
+        tip_parts = [display_id]
         if dg_ccc is not None and math.isfinite(float(dg_ccc)):
             sem = node.get("dg_sem")
-            sem_txt = " ± {0:.2f}".format(sem) if sem is not None else ""
-            label_lines.append("ΔG {0}{1}".format(format_signed_kcal(dg_ccc), sem_txt))
+            sem_txt = " \u00b1 {0:.2f}".format(sem) if sem is not None else ""
+            tip_parts.append("\u0394G {0}{1}".format(format_signed_kcal(dg_ccc), sem_txt))
         if dg_exp is not None and math.isfinite(float(dg_exp)):
-            label_lines.append("Exp {0}".format(format_signed_kcal(dg_exp)))
-        if setup and node.get("formal_charge"):
-            label_lines.append("q = {0:+d}".format(int(node["formal_charge"])))
+            tip_parts.append("Exp {0}".format(format_signed_kcal(dg_exp)))
+        if setup:
+            label_lines = list(tip_parts)
+            if node.get("formal_charge"):
+                label_lines.append("q = {0:+d}".format(int(node["formal_charge"])))
+            node_label = "\n".join(label_lines)
+        else:
+            node_label = display_id
 
         classes = []
         if not is_active:
@@ -307,11 +350,19 @@ def build_cytoscape_elements(
             classes.append("intermediate")
 
         angle = 2.0 * math.pi * float(idx) / float(n_count)
+        pos_override = (node_positions or {}).get(nid) if isinstance(node_positions, Mapping) else None
+        if isinstance(pos_override, Mapping) and pos_override.get("x") is not None and pos_override.get("y") is not None:
+            px, py = float(pos_override["x"]), float(pos_override["y"])
+        elif node.get("x") is not None and node.get("y") is not None:
+            px, py = float(node["x"]), float(node["y"])
+        else:
+            px, py = radius * math.cos(angle), radius * math.sin(angle)
         elements.append(
             {
                 "data": {
                     "id": nid,
-                    "label": "\n".join(label_lines),
+                    "label": node_label,
+                    "tooltip": " \u00b7 ".join(tip_parts),
                     "dg_ccc": dg_ccc,
                     "dg_sem": node.get("dg_sem"),
                     "dg_exp": dg_exp,
@@ -321,7 +372,7 @@ def build_cytoscape_elements(
                     "smiles": node.get("smiles") or "",
                     "is_intermediate": is_int,
                 },
-                "position": {"x": radius * math.cos(angle), "y": radius * math.sin(angle)},
+                "position": {"x": px, "y": py},
                 "classes": " ".join(classes),
             }
         )
@@ -333,7 +384,24 @@ def build_cytoscape_elements(
         is_active = bool(edge.get("active", True)) and eid not in excl_e and src not in excl_n and dst not in excl_n
         in_cycle = (src, dst) in cycle_pairs
 
-        if setup:
+        ext_state = str(edge.get("extend_state") or "").lower()
+        if setup and is_extend and ext_state:
+            ext_styles = {
+                "done": {"color": "#7A8599", "line_style": "solid", "line_width": 2.0, "cls": "extend-done", "tag": "done"},
+                "failed_partial": {"color": "#C13536", "line_style": "dotted", "line_width": 2.5, "cls": "extend-partial", "tag": "partial"},
+                "setup_not_run": {"color": "#2563EB", "line_style": "dashed", "line_width": 2.5, "cls": "extend-setup-not-run", "tag": "set up"},
+                "missing": {"color": "#028E99", "line_style": "dashed", "line_width": 3.2, "cls": "extend-new", "tag": "missing"},
+                "new": {"color": "#028E99", "line_style": "dashed", "line_width": 3.2, "cls": "extend-new", "tag": "new"},
+            }
+            es = ext_styles.get(ext_state, ext_styles["new"])
+            style = {"color": es["color"], "line_style": es["line_style"], "line_width": es["line_width"]}
+            grade = ext_state.upper()
+            classes = [es["cls"]]
+            sim_lbl = format_similarity_label(edge)
+            label = "{0} ({1})".format(sim_lbl, es["tag"]) if sim_lbl != "\u2014" else es["tag"]
+            line_style = es["line_style"]
+            edge_tip = "{0} \u2192 {1} \u00b7 {2} \u00b7 {3}".format(src, dst, es["tag"], sim_lbl)
+        elif setup:
             grade = str(edge.get("sim_grade") or ("UNSCORED" if edge.get("similarity") is None else "GOOD"))
             style = dict(SIMILARITY_EDGE_STYLES.get(grade, SIMILARITY_EDGE_STYLES["UNSCORED"]))
             if edge.get("sim_color"):
@@ -343,12 +411,26 @@ def build_cytoscape_elements(
                 classes.append("charge-change")
             label = format_similarity_label(edge)
             line_style = style["line_style"]
+            edge_tip = "{0} \u2192 {1} \u00b7 {2}".format(src, dst, label)
         else:
             grade = str(edge.get("grade") or "MISSING")
             style = CONVERGENCE_STYLES.get(grade, CONVERGENCE_STYLES["MISSING"])
             classes = ["grade-" + grade.lower()]
-            label = _format_edge_label(edge, label_mode)
+            label = _format_edge_label(edge, label_mode, estimator=estimator)
             line_style = "dashed" if style["line_style"] in ("dashed", "thin-dashed") else style["line_style"]
+            calc_v, calc_s = _estimator_ddg_sem(edge, estimator)
+            calc_txt = format_signed_kcal(calc_v) + (" \u00b1 {0:.2f}".format(calc_s) if calc_s is not None else "")
+            exp_txt = format_signed_kcal(edge.get("ddg_exp"))
+            edge_tip = "{0} \u2192 {1} \u00b7 \u0394\u0394G {2} \u00b7 Exp {3} \u00b7 {4}/{5} \u00b7 {6}/{7} replicates".format(
+                src,
+                dst,
+                calc_txt,
+                exp_txt,
+                edge.get("water_n_valid", 0),
+                edge.get("water_n_expected", 0),
+                edge.get("protein_n_valid", 0),
+                edge.get("protein_n_expected", 0),
+            )
         if not is_active:
             classes.append("excluded")
         if in_cycle:
@@ -362,6 +444,7 @@ def build_cytoscape_elements(
                     "source": src,
                     "target": dst,
                     "label": label,
+                    "tooltip": edge_tip,
                     "grade": grade,
                     "color": style["color"],
                     "line_style": line_style,
@@ -392,7 +475,7 @@ def build_cytoscape_stylesheet(
     highlight_color = "#1F4478" if theme == "light" else "#D4AF5A"
     intermediate_border = "#028E99" if theme == "light" else "#5CC8D0"
     selected_color = "#2A5A99" if theme == "light" else "#D4AF5A"
-    setup = str(mode or "analyze").lower() == "setup"
+    setup = str(mode or "analyze").lower() in ("setup", "extend")
 
     rules = [
         {
@@ -403,13 +486,14 @@ def build_cytoscape_stylesheet(
                 "text-halign": "center",
                 "text-wrap": "wrap",
                 "font-family": "Arial, Helvetica, sans-serif",
-                "font-size": "11px",
+                "font-size": "13px",
+                "font-weight": "bold",
                 "color": tok["text"],
                 "background-color": node_bg,
                 "border-width": 2,
                 "border-color": node_border,
-                "width": 84,
-                "height": 64,
+                "width": 88,
+                "height": 68,
                 "shape": "round-rectangle",
             },
         },
@@ -417,19 +501,21 @@ def build_cytoscape_stylesheet(
             "selector": "node.has-image",
             "style": {
                 "shape": "round-rectangle",
-                "width": "112px",
-                "height": "112px",
+                "width": "116px",
+                "height": "116px",
                 "background-color": "#FFFFFF",
                 "background-image": "data(depiction_uri)",
                 "background-fit": "contain",
-                "background-width": "82%",
-                "background-height": "76%",
+                "background-width": "84%",
+                "background-height": "78%",
                 "text-valign": "bottom",
                 "text-halign": "center",
                 "text-margin-y": "6px",
                 "text-background-color": node_bg,
-                "text-background-opacity": 0.9,
-                "text-background-padding": "2px",
+                "text-background-opacity": 0.94,
+                "text-background-padding": "3px",
+                "font-size": "13px",
+                "font-weight": "bold",
                 "color": tok["text"],
             },
         },
@@ -465,11 +551,11 @@ def build_cytoscape_stylesheet(
                 "line-style": "data(line_style)",
                 "width": "data(line_width)",
                 "font-family": "Arial, Helvetica, sans-serif",
-                "font-size": "10px",
+                "font-size": "12px",
                 "color": tok["text"],
                 "text-background-color": node_bg,
-                "text-background-opacity": 0.85,
-                "text-background-padding": "2px",
+                "text-background-opacity": 0.90,
+                "text-background-padding": "3px",
             },
         },
         {
@@ -490,7 +576,15 @@ def build_cytoscape_stylesheet(
         },
         {
             "selector": "edge:selected",
-            "style": {"width": 5, "line-color": selected_color, "target-arrow-color": selected_color},
+            "style": {
+                "width": 4,
+                "line-color": selected_color,
+                "target-arrow-color": selected_color,
+                "line-style": "solid",
+                "underlay-color": selected_color,
+                "underlay-opacity": 0.24,
+                "underlay-padding": 5,
+            },
         },
     ]
     if selected_edge:
@@ -499,9 +593,13 @@ def build_cytoscape_stylesheet(
             {
                 "selector": 'edge[id = "{0}"]'.format(safe),
                 "style": {
-                    "width": 6,
+                    "width": 4,
                     "line-color": selected_color,
                     "target-arrow-color": selected_color,
+                    "line-style": "solid",
+                    "underlay-color": selected_color,
+                    "underlay-opacity": 0.24,
+                    "underlay-padding": 5,
                     "font-weight": "bold",
                     "z-index": 99,
                 },
@@ -586,6 +684,8 @@ def build_graph_toolbar(
 ) -> Any:
     """Toolbar with ``↺ Reset View`` (``{prefix}-reset-view-btn``), layout dropdown (``{prefix}-layout-select``)
     and live network metrics badge (``{prefix}-metrics-badge``)."""
+    from .hints import with_hint
+
     dash_mods = get_dash_modules()
     html = dash_mods["html"]
     dcc = dash_mods["dcc"]
@@ -593,13 +693,15 @@ def build_graph_toolbar(
         className="md3-graph-toolbar",
         style={"display": "flex", "alignItems": "center", "gap": "10px", "flexWrap": "wrap", "marginBottom": "8px"},
         children=[
-            html.Button(
-                "\u21ba Reset View",
-                id=f"{prefix}-reset-view-btn",
-                n_clicks=0,
-                className="md3-reset-btn",
-                title="Re-run the layout and fit the whole map in view",
-                **{"aria-label": "Reset map view"},
+            with_hint(
+                html.Button(
+                    "\u21ba Reset View",
+                    id=f"{prefix}-reset-view-btn",
+                    n_clicks=0,
+                    className="md3-reset-btn",
+                    **{"aria-label": "Reset map view"},
+                ),
+                "qlig.map.reset",
             ),
             dcc.Dropdown(
                 id=f"{prefix}-layout-select",
@@ -645,11 +747,13 @@ def build_network_fallback_figure(
     project_payload: Dict[str, Any],
     *,
     label_mode: str = "bar",
+    estimator: str = "CCC-BAR",
     highlighted_cycle: Optional[Sequence[str]] = None,
     theme: str = "light",
     mode: str = "analyze",
     uirevision: Any = "qfep-network",
     selected_edge: Optional[str] = None,
+    show_title: bool = True,
 ) -> go.Figure:
     """Build interactive Plotly perturbation graph (used when ``dash-cytoscape`` is absent).
 
@@ -660,6 +764,7 @@ def build_network_fallback_figure(
     elements = build_cytoscape_elements(
         project_payload,
         label_mode=label_mode,
+        estimator=estimator,
         highlighted_cycle=highlighted_cycle,
         mode=mode,
     )
@@ -692,7 +797,7 @@ def build_network_fallback_figure(
                 },
                 opacity=opacity,
                 hoverinfo="text",
-                hovertext="{0} → {1} | {2} [{3}]".format(
+                hovertext=d.get("tooltip") or "{0} → {1} | {2} [{3}]".format(
                     d["source"], d["target"], d["label"], d["grade"]
                 ),
                 customdata=[d["edge_id"], d["edge_id"]],
@@ -742,7 +847,7 @@ def build_network_fallback_figure(
                 },
                 "opacity": [1.0 if e["data"]["active"] else 0.35 for e in node_elems],
             },
-            hovertext=[e["data"]["label"].replace("\n", " | ") for e in node_elems],
+            hovertext=[e["data"].get("tooltip") or e["data"]["label"].replace("\n", " | ") for e in node_elems],
             hoverinfo="text",
             customdata=[e["data"]["id"] for e in node_elems],
             showlegend=False,
@@ -787,19 +892,24 @@ def build_network_fallback_figure(
         xaxis_cfg["range"] = [min(xs_all) - pad, max(xs_all) + pad]
         yaxis_cfg["range"] = [min(ys_all) - pad, max(ys_all) + pad]
 
-    fig.update_layout(
-        title=(
-            "Perturbation Map (Similarity-Scored Edges)"
-            if setup
-            else "Perturbation Map (Colorblind-Safe Convergence Encoding)"
-        ),
-        xaxis=xaxis_cfg,
-        yaxis=yaxis_cfg,
-        images=layout_images,
-        hovermode="closest",
-        height=480 if has_any_image else 440,
-        uirevision=uirevision,
+    title_txt = (
+        "Perturbation Map (Similarity-Scored Edges)"
+        if setup
+        else "Perturbation Map (Colorblind-Safe Convergence Encoding)"
     )
+    layout_kwargs = {
+        "xaxis": xaxis_cfg,
+        "yaxis": yaxis_cfg,
+        "images": layout_images,
+        "hovermode": "closest",
+        "height": 460 if not show_title else (480 if has_any_image else 440),
+        "uirevision": uirevision,
+    }
+    if show_title:
+        layout_kwargs["title"] = title_txt
+    else:
+        layout_kwargs["margin"] = {"l": 12, "r": 12, "t": 12, "b": 12}
+    fig.update_layout(**layout_kwargs)
     return fig
 
 
@@ -807,6 +917,7 @@ def build_perturbation_graph_component(
     project_payload: Dict[str, Any],
     *,
     label_mode: str = "bar",
+    estimator: str = "CCC-BAR",
     highlighted_cycle: Optional[Sequence[str]] = None,
     theme: str = "light",
     component_id: str = "qlig-cytoscape",
@@ -814,6 +925,9 @@ def build_perturbation_graph_component(
     layout_name: str = "preset",
     height: str = "460px",
     selected_edge: Optional[str] = None,
+    show_title: bool = True,
+    uirevision: Any = "qfep-network",
+    node_positions: Optional[Mapping[str, Any]] = None,
 ) -> Any:
     """Build ``dash-cytoscape`` interactive perturbation graph or Plotly fallback."""
     dash_mods = get_dash_modules()
@@ -823,18 +937,23 @@ def build_perturbation_graph_component(
     elements = build_cytoscape_elements(
         project_payload,
         label_mode=label_mode,
+        estimator=estimator,
         highlighted_cycle=highlighted_cycle,
         mode=mode,
+        node_positions=node_positions,
     )
     stylesheet = build_cytoscape_stylesheet(theme=theme, mode=mode, selected_edge=selected_edge)
     store = dcc.Store(id=component_id + "-elements-store", data=elements)
 
     if cyto is not None:
+        node_ids = [e["data"]["id"] for e in elements if "source" not in e["data"]]
+        has_all_pos = bool(node_ids and node_positions and all(nid in node_positions for nid in node_ids))
+        eff_layout = "preset" if has_all_pos else layout_name
         graph = cyto.Cytoscape(
             id=component_id,
             elements=elements,
             stylesheet=stylesheet,
-            layout=build_reset_layout(layout_name, 0) if layout_name != "preset" else {"name": "preset", "fit": True, "padding": 28},
+            layout=build_reset_layout(eff_layout, 0) if eff_layout != "preset" else {"name": "preset", "fit": True, "padding": 28},
             style={"width": "100%", "height": height},
             minZoom=0.15,
             maxZoom=3.0,
@@ -844,10 +963,13 @@ def build_perturbation_graph_component(
     fig = build_network_fallback_figure(
         project_payload,
         label_mode=label_mode,
+        estimator=estimator,
         highlighted_cycle=highlighted_cycle,
         theme=theme,
         mode=mode,
+        uirevision=uirevision,
         selected_edge=selected_edge,
+        show_title=show_title,
     )
     return html.Div(
         [

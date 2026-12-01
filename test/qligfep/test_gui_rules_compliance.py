@@ -129,19 +129,49 @@ def test_no_ellipsis_or_unhyphenated_qabfe_in_ui_components(tmp_path):
     assert bad_qabfe == [], f"Visible strings using 'QABFE' instead of 'Q-ABFE': {bad_qabfe}"
 
 
-def test_theme_store_persistence_and_export_figure_dialog(tmp_path):
+def test_light_only_v3_shell_and_export_figure_dialog(tmp_path):
     app = create_app(project_dir=tmp_path, theme="light")
     assert getattr(app.layout, "data-theme") == "light"
     assert getattr(app.layout, "data-md3-theme") == "light"
 
-    theme_store = _find_by_id(app.layout, "md3-theme-store")
-    assert theme_store is not None
-    assert getattr(theme_store, "storage_type", None) == "local"
+    # Removed v2 chrome must be absent
+    for removed_id in (
+        "md3-theme-store",
+        "md3-theme-toggle-btn",
+        "md3-ramp-strip",
+        "md3-menubar",
+        "md3-project-bar",
+        "md3-project-input",
+        "md3-activity-dock",
+        "md3-progress-banner",
+        "md3-hpc-badge",
+    ):
+        assert _find_by_id(app.layout, removed_id) is None, f"{removed_id} should be removed"
 
-    toggle_btn = _find_by_id(app.layout, "md3-theme-toggle-btn")
-    assert toggle_btn is not None
-    assert len(list(getattr(toggle_btn, "children", []))) == 2
-    assert getattr(toggle_btn, "aria-label", None)
+    # Present v3 single 56 px top bar, switcher, mode switch, jobs drawer, settings & help
+    for expected_id in (
+        "md3-topbar",
+        "md3-project-switcher",
+        "md3-mode-switch",
+        "md3-jobs-btn",
+        "md3-jobs-drawer",
+        "md3-progress-line",
+        "md3-settings-btn",
+        "md3-help-btn",
+        "md3-exp-data-modal",
+    ):
+        assert _find_by_id(app.layout, expected_id) is not None, f"Missing {expected_id}"
+
+    mode_switch = _find_by_id(app.layout, "md3-mode-switch")
+    assert [o["label"] for o in mode_switch.options] == ["Setup", "Results"]
+    assert [o["value"] for o in mode_switch.options] == ["setup", "analyze"]
+
+    # Every icon button must have aria-label + accessible hint (no native browser title=)
+    for comp in _walk_components(app.layout):
+        if type(comp).__name__ == "Button" and "md3-icon-btn" in str(getattr(comp, "className", "")):
+            assert getattr(comp, "aria-label", None), f"Icon button {getattr(comp, 'id', None)} missing aria-label"
+            assert not getattr(comp, "title", None), f"Icon button {getattr(comp, 'id', None)} should not keep native title="
+            assert getattr(comp, "aria-describedby", None), f"Icon button {getattr(comp, 'id', None)} missing aria-describedby"
 
     modal = _find_by_id(app.layout, EXPORT_FIG_MODAL_ID)
     assert modal is not None
@@ -157,35 +187,61 @@ def test_theme_store_persistence_and_export_figure_dialog(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "builder",
+    "builder,strip_id",
     [
-        lambda: build_qligfep_tab(theme="light", mode="analyze"),
-        lambda: build_qresfep_tab(theme="light", mode="analyze"),
-        lambda: build_qabfe_tab(theme="light", mode="analyze"),
+        (lambda: build_qligfep_tab(theme="light", mode="analyze"), "qlig-summary-strip"),
+        (lambda: build_qresfep_tab(theme="light", mode="analyze"), "qresfep-summary-strip"),
+        (lambda: build_qabfe_tab(theme="light", mode="analyze"), "qabfe-summary-strip"),
     ],
 )
-def test_mode_b_tabs_use_sticky_shell_and_no_nested_cards(builder):
+def test_results_tabs_use_shared_template_and_no_nested_cards(builder, strip_id):
     children = builder()
     root_wrapper = type("_Wrap", (), {"children": children, "className": "", "id": "root"})()
-    assert _find_by_id(root_wrapper, SECTION_INDEX_ID) is not None
-    assert _find_by_id(root_wrapper, STICKY_INSPECTOR_ID) is not None
+    assert _find_by_id(root_wrapper, strip_id) is not None
+    assert _find_by_id(root_wrapper, SECTION_INDEX_ID) is None
+    assert _find_by_id(root_wrapper, STICKY_INSPECTOR_ID) is None
     _assert_no_nested_cards(root_wrapper)
 
 
 def test_home_view_deduplicates_recent_and_demo_quickpick_ids(tmp_path):
-    from QligFEP.gui.components.home_views import QUICKPICK_TYPE, build_home_view
+    from QligFEP.gui.components.home_views import QUICKPICK_TYPE, RECENT_PICK_TYPE, build_home_view
 
     demo_dir = tmp_path / "demo_run"
     demo_dir.mkdir()
     home = build_home_view(
         theme="light",
-        recent_projects=[str(demo_dir)],
-        demo_projects=[{"label": "demo_run", "path": str(demo_dir)}],
+        recent_projects=[str(demo_dir), str(demo_dir)],
+        demo_projects=[
+            {"label": "demo_run", "path": str(demo_dir)},
+            {"label": "demo_run", "path": str(demo_dir)},
+        ],
     )
     quickpick_indices = []
+    recent_indices = []
     for comp in _walk_components(home):
         cid = getattr(comp, "id", None)
         if isinstance(cid, dict) and cid.get("type") == QUICKPICK_TYPE:
             quickpick_indices.append(cid.get("index"))
+        if isinstance(cid, dict) and cid.get("type") == RECENT_PICK_TYPE:
+            recent_indices.append(cid.get("index"))
     assert len(quickpick_indices) == 1
     assert len(set(quickpick_indices)) == len(quickpick_indices)
+    assert len(recent_indices) == 1
+    assert _find_by_id(home, "md3-home-footer") is not None
+
+
+def test_icons_module_renders_offline_svgs_with_aria_labels():
+    from QligFEP.gui.components.icons import ICON_NAMES, icon_button, icon_data_uri, icon_svg
+
+    for name in ("folder", "plus", "settings", "help", "jobs", "export", "close", "reset", "fullscreen", "layers", "filter", "search", "info", "copy"):
+        assert name in ICON_NAMES
+        svg = icon_svg(name)
+        stripped = svg.replace('xmlns="http://www.w3.org/2000/svg"', "")
+        assert "<svg " in svg and "http" not in stripped.lower()
+        assert icon_data_uri(name).startswith("data:image/svg+xml;base64,")
+    btn = icon_button("btn-id", "settings", aria_label="Open Settings")
+    raw_btn = _find_by_id(btn, "btn-id")
+    assert raw_btn is not None
+    assert getattr(raw_btn, "aria-label") == "Open Settings"
+    assert not getattr(raw_btn, "title", None)
+    assert getattr(raw_btn, "aria-describedby", None) == "md3-sr-btn-id"
