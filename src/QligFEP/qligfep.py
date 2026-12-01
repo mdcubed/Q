@@ -7,7 +7,7 @@ import stat
 from dataclasses import replace as dc_replace
 from itertools import zip_longest
 from pathlib import Path
-from typing import Literal, Optional, Union
+from typing import Literal, Optional, Sequence, Union
 
 import numpy as np
 import pandas as pd
@@ -17,7 +17,7 @@ from .CLI.utils import handle_cysbonds, parse_restraint_method
 from .counter_ions import minimize_coulomb_on_sphere
 from .forcefields import get_forcefield, get_water_model, list_forcefields
 from .functions import COG, overlapping_pairs
-from .IO import get_lambdas as _shared_get_lambdas, qprep_error_check, replace, run_qprep
+from .IO import QprepError, get_lambdas as _shared_get_lambdas, qprep_error_check, replace, run_qprep
 from .logger import logger
 from .pdb_utils import (
     calculate_distance,
@@ -57,6 +57,44 @@ WATER_ATOM_TYPES = {
 _DEFAULT_WATER_MODEL = get_water_model("TIP3P_JC")
 TIP3P_CHARGE_O = _DEFAULT_WATER_MODEL.q_O
 TIP3P_CHARGE_H = _DEFAULT_WATER_MODEL.q_H
+
+QPREP_MISSING_PARAM_PATTERN = re.compile(
+    r"missing improper|missing torsion|missing bond|missing angle|not found|>{5}\s*ERROR|missing parameters",
+    re.IGNORECASE,
+)
+
+
+def check_qprep_missing_parameters(qprep_out_path: Union[str, Path], ff_name: str = "") -> None:
+    """Fail hard if a ``qprep`` output file reports missing parameters or fatal errors."""
+    out_path = Path(qprep_out_path)
+    text = out_path.read_text(encoding="utf-8", errors="replace")
+    bad_lines = [line.strip() for line in text.splitlines() if QPREP_MISSING_PARAM_PATTERN.search(line)]
+    if bad_lines:
+        ff_hint = f" ({ff_name})" if ff_name else ""
+        summary = "\n".join(bad_lines[:20])
+        logger.error(
+            f"Found {len(bad_lines)} missing-parameter/error line(s) in {out_path}{ff_hint}:\n{summary}"
+        )
+        raise QprepError(
+            f"qprep reported missing parameters or errors in {out_path}{ff_hint}:\n{summary}"
+        )
+
+
+def _format_fep_atom_type(parts: Sequence[str], vdw_rule: str = "arithmetic") -> str:
+    """Format one ``.prm`` ``[atom_types]`` row into a Q FEP ``[atom_types]`` line.
+
+    Arithmetic (``R*1 R*2 eps1 R*3 eps2&3 mass``) and geometric
+    (``A1 A2 B1 A3 B2&3 mass``) ``.prm`` rows both place non-bonded parameters
+    in columns ``(1, 3)``, 1-4 parameters in ``(4, 5)``, and mass in ``6``.
+    Fields shorter than 10 characters keep fixed 10-char padding for golden parity;
+    longer high-precision fields (e.g. OpenFF v2 / OPC3) receive a trailing space so
+    adjacent columns never concatenate in Fortran list-directed reads.
+    """
+    if len(parts) < 7:
+        raise ValueError(f"Expected >= 7 columns in [atom_types] row, got {parts!r}")
+    _ = vdw_rule
+    cols = (parts[0], parts[1], parts[3], "0", "0", parts[4], parts[5], parts[6])
+    return "".join(f"{val:10}" if len(val) < 10 else f"{val} " for val in cols)
 
 
 def zero_lj_atom_types(fep_vdw) -> set[str]:
@@ -520,15 +558,25 @@ class QligFEP:
                         cnt = cnt + 1
                         if self._ff_spec.ligand2_type_rule == "prefix_X":
                             j = "X" + i
-                        else:
+                        elif self._ff_spec.ligand2_type_rule == "renumber":
                             match = re.match(r"([a-z]+)([0-9]+)", i, re.I)
                             if match:
                                 items = match.groups()
                                 j = str(items[0]) + str(int(items[1]) + int(molsize_lig1))
+                            else:
+                                j = "X" + i
+                        else:
+                            raise ValueError(
+                                f"Unsupported ligand2_type_rule: {self._ff_spec.ligand2_type_rule!r}"
+                            )
 
                         if cnt == 1:
                             changes_1[i] = j
                         if cnt == 2:
+                            if len(j) > 8:
+                                raise ValueError(
+                                    f"Renamed ligand-2 atom type {j!r} exceeds Q's 8-character limit"
+                                )
                             changes_2[i] = j
                             atomtypes.append([merged_molsize, "DUM", j])
 
@@ -590,21 +638,22 @@ class QligFEP:
             with open(file) as infile:
                 block = 0
                 for line in infile:
-                    if file == file2:
+                    if file == file2 and not is_comment(line):
                         line = pattern.sub(lambda x: replacements[x.group()], line)
-                    if line == "[atom_types]\n":
+                    stripped = line.strip()
+                    if stripped == "[atom_types]":
                         block = 1
                         continue
-                    elif line == "[bonds]\n":
+                    elif stripped == "[bonds]":
                         block = 2
                         continue
-                    elif line == "[angles]\n":
+                    elif stripped == "[angles]":
                         block = 3
                         continue
-                    elif line == "[torsions]\n":
+                    elif stripped == "[torsions]":
                         block = 4
                         continue
-                    if line == "[impropers]\n":
+                    if stripped == "[impropers]":
                         block = 5
                         continue
                     if block == 1:
@@ -668,10 +717,11 @@ class QligFEP:
         # AND return the vdW list for the FEP file
         FEP_vdw = []
         for line in prm_merged["vdw"]:
-            if len(line) > 1 and line[0] != "!" and line[0:1]:
-                line = line.split()
-                line2 = f"{line[0]:10}{line[1]:10}{line[3]:10}{str(0):10}{str(0):10}{line[4]:10}{line[5]:10}{line[6]:10}"
-                FEP_vdw.append(line2)
+            stripped = line.strip()
+            if stripped and not stripped.startswith(("!", "*")):
+                parts = stripped.split()
+                if len(parts) >= 7:
+                    FEP_vdw.append(_format_fep_atom_type(parts, vdw_rule=self._ff_spec.vdw_rule))
         return FEP_vdw
 
     def write_FEP_file(
@@ -685,7 +735,7 @@ class QligFEP:
         lig_size1 = int(lig_size1)
         lig_size2 = int(lig_size2)
         lig_tot = lig_size1 + lig_size2
-        exclude_residues = ["HOH", "LIG", "LID", COUNTER_WATER_RESNAME]
+        exclude_residues = list(dict.fromkeys(["HOH", self._water_model.resname, "LIG", "LID", COUNTER_WATER_RESNAME]))
         if self.system == "water" and self.n_counter_ions > 0 and self.ion_type:
             # Method 1 (real ion in water leg) excludes the ion residue too.
             exclude_residues.append(self.ion_type)
@@ -1086,6 +1136,7 @@ class QligFEP:
                 ]
             )
 
+        o_name, h1_name, h2_name = wm.atom_names
         self.counter_water_atoms = []
         with open(pdb_path, "a") as fh:
             for i, o_pos in enumerate(positions):
@@ -1094,9 +1145,9 @@ class QligFEP:
                 h1_serial = o_serial + 1
                 h2_serial = o_serial + 2
                 h1_pos, h2_pos = wm.hydrogen_positions(o_pos, placement_dir)
-                fh.write(_pdb_atom(o_serial, "O", resseq, o_pos, " O") + "\n")
-                fh.write(_pdb_atom(h1_serial, "H1", resseq, h1_pos, " H") + "\n")
-                fh.write(_pdb_atom(h2_serial, "H2", resseq, h2_pos, " H") + "\n")
+                fh.write(_pdb_atom(o_serial, o_name, resseq, o_pos, " O") + "\n")
+                fh.write(_pdb_atom(h1_serial, h1_name, resseq, h1_pos, " H") + "\n")
+                fh.write(_pdb_atom(h2_serial, h2_name, resseq, h2_pos, " H") + "\n")
                 self.counter_water_atoms.append(
                     {
                         "topology_indices": [o_serial, h1_serial, h2_serial],
@@ -1147,7 +1198,7 @@ class QligFEP:
     def _counter_water_direction(self, pdb_df, lig_cog):
         """Pick a placement direction for the counter-water that points away
         from the protein bulk (or +x in pure water systems)."""
-        non_lig_residues = {"LIG", "LID", "HOH"}
+        non_lig_residues = {"LIG", "LID", "HOH", self._water_model.resname}
         protein_df = pdb_df[~pdb_df["residue_name"].isin(non_lig_residues)]
         if len(protein_df) > 0:
             protein_com = np.array([protein_df["x"].mean(), protein_df["y"].mean(), protein_df["z"].mean()])
@@ -1163,19 +1214,16 @@ class QligFEP:
         in_atom_types = False
         with open(self.prm_file) as fh:
             for line in fh:
-                if line.strip() == "[atom_types]":
+                stripped = line.strip()
+                if stripped == "[atom_types]":
                     in_atom_types = True
                     continue
-                if in_atom_types and line.startswith("["):
+                if in_atom_types and stripped.startswith("["):
                     break
-                if in_atom_types:
-                    parts = line.split()
-                    if parts and parts[0] == atom_type:
-                        return (
-                            f"{parts[0]:10}{parts[1]:10}{parts[3]:10}"
-                            f"{str(0):10}{str(0):10}"
-                            f"{parts[4]:10}{parts[5]:10}{parts[6]:10}"
-                        )
+                if in_atom_types and stripped and not stripped.startswith(("!", "*")):
+                    parts = stripped.split()
+                    if parts and parts[0] == atom_type and len(parts) >= 7:
+                        return _format_fep_atom_type(parts, vdw_rule=self._ff_spec.vdw_rule)
         raise ValueError(f"Atom type {atom_type!r} not found in {self.prm_file}")
 
     def _format_counter_water_restraint(self) -> str:
@@ -1191,11 +1239,17 @@ class QligFEP:
 
     def write_water_pdb(self, writedir):
         header = self.sphereradius + ".0 SPHERE\n"
+        water_resname = self._water_model.resname
+        known_water_resnames = {"HOH", "WAT", "SOL", "TIP3", "T3P", "OPC", "SPC"}
         with open("water.pdb") as infile, open(writedir + "/water.pdb", "w") as outfile:
             outfile.write(header)
             for line in infile:
                 if line.startswith("TITLE"):  # qprep doesn't accept titles
                     continue
+                if line.startswith(("ATOM", "HETATM")) and len(line) >= 20:
+                    cur_res = line[17:20].strip()
+                    if cur_res in known_water_resnames and cur_res != water_resname:
+                        line = line[:17] + f"{water_resname:<3s}" + line[20:]
                 outfile.write(line)
 
     def get_lambdas(self, windows, sampling, lambda_file: Optional[str] = None):
@@ -2350,7 +2404,8 @@ class QligFEP:
             pdb_path: Path to the (filtered) merged PDB file
         """
         pdb_df = read_pdb_to_dataframe(pdb_path)
-        protein_atoms = pdb_df[~pdb_df["residue_name"].isin(["HOH", "LIG", "LID"])]
+        water_resnames = ["HOH", self._water_model.resname, "LIG", "LID"]
+        protein_atoms = pdb_df[~pdb_df["residue_name"].isin(water_resnames)]
         if not protein_atoms.empty:
             self.atomoffset = int(protein_atoms["atom_serial_number"].max())
             self.residueoffset = int(protein_atoms["residue_seq_number"].max())
@@ -2422,7 +2477,7 @@ class QligFEP:
             solvent = ""
             solvate = False
         elif self.system == "water":
-            solvent = "1 HOH"
+            solvent = f"1 {self._water_model.resname}"
             solvate = True
         else:  # protein
             solvent = "4 water.pdb"
@@ -2502,9 +2557,10 @@ class QligFEP:
         atom_coord_arr = pdb_df[["x", "y", "z"]].values
         knn.fit(np.array(atom_coord_arr))
         _, indices = knn.radius_neighbors(np.array(self.cog).reshape(1, -1))
+        water_res = self._water_model.resname
         heavy_atoms_df = (
             pdb_df.iloc[indices[0]]
-            .query("residue_name != 'HOH'")
+            .query("residue_name != 'HOH' and residue_name != @water_res")
             .query("~atom_name.str.match(@H_atom_regex)")
         )
         n_lipid_at = heavy_atoms_df.query("residue_name == 'POP'").shape[0]
@@ -2519,9 +2575,13 @@ class QligFEP:
         return density
 
     def qprep(self, writedir):
+        orig_cwd = os.getcwd()
         os.chdir(writedir)
-        cluster_options = CLUSTER_DICT[self.cluster]
-        qprep_path = cluster_options["QPREP"]
-        logger.info(f"Running QPREP from path {qprep_path}")
-        run_qprep(qprep_path, "qprep.inp", "qprep.out", self.FF)
-        os.chdir("../../")
+        try:
+            cluster_options = CLUSTER_DICT[self.cluster]
+            qprep_path = cluster_options["QPREP"]
+            logger.info(f"Running QPREP from path {qprep_path}")
+            run_qprep(qprep_path, "qprep.inp", "qprep.out", self.FF)
+            check_qprep_missing_parameters(Path("qprep.out"), self.FF)
+        finally:
+            os.chdir(orig_cwd)
