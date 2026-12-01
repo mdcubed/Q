@@ -2380,4 +2380,151 @@ contains
     eqw_vdw(2) = eqw_vdw(2) + vdw2
   end subroutine qw_spc2_kernel
 
+  ! ---------------------------------------------------------------------------
+  ! Vectorized 2-state Q-atom / classical-solute (Q-P) kernel (standard softcore)
+  ! Reuses the iq-grouped SoA Q-P table (build_qp_soa_table) and processes
+  ! solute atoms in L1-resident blocks (QP2_BLK=256) with !$omp simd reductions.
+  ! ---------------------------------------------------------------------------
+  subroutine qp_std2_kernel(np, qp_j, nqat, iqseq, x, d, nat3, &
+                            qscale, c12, c6, sc, has_lj, has_q, qeff, &
+                            lam, eqp_el, eqp_vdw)
+    integer, intent(in)     :: np, nqat, nat3
+    integer, intent(in)     :: qp_j(np)
+    integer(ai), intent(in) :: iqseq(nqat)
+    real(dp), intent(in)    :: x(nat3)
+    real(dp), intent(inout) :: d(nat3)
+    real(dp), intent(in)    :: qscale(np, nqat)
+    real(dp), intent(in)    :: c12(np, nqat, 2), c6(np, nqat, 2), sc(np, nqat, 2)
+    logical, intent(in)     :: has_lj(nqat, 2), has_q(nqat)
+    real(dp), intent(in)    :: qeff(nqat, 2), lam(2)
+    real(dp), intent(inout) :: eqp_el(2), eqp_vdw(2)
+
+    integer, parameter :: QP2_BLK = 256
+    integer  :: k0, k1, nb, m, kk, iq, i3, j3
+    real(dp) :: px(QP2_BLK), py(QP2_BLK), pz(QP2_BLK)
+    real(dp) :: fx(QP2_BLK), fy(QP2_BLK), fz(QP2_BLK)
+    real(dp) :: qx(nqat), qy(nqat), qz(nqat), qfx(nqat), qfy(nqat), qfz(nqat)
+    logical  :: iq_active(nqat)
+    real(dp) :: xi, yi, zi, fxi, fyi, fzi, qi1, qi2, lam1, lam2
+    real(dp) :: el1, el2, vdw1, vdw2
+    real(dp) :: dx, dy, dz, r2_raw, r6_raw, inv_r2, inv_r, qsc
+    real(dp) :: r6_1, r6_2, va_1, vb_1, va_2, vb_2, vel_1, vel_2, dv_1, dv_2, dv
+    real(dp) :: dfx, dfy, dfz
+
+    if (np <= 0 .or. nqat <= 0) return
+
+    lam1 = lam(1)
+    lam2 = lam(2)
+    el1  = 0.0_dp
+    el2  = 0.0_dp
+    vdw1 = 0.0_dp
+    vdw2 = 0.0_dp
+
+    do iq = 1, nqat
+      i3 = 3 * int(iqseq(iq)) - 3
+      qx(iq)  = x(i3+1)
+      qy(iq)  = x(i3+2)
+      qz(iq)  = x(i3+3)
+      qfx(iq) = 0.0_dp
+      qfy(iq) = 0.0_dp
+      qfz(iq) = 0.0_dp
+      iq_active(iq) = has_lj(iq, 1) .or. has_lj(iq, 2) .or. &
+                      (has_q(iq) .and. (qeff(iq, 1) /= 0.0_dp .or. qeff(iq, 2) /= 0.0_dp))
+    end do
+
+    do k0 = 1, np, QP2_BLK
+      k1 = min(k0 + QP2_BLK - 1, np)
+      nb = k1 - k0 + 1
+
+      do m = 1, nb
+        j3 = 3 * qp_j(k0 + m - 1) - 3
+        px(m) = x(j3+1)
+        py(m) = x(j3+2)
+        pz(m) = x(j3+3)
+        fx(m) = 0.0_dp
+        fy(m) = 0.0_dp
+        fz(m) = 0.0_dp
+      end do
+
+      do iq = 1, nqat
+        if (.not. iq_active(iq)) cycle
+        xi  = qx(iq)
+        yi  = qy(iq)
+        zi  = qz(iq)
+        qi1 = qeff(iq, 1)
+        qi2 = qeff(iq, 2)
+        fxi = 0.0_dp
+        fyi = 0.0_dp
+        fzi = 0.0_dp
+
+        !$omp simd reduction(+:fxi,fyi,fzi,el1,el2,vdw1,vdw2)
+        do m = 1, nb
+          kk = k0 + m - 1
+          dx = px(m) - xi
+          dy = py(m) - yi
+          dz = pz(m) - zi
+          r2_raw = dx*dx + dy*dy + dz*dz
+          r6_raw = r2_raw * r2_raw * r2_raw
+          inv_r2 = 1.0_dp / r2_raw
+          inv_r  = sqrt(inv_r2)
+
+          qsc = qscale(kk, iq)
+
+          r6_1  = 1.0_dp / (r6_raw + sc(kk, iq, 1))
+          va_1  = c12(kk, iq, 1) * r6_1 * r6_1
+          vb_1  = c6(kk, iq, 1)  * r6_1
+          vel_1 = (qi1 * qsc) * inv_r
+          dv_1  = inv_r2 * (-vel_1 - (12.0_dp * va_1 - 6.0_dp * vb_1) * r6_1 * r6_raw) * lam1
+
+          r6_2  = 1.0_dp / (r6_raw + sc(kk, iq, 2))
+          va_2  = c12(kk, iq, 2) * r6_2 * r6_2
+          vb_2  = c6(kk, iq, 2)  * r6_2
+          vel_2 = (qi2 * qsc) * inv_r
+          dv_2  = inv_r2 * (-vel_2 - (12.0_dp * va_2 - 6.0_dp * vb_2) * r6_2 * r6_raw) * lam2
+
+          dv  = dv_1 + dv_2
+          dfx = dv * dx
+          dfy = dv * dy
+          dfz = dv * dz
+
+          fxi = fxi - dfx
+          fyi = fyi - dfy
+          fzi = fzi - dfz
+          fx(m) = fx(m) + dfx
+          fy(m) = fy(m) + dfy
+          fz(m) = fz(m) + dfz
+
+          el1  = el1  + vel_1
+          el2  = el2  + vel_2
+          vdw1 = vdw1 + (va_1 - vb_1)
+          vdw2 = vdw2 + (va_2 - vb_2)
+        end do
+
+        qfx(iq) = qfx(iq) + fxi
+        qfy(iq) = qfy(iq) + fyi
+        qfz(iq) = qfz(iq) + fzi
+      end do
+
+      do m = 1, nb
+        j3 = 3 * qp_j(k0 + m - 1) - 3
+        d(j3+1) = d(j3+1) + fx(m)
+        d(j3+2) = d(j3+2) + fy(m)
+        d(j3+3) = d(j3+3) + fz(m)
+      end do
+    end do
+
+    do iq = 1, nqat
+      if (.not. iq_active(iq)) cycle
+      i3 = 3 * int(iqseq(iq)) - 3
+      d(i3+1) = d(i3+1) + qfx(iq)
+      d(i3+2) = d(i3+2) + qfy(iq)
+      d(i3+3) = d(i3+3) + qfz(iq)
+    end do
+
+    eqp_el(1)  = eqp_el(1)  + el1
+    eqp_el(2)  = eqp_el(2)  + el2
+    eqp_vdw(1) = eqp_vdw(1) + vdw1
+    eqp_vdw(2) = eqp_vdw(2) + vdw2
+  end subroutine qp_std2_kernel
+
 end module nb_fast

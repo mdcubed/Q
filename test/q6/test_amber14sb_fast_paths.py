@@ -491,3 +491,97 @@ def test_wp02_qw_spc2_mpi_parity(
             assert d_early <= 1.0e-9, f"{leg} MPI step-{idx + 1} mismatch on {k}: {d_early}"
         d_last = float(np.max(np.abs(en_mpi_on[k][9] - en_ser_off[k][9])))
         assert d_last <= 1.0e-6, f"{leg} MPI step-10 mismatch on {k}: {d_last}"
+
+
+def test_wp03_qp_std2_parity_and_forces(
+    tmp_path: Path,
+    t4l_legs: dict[str, dict[str, Path | str]],
+    qdyn_debug_forces: Path,
+):
+    """WP-03: Verify EQ(:)%qp & step-0 forces <= 1e-12 rel vs legacy, plus NEQ Gate A1 parity."""
+    import re
+
+    leg_dir = Path(t4l_legs["protein"]["dir"])
+    dr = str(t4l_legs["protein"]["dr"])
+
+    # 1. Step-0 EQ(:)%qp and force parity (<= 1e-12 relative)
+    d_off = tmp_path / "qp_off"
+    d_on = tmp_path / "qp_on"
+    _, en_off = _run_case(
+        d_off,
+        leg_dir,
+        _make_t4l_inp(
+            steps=2,
+            stepsize=0.0,
+            extra_md="fast_nonbond              off",
+            distance_restraints=dr,
+            restart_file="eq.re",
+        ),
+        binary=qdyn_debug_forces,
+    )
+    _, en_on = _run_case(
+        d_on,
+        leg_dir,
+        _make_t4l_inp(
+            steps=2,
+            stepsize=0.0,
+            extra_md="fast_nonbond              on\nnb_precision              double",
+            distance_restraints=dr,
+            restart_file="eq.re",
+        ),
+        binary=qdyn_debug_forces,
+    )
+
+    assert float(np.max(np.abs(en_on["qp_vdw"]))) > 1.0
+    for k in ("qp_el", "qp_vdw", "qw_el", "qw_vdw", "total"):
+        a, b = en_on[k][0], en_off[k][0]
+        rel = float(np.max(np.abs(a - b) / np.maximum(1.0, np.abs(b))))
+        assert rel <= 1.0e-12, f"WP-03 {k} rel diff {rel} > 1e-12"
+
+    f_off = np.fromfile(d_off / "forces_step0.bin", dtype="<f8")
+    f_on = np.fromfile(d_on / "forces_step0.bin", dtype="<f8")
+    assert f_off.size > 0 and f_off.shape == f_on.shape
+    rel_f = float(np.max(np.abs(f_on - f_off)) / max(1.0, float(np.max(np.abs(f_off)))))
+    assert rel_f <= 1.0e-12, f"WP-03 step-0 force rel diff {rel_f} > 1e-12"
+
+    # 2. Gate A1 NEQ parity for standard softcore [lambda_scaling] on T4L protein
+    neq_off_inp = (
+        _make_t4l_inp(
+            steps=20,
+            stepsize=2.0,
+            extra_md="fast_nonbond              off",
+            distance_restraints=dr,
+            restart_file="eq.re",
+            energy_interval=0,
+        ).replace("[lambdas]\n0.500 0.500", "[lambdas]\n1.000 0.000")
+        + "\n[lambda_scaling]\nscaling_parameter         sigmoidal\n"
+    )
+    neq_on_inp = (
+        _make_t4l_inp(
+            steps=20,
+            stepsize=2.0,
+            extra_md="fast_nonbond              on\nnb_precision              double",
+            distance_restraints=dr,
+            restart_file="eq.re",
+            energy_interval=0,
+        ).replace("[lambdas]\n0.500 0.500", "[lambdas]\n1.000 0.000")
+        + "\n[lambda_scaling]\nscaling_parameter         sigmoidal\n"
+    )
+
+    def run_neq(subdir: str, inp_txt: str) -> float:
+        wdir = tmp_path / subdir
+        wdir.mkdir(parents=True, exist_ok=True)
+        shutil.copy(leg_dir / "dualtop.top", wdir / "dualtop.top")
+        shutil.copy(leg_dir / "FEP1.fep", wdir / "FEP1.fep")
+        shutil.copy(leg_dir / "eq.re", wdir / "eq.re")
+        (wdir / "md.inp").write_text(inp_txt)
+        res = subprocess.run([str(QDYN), "md.inp"], cwd=str(wdir), capture_output=True, text=True, timeout=180)
+        out = res.stdout + res.stderr
+        assert res.returncode == 0 and "terminated normally" in out, out[-2000:]
+        m = re.search(r"work accumulated was\s+([-\d.eEdD+]+)", out)
+        assert m, f"Missing accumulated work in NEQ output:\n{out[-1500:]}"
+        return float(m.group(1).replace("D", "E"))
+
+    w_off = run_neq("neq_off", neq_off_inp)
+    w_on = run_neq("neq_on", neq_on_inp)
+    assert abs(w_on - w_off) <= 1.0e-6, f"WP-03 NEQ Gate A1 work diff {abs(w_on - w_off)} > 1e-6"

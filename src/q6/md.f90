@@ -399,6 +399,7 @@ module md
   real(8), allocatable       :: qp_soa_c6(:,:,:)       ! (np, nqat, nstates)
   real(8), allocatable       :: qp_soa_sig(:,:,:)      ! (np, nqat, nstates)
   real(8), allocatable       :: qp_soa_sig6(:,:,:)     ! (np, nqat, nstates)
+  real(8), allocatable       :: qp_soa_sc(:,:,:)       ! (np, nqat, nstates)
   real(8), allocatable       :: qp_soa_max_sig(:,:)    ! (nqat, nstates)
   real(8)                    :: qp_soa_max_abs_qje = 0.0_8
   logical, allocatable       :: qp_soa_has_lj(:,:)     ! (nqat, nstates)
@@ -786,7 +787,8 @@ subroutine md_deallocate
   deallocate(sc_pair_c12, sc_pair_c6, sc_pair_sigma, stat=alloc_status)
   deallocate(qeff, qeff_curr, neq_saved_d, neq_saved_EQ, stat=alloc_status)
   deallocate(qp_soa_j, qp_soa_abs_qje, qp_soa_qscale, qp_soa_c12, qp_soa_c6, &
-             qp_soa_sig, qp_soa_sig6, qp_soa_max_sig, qp_soa_has_lj, qp_soa_has_q, &
+             qp_soa_sig, qp_soa_sig6, qp_soa_sc, qp_soa_max_sig, &
+             qp_soa_has_lj, qp_soa_has_q, &
              qp_px, qp_py, qp_pz, qp_fx, qp_fy, qp_fz, stat=alloc_status)
   deallocate(qw_sc_c12, qw_sc_c6, qw_sc_sig, qw_sc_sig6, qw_sc_on, qw_sc_has_lj, &
              qw_wx, qw_wy, qw_wz, qw_fx, qw_fy, qw_fz, stat=alloc_status)
@@ -5318,7 +5320,9 @@ subroutine make_pair_lists
       call nbqwlist
     end if
 
-    if (.not. use_PBC .and. lambda_dependent_softcore() .and. qp_soa_dirty) then
+    if (.not. use_PBC .and. qp_soa_dirty .and. &
+        (lambda_dependent_softcore() .or. &
+         (fast_nonbond .and. ivdw_rule == VDW_ARITHMETIC .and. nstates == 2 .and. qvdw_flag))) then
       call build_qp_soa_table
     end if
 
@@ -13413,6 +13417,14 @@ subroutine nonbon2_qp
     call nonbon2_qp_nonlinear
     return
   end if
+  if(.not. use_PBC .and. ivdw_rule == VDW_ARITHMETIC .and. &
+     fast_nonbond .and. nstates == 2 .and. qvdw_flag) then
+    if(qp_soa_dirty) call build_qp_soa_table
+    if(qp_soa_uniform .and. qp_soa_np > 0) then
+      call nonbon2_qp_std2
+      return
+    end if
+  end if
 
   do ip = 1, nbqp_pair
     ! for every assigned q-s pair:
@@ -13516,6 +13528,31 @@ end subroutine ensure_softcore_pair_tables
 
 !-----------------------------------------------------------------------
 
+subroutine nonbon2_qp_std2
+  ! Vectorized 2-state Q-atom / classical-solute evaluator for standard
+  ! softcore under VDW_ARITHMETIC. Delegates to nb_fast::qp_std2_kernel.
+  real(8) :: lam(2), eqp_el(2), eqp_vdw(2)
+
+  if (qp_soa_np <= 0 .or. nqat <= 0) return
+  if (.not. qeff_ready) call update_qeff
+
+  lam(1)  = EQ(1)%lambda
+  lam(2)  = EQ(2)%lambda
+  eqp_el  = 0.0_8
+  eqp_vdw = 0.0_8
+
+  call qp_std2_kernel(qp_soa_np, qp_soa_j, nqat, iqseq, x, d, nat3, &
+                      qp_soa_qscale, qp_soa_c12, qp_soa_c6, qp_soa_sc, &
+                      qp_soa_has_lj, qp_soa_has_q, qeff, lam, eqp_el, eqp_vdw)
+
+  EQ(1)%qp%el  = EQ(1)%qp%el  + eqp_el(1)
+  EQ(2)%qp%el  = EQ(2)%qp%el  + eqp_el(2)
+  EQ(1)%qp%vdw = EQ(1)%qp%vdw + eqp_vdw(1)
+  EQ(2)%qp%vdw = EQ(2)%qp%vdw + eqp_vdw(2)
+end subroutine nonbon2_qp_std2
+
+!-----------------------------------------------------------------------
+
 pure subroutine nonlinear_pair_eval(c12,c6,qq,rsc_lj,rsc_q,r2,r,invr,invr2,invr6, &
                                     e_lj,e_el,dv_lj,dv_el,overlap_lj,overlap_q)
   ! LJ + Coulomb for one Q-atom pair in one state. r, 1/r, 1/r^2 and 1/r^6 are
@@ -13580,14 +13617,16 @@ end subroutine pair_distance_terms
 !-----------------------------------------------------------------------
 
 subroutine build_qp_soa_table
-  ! PERF-3(b): Build gather-free, iq-grouped SoA Q-protein nonlinear pair table
-  ! whenever nbqp is rebuilt. When rcq > rexcl_o (the standard q_atom 99 setup),
-  ! nbqp is built once on step 0, so this runs once per simulation.
+  ! PERF-3(b): Build gather-free, iq-grouped SoA Q-protein pair table whenever
+  ! nbqp is rebuilt (shared by nonlinear softcore and WP-03 standard softcore).
+  ! When rcq > rexcl_o (the standard q_atom 99 setup), nbqp is built once on
+  ! step 0, so this runs once per simulation.
   integer :: np, k, iq, ip, j0, iacj, iLJ, istate
   real(8) :: inv_sqrt_kc, sig, sig2, c12v, c6v, qsc
-  logical :: uniform
+  logical :: uniform, nonlin
 
-  call ensure_softcore_pair_tables
+  nonlin = lambda_dependent_softcore()
+  if (nonlin) call ensure_softcore_pair_tables
   qp_soa_dirty = .false.
   qp_soa_uniform = .false.
   qp_soa_np = 0
@@ -13602,7 +13641,11 @@ subroutine build_qp_soa_table
       j0 = nbqp((k-1)*nqat + 1)%j
       do iq = 1, nqat
         ip = (k-1)*nqat + iq
-        if(nbqp(ip)%LJcod == 2) call die('nonlinear softcore does not support exponential Q-protein pairs')
+        if(nbqp(ip)%LJcod == 2) then
+          if (nonlin) call die('nonlinear softcore does not support exponential Q-protein pairs')
+          uniform = .false.
+          exit
+        end if
         if(nbqp(ip)%i /= iq .or. nbqp(ip)%j /= j0) then
           uniform = .false.
           exit
@@ -13610,7 +13653,7 @@ subroutine build_qp_soa_table
       end do
       if(.not. uniform) exit
     end do
-  else
+  else if (nonlin) then
     do ip = 1, nbqp_pair
       if(nbqp(ip)%LJcod == 2) call die('nonlinear softcore does not support exponential Q-protein pairs')
     end do
@@ -13625,6 +13668,7 @@ subroutine build_qp_soa_table
       deallocate(qp_soa_j, qp_soa_qscale, qp_soa_c12, qp_soa_c6)
       if(allocated(qp_soa_sig6)) deallocate(qp_soa_sig6)
       if(allocated(qp_soa_sig)) deallocate(qp_soa_sig)
+      if(allocated(qp_soa_sc)) deallocate(qp_soa_sc)
       if(allocated(qp_soa_abs_qje)) deallocate(qp_soa_abs_qje)
     end if
   end if
@@ -13635,9 +13679,12 @@ subroutine build_qp_soa_table
     if(softcore_method == SC_BEUTLER) then
       allocate(qp_soa_sig6(np, nqat, nstates), stat=alloc_status)
       call check_alloc('qp_soa_sig6')
-    else
+    else if(softcore_method == SC_GAPSYS) then
       allocate(qp_soa_sig(np, nqat, nstates), qp_soa_abs_qje(np), stat=alloc_status)
       call check_alloc('qp_soa_sig')
+    else
+      allocate(qp_soa_sc(np, nqat, nstates), stat=alloc_status)
+      call check_alloc('qp_soa_sc')
     end if
   end if
   if(.not. allocated(qp_soa_has_lj)) then
@@ -13675,18 +13722,30 @@ subroutine build_qp_soa_table
       qp_soa_qscale(k, iq) = qsc
       if(qsc /= 0.0_8) qp_soa_has_q(iq) = .true.
       do istate = 1, nstates
-        c12v = sc_pair_c12(iq, iacj, istate, iLJ)
-        c6v  = sc_pair_c6(iq, iacj, istate, iLJ)
+        if (nonlin) then
+          c12v = sc_pair_c12(iq, iacj, istate, iLJ)
+          c6v  = sc_pair_c6(iq, iacj, istate, iLJ)
+        else
+          sig  = qavdw(qiac(iq, istate), iLJ) + iaclib(iacj)%avdw(iLJ)
+          sig2 = qbvdw(qiac(iq, istate), iLJ) * iaclib(iacj)%bvdw(iLJ)
+          sig  = sig * sig
+          sig  = sig * sig * sig
+          c12v = sig2 * sig * sig
+          c6v  = 2.0_8 * sig2 * sig
+        end if
         qp_soa_c12(k, iq, istate) = c12v
         qp_soa_c6(k, iq, istate)  = c6v
         if(c12v /= 0.0_8 .or. c6v /= 0.0_8) qp_soa_has_lj(iq, istate) = .true.
-        sig = max(0.0_8, sc_pair_sigma(iq, iacj, istate, iLJ))
         if(softcore_method == SC_BEUTLER) then
+          sig = max(0.0_8, sc_pair_sigma(iq, iacj, istate, iLJ))
           sig2 = sig * sig
           qp_soa_sig6(k, iq, istate) = sig2 * sig2 * sig2
-        else
+        else if(softcore_method == SC_GAPSYS) then
+          sig = max(0.0_8, sc_pair_sigma(iq, iacj, istate, iLJ))
           qp_soa_sig(k, iq, istate) = sig
           if(sig > qp_soa_max_sig(iq, istate)) qp_soa_max_sig(iq, istate) = sig
+        else
+          qp_soa_sc(k, iq, istate) = sc_lookup(iq, iacj, istate)
         end if
       end do
     end do

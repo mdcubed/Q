@@ -173,3 +173,10 @@ Read-only `git merge-tree --write-tree perf/q6-cpu-opt feat/qabfe` confirms zero
 - **Serial T4L 1000-step timing (Apple M3 arm64 NEON, GCC 16.2, `dt=2.0 fs`, `fast_nonbond on`, `nb_precision double`, median of 3):**
   - T4L water leg: `4.969 -> 4.197 ms/step` (`1.184x`).
   - T4L protein leg: `10.755 -> 10.368 ms/step` (`1.037x`).
+
+### WP-03: Vectorized Standard-Softcore `qp_std2_kernel` (`nonbon2_qp_std2`)
+- **Kernel & Table (`src/q6/nb_fast.f90::qp_std2_kernel`, `src/q6/md.f90::build_qp_soa_table`, `nonbon2_qp_std2`):** Extended WP5's `qp_soa_*` table (`qp_soa_sc`) and dirty flag (`qp_soa_dirty`) to standard softcore (`SC_STANDARD`) when `fast_nonbond .and. ivdw_rule == VDW_ARITHMETIC .and. nstates == 2 .and. qvdw_flag`. Accumulates protein-atom forces over L1-resident SoA blocks (`QP2_BLK = 256`) with `!$omp simd` reductions while leaving all other Q-P paths (non-standard softcore, `nstates /= 2`, `1-4`/`LJcod == 2` pairs) on legacy `nonbon2_qp`.
+- **Verification (`test/q6/test_amber14sb_fast_paths.py::test_wp03_qp_std2_parity_and_forces`):** Step-0 `EQ(:)%qp` and `-DQ_DEBUG_FORCES` force parity `<= 1e-12` relative vs. `fast_nonbond off`, plus 20-step standard-softcore `[lambda_scaling]` NEQ Gate A1 work parity (`<= 1e-6`).
+- **Serial T4L 1000-step timing (Apple M3 arm64 NEON, GCC 16.2, `dt=2.0 fs`, `fast_nonbond on`, `nb_precision double`, median of 3, paired against WP-01 baseline):**
+  - T4L water leg: `4.913 -> 4.095 ms/step` (`1.200x`).
+  - T4L protein leg (`WP-01 -> WP-03`): `10.619 -> 9.628 ms/step` (`1.103x`; vs. `10.368 ms/step` at WP-02).
