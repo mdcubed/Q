@@ -136,7 +136,7 @@ def _make_ala_wat_inp(
 
     lines += [
         "",
-        "[cut_offs]",
+        "[cut-offs]",
         "solute_solute             10",
         "solute_solvent            10",
         "solvent_solvent           10",
@@ -411,6 +411,50 @@ def test_lrf_and_pairlist_parity(tmp_path: Path):
         assert abs(b_nolrf_skin_dbl[0][k] - b_nolrf_skin_leg[0][k]) < 1e-9, (
             f"LRF-off verlet_skin double step-0 mismatch on {k}: {b_nolrf_skin_dbl[0][k]} vs {b_nolrf_skin_leg[0][k]}"
         )
+        assert abs(b_nolrf_skin_dbl[0][k] - b_nolrf_dbl[0][k]) < 1e-9, (
+            f"LRF-off verlet_skin vs 0.0 Hamiltonian shift on {k}: {b_nolrf_skin_dbl[0][k]} vs {b_nolrf_dbl[0][k]}"
+        )
+
+
+def test_wp10_verlet_cutoff_mask_eliminates_staleness(
+    tmp_path: Path, equilibrated_ala_wat: Path
+):
+    """WP-10: verlet_skin>0 matches zero-staleness (non_bond=1, skin=0) across 26 steps."""
+    for sub in ("nb1", "skin15"):
+        wdir = tmp_path / sub
+        wdir.mkdir(parents=True, exist_ok=True)
+        shutil.copy(str(equilibrated_ala_wat), str(wdir / "eq.re"))
+
+    inp_nb1 = _make_ala_wat_inp(
+        steps=26,
+        stepsize=2.0,
+        output=1,
+        lrf="off",
+        shake_hydrogens="on",
+        bath_coupling="1.0e20",
+        excluded_thermostat="none",
+        restart="eq.re",
+        extra_md="fast_nonbond              on\nnb_precision              double\nverlet_skin               0.0",
+    ).replace("non_bond                  25", "non_bond                  1")
+    inp_skin15 = _make_ala_wat_inp(
+        steps=26,
+        stepsize=2.0,
+        output=1,
+        lrf="off",
+        shake_hydrogens="on",
+        bath_coupling="1.0e20",
+        excluded_thermostat="none",
+        restart="eq.re",
+        extra_md="fast_nonbond              on\nnb_precision              double\nverlet_skin               1.5",
+    )
+    b_nb1 = _parse_energy_blocks(_run_qdyn(tmp_path / "nb1", inp_nb1))
+    b_skin15 = _parse_energy_blocks(_run_qdyn(tmp_path / "skin15", inp_skin15))
+    assert len(b_nb1) == len(b_skin15) == 27
+    for step in range(len(b_nb1)):
+        for k in ("pp_el", "pp_vdw", "pw_el", "pw_vdw", "ww_el", "ww_vdw", "potential", "total"):
+            assert abs(b_skin15[step][k] - b_nb1[step][k]) <= 1e-2, (
+                f"WP-10 step {step} {k} mismatch (skin=1.5 vs nb=1): {b_skin15[step][k]} vs {b_nb1[step][k]}"
+            )
 
 
 # ---------------------------------------------------------------------------

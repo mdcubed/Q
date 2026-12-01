@@ -91,7 +91,7 @@ module prep
     character(len=8)               :: sybyltype
     character(len=4), pointer      :: atnam(:)
     character(len=keylength), pointer :: tac_lib(:)
-    real, pointer                  :: crg_lib(:)
+    real(8), pointer               :: crg_lib(:)
     type(lib_rule_type), pointer   :: rules(:)
     type(lib_bond_type), pointer   :: bnd(:)
     type(lib_imp_type), pointer    :: imp(:)
@@ -2547,7 +2547,7 @@ subroutine oldreadlib(filnam)
 ! *** local variables
   character                        :: line*200
   integer                          :: irec, i, iat, ires, j, igp, ntot
-  real                             :: qtot, qgrp, qtot_grp
+  real(8)                          :: qtot, qgrp, qtot_grp
 
   ! some extra arrays used only for allocation. This circumvents 
   ! an unaligned access error on Digital UNIX 4.0 / Digital FORTRAN
@@ -2555,7 +2555,7 @@ subroutine oldreadlib(filnam)
 
   character(len=KEYLENGTH), pointer:: tac_lib(:)
   character(len=4), pointer        :: atnam(:)
-  real, pointer                    :: crg_lib(:)
+  real(8), pointer                    :: crg_lib(:)
   integer(AI), pointer             :: natcgp(:), switch(:)
   integer(AI), pointer             :: atcgp(:,:)
   type(LIB_BOND_TYPE), pointer     :: bnd(:)
@@ -2710,7 +2710,7 @@ subroutine readlib(file)
   !  character(kind=CDK,len=*), parameter                 :: line='*'
   !  character(kind=CDK,len=*), parameter                 :: filnam='*'
   integer                          :: irec, i, iat, ires, j, igp, ntot
-  real                             :: qtot, qgrp, qtot_grp
+  real(8)                          :: qtot, qgrp, qtot_grp
   character(len=80)                :: resnam
   integer                          :: res_count
   logical                          :: prm_res
@@ -2722,7 +2722,7 @@ subroutine readlib(file)
   
   character(len=KEYLENGTH), pointer :: tac_lib(:)
   character(len=4), pointer        :: atnam(:)
-  real, pointer                    :: crg_lib(:)
+  real(8), pointer                    :: crg_lib(:)
   integer(AI), pointer             :: natcgp(:), switch(:)
   integer(AI), pointer             :: atcgp(:,:)      
   type(LIB_BOND_TYPE), pointer     :: bnd(:)

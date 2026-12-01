@@ -127,8 +127,8 @@ contains
       delta_m = hmr_mass - hmr_atom_mass(ih)
       if (delta_m <= 0.0_8) cycle
 
-      ! Guard against heavy-atom mass dropping below 1.0 amu
-      if (hmr_atom_mass(iheavy) - delta_m < 1.0_8) then
+      ! Guard against heavy-atom mass dropping below 4.0 amu
+      if (hmr_atom_mass(iheavy) - delta_m < 4.0_8) then
         n_skipped_minmass = n_skipped_minmass + 1
         cycle
       end if
@@ -158,7 +158,7 @@ contains
     end if
     if (n_skipped_minmass > 0) then
       write(*, '(a,i8,a)') 'HMR skipped ', n_skipped_minmass, &
-        ' bonds where heavy-atom mass would drop below 1.0 amu'
+        ' bonds where heavy-atom mass would drop below 4.0 amu'
     end if
   end subroutine apply_hmr
 

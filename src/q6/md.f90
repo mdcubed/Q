@@ -73,7 +73,7 @@ module md
   ! --- water topology
   ! atoms of water, total water molecules, excluded water molecules
   integer                   :: nwat
-  real(4)                   :: crg_ow, crg_hw, mu_w
+  real(8)                   :: crg_ow, crg_hw, mu_w
 
 
   !-----------------------------------------------------------------------------
@@ -192,6 +192,7 @@ module md
   integer                   :: itrj_cycle, iene_cycle
   integer                   :: itemp_cycle, iout_cycle
   logical                   :: force_rms
+  logical                   :: energy_final = .false.
   logical                   :: foreign_hamiltonian_evaluation = .false.
   !*Petra Wennerstrom added 2001-10-23
   integer                   :: ivolume_cycle
@@ -399,6 +400,7 @@ module md
   real(8), allocatable       :: qp_soa_c6(:,:,:)       ! (np, nqat, nstates)
   real(8), allocatable       :: qp_soa_sig(:,:,:)      ! (np, nqat, nstates)
   real(8), allocatable       :: qp_soa_sig6(:,:,:)     ! (np, nqat, nstates)
+  real(8), allocatable       :: qp_soa_sc(:,:,:)       ! (np, nqat, nstates)
   real(8), allocatable       :: qp_soa_max_sig(:,:)    ! (nqat, nstates)
   real(8)                    :: qp_soa_max_abs_qje = 0.0_8
   logical, allocatable       :: qp_soa_has_lj(:,:)     ! (nqat, nstates)
@@ -419,6 +421,14 @@ module md
   logical, allocatable       :: qw_sc_has_lj(:,:,:)    ! (3, nqat, nstates)
   real(8), allocatable       :: qw_wx(:,:), qw_wy(:,:), qw_wz(:,:)
   real(8), allocatable       :: qw_fx(:,:), qw_fy(:,:), qw_fz(:,:)
+
+  ! WP-10: Per-charge-group Verlet cutoff masks (.not. use_PBC .and. verlet_skin > 0)
+  integer                    :: n_pp_grp = 0, n_pw_grp = 0
+  integer, allocatable       :: atom_to_cgp(:)
+  integer, allocatable       :: pp_grp_ig(:), pp_grp_jg(:), pp_grp_s(:), pp_grp_e(:)
+  integer, allocatable       :: pw_grp_ig(:), pw_grp_jo(:), pw_grp_s(:), pw_grp_e(:)
+  real(8), allocatable       :: pp_verlet_mask(:), pw_verlet_mask(:)
+  real(8)                    :: verlet_mask_dummy(1) = (/ 1.0_8 /)
 
   !-----------------------------------------------------------------------
   !       Nonbonded pair information
@@ -522,6 +532,10 @@ module md
   integer                           :: lincs_constraints = 0
   integer                           :: lincs_solute_constraints = 0
   integer                           :: lincs_solvent_constraints = 0
+  integer                           :: lincs_order = 8
+  integer                           :: lincs_iter = 2
+  integer                           :: lincs_max_iter = 8
+  real(8)                           :: lincs_tol = 1.0d-6
   integer                           :: constraint_count = 0
   type(shake_mol_type), allocatable :: shake_mol(:)
 
@@ -786,10 +800,14 @@ subroutine md_deallocate
   deallocate(sc_pair_c12, sc_pair_c6, sc_pair_sigma, stat=alloc_status)
   deallocate(qeff, qeff_curr, neq_saved_d, neq_saved_EQ, stat=alloc_status)
   deallocate(qp_soa_j, qp_soa_abs_qje, qp_soa_qscale, qp_soa_c12, qp_soa_c6, &
-             qp_soa_sig, qp_soa_sig6, qp_soa_max_sig, qp_soa_has_lj, qp_soa_has_q, &
+             qp_soa_sig, qp_soa_sig6, qp_soa_sc, qp_soa_max_sig, &
+             qp_soa_has_lj, qp_soa_has_q, &
              qp_px, qp_py, qp_pz, qp_fx, qp_fy, qp_fz, stat=alloc_status)
   deallocate(qw_sc_c12, qw_sc_c6, qw_sc_sig, qw_sc_sig6, qw_sc_on, qw_sc_has_lj, &
              qw_wx, qw_wy, qw_wz, qw_fx, qw_fy, qw_fz, stat=alloc_status)
+  deallocate(atom_to_cgp, pp_grp_ig, pp_grp_jg, pp_grp_s, pp_grp_e, &
+             pw_grp_ig, pw_grp_jo, pw_grp_s, pw_grp_e, &
+             pp_verlet_mask, pw_verlet_mask, stat=alloc_status)
 
   ! watpol arrays
   deallocate(wshell, stat=alloc_status)
@@ -1814,9 +1832,9 @@ end subroutine close_input_files
 subroutine close_output_files
     close (3)
     if ( itrj_cycle .gt. 0 ) close (10)
-    if ( iene_cycle .gt. 0 ) close (11)
+    if ( iene_cycle .gt. 0 .or. energy_final ) close (11)
     if ( n_foreign_lambda .gt. 0 ) close (17)
-    if ( nrstr_boresch .gt. 0 .and. iene_cycle .gt. 0 ) close (18)
+    if ( nrstr_boresch .gt. 0 .and. (iene_cycle .gt. 0 .or. energy_final) ) close (18)
     if ( neq_abfe_active .and. neq_work_unit > 0 ) then
       write(neq_work_unit, '(a,1x,es24.16)') '# FINAL_WORK', neq_work_total
       flush(neq_work_unit)
@@ -1837,14 +1855,14 @@ subroutine open_files
     open (unit=3, file=xfin_file, status='unknown', form='unformatted', action='write', err=3)
 
     ! --> energy output file (11)
-    if ( iene_cycle .gt. 0 ) then
+    if ( iene_cycle .gt. 0 .or. energy_final ) then
       open (unit=11, file=ene_file, status='unknown', form='unformatted', action='write', err=11)
     end if
     if ( n_foreign_lambda .gt. 0 ) then
       open(unit=17, file=trim(ene_file)//'.fhe', status='replace', form='formatted', &
            action='write', err=17)
     end if
-    if ( nrstr_boresch .gt. 0 .and. iene_cycle .gt. 0 ) then
+    if ( nrstr_boresch .gt. 0 .and. (iene_cycle .gt. 0 .or. energy_final) ) then
       open(unit=18, file=trim(ene_file)//'.boresch', status='replace', form='formatted', &
            action='write', err=18)
     end if
@@ -2035,7 +2053,7 @@ subroutine get_fep
         if(wpol_born) call die('charge-changing nonlinear softcore requires charge_correction off')
         if(.not. perstate_born) call die('charge-changing nonlinear softcore requires perstate_born_correction on')
       end if
-      if(iene_cycle > 0 .and. n_foreign_lambda == 0 .and. .not. neq_abfe_active) then
+      if((iene_cycle > 0 .or. energy_final) .and. n_foreign_lambda == 0 .and. .not. neq_abfe_active) then
         call die('nonlinear softcore production energy output requires [foreign_lambdas] direct-H targets')
       end if
       if(n_foreign_lambda > 0) then
@@ -2566,11 +2584,19 @@ subroutine init_nodes
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast equilibrium_simulation')
   call MPI_Bcast(hmr_qatoms, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast hmr_qatoms')
+  call MPI_Bcast(lincs_order, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast lincs_order')
+  call MPI_Bcast(lincs_iter, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast lincs_iter')
+  call MPI_Bcast(lincs_max_iter, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast lincs_max_iter')
+  call MPI_Bcast(lincs_tol, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast lincs_tol')
 
   ! water parameters: crg_ow, crg_hw (used by nonbond_ww)
-  call MPI_Bcast(crg_ow, 1, MPI_REAL4, 0, MPI_COMM_WORLD, ierr)
+  call MPI_Bcast(crg_ow, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast crg_ow')
-  call MPI_Bcast(crg_hw, 1, MPI_REAL4, 0, MPI_COMM_WORLD, ierr)
+  call MPI_Bcast(crg_hw, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast crg_hw')
 
   ! cutoffs: Rcpp, Rcww, Rcpw, Rcq, RcLRF (used by pair list generating functions)
@@ -2803,7 +2829,7 @@ subroutine init_nodes
   ! Bcast iac, crg and cgpatom
   call MPI_Bcast(iac, natom, MPI_INTEGER2, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast iac')
-  call MPI_Bcast(crg, natom, MPI_REAL, 0, MPI_COMM_WORLD, ierr)
+  call MPI_Bcast(crg, natom, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast crg')
   call MPI_Bcast(cgpatom, natom, MPI_INTEGER4, 0, MPI_COMM_WORLD, ierr) !(AI)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast cgpatom')
@@ -2981,7 +3007,7 @@ subroutine init_nodes
       if (ierr .ne. 0) call die('init_nodes/MPI_Bcast q_decouple_group')
       call MPI_Bcast(qiac, size(qiac), MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
       if (ierr .ne. 0) call die('init_nodes/MPI_Bcast qiac')
-      call MPI_Bcast(qcrg, size(qcrg), MPI_REAL4, 0, MPI_COMM_WORLD, ierr)
+      call MPI_Bcast(qcrg, size(qcrg), MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
       if (ierr .ne. 0) call die('init_nodes/MPI_Bcast qcrg')
     end if
 
@@ -3025,6 +3051,8 @@ subroutine init_nodes
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast iout_cycle')
   call MPI_Bcast(iene_cycle, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast iene_cycle')
+  call MPI_Bcast(energy_final, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast energy_final')
   call MPI_Bcast(thermostat, len(thermostat), MPI_CHARACTER, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast thermostat')
 
@@ -3249,7 +3277,7 @@ subroutine init_constraints
   real(8) :: initial_lincs_error
   integer :: failed_lincs_constraint
   logical :: initialized_lincs
-  character(len=120) :: message
+  character(len=256) :: message
 
   settle_constraints = 0
   lincs_constraints = 0
@@ -3279,8 +3307,8 @@ subroutine init_constraints
     initialized_lincs = initialize_lincs_positions(x, failed_lincs_constraint, &
                                                    initial_lincs_error)
     if (.not. initialized_lincs) then
-      write(message,'(a,i0,a,es12.4)') 'Initial LINCS projection failed at constraint ', &
-        failed_lincs_constraint, '; maximum relative error = ', initial_lincs_error
+      call format_lincs_failure('Initial LINCS projection failed at constraint ', &
+                                failed_lincs_constraint, initial_lincs_error, message)
       call die(trim(message))
     end if
   end if
@@ -3412,13 +3440,14 @@ subroutine init_lincs(excluded_constraints, excluded_solvent_constraints)
     ! Two corrections are normally sufficient. Difficult but valid steps can
     ! refine to 1e-6 relative error with at most eight bounded corrections.
     call setup_lincs(atom_i(1:count), atom_j(1:count), target_length(1:count), &
-                     inverse_mass, 8, 2, 1.0d-6, 8)
+                     inverse_mass, lincs_order, lincs_iter, lincs_tol, lincs_max_iter)
   end if
   lincs_constraints = count
 
-  write(*,100) lincs_solute_constraints, lincs_solvent_constraints
+  write(*,100) lincs_solute_constraints, lincs_solvent_constraints, &
+               lincs_order, lincs_iter, lincs_max_iter, lincs_tol
 100 format(/,'LINCS constraints: solute = ',i8,', solvent = ',i8, &
-           ', expansion order = 8, rotations = 2..8, tolerance = 1e-6')
+           ', expansion order = ',i0,', rotations = ',i0,'..',i0,', tolerance = ',es10.3)
   deallocate(atom_i, atom_j, target_length, inverse_mass)
 end subroutine init_lincs
 
@@ -3536,7 +3565,7 @@ subroutine apply_constraints(x_reference, x_candidate, shake_iterations, skip_li
   integer :: iterations, failed_oxygen, failed_lincs_constraint
   logical :: settled, lincs_applied, do_lincs
   real(8) :: lincs_error
-  character(len=100) :: message
+  character(len=256) :: message
 #if defined(PROFILING)
   real(8) :: constraint_start_time
   constraint_start_time = rtime()
@@ -3549,15 +3578,11 @@ subroutine apply_constraints(x_reference, x_candidate, shake_iterations, skip_li
     lincs_applied = lincs_positions(x_reference, x_candidate, &
                                     failed_lincs_constraint, lincs_error)
     if (.not. lincs_applied) then
-      if (lincs_error >= 0.0d0) then
-        write(message,'(a,i0,a,es12.4)') 'LINCS failed for constraint ', &
-          failed_lincs_constraint, '; maximum relative error = ', lincs_error
-      else
-        write(message,'(a,i0)') 'LINCS failed for constraint ', failed_lincs_constraint
-      end if
+      call format_lincs_failure('LINCS failed for constraint ', &
+                                failed_lincs_constraint, lincs_error, message)
       call die(trim(message))
     end if
-    if (lincs_error > 1.0d-4) then
+    if (lincs_error > max(1.0d-4, lincs_tol)) then
       write(message,'(a,es12.4)') 'LINCS maximum relative constraint error = ', &
                                   lincs_error
       call die(trim(message))
@@ -3585,7 +3610,7 @@ subroutine apply_dynamics_constraints(iterations)
   logical :: success
   integer :: failed
   real(8) :: error
-  character(len=120) :: message
+  character(len=256) :: message
 #if defined(PROFILING)
   real(8) :: start_time
 #endif
@@ -3603,8 +3628,16 @@ subroutine apply_dynamics_constraints(iterations)
     profile(7)%time = profile(7)%time + rtime() - start_time
 #endif
     if (.not. success) then
-      write(message,'(a,i0,a,es12.4)') 'MPI LINCS failed at constraint ', failed, &
-                                    '; maximum relative error = ', error
+      if (nodeid == 0) then
+        call format_lincs_failure('MPI LINCS failed at constraint ', failed, error, message)
+      else
+        write(message,'(a,i0,a,es12.4)') 'MPI LINCS failed at constraint ', failed, &
+                                      '; maximum relative error = ', error
+      end if
+      call die(trim(message))
+    end if
+    if (error > max(1.0d-4, lincs_tol)) then
+      write(message,'(a,es12.4)') 'MPI LINCS maximum relative constraint error = ', error
       call die(trim(message))
     end if
     already_applied = .true.
@@ -4095,6 +4128,30 @@ logical function initialize()
                           trim(solvent_algorithm_name)
 17  format('Constrain ',a,t32,'= ',a3)
 
+    yes = prm_get_integer_by_key('lincs_order', lincs_order, 8)
+    if (lincs_order < 0) then
+      write(*,'(a)') '>>> Error: lincs_order must be >= 0.'
+      initialize = .false.
+    end if
+    yes = prm_get_integer_by_key('lincs_iter', lincs_iter, 2)
+    if (lincs_iter < 0) then
+      write(*,'(a)') '>>> Error: lincs_iter must be >= 0.'
+      initialize = .false.
+    end if
+    if (prm_get_integer_by_key('lincs_max_iter', lincs_max_iter)) then
+      if (lincs_max_iter < lincs_iter) then
+        write(*,'(a)') '>>> Error: lincs_max_iter must be >= lincs_iter.'
+        initialize = .false.
+      end if
+    else
+      lincs_max_iter = max(8, lincs_iter)
+    end if
+    yes = prm_get_real8_by_key('lincs_tol', lincs_tol, 1.0d-6)
+    if (.not. ieee_is_finite(lincs_tol) .or. lincs_tol <= 0.0_8) then
+      write(*,'(a)') '>>> Error: lincs_tol must be finite and > 0.0.'
+      initialize = .false.
+    end if
+
     yes = prm_get_logical_by_key('lrf', use_LRF, .false.)
     if(use_LRF) then
       write(*,20) 'LRF Taylor expansion outside cut-off'
@@ -4341,6 +4398,7 @@ logical function initialize()
       iout_cycle = iout_cycle_default
       itemp_cycle = iout_cycle_default
       iene_cycle = 0 !no energy
+      energy_final = .false.
       itrj_cycle = 0 !no trajectory
 
       ivolume_cycle = ivolume_cycle_default
@@ -4360,6 +4418,7 @@ logical function initialize()
         itemp_cycle = iout_cycle_default
       end if
       yes = prm_get_integer_by_key('energy', iene_cycle, 0)
+      yes = prm_get_logical_by_key('energy_final', energy_final, .false.)
       yes = prm_get_integer_by_key('trajectory', itrj_cycle, 0)
 
       if( constant_pressure ) then
@@ -4400,7 +4459,10 @@ logical function initialize()
       write (*,89) iene_cycle
     else
       iene_cycle = -999999999 !no energy
-      write(*,'(a)') 'No energy file written.'
+      if(.not. energy_final) write(*,'(a)') 'No energy file written.'
+    end if
+    if(energy_final) then
+      write(*,'(a)') 'Final-step energy record enabled (energy_final).'
     end if
     if( constant_pressure ) then
       write(*,83) ivolume_cycle
@@ -4477,20 +4539,20 @@ logical function initialize()
 90    format ('Trajectory file    = ',a)
 
       if(.not. prm_get_string_by_key('energy', ene_file)) then
-        if(iene_cycle > 0) then
+        if(iene_cycle > 0 .or. energy_final) then
           write(*,'(a)') '>>> ERROR: Energy file name required to write energies!'
           initialize = .false.
         end if
       else
 
-        if(iene_cycle < 0) then
+        if(iene_cycle < 0 .and. .not. energy_final) then
 
           write(*,'(a)') '>>> ERROR: Energy file given but no energy interval'
 
           initialize=.false.
 
         end if
-        if(iene_cycle > 0) write (*,94) trim(ene_file)
+        if(iene_cycle > 0 .or. energy_final) write (*,94) trim(ene_file)
       end if
 94    format ('Energy output file = ',a)
 
@@ -5318,8 +5380,17 @@ subroutine make_pair_lists
       call nbqwlist
     end if
 
-    if (.not. use_PBC .and. lambda_dependent_softcore() .and. qp_soa_dirty) then
+    if (.not. use_PBC .and. qp_soa_dirty .and. &
+        (lambda_dependent_softcore() .or. &
+         (fast_nonbond .and. ivdw_rule == VDW_ARITHMETIC .and. nstates == 2 .and. qvdw_flag))) then
       call build_qp_soa_table
+    end if
+
+    if (.not. use_PBC .and. verlet_skin > 0.0_8) then
+      call build_verlet_grp_index
+    else
+      n_pp_grp = 0
+      n_pw_grp = 0
     end if
 
     if (fast_nonbond) then
@@ -5344,6 +5415,181 @@ subroutine make_pair_lists
 #endif
 
 end subroutine make_pair_lists
+
+
+subroutine build_verlet_grp_index
+  integer :: ip, ig, jg, jo, cur_ig, cur_jg, cur_jo, ng, cap, ia
+
+  if (.not. allocated(atom_to_cgp)) then
+    allocate(atom_to_cgp(natom))
+    atom_to_cgp = 0
+    do ig = 1, ncgp
+      do ia = cgp(ig)%first, cgp(ig)%last
+        atom_to_cgp(cgpatom(ia)) = ig
+      end do
+    end do
+  end if
+
+  n_pp_grp = 0
+  if (nbpp_pair > 0) then
+    if (.not. allocated(pp_verlet_mask) .or. size(pp_verlet_mask) < nbpp_pair) then
+      cap = max(nbpp_pair, nbpp_pair + nbpp_pair / 4 + 64)
+      if (allocated(pp_verlet_mask)) deallocate(pp_verlet_mask)
+      allocate(pp_verlet_mask(cap))
+    end if
+
+    ng = 1
+    cur_ig = atom_to_cgp(nbpp(1)%i)
+    cur_jg = atom_to_cgp(nbpp(1)%j)
+    do ip = 2, nbpp_pair
+      ig = atom_to_cgp(nbpp(ip)%i)
+      jg = atom_to_cgp(nbpp(ip)%j)
+      if (ig /= cur_ig .or. jg /= cur_jg) then
+        ng = ng + 1
+        cur_ig = ig
+        cur_jg = jg
+      end if
+    end do
+
+    if (.not. allocated(pp_grp_ig) .or. size(pp_grp_ig) < ng) then
+      cap = max(ng, ng + ng / 4 + 64)
+      if (allocated(pp_grp_ig)) deallocate(pp_grp_ig, pp_grp_jg, pp_grp_s, pp_grp_e)
+      allocate(pp_grp_ig(cap), pp_grp_jg(cap), pp_grp_s(cap), pp_grp_e(cap))
+    end if
+
+    ng = 1
+    cur_ig = atom_to_cgp(nbpp(1)%i)
+    cur_jg = atom_to_cgp(nbpp(1)%j)
+    pp_grp_ig(1) = cur_ig
+    pp_grp_jg(1) = cur_jg
+    pp_grp_s(1)  = 1
+    do ip = 2, nbpp_pair
+      ig = atom_to_cgp(nbpp(ip)%i)
+      jg = atom_to_cgp(nbpp(ip)%j)
+      if (ig /= cur_ig .or. jg /= cur_jg) then
+        pp_grp_e(ng) = ip - 1
+        ng = ng + 1
+        cur_ig = ig
+        cur_jg = jg
+        pp_grp_ig(ng) = cur_ig
+        pp_grp_jg(ng) = cur_jg
+        pp_grp_s(ng)  = ip
+      end if
+    end do
+    pp_grp_e(ng) = nbpp_pair
+    n_pp_grp = ng
+  end if
+
+  n_pw_grp = 0
+  if (nbpw_pair > 0) then
+    if (.not. allocated(pw_verlet_mask) .or. size(pw_verlet_mask) < nbpw_pair) then
+      cap = max(nbpw_pair, nbpw_pair + nbpw_pair / 4 + 64)
+      if (allocated(pw_verlet_mask)) deallocate(pw_verlet_mask)
+      allocate(pw_verlet_mask(cap))
+    end if
+
+    ng = 1
+    cur_ig = atom_to_cgp(nbpw(1)%i)
+    cur_jo = nat_solute + 3 * ((nbpw(1)%j - nat_solute - 1) / 3) + 1
+    do ip = 2, nbpw_pair
+      ig = atom_to_cgp(nbpw(ip)%i)
+      jo = nat_solute + 3 * ((nbpw(ip)%j - nat_solute - 1) / 3) + 1
+      if (ig /= cur_ig .or. jo /= cur_jo) then
+        ng = ng + 1
+        cur_ig = ig
+        cur_jo = jo
+      end if
+    end do
+
+    if (.not. allocated(pw_grp_ig) .or. size(pw_grp_ig) < ng) then
+      cap = max(ng, ng + ng / 4 + 64)
+      if (allocated(pw_grp_ig)) deallocate(pw_grp_ig, pw_grp_jo, pw_grp_s, pw_grp_e)
+      allocate(pw_grp_ig(cap), pw_grp_jo(cap), pw_grp_s(cap), pw_grp_e(cap))
+    end if
+
+    ng = 1
+    cur_ig = atom_to_cgp(nbpw(1)%i)
+    cur_jo = nat_solute + 3 * ((nbpw(1)%j - nat_solute - 1) / 3) + 1
+    pw_grp_ig(1) = cur_ig
+    pw_grp_jo(1) = cur_jo
+    pw_grp_s(1)  = 1
+    do ip = 2, nbpw_pair
+      ig = atom_to_cgp(nbpw(ip)%i)
+      jo = nat_solute + 3 * ((nbpw(ip)%j - nat_solute - 1) / 3) + 1
+      if (ig /= cur_ig .or. jo /= cur_jo) then
+        pw_grp_e(ng) = ip - 1
+        ng = ng + 1
+        cur_ig = ig
+        cur_jo = jo
+        pw_grp_ig(ng) = cur_ig
+        pw_grp_jo(ng) = cur_jo
+        pw_grp_s(ng)  = ip
+      end if
+    end do
+    pw_grp_e(ng) = nbpw_pair
+    n_pw_grp = ng
+  end if
+end subroutine build_verlet_grp_index
+
+
+subroutine update_verlet_cgp_masks
+  integer :: g, ig, jg, jo, ia, ja, i, j, i3, j3, jo3
+  real(8) :: rcpp2, rcpw2, r2, wx, wy, wz, val
+  logical :: inside
+
+  rcpp2 = Rcpp * Rcpp
+  rcpw2 = Rcpw * Rcpw
+
+  do g = 1, n_pp_grp
+    ig = pp_grp_ig(g)
+    jg = pp_grp_jg(g)
+    inside = .false.
+    if (iuse_switch_atom == 1) then
+      i3 = 3 * cgp(ig)%iswitch - 3
+      j3 = 3 * cgp(jg)%iswitch - 3
+      r2 = (x(i3+1) - x(j3+1))**2 + (x(i3+2) - x(j3+2))**2 + (x(i3+3) - x(j3+3))**2
+      inside = (r2 <= rcpp2)
+    else
+      ia = cgp(ig)%first
+      do while (ia <= cgp(ig)%last .and. .not. inside)
+        i3 = 3 * cgpatom(ia) - 3
+        ja = cgp(jg)%first
+        do while (ja <= cgp(jg)%last .and. .not. inside)
+          j3 = 3 * cgpatom(ja) - 3
+          r2 = (x(i3+1) - x(j3+1))**2 + (x(i3+2) - x(j3+2))**2 + (x(i3+3) - x(j3+3))**2
+          if (r2 <= rcpp2) inside = .true.
+          ja = ja + 1
+        end do
+        ia = ia + 1
+      end do
+    end if
+    val = merge(1.0_8, 0.0_8, inside)
+    pp_verlet_mask(pp_grp_s(g):pp_grp_e(g)) = val
+  end do
+
+  do g = 1, n_pw_grp
+    ig = pw_grp_ig(g)
+    jo = pw_grp_jo(g)
+    jo3 = 3 * jo - 3
+    wx = x(jo3 + 1); wy = x(jo3 + 2); wz = x(jo3 + 3)
+    inside = .false.
+    if (iuse_switch_atom == 1) then
+      i3 = 3 * cgp(ig)%iswitch - 3
+      r2 = (x(i3+1) - wx)**2 + (x(i3+2) - wy)**2 + (x(i3+3) - wz)**2
+      inside = (r2 <= rcpw2)
+    else
+      ia = cgp(ig)%first
+      do while (ia <= cgp(ig)%last .and. .not. inside)
+        i3 = 3 * cgpatom(ia) - 3
+        r2 = (x(i3+1) - wx)**2 + (x(i3+2) - wy)**2 + (x(i3+3) - wz)**2
+        if (r2 <= rcpw2) inside = .true.
+        ia = ia + 1
+      end do
+    end if
+    val = merge(1.0_8, 0.0_8, inside)
+    pw_verlet_mask(pw_grp_s(g):pw_grp_e(g)) = val
+  end do
+end subroutine update_verlet_cgp_masks
 
 
 subroutine maxwell
@@ -7679,6 +7925,11 @@ subroutine md_run
       (use_PBC .and. constant_pressure .and. ivolume_cycle > 0 .and. &
        mod(istep, ivolume_cycle) == 0 .and. istep > 0)
     call pot_energy(do_calc_energy)
+#ifdef Q_DEBUG_FORCES
+    if (istep == 0 .and. nodeid == 0) then
+      call dump_debug_forces('forces_step0.bin')
+    end if
+#endif
     neq_fused_step = .false.
 
     ! Direct target-H evaluations must happen here, before coordinates advance,
@@ -7931,6 +8182,11 @@ if (neq_abfe_active) then
 end if
 call pot_energy
 lrf_mts_active = .false.
+if (energy_final) then
+  if (n_foreign_lambda > 0) call write_foreign_hamiltonians
+  if (nodeid .eq. 0 .and. nrstr_boresch .gt. 0) call write_boresch_log
+  if (nodeid .eq. 0) call put_ene(11, EQ, OFFD)
+end if
 if (nodeid .eq. 0) then
   write(*,*)
   call write_out
@@ -8654,8 +8910,8 @@ subroutine nbpplis2_lrf
   integer                                         :: n_act,n_sol,n_near,il,il3,jl,jl3
   integer                                         :: ix0,ix1,iy0,iy1,iz0,iz1
   integer                                         :: jx,jy,jz,c
-  logical                                         :: inside, cross_mol
-  real(8)                                         :: rcut_s,rcut2,r2,RcLRF2,max_rad,cell_len
+  logical                                         :: inside, lrf_inside, cross_mol
+  real(8)                                         :: rcut_s,rcut2,lrf_rcut2,r2,RcLRF2,max_rad,cell_len
   real(8)                                         :: cx_i,cy_i,cz_i,rad_i,ilx,ily,ilz
   real(8)                                         :: icx,icy,icz,acc_i(20)
   real(8), allocatable                            :: gx(:), gy(:), gz(:), not_near(:)
@@ -8672,8 +8928,9 @@ subroutine nbpplis2_lrf
   nbpp_pair = 0
   rcut_s = Rcpp + verlet_skin
   if (verlet_skin > 0.0_8 .and. rcut_s > RcLRF) rcut_s = RcLRF
-  rcut2  = rcut_s * rcut_s
-  RcLRF2 = RcLRF * RcLRF
+  rcut2     = rcut_s * rcut_s
+  lrf_rcut2 = min(Rcpp, RcLRF)**2
+  RcLRF2    = RcLRF * RcLRF
 
   if (ncgp_solute <= 0) then
 #if defined (PROFILING)
@@ -8764,27 +9021,31 @@ subroutine nbpplis2_lrf
               if (r2 > (rad_i + cgp_bound_rad(jg))**2) cycle
 
               inside = .false.
+              lrf_inside = .false.
               ia = cgp(ig)%first
-              do while ((ia .le. cgp(ig)%last) .and. (.not. inside))
+              do while ((ia .le. cgp(ig)%last) .and. ((.not. inside) .or. (.not. lrf_inside)))
                 i = cgpatom(ia)
                 i3 = 3*i - 3
                 ja = cgp(jg)%first
-                do while ((ja .le. cgp(jg)%last) .and. (.not. inside))
+                do while ((ja .le. cgp(jg)%last) .and. ((.not. inside) .or. (.not. lrf_inside)))
                   j = cgpatom(ja)
                   j3 = 3*j - 3
                   r2 = (x(i3+1) - x(j3+1))**2 &
                     + (x(i3+2) - x(j3+2))**2 &
                     + (x(i3+3) - x(j3+3))**2
                   if (r2 .le. rcut2) inside = .true.
+                  if (r2 .le. lrf_rcut2) lrf_inside = .true.
                   ja = ja + 1
                 end do
                 ia = ia + 1
               end do
               if (.not. inside) cycle
 
-              n_near = n_near + 1
-              near_cgs(n_near) = jg
-              if (cg_a0(jg) <= cg_a1(jg)) not_near(cg_a0(jg):cg_a1(jg)) = 0.0_8
+              if (lrf_inside) then
+                n_near = n_near + 1
+                near_cgs(n_near) = jg
+                if (cg_a0(jg) <= cg_a1(jg)) not_near(cg_a0(jg):cg_a1(jg)) = 0.0_8
+              end if
 
               ! Count each charge group pair once only for near pair list
               if (((ig .gt. jg) .and. (mod(ig+jg,2) .eq. 0)) .or. &
@@ -9286,7 +9547,7 @@ subroutine nbpplist_lrf
 
 #ifdef _OPENMP
     !$omp parallel do default(none) &
-    !$omp shared(calculation_assignment, cgp, excl, x, lrf, cl_lrf_ws, n_sol, rcut2, RcLRF2) &
+    !$omp shared(calculation_assignment, cgp, excl, x, lrf, cl_lrf_ws, n_sol, Rcpp, RcLRF, RcLRF2) &
     !$omp private(ig, is, is3, xi, yi, zi, icx, icy, icz, acc_i) schedule(static)
 #endif
     do ig = calculation_assignment%pp%start, calculation_assignment%pp%end
@@ -9299,7 +9560,7 @@ subroutine nbpplist_lrf
       call lrf_accum_atoms_range_simd(n_sol, &
         cl_lrf_ws%sx, cl_lrf_ws%sy, cl_lrf_ws%sz, cl_lrf_ws%sq, &
         cl_lrf_ws%srx, cl_lrf_ws%sry, cl_lrf_ws%srz, &
-        xi, yi, zi, icx, icy, icz, rcut2, RcLRF2, acc_i)
+        xi, yi, zi, icx, icy, icz, min(Rcpp, RcLRF)**2, RcLRF2, acc_i)
       call lrf_unpack_add(acc_i, lrf(ig)%phi0, lrf(ig)%phi1, lrf(ig)%phi2, lrf(ig)%phi3)
     end do
 #ifdef _OPENMP
@@ -10120,7 +10381,8 @@ subroutine nbpwlis2_lrf
   integer                                         :: n_edges,cap_edges,new_cap,pos
   integer                                         :: ix0,ix1,iy0,iy1,iz0,iz1
   integer                                         :: jx,jy,jz,c
-  real(8)                                         :: rcut_s,rcut2,r2,RcLRF2,max_rad,cell_len
+  integer                                         :: lrf_inside
+  real(8)                                         :: rcut_s,rcut2,lrf_rcut2,r2,RcLRF2,max_rad,cell_len
   real(8)                                         :: cx_i,cy_i,cz_i,rad_i,rb2,wx_k,wy_k,wz_k
   real(8)                                         :: ilx,ily,ilz,icx,icy,icz,acc_i(20),acc_w(20)
   real(8), allocatable                            :: wat_not_near(:), atom_not_near(:)
@@ -10138,8 +10400,9 @@ subroutine nbpwlis2_lrf
   nbpw_pair = 0
   rcut_s = Rcpw + verlet_skin
   if (verlet_skin > 0.0_8 .and. rcut_s > RcLRF) rcut_s = RcLRF
-  rcut2  = rcut_s * rcut_s
-  RcLRF2 = RcLRF * RcLRF
+  rcut2     = rcut_s * rcut_s
+  lrf_rcut2 = min(Rcpw, RcLRF)**2
+  RcLRF2    = RcLRF * RcLRF
 
   if (nwat <= 0 .or. ncgp_solute <= 0) then
 #if defined (PROFILING)
@@ -10261,34 +10524,38 @@ subroutine nbpwlis2_lrf
             ja  = cl_lrf_ws%w_ja(k_w)
 
             inside = 0
+            lrf_inside = 0
             ia = cgp(ig)%first
-            do while ((ia .le. cgp(ig)%last) .and. (inside .eq. 0))
+            do while ((ia .le. cgp(ig)%last) .and. ((inside .eq. 0) .or. (lrf_inside .eq. 0)))
               i  = cgpatom(ia)
               i3 = 3 * i - 3
               r2 = (x(i3+1) - wx_k)**2 + (x(i3+2) - wy_k)**2 + (x(i3+3) - wz_k)**2
               if (r2 .le. rcut2) inside = 1
+              if (r2 .le. lrf_rcut2) lrf_inside = 1
               ia = ia + 1
             end do
             if (inside .eq. 0) cycle
 
-            n_near_w = n_near_w + 1
-            near_w(n_near_w) = k_w
-            wat_not_near(k_w) = 0.0_8
+            if (lrf_inside .ne. 0) then
+              n_near_w = n_near_w + 1
+              near_w(n_near_w) = k_w
+              wat_not_near(k_w) = 0.0_8
 
-            if (cg_a0(ig) <= cg_a1(ig)) then
-              if (n_edges == cap_edges) then
-                new_cap = cap_edges * 2
-                allocate(tmp_e(new_cap))
-                tmp_e(1:n_edges) = edge_kw(1:n_edges)
-                call move_alloc(tmp_e, edge_kw)
-                allocate(tmp_e(new_cap))
-                tmp_e(1:n_edges) = edge_ig(1:n_edges)
-                call move_alloc(tmp_e, edge_ig)
-                cap_edges = new_cap
+              if (cg_a0(ig) <= cg_a1(ig)) then
+                if (n_edges == cap_edges) then
+                  new_cap = cap_edges * 2
+                  allocate(tmp_e(new_cap))
+                  tmp_e(1:n_edges) = edge_kw(1:n_edges)
+                  call move_alloc(tmp_e, edge_kw)
+                  allocate(tmp_e(new_cap))
+                  tmp_e(1:n_edges) = edge_ig(1:n_edges)
+                  call move_alloc(tmp_e, edge_ig)
+                  cap_edges = new_cap
+                end if
+                n_edges = n_edges + 1
+                edge_kw(n_edges) = k_w
+                edge_ig(n_edges) = ig
               end if
-              n_edges = n_edges + 1
-              edge_kw(n_edges) = k_w
-              edge_ig(n_edges) = ig
             end if
 
             ialoop: do ia = cgp(ig)%first, cgp(ig)%last
@@ -10678,7 +10945,7 @@ subroutine nbpwlist_lrf
     ! 2a. Far-field LRF (waters -> solute CGs), one-sided branch-free SIMD
 #ifdef _OPENMP
     !$omp parallel do default(none) &
-    !$omp shared(calculation_assignment, cgp, excl, x, lrf, cl_lrf_ws, n_act, rcut2, RcLRF2) &
+    !$omp shared(calculation_assignment, cgp, excl, x, lrf, cl_lrf_ws, n_act, Rcpw, RcLRF, RcLRF2) &
     !$omp private(ig, is, is3, xi, yi, zi, icx, icy, icz, acc_i) schedule(static)
 #endif
     do ig = calculation_assignment%pw%start, calculation_assignment%pw%end
@@ -10693,7 +10960,7 @@ subroutine nbpwlist_lrf
         cl_lrf_ws%wx2, cl_lrf_ws%wy2, cl_lrf_ws%wz2, &
         cl_lrf_ws%wx3, cl_lrf_ws%wy3, cl_lrf_ws%wz3, &
         cl_lrf_ws%wq1, cl_lrf_ws%wq2, cl_lrf_ws%wq3, &
-        xi, yi, zi, icx, icy, icz, rcut2, RcLRF2, acc_i)
+        xi, yi, zi, icx, icy, icz, min(Rcpw, RcLRF)**2, RcLRF2, acc_i)
       call lrf_unpack_add(acc_i, lrf(ig)%phi0, lrf(ig)%phi1, lrf(ig)%phi2, lrf(ig)%phi3)
     end do
 #ifdef _OPENMP
@@ -10734,7 +11001,7 @@ subroutine nbpwlist_lrf
 
 #ifdef _OPENMP
       !$omp parallel do default(none) &
-      !$omp shared(n_act, n_sol, cl_lrf_ws, lrf, rcut2, RcLRF2) &
+      !$omp shared(n_act, n_sol, cl_lrf_ws, lrf, Rcpw, RcLRF, RcLRF2) &
       !$omp private(k, jg, acc_w) schedule(static)
 #endif
       do k = 1, n_act
@@ -10745,7 +11012,7 @@ subroutine nbpwlist_lrf
           cl_lrf_ws%srx, cl_lrf_ws%sry, cl_lrf_ws%srz, &
           cl_lrf_ws%wx1(k), cl_lrf_ws%wy1(k), cl_lrf_ws%wz1(k), &
           cl_lrf_ws%wcx(k), cl_lrf_ws%wcy(k), cl_lrf_ws%wcz(k), &
-          rcut2, RcLRF2, acc_w)
+          min(Rcpw, RcLRF)**2, RcLRF2, acc_w)
         call lrf_unpack_add(acc_w, lrf(jg)%phi0, lrf(jg)%phi1, lrf(jg)%phi2, lrf(jg)%phi3)
       end do
 #ifdef _OPENMP
@@ -12180,7 +12447,7 @@ subroutine nbwwlist_lrf
   if (n_act > 1) then
 #ifdef _OPENMP
     !$omp parallel do default(none) &
-    !$omp shared(calculation_assignment, iw_to_k, cl_lrf_ws, lrf, n_act, rcut2, RcLRF2) &
+    !$omp shared(calculation_assignment, iw_to_k, cl_lrf_ws, lrf, n_act, Rcww, RcLRF, RcLRF2) &
     !$omp private(iw, k_i, ig, acc_i) schedule(static)
 #endif
     do iw = calculation_assignment%ww%start, calculation_assignment%ww%end
@@ -12195,7 +12462,7 @@ subroutine nbwwlist_lrf
         cl_lrf_ws%wq1, cl_lrf_ws%wq2, cl_lrf_ws%wq3, &
         cl_lrf_ws%wx1(k_i), cl_lrf_ws%wy1(k_i), cl_lrf_ws%wz1(k_i), &
         cl_lrf_ws%wcx(k_i), cl_lrf_ws%wcy(k_i), cl_lrf_ws%wcz(k_i), &
-        rcut2, RcLRF2, acc_i)
+        min(Rcww, RcLRF)**2, RcLRF2, acc_i)
       call lrf_unpack_add(acc_i, lrf(ig)%phi0, lrf(ig)%phi1, lrf(ig)%phi2, lrf(ig)%phi3)
     end do
 #ifdef _OPENMP
@@ -12629,11 +12896,15 @@ subroutine nonbon2_pp
   real(8)                                         :: aLJb,bLJb,dx1b,dx2b,dx3b,r2b,rb,r6b
   real(8)                                         :: Vela,V_aa,V_ba,dva
   real(8)                                         :: Velb,V_ab,V_bb,dvb
+  real(8)                                         :: mska,mskb
+  logical                                         :: apply_rcut
   type(NB_TYPE), pointer          :: pa
   type(NB_TYPE), pointer          :: pb
 
   ! global variables used:
   !  iaclib, x, crg, el14_scale, d, E
+
+  apply_rcut = (.not. use_PBC .and. verlet_skin > 0.0_8)
 
   do ip = 1, nbpp_pair - 1, 2
     ! for every second pair:
@@ -12683,6 +12954,18 @@ subroutine nonbon2_pp
     V_bb  = 2.0*bLJb*aLJb*r6b
     dva   = r2a*( -Vela -12.*V_aa +6.*V_ba )
     dvb   = r2b*( -Velb -12.*V_ab +6.*V_bb )
+    if (apply_rcut) then
+      mska = pp_verlet_mask(ip)
+      mskb = pp_verlet_mask(ip+1)
+      Vela = Vela * mska
+      Velb = Velb * mskb
+      V_aa = V_aa * mska
+      V_ba = V_ba * mska
+      V_ab = V_ab * mskb
+      V_bb = V_bb * mskb
+      dva  = dva * mska
+      dvb  = dvb * mskb
+    end if
 
     ! update d
     d(pa%i*3-2) = d(pa%i*3-2) - dva*dx1a
@@ -12716,27 +12999,29 @@ subroutine nonbon2_pp
     dx2a  = x(pa%j*3-1) - x(pa%i*3-1)
     dx3a  = x(pa%j*3-0) - x(pa%i*3-0)
 
-    r2a   = 1./(dx1a*dx1a + dx2a*dx2a + dx3a*dx3a)
-    ra = sqrt(r2a)
+    if (.not. apply_rcut .or. pp_verlet_mask(ip) > 0.5_8) then
+      r2a   = 1./(dx1a*dx1a + dx2a*dx2a + dx3a*dx3a)
+      ra = sqrt(r2a)
 
-    r6a   = r2a*r2a*r2a
+      r6a   = r2a*r2a*r2a
 
-    Vela  = crg(pa%i)*crg(pa%j)*ra
-    if ( pa%LJcod .eq. 3 ) Vela = Vela*el14_scale
+      Vela  = crg(pa%i)*crg(pa%j)*ra
+      if ( pa%LJcod .eq. 3 ) Vela = Vela*el14_scale
 
-    V_aa  = bLJa*aLJa*aLJa*r6a*r6a 
-    V_ba  = 2.0*bLJa*aLJa*r6a
-    dva   = r2a*( -Vela -12.*V_aa +6.*V_ba )
+      V_aa  = bLJa*aLJa*aLJa*r6a*r6a 
+      V_ba  = 2.0*bLJa*aLJa*r6a
+      dva   = r2a*( -Vela -12.*V_aa +6.*V_ba )
 
-    d(pa%i*3-2) = d(pa%i*3-2) - dva*dx1a
-    d(pa%i*3-1) = d(pa%i*3-1) - dva*dx2a
-    d(pa%i*3-0) = d(pa%i*3-0) - dva*dx3a
-    d(pa%j*3-2) = d(pa%j*3-2) + dva*dx1a
-    d(pa%j*3-1) = d(pa%j*3-1) + dva*dx2a
-    d(pa%j*3-0) = d(pa%j*3-0) + dva*dx3a
+      d(pa%i*3-2) = d(pa%i*3-2) - dva*dx1a
+      d(pa%i*3-1) = d(pa%i*3-1) - dva*dx2a
+      d(pa%i*3-0) = d(pa%i*3-0) - dva*dx3a
+      d(pa%j*3-2) = d(pa%j*3-2) + dva*dx1a
+      d(pa%j*3-1) = d(pa%j*3-1) + dva*dx2a
+      d(pa%j*3-0) = d(pa%j*3-0) + dva*dx3a
 
-    E%pp%el  = E%pp%el + Vela 
-    E%pp%vdw = E%pp%vdw + V_aa - V_ba 
+      E%pp%el  = E%pp%el + Vela 
+      E%pp%vdw = E%pp%vdw + V_aa - V_ba 
+    end if
   end if
 
 end subroutine nonbon2_pp
@@ -12897,12 +13182,18 @@ subroutine nonbon2_pw
   integer                                         :: ip,i,j,i3,j3,iaci,iacj,iLJ
   real(8)                                         :: aLJ,bLJ,dx1,dx2,dx3,r2,r,r6,r12
   real(8)                                         :: Vel,V_a,V_b,dv
+  logical                                         :: apply_rcut
 
   ! global variables used:
   !  iac, crg, iaclib, x, d, E
 
+  apply_rcut = (.not. use_PBC .and. verlet_skin > 0.0_8)
+
   do ip = 1, nbpw_pair
     ! for every assigned pair:
+    if (apply_rcut) then
+      if (pw_verlet_mask(ip) == 0.0_8) cycle
+    end if
     i    = nbpw(ip)%i
     j    = nbpw(ip)%j
     i3   = i*3-3
@@ -13408,6 +13699,14 @@ subroutine nonbon2_qp
     call nonbon2_qp_nonlinear
     return
   end if
+  if(.not. use_PBC .and. ivdw_rule == VDW_ARITHMETIC .and. &
+     fast_nonbond .and. nstates == 2 .and. qvdw_flag) then
+    if(qp_soa_dirty) call build_qp_soa_table
+    if(qp_soa_uniform .and. qp_soa_np > 0) then
+      call nonbon2_qp_std2
+      return
+    end if
+  end if
 
   do ip = 1, nbqp_pair
     ! for every assigned q-s pair:
@@ -13511,6 +13810,31 @@ end subroutine ensure_softcore_pair_tables
 
 !-----------------------------------------------------------------------
 
+subroutine nonbon2_qp_std2
+  ! Vectorized 2-state Q-atom / classical-solute evaluator for standard
+  ! softcore under VDW_ARITHMETIC. Delegates to nb_fast::qp_std2_kernel.
+  real(8) :: lam(2), eqp_el(2), eqp_vdw(2)
+
+  if (qp_soa_np <= 0 .or. nqat <= 0) return
+  if (.not. qeff_ready) call update_qeff
+
+  lam(1)  = EQ(1)%lambda
+  lam(2)  = EQ(2)%lambda
+  eqp_el  = 0.0_8
+  eqp_vdw = 0.0_8
+
+  call qp_std2_kernel(qp_soa_np, qp_soa_j, nqat, iqseq, x, d, nat3, &
+                      qp_soa_qscale, qp_soa_c12, qp_soa_c6, qp_soa_sc, &
+                      qp_soa_has_lj, qp_soa_has_q, qeff, lam, eqp_el, eqp_vdw)
+
+  EQ(1)%qp%el  = EQ(1)%qp%el  + eqp_el(1)
+  EQ(2)%qp%el  = EQ(2)%qp%el  + eqp_el(2)
+  EQ(1)%qp%vdw = EQ(1)%qp%vdw + eqp_vdw(1)
+  EQ(2)%qp%vdw = EQ(2)%qp%vdw + eqp_vdw(2)
+end subroutine nonbon2_qp_std2
+
+!-----------------------------------------------------------------------
+
 pure subroutine nonlinear_pair_eval(c12,c6,qq,rsc_lj,rsc_q,r2,r,invr,invr2,invr6, &
                                     e_lj,e_el,dv_lj,dv_el,overlap_lj,overlap_q)
   ! LJ + Coulomb for one Q-atom pair in one state. r, 1/r, 1/r^2 and 1/r^6 are
@@ -13575,14 +13899,16 @@ end subroutine pair_distance_terms
 !-----------------------------------------------------------------------
 
 subroutine build_qp_soa_table
-  ! PERF-3(b): Build gather-free, iq-grouped SoA Q-protein nonlinear pair table
-  ! whenever nbqp is rebuilt. When rcq > rexcl_o (the standard q_atom 99 setup),
-  ! nbqp is built once on step 0, so this runs once per simulation.
+  ! PERF-3(b): Build gather-free, iq-grouped SoA Q-protein pair table whenever
+  ! nbqp is rebuilt (shared by nonlinear softcore and WP-03 standard softcore).
+  ! When rcq > rexcl_o (the standard q_atom 99 setup), nbqp is built once on
+  ! step 0, so this runs once per simulation.
   integer :: np, k, iq, ip, j0, iacj, iLJ, istate
   real(8) :: inv_sqrt_kc, sig, sig2, c12v, c6v, qsc
-  logical :: uniform
+  logical :: uniform, nonlin
 
-  call ensure_softcore_pair_tables
+  nonlin = lambda_dependent_softcore()
+  if (nonlin) call ensure_softcore_pair_tables
   qp_soa_dirty = .false.
   qp_soa_uniform = .false.
   qp_soa_np = 0
@@ -13597,7 +13923,11 @@ subroutine build_qp_soa_table
       j0 = nbqp((k-1)*nqat + 1)%j
       do iq = 1, nqat
         ip = (k-1)*nqat + iq
-        if(nbqp(ip)%LJcod == 2) call die('nonlinear softcore does not support exponential Q-protein pairs')
+        if(nbqp(ip)%LJcod == 2) then
+          if (nonlin) call die('nonlinear softcore does not support exponential Q-protein pairs')
+          uniform = .false.
+          exit
+        end if
         if(nbqp(ip)%i /= iq .or. nbqp(ip)%j /= j0) then
           uniform = .false.
           exit
@@ -13605,7 +13935,7 @@ subroutine build_qp_soa_table
       end do
       if(.not. uniform) exit
     end do
-  else
+  else if (nonlin) then
     do ip = 1, nbqp_pair
       if(nbqp(ip)%LJcod == 2) call die('nonlinear softcore does not support exponential Q-protein pairs')
     end do
@@ -13620,6 +13950,7 @@ subroutine build_qp_soa_table
       deallocate(qp_soa_j, qp_soa_qscale, qp_soa_c12, qp_soa_c6)
       if(allocated(qp_soa_sig6)) deallocate(qp_soa_sig6)
       if(allocated(qp_soa_sig)) deallocate(qp_soa_sig)
+      if(allocated(qp_soa_sc)) deallocate(qp_soa_sc)
       if(allocated(qp_soa_abs_qje)) deallocate(qp_soa_abs_qje)
     end if
   end if
@@ -13630,9 +13961,12 @@ subroutine build_qp_soa_table
     if(softcore_method == SC_BEUTLER) then
       allocate(qp_soa_sig6(np, nqat, nstates), stat=alloc_status)
       call check_alloc('qp_soa_sig6')
-    else
+    else if(softcore_method == SC_GAPSYS) then
       allocate(qp_soa_sig(np, nqat, nstates), qp_soa_abs_qje(np), stat=alloc_status)
       call check_alloc('qp_soa_sig')
+    else
+      allocate(qp_soa_sc(np, nqat, nstates), stat=alloc_status)
+      call check_alloc('qp_soa_sc')
     end if
   end if
   if(.not. allocated(qp_soa_has_lj)) then
@@ -13670,18 +14004,30 @@ subroutine build_qp_soa_table
       qp_soa_qscale(k, iq) = qsc
       if(qsc /= 0.0_8) qp_soa_has_q(iq) = .true.
       do istate = 1, nstates
-        c12v = sc_pair_c12(iq, iacj, istate, iLJ)
-        c6v  = sc_pair_c6(iq, iacj, istate, iLJ)
+        if (nonlin) then
+          c12v = sc_pair_c12(iq, iacj, istate, iLJ)
+          c6v  = sc_pair_c6(iq, iacj, istate, iLJ)
+        else
+          sig  = qavdw(qiac(iq, istate), iLJ) + iaclib(iacj)%avdw(iLJ)
+          sig2 = qbvdw(qiac(iq, istate), iLJ) * iaclib(iacj)%bvdw(iLJ)
+          sig  = sig * sig
+          sig  = sig * sig * sig
+          c12v = sig2 * sig * sig
+          c6v  = 2.0_8 * sig2 * sig
+        end if
         qp_soa_c12(k, iq, istate) = c12v
         qp_soa_c6(k, iq, istate)  = c6v
         if(c12v /= 0.0_8 .or. c6v /= 0.0_8) qp_soa_has_lj(iq, istate) = .true.
-        sig = max(0.0_8, sc_pair_sigma(iq, iacj, istate, iLJ))
         if(softcore_method == SC_BEUTLER) then
+          sig = max(0.0_8, sc_pair_sigma(iq, iacj, istate, iLJ))
           sig2 = sig * sig
           qp_soa_sig6(k, iq, istate) = sig2 * sig2 * sig2
-        else
+        else if(softcore_method == SC_GAPSYS) then
+          sig = max(0.0_8, sc_pair_sigma(iq, iacj, istate, iLJ))
           qp_soa_sig(k, iq, istate) = sig
           if(sig > qp_soa_max_sig(iq, istate)) qp_soa_max_sig(iq, istate) = sig
+        else
+          qp_soa_sc(k, iq, istate) = sc_lookup(iq, iacj, istate)
         end if
       end do
     end do
@@ -14513,6 +14859,65 @@ subroutine nonbon2_qw
 end subroutine nonbon2_qw
 
 !-----------------------------------------------------------------------
+
+subroutine nonbon2_qw_spc2
+  ! Vectorized 2-state Q-atom / SPC-water evaluator for standard softcore
+  ! under VDW_ARITHMETIC. Computes per-(iq, state) parameters in FP64 and
+  ! delegates the water loop to nb_fast::qw_spc2_kernel.
+  integer :: iq, istate, iLJO
+  integer, save :: iac_ow = 0, iac_hw = 0
+  real(8), save :: aO(2) = 0.0_8, bO(2) = 0.0_8, bH(2) = 0.0_8
+  real(8) :: aLJO, bLJO
+  real(8) :: c12_o(nqat, 2), c6_o(nqat, 2), sc_o(nqat, 2)
+  real(8) :: q_o(nqat, 2), q_h(nqat, 2), lam(2), eqw_el(2), eqw_vdw(2)
+
+  if (natom < nat_solute + 3 .or. nbqw_pair <= 0 .or. nqat <= 0) return
+  if (.not. qeff_ready) call update_qeff
+
+  if (iac_ow == 0) then
+    iac_ow = iac(nat_solute + 1)
+    iac_hw = iac(nat_solute + 2)
+    aO(1:2) = iaclib(iac_ow)%avdw(1:2)
+    bO(1:2) = iaclib(iac_ow)%bvdw(1:2)
+    bH(1:2) = iaclib(iac_hw)%bvdw(1:2)
+  end if
+
+  ! SOLVENT_SPC guarantees zero water-H LJ; guard defensively.
+  if (bH(1) /= 0.0_8 .or. bH(2) /= 0.0_8) then
+    call nonbon2_qw
+    return
+  end if
+
+  do iq = 1, nqat
+    iLJO = LJcod(iac_ow, iac(iqseq(iq)))
+    do istate = 1, 2
+      aLJO = qavdw(qiac(iq, istate), 1) + aO(iLJO)
+      bLJO = qbvdw(qiac(iq, istate), 1) * bO(iLJO)
+      aLJO = aLJO * aLJO
+      aLJO = aLJO * aLJO * aLJO
+      c12_o(iq, istate) = bLJO * aLJO * aLJO
+      c6_o(iq, istate)  = 2.0_8 * bLJO * aLJO
+      sc_o(iq, istate)  = sc_lookup(iq, iac_ow, istate)
+      q_o(iq, istate)   = crg_ow * qeff(iq, istate)
+      q_h(iq, istate)   = crg_hw * qeff(iq, istate)
+    end do
+  end do
+
+  lam(1) = EQ(1)%lambda
+  lam(2) = EQ(2)%lambda
+  eqw_el = 0.0_8
+  eqw_vdw = 0.0_8
+
+  call qw_spc2_kernel(nbqw_pair, nbqw, nqat, iqseq, x, d, nat3, &
+                      c12_o, c6_o, sc_o, q_o, q_h, lam, eqw_el, eqw_vdw)
+
+  EQ(1)%qw%el  = EQ(1)%qw%el  + eqw_el(1)
+  EQ(2)%qw%el  = EQ(2)%qw%el  + eqw_el(2)
+  EQ(1)%qw%vdw = EQ(1)%qw%vdw + eqw_vdw(1)
+  EQ(2)%qw%vdw = EQ(2)%qw%vdw + eqw_vdw(2)
+end subroutine nonbon2_qw_spc2
+
+!-----------------------------------------------------------------------
 subroutine ensure_qw_sc_tables
   ! Cache lambda-independent Q-water nonlinear pair parameters (3 sites x nqat x nstates).
   integer :: site, iq, istate, iaci, iLJW
@@ -15226,19 +15631,23 @@ end subroutine nonbon2_qw_box
 subroutine nonbon2_ww
    ! local variables
   integer                                         :: iw,ip,i,j,i3,j3,ia
-  integer                                         :: iaci,iacj,iLJ,ja
-  real(8)                                         :: aLJ,bLJ
+  integer                                         :: iaci,iacj,iLJ,ja,iO3,jO3
+  real(8)                                         :: aLJ,bLJ,rcww2,d2oo
   integer                                         :: ipstart
   real(8)                                         :: dx1,dx2,dx3,r2,r,r6,r12
   real(8)                                         :: Vel,V_a,V_b,dv
+  logical                                         :: apply_rcut
 
   ! global variables used:
   !  nat_solute, iac, crg, ljcod, iaclib, x, d, E
 
   ipstart = 1
+  apply_rcut = (verlet_skin > 0.0_8)
+  rcww2 = Rcww * Rcww
 
   do iw = calculation_assignment%ww%start, calculation_assignment%ww%end
     ! for every assigned water molecule:
+    iO3 = (nat_solute + 3*(iw-1))*3 + 1
 
     do ia = 1, 3
       ! for every atom of the current water molecule:
@@ -15253,6 +15662,13 @@ subroutine nonbon2_ww
         ! X-O
         j    = nbww(ip)
         j3   = j*3-3
+        if (apply_rcut) then
+          d2oo = (x(j3+1) - x(iO3))**2 + (x(j3+2) - x(iO3+1))**2 + (x(j3+3) - x(iO3+2))**2
+          if (d2oo > rcww2) then
+            ip = ip + 1
+            cycle
+          end if
+        end if
         iacj = iac(j)
         iLJ  = ljcod(iac(i),iac(j))
         aLJ  = iaclib(iaci)%avdw(iLJ)+iaclib(iacj)%avdw(iLJ)
@@ -15511,11 +15927,14 @@ subroutine nonbond_pp
   real(8)                                         :: Vela,V_aa,V_ba,dva
   real(8)                                         :: dx1b,dx2b,dx3b,r2b,rb,r6b
   real(8)                                         :: Velb,V_ab,V_bb,dvb
+  real(8)                                         :: mska,mskb
+  logical                                         :: apply_rcut
 
   ! global variables used:
 
   !  x, crg, el14_scale, iaclib, d, E,
 
+  apply_rcut = (.not. use_PBC .and. verlet_skin > 0.0_8)
 
   do ip = 1, nbpp_pair - 1, 2
     ! for every second pair (two parallel runs to improve performance):
@@ -15559,6 +15978,18 @@ subroutine nonbond_pp
 
     dva   = r2a*( -Vela -12.*V_aa +6.*V_ba )
     dvb   = r2b*( -Velb -12.*V_ab +6.*V_bb )
+    if (apply_rcut) then
+      mska = pp_verlet_mask(ip)
+      mskb = pp_verlet_mask(ip+1)
+      Vela = Vela * mska
+      Velb = Velb * mskb
+      V_aa = V_aa * mska
+      V_ba = V_ba * mska
+      V_ab = V_ab * mskb
+      V_bb = V_bb * mskb
+      dva  = dva * mska
+      dvb  = dvb * mskb
+    end if
 
     ! update d
     d(pa%i*3-2) = d(pa%i*3-2) - dva*dx1a
@@ -15586,25 +16017,27 @@ subroutine nonbond_pp
     dx1a  = x(pa%j*3-2) - x(pa%i*3-2)
     dx2a  = x(pa%j*3-1) - x(pa%i*3-1)
     dx3a  = x(pa%j*3-0) - x(pa%i*3-0)
-    r2a   = 1./(dx1a*dx1a + dx2a*dx2a + dx3a*dx3a)
-    ra   = sqrt(r2a)
-    r6a   = r2a*r2a*r2a
+    if (.not. apply_rcut .or. pp_verlet_mask(ip) > 0.5_8) then
+      r2a   = 1./(dx1a*dx1a + dx2a*dx2a + dx3a*dx3a)
+      ra   = sqrt(r2a)
+      r6a   = r2a*r2a*r2a
 
-    Vela  = crg(pa%i)*crg(pa%j)*ra
-    if ( pa%LJcod .eq. 3 ) Vela = Vela*el14_scale
-    V_aa = r6a*r6a*iaclib(iac(pa%i))%avdw(pa%LJcod)*iaclib(iac(pa%j))%avdw(pa%LJcod)
-    V_ba = r6a*iaclib(iac(pa%i))%bvdw(pa%LJcod)*iaclib(iac(pa%j))%bvdw(pa%LJcod)
-    dva   = r2a*( -Vela -12.*V_aa +6.*V_ba )
+      Vela  = crg(pa%i)*crg(pa%j)*ra
+      if ( pa%LJcod .eq. 3 ) Vela = Vela*el14_scale
+      V_aa = r6a*r6a*iaclib(iac(pa%i))%avdw(pa%LJcod)*iaclib(iac(pa%j))%avdw(pa%LJcod)
+      V_ba = r6a*iaclib(iac(pa%i))%bvdw(pa%LJcod)*iaclib(iac(pa%j))%bvdw(pa%LJcod)
+      dva   = r2a*( -Vela -12.*V_aa +6.*V_ba )
 
-    d(pa%i*3-2) = d(pa%i*3-2) - dva*dx1a
-    d(pa%i*3-1) = d(pa%i*3-1) - dva*dx2a
-    d(pa%i*3-0) = d(pa%i*3-0) - dva*dx3a
-    d(pa%j*3-2) = d(pa%j*3-2) + dva*dx1a
-    d(pa%j*3-1) = d(pa%j*3-1) + dva*dx2a
-    d(pa%j*3-0) = d(pa%j*3-0) + dva*dx3a
+      d(pa%i*3-2) = d(pa%i*3-2) - dva*dx1a
+      d(pa%i*3-1) = d(pa%i*3-1) - dva*dx2a
+      d(pa%i*3-0) = d(pa%i*3-0) - dva*dx3a
+      d(pa%j*3-2) = d(pa%j*3-2) + dva*dx1a
+      d(pa%j*3-1) = d(pa%j*3-1) + dva*dx2a
+      d(pa%j*3-0) = d(pa%j*3-0) + dva*dx3a
 
-    E%pp%el  = E%pp%el + Vela 
-    E%pp%vdw = E%pp%vdw + V_aa - V_ba 
+      E%pp%el  = E%pp%el + Vela 
+      E%pp%vdw = E%pp%vdw + V_aa - V_ba 
+    end if
   end if
 
 end subroutine nonbond_pp
@@ -15752,12 +16185,18 @@ subroutine nonbond_pw
   integer                                         :: ip,i,j,i3,j3,iaci,iacj,iLJ
   real(8)                                         :: aLJ,bLJ,dx1,dx2,dx3,r2,r,r6,r12
   real(8)                                         :: Vel,V_a,V_b,dv
+  logical                                         :: apply_rcut
 
   ! global variables used:
   !  iac, crg, iaclib, x, d, E
 
+  apply_rcut = (.not. use_PBC .and. verlet_skin > 0.0_8)
+
   do ip = 1, nbpw_pair
     ! for every assigned pair:
+    if (apply_rcut) then
+      if (pw_verlet_mask(ip) == 0.0_8) cycle
+    end if
 
     i    = nbpw(ip)%i
     j    = nbpw(ip)%j
@@ -16686,7 +17125,7 @@ subroutine nonbond_qw_3atom
   real(8)                           :: V_a1,V_b1, V_a2, V_b2, V_a3, V_b3,r6_1_sc,r6_2_sc,r6_3_sc,r6_1_hc,r6_2_hc,r6_3_hc
   real(8), save                     :: a1(2), b1(2), a2(2), b2(2), a3(2), b3(2)
   integer, save                     :: iac1, iac2, iac3
-  real, save                        :: crg1, crg2, crg3
+  real(8), save                     :: crg1, crg2, crg3
   ! global variables used:
   !  iqseq, iac, crg, x, nstates, qvdw_flag, iaclib, qiac, qavdw, qbvdw, qcrg, el14_scale, EQ, d, nat_solute
 
@@ -16818,7 +17257,7 @@ subroutine nonbond_qw_3atom_box
   real(8)                           :: boxshiftx, boxshifty, boxshiftz, dx, dy, dz
   real(8), save                     :: a1(2), b1(2), a2(2), b2(2), a3(2), b3(2)
   integer, save                     :: iac1, iac2, iac3
-  real, save                        :: crg1, crg2, crg3
+  real(8), save                     :: crg1, crg2, crg3
   ! global variables used:
   !  iqseq, iac, crg, x, nstates, qvdw_flag, iaclib, qiac, qavdw, qbvdw, qcrg, el14_scale, EQ, d, nat_solute
 
@@ -16961,13 +17400,14 @@ subroutine nonbond_ww_spc
    ! local variables
   integer                                         :: iw,ip,i,j,i3,j3, ia
   integer                                         :: ipstart
-  real(8)                                         :: rOX, rH1X, rH2X, r2
+  real(8)                                         :: rOX, rH1X, rH2X, r2, rcww2
   real(8)                                         :: dxOX,  dyOX,  dzOX
   real(8)                                         :: dxH1X, dyH1X, dzH1X
   real(8)                                         :: dxH2X, dyH2X, dzH2X
   real(8)                                         :: Vel,V_a,V_b,dv
   real(8), save                                   :: A_OO, B_OO
   integer                                         ::      iac_ow, iac_hw
+  logical                                         :: apply_rcut
 
   ! global variables used:
   !  iaclib, nat_solute, x, crg_ow, E, d, crg_hw
@@ -16982,6 +17422,8 @@ subroutine nonbond_ww_spc
   end if
 
   ipstart = 1
+  apply_rcut = (verlet_skin > 0.0_8)
+  rcww2 = Rcww * Rcww
 
   do iw = calculation_assignment%ww%start, calculation_assignment%ww%end
     ip = ipstart
@@ -16997,6 +17439,10 @@ subroutine nonbond_ww_spc
       dyOX = x((j3+1))-x((i3+1))
       dzOX = x((j3+2))-x((i3+2))
       rOX = dxOX*dxOX+dyOX*dyOX+dzOX*dzOX
+      if (apply_rcut .and. rOX > rcww2) then
+        ip = ip + 1
+        cycle
+      end if
       ! O-H1 (X=H1)
       j3 = j3 + 3
 
@@ -17455,7 +17901,7 @@ subroutine nonbond_3atomsolvent
    ! local variables
   integer                                         :: iw,ip,i,j,i3,j3, ia
   integer                                         :: ipstart
-  real(8)                                         :: r1X, r2X, r3X, r2
+  real(8)                                         :: r1X, r2X, r3X, r2, rcww2
   real(8)                                         :: dx1X,  dy1X,  dz1X
   real(8)                                         :: dx2X, dy2X, dz2X
   real(8)                                         :: dx3X, dy3X, dz3X
@@ -17464,6 +17910,7 @@ subroutine nonbond_3atomsolvent
   real(8), save                                   :: A_22, B_22, A_23, B_23, A_33, B_33
   real, save                                      :: crg1, crg2, crg3
   integer                                         :: iac1, iac2, iac3
+  logical                                         :: apply_rcut
 
   ! global variables used:
   !  iaclib, nat_solute, x, E, d
@@ -17503,6 +17950,8 @@ subroutine nonbond_3atomsolvent
   end if
 
   ipstart = 1
+  apply_rcut = (verlet_skin > 0.0_8)
+  rcww2 = Rcww * Rcww
 
   do iw = calculation_assignment%ww%start, calculation_assignment%ww%end
     ip = ipstart
@@ -17518,6 +17967,10 @@ subroutine nonbond_3atomsolvent
       dy1X = x((j3+1))-x((i3+1))
       dz1X = x((j3+2))-x((i3+2))
       r1X = dx1X*dx1X+dy1X*dy1X+dz1X*dz1X
+      if (apply_rcut .and. r1X > rcww2) then
+        ip = ip + 1
+        cycle
+      end if
       ! 1-2
       j3 = j3 + 3
       dx2X = x((j3  ))-x((i3  ))
@@ -18874,12 +19327,28 @@ subroutine pot_energy_nonbonds(calc_energy)
 
   else !simulation sphere SBC
 
+    if (.not. neq_q_only_eval .and. verlet_skin > 0.0_8) then
+      call update_verlet_cgp_masks
+    end if
+
     select case(ivdw_rule)
       case(VDW_GEOMETRIC)
         if (.not. neq_q_only_eval) then
           if (fast_nonbond) then
-            call nonbond_pp_fast(x, d, 3*natom, E%pp%el, E%pp%vdw, do_energy, nb_mixed_precision)
-            call nonbond_pw_fast(x, d, 3*natom, E%pw%el, E%pw%vdw, do_energy, nb_mixed_precision)
+            if (verlet_skin > 0.0_8 .and. nbpp_pair > 0) then
+              call nonbond_pp_fast(x, d, 3*natom, E%pp%el, E%pp%vdw, do_energy, nb_mixed_precision, &
+                                   pp_verlet_mask, .true.)
+            else
+              call nonbond_pp_fast(x, d, 3*natom, E%pp%el, E%pp%vdw, do_energy, nb_mixed_precision, &
+                                   verlet_mask_dummy, .false.)
+            end if
+            if (verlet_skin > 0.0_8 .and. nbpw_pair > 0) then
+              call nonbond_pw_fast(x, d, 3*natom, E%pw%el, E%pw%vdw, do_energy, nb_mixed_precision, &
+                                   pw_verlet_mask, .true.)
+            else
+              call nonbond_pw_fast(x, d, 3*natom, E%pw%el, E%pw%vdw, do_energy, nb_mixed_precision, &
+                                   verlet_mask_dummy, .false.)
+            end if
           else
             call nonbond_pp
             call nonbond_pw
@@ -18898,7 +19367,8 @@ subroutine pot_energy_nonbonds(calc_energy)
             !use the optimized SPC routine when possible
             if (.not. neq_q_only_eval) then
               if (fast_nonbond) then
-                call nonbond_ww_spc_fast(x, d, 3*natom, nat_solute, E%ww%el, E%ww%vdw, do_energy, nb_mixed_precision)
+                call nonbond_ww_spc_fast(x, d, 3*natom, nat_solute, E%ww%el, E%ww%vdw, &
+                                         do_energy, nb_mixed_precision, Rcww, verlet_skin > 0.0_8)
               else
                 call nonbond_ww_spc
               end if
@@ -18920,7 +19390,13 @@ subroutine pot_energy_nonbonds(calc_energy)
       case(VDW_ARITHMETIC)
         if (.not. neq_q_only_eval) then
           if (fast_nonbond) then
-            call nonbond_pp_fast(x, d, 3*natom, E%pp%el, E%pp%vdw, do_energy, nb_mixed_precision)
+            if (verlet_skin > 0.0_8 .and. nbpp_pair > 0) then
+              call nonbond_pp_fast(x, d, 3*natom, E%pp%el, E%pp%vdw, do_energy, nb_mixed_precision, &
+                                   pp_verlet_mask, .true.)
+            else
+              call nonbond_pp_fast(x, d, 3*natom, E%pp%el, E%pp%vdw, do_energy, nb_mixed_precision, &
+                                   verlet_mask_dummy, .false.)
+            end if
           else
             call nonbon2_pp
           end if
@@ -18929,19 +19405,28 @@ subroutine pot_energy_nonbonds(calc_energy)
         if(natom > nat_solute) then !if any solvent
           if (.not. neq_q_only_eval) then
             if (fast_nonbond) then
-              call nonbond_pw_fast(x, d, 3*natom, E%pw%el, E%pw%vdw, do_energy, nb_mixed_precision)
+              if (verlet_skin > 0.0_8 .and. nbpw_pair > 0) then
+                call nonbond_pw_fast(x, d, 3*natom, E%pw%el, E%pw%vdw, do_energy, nb_mixed_precision, &
+                                     pw_verlet_mask, .true.)
+              else
+                call nonbond_pw_fast(x, d, 3*natom, E%pw%el, E%pw%vdw, do_energy, nb_mixed_precision, &
+                                     verlet_mask_dummy, .false.)
+              end if
             else
               call nonbon2_pw
             end if
           end if
           if(lambda_dependent_softcore()) then
             call nonbon2_qw_softcore
+          elseif(fast_nonbond .and. solvent_type == SOLVENT_SPC .and. qvdw_flag .and. nstates == 2) then
+            call nonbon2_qw_spc2
           else
             call nonbon2_qw !no SPC-specific optimized routines here
           end if
           if (.not. neq_q_only_eval) then
             if (fast_nonbond .and. solvent_type == SOLVENT_SPC) then
-              call nonbond_ww_spc_fast(x, d, 3*natom, nat_solute, E%ww%el, E%ww%vdw, do_energy, nb_mixed_precision)
+              call nonbond_ww_spc_fast(x, d, 3*natom, nat_solute, E%ww%el, E%ww%vdw, &
+                                       do_energy, nb_mixed_precision, Rcww, verlet_skin > 0.0_8)
             else
               call nonbon2_ww
             end if
@@ -19200,7 +19685,7 @@ subroutine prep_sim
     select case (solvent_type)
       case (SOLVENT_SPC, SOLVENT_3ATOM)
         crg_ow = crg(nat_solute+1)
-        crg_hw = -crg_ow/2.0
+        crg_hw = -crg_ow/2.0_8
       case(SOLVENT_GENERAL)
         !add appropriate code here
         call die('Topology contains mixed or non-3-atomic solvent. This feature is not implemented yet.')
@@ -22236,6 +22721,79 @@ subroutine neq_abfe_step_work(step_idx)
   neq_lam_elec  = saved_lam_elec
   neq_lam_vdw   = saved_lam_vdw
 end subroutine neq_abfe_step_work
+
+
+#ifdef Q_DEBUG_FORCES
+subroutine dump_debug_forces(fname)
+  character(len=*), intent(in) :: fname
+  integer :: fu
+
+  open(newunit=fu, file=trim(fname), form='unformatted', access='stream', status='replace')
+  write(fu) d(1:nat3)
+  close(fu)
+end subroutine dump_debug_forces
+#endif
+
+integer function find_atom_residue(atom_idx) result(res_idx)
+  integer, intent(in) :: atom_idx
+  integer :: r
+
+  res_idx = 0
+  if (.not. allocated(res) .or. nres <= 0 .or. atom_idx <= 0) return
+  do r = 1, nres
+    if (res(r)%start > atom_idx) exit
+    res_idx = r
+  end do
+end function find_atom_residue
+
+
+subroutine format_lincs_failure(prefix, constraint_id, rel_error, message)
+  character(len=*), intent(in) :: prefix
+  integer, intent(in) :: constraint_id
+  real(8), intent(in) :: rel_error
+  character(len=*), intent(out) :: message
+
+  integer :: ia, ja, r_i, r_j
+  character(len=16) :: aname_i, aname_j, rname_i, rname_j
+  character(len=128) :: detail
+
+  call lincs_constraint_atoms(constraint_id, ia, ja)
+  if (ia > 0 .and. ja > 0) then
+    aname_i = '?'
+    aname_j = '?'
+    if (allocated(iac) .and. allocated(tac)) then
+      if (ia <= size(iac) .and. iac(ia) >= 1 .and. iac(ia) <= size(tac)) then
+        aname_i = trim(adjustl(tac(iac(ia))))
+      end if
+      if (ja <= size(iac) .and. iac(ja) >= 1 .and. iac(ja) <= size(tac)) then
+        aname_j = trim(adjustl(tac(iac(ja))))
+      end if
+    end if
+    r_i = find_atom_residue(ia)
+    r_j = find_atom_residue(ja)
+    if (r_i > 0) then
+      write(rname_i, '(a,":",i0)') trim(adjustl(res(r_i)%name)), r_i
+    else
+      rname_i = '?'
+    end if
+    if (r_j > 0) then
+      write(rname_j, '(a,":",i0)') trim(adjustl(res(r_j)%name)), r_j
+    else
+      rname_j = '?'
+    end if
+    write(detail, '(a,i0,a,a,1x,a,a,i0,a,a,1x,a,a)') ' (atoms ', ia, ' [', trim(aname_i), &
+      trim(rname_i), '] - ', ja, ' [', trim(aname_j), trim(rname_j), '])'
+  else
+    detail = ''
+  end if
+
+  if (rel_error >= 0.0d0) then
+    write(message, '(a,1x,i0,a,a,es12.4)') trim(prefix), constraint_id, trim(detail), &
+      '; maximum relative error = ', rel_error
+  else
+    write(message, '(a,1x,i0,a)') trim(prefix), constraint_id, trim(detail)
+  end if
+end subroutine format_lincs_failure
 
 
 end module md

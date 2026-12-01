@@ -104,7 +104,7 @@ module topo
   real(8), allocatable             :: xtop(:)                 ! topology/coordinates
   integer(tiny), allocatable       :: iac(:)                  ! integer atom codes
   logical, allocatable             :: heavy(:)                ! boolean flag, true if atom >= he
-  real, allocatable                :: crg(:)                  ! charges
+  real(8), allocatable             :: crg(:)                  ! charges
   integer(ai), allocatable         :: cgpatom(:)              ! charge groups
   integer, parameter               :: solvent_spc=0, solvent_3atom=1, solvent_general=2
   integer                          :: solvent_type
@@ -391,7 +391,7 @@ subroutine topo_reallocate(oldatoms, atoms, waters)
   !locals
   integer                          :: oldbonds, bonds
   integer                          :: oldangles, angles
-  real, allocatable                :: r4temp(:)
+  real(8), allocatable             :: r8temp(:)
   integer(1), allocatable          :: i1temp(:)
   type(BOND_TYPE), allocatable     :: bndtemp(:)
   type(ANG_TYPE), allocatable      :: angtemp(:)
@@ -421,18 +421,18 @@ subroutine topo_reallocate(oldatoms, atoms, waters)
   ang(1:oldangles) = angtemp(1:oldangles)
   deallocate(angtemp)
 
-  allocate(r4temp(oldatoms), stat=alloc_status)
+  allocate(r8temp(oldatoms), stat=alloc_status)
   call topo_check_alloc('reallocating atom arrays')
 
   !realloc. crg
-  r4temp(1:oldatoms) = crg(1:oldatoms)
+  r8temp(1:oldatoms) = crg(1:oldatoms)
   deallocate(crg)
   allocate(crg(atoms), stat=alloc_status)
   call topo_check_alloc('reallocating atom arrays')
-  crg(1:oldatoms) = r4temp(1:oldatoms)
+  crg(1:oldatoms) = r8temp(1:oldatoms)
 
   !done with real's
-  deallocate(r4temp)
+  deallocate(r8temp)
   allocate(i1temp(oldatoms), stat=alloc_status)
   call topo_check_alloc('reallocating atom arrays')
 
@@ -1090,7 +1090,7 @@ subroutine topo_save(name)
   !locals
   integer                          :: i, j, u, ig, si
   integer(1), allocatable          :: temp_list(:,:)
-  real                             :: crgtot
+  real(8)                             :: crgtot
 
 10 format(a, t29,': ')
 20 format(i6)
@@ -1203,10 +1203,10 @@ subroutine topo_save(name)
   ! --- CHARGES
   write(*, 10, advance='no') 'charges'
   write(u, '(i8,a)') nat_pro, ' = No. of atomic charges'
-  if(nat_pro >0) write(u, '(10(f7.4,1x))') crg(1:nat_pro)
+  if(nat_pro >0) write(u, '(10(f10.6,1x))') crg(1:nat_pro)
   write(*, 20) nat_pro
 
-  crgtot = 0.0
+  crgtot = 0.0_8
   if (use_PBC) then
     do i = 1, nat_solute
       crgtot = crgtot + crg(i)
