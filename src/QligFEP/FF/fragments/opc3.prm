@@ -1,0 +1,44 @@
+*---- QligFEP provenance -------------------------------------------------------
+* Generated : by QligFEP 2.1.0, git 70c11830e28d (uncommitted changes)
+* Generator : scripts/build_opc3_fragments.py
+* Date      : 2026-12-01, 14:55:20 UTC
+* ForceField: openff-3.0.0-rc1.offxml
+* OFFXML_SHA256: e9fc46e05019ee03514529931494f2079eccb436becfd0f5b164f35f8f6f5c62
+* Toolkit   : 0.19.0
+* Interchange: 0.5.5
+* NAGL      : 0.6.1
+* NAGL_Model: none (LibraryCharges only for water/ions)
+
+[options]
+name                           Q-OpenFF-OPC3-fragments
+type                           AMBER
+vdw_rule                       arithmetic
+scale_14                       0.833333
+coulomb_constant               332.0637
+switch_atoms                   off
+improper_potential             periodic
+improper_definition            explicit
+
+[atom_types]
+* tac              R*1        R*2     epsilon1        R*3   epsilon2&3       mass
+HW            0.000000        0.0   0.00000000   0.000000  0.000000000   1.007947 ! epsilon=0 in OFFXML -> R*=0 for Q SOLVENT_SPC
+OW            1.781499        0.0   0.16340600   1.781499  0.081703000  15.999430
+LIT           1.270000        0.0   0.00325650   1.270000  0.001628250   6.941200 ! Li+
+SOD           1.469000        0.0   0.03012160   1.469000  0.015060800  22.989769 ! Na+
+POT           1.703000        0.0   0.14021803   1.703000  0.070109015  39.098310 ! K+
+RUB           1.800000        0.0   0.21312875   1.800000  0.106564375  85.467830 ! Rb+
+CES           1.965000        0.0   0.35762995   1.965000  0.178814975 132.905452 ! Cs+
+FLU           1.818000        0.0   0.22795460   1.818000  0.113977300  18.998403 ! F-
+CHL           2.306000        0.0   0.64226672   2.306000  0.321133360  35.453200 ! Cl-
+BRM           2.501000        0.0   0.76074098   2.501000  0.380370490  79.904100 ! Br-
+IOD           2.780000        0.0   0.87175814   2.780000  0.435879070 126.904473 ! I-
+
+[bonds]
+* i            j            k_b        r_0
+HW           HW             1106.0   1.598507 ! H-H constraint for SETTLE
+HW           OW             1106.0   0.978882 ! O-H constraint for SETTLE
+
+[angles]
+* i            j            k            k_a        theta_0
+HW           HW           OW                0.0  35.264421 ! closed-triangle H-H-O (k=0)
+HW           OW           HW              200.0 109.471159

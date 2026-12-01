@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from typing import Any, Literal, Mapping
 
 import numpy as np
@@ -306,12 +307,116 @@ TIP3P_CHARMM = WaterModel(
     ions=_TIP3P_CHARMM_IONS,
 )
 
+# OPC3 (Izadi, Anandakrishnan, Onufriev, J. Phys. Chem. Lett. 2014, 5, 3863) and
+# Sengupta et al. (JCIM 2021, 61, 869) ionslm_126_opc3 monovalent ions from
+# openff-3.0.0-rc1.offxml (verified by scripts/build_opc3_fragments.py --check).
+_OPC3_IONS: dict[str, IonParameters] = {
+    "Li+": IonParameters(
+        symbol="Li+",
+        q_name="LIT",
+        charge=1.0,
+        mass=6.941200,
+        r_star=1.270000,
+        eps=0.00325650,
+    ),
+    "Na+": IonParameters(
+        symbol="Na+",
+        q_name="SOD",
+        charge=1.0,
+        mass=22.989769,
+        r_star=1.469000,
+        eps=0.03012160,
+    ),
+    "K+": IonParameters(
+        symbol="K+",
+        q_name="POT",
+        charge=1.0,
+        mass=39.098310,
+        r_star=1.703000,
+        eps=0.14021803,
+    ),
+    "Rb+": IonParameters(
+        symbol="Rb+",
+        q_name="RUB",
+        charge=1.0,
+        mass=85.467830,
+        r_star=1.800000,
+        eps=0.21312875,
+    ),
+    "Cs+": IonParameters(
+        symbol="Cs+",
+        q_name="CES",
+        charge=1.0,
+        mass=132.905452,
+        r_star=1.965000,
+        eps=0.35762995,
+    ),
+    "F-": IonParameters(
+        symbol="F-",
+        q_name="FLU",
+        charge=-1.0,
+        mass=18.998403,
+        r_star=1.818000,
+        eps=0.22795460,
+    ),
+    "Cl-": IonParameters(
+        symbol="Cl-",
+        q_name="CHL",
+        charge=-1.0,
+        mass=35.453200,
+        r_star=2.306000,
+        eps=0.64226672,
+    ),
+    "Br-": IonParameters(
+        symbol="Br-",
+        q_name="BRM",
+        charge=-1.0,
+        mass=79.904100,
+        r_star=2.501000,
+        eps=0.76074098,
+    ),
+    "I-": IonParameters(
+        symbol="I-",
+        q_name="IOD",
+        charge=-1.0,
+        mass=126.904473,
+        r_star=2.780000,
+        eps=0.87175814,
+    ),
+}
+
+_OPC3_R_OH = 0.978882
+_OPC3_R_HH = 1.598507
+_OPC3_ANGLE_HOH = math.degrees(2.0 * math.asin(_OPC3_R_HH / (2.0 * _OPC3_R_OH)))
+
+OPC3 = WaterModel(
+    id="OPC3",
+    name="OPC3",
+    resname="HOH",
+    atom_names=("O", "H1", "H2"),
+    atom_types=("OW", "HW"),
+    q_O=-0.89517,
+    q_H=0.447585,
+    r_OH=_OPC3_R_OH,
+    r_HH=_OPC3_R_HH,
+    angle_HOH=_OPC3_ANGLE_HOH,
+    lj_rule="arithmetic",
+    o_lj={"r_star": 1.781499, "eps": 0.163406, "mass": 15.99943},
+    h_lj={"r_star": 0.0, "eps": 0.0, "mass": 1.007947},
+    k_bond=1106.0,
+    k_angle=200.0,
+    angle_HHO=(180.0 - _OPC3_ANGLE_HOH) / 2.0,
+    dielectric=78.4,
+    ions=_OPC3_IONS,
+)
+
 WATER_MODELS: dict[str, WaterModel] = {
     "TIP3P": TIP3P_JC,
     "TIP3P_JC": TIP3P_JC,
     "TIP3P_OPLS": TIP3P_OPLS,
     "TIP3P_OPLS_OW": TIP3P_OPLS_OW,
     "TIP3P_CHARMM": TIP3P_CHARMM,
+    "OPC3": OPC3,
 }
 
 
@@ -328,7 +433,7 @@ def get_water_model(name: str) -> WaterModel:
 
 def list_water_models() -> tuple[str, ...]:
     """Return canonical registered water-model identifiers."""
-    return ("TIP3P_JC", "TIP3P_OPLS", "TIP3P_OPLS_OW", "TIP3P_CHARMM")
+    return ("TIP3P_JC", "TIP3P_OPLS", "TIP3P_OPLS_OW", "TIP3P_CHARMM", "OPC3")
 
 
 __all__ = [
@@ -338,6 +443,7 @@ __all__ = [
     "TIP3P_OPLS",
     "TIP3P_OPLS_OW",
     "TIP3P_CHARMM",
+    "OPC3",
     "WATER_MODELS",
     "get_water_model",
     "list_water_models",
