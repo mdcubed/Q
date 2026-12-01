@@ -54,8 +54,10 @@ from .setup import (
     render_scratch_preamble,
     render_scratch_sync,
     resolve_eq_stage_md_params,
+    validate_thermostat_options,
     validate_timestep_and_perf,
 )
+from ..templates.md_template import derive_window_seed
 from .restraint_math import (
     KB_KCAL,
     BoreschParams,
@@ -494,6 +496,8 @@ class QNEQABFEConfig:
     hmr_mass: float = 0.0
     fast_nonbond: Literal["on", "off"] | None = None
     nb_precision: Literal["double", "mixed"] | None = None
+    thermostat: Literal["berendsen", "csvr"] | None = None
+    tau_t: float | None = None
     compact_outputs: bool | None = None
     scratch_dir: str | None = None
     random_seed: int = 42
@@ -556,6 +560,7 @@ class QNEQABFEConfig:
             self.nb_precision,
             self.interval_non_bond,
         )
+        self.thermostat, self.tau_t = validate_thermostat_options(self.thermostat, self.tau_t)
         if self.cluster not in CLUSTER_DICT:
             raise ValueError(f"Unknown cluster {self.cluster!r}; expected one of {sorted(CLUSTER_DICT)}")
         if self.n_switches < 1:
@@ -746,9 +751,16 @@ class QNEQABFESetup:
         neq_abfe_block: str = "",
         charge_changing_solvent: bool = True,
         interval_non_bond: int | None = None,
+        thermostat: str | None = None,
+        random_seed: int | str | None = None,
     ) -> str:
         constrain_h = "on" if self.cfg.timestep != "1fs" and not is_eq1 else "off"
-        excl_thermo_line = "excluded_thermostat       none\n" if float(stepsize) > 2.0 else ""
+        thermo_line = f"thermostat                {thermostat}\n" if thermostat is not None else ""
+        if float(stepsize) > 2.0:
+            excl_mode = "separate" if thermostat == "csvr" else "none"
+            excl_thermo_line = f"excluded_thermostat       {excl_mode}\n"
+        else:
+            excl_thermo_line = ""
         hmr_line = (
             f"hmr_mass                  {self.cfg.hmr_mass}\n"
             f"hmr_qatoms                on\n"
@@ -766,9 +778,13 @@ class QNEQABFESetup:
             else ""
         )
         if is_eq1:
-            eq_start = "random_seed               SEED_VAR\ninitial_temperature       1\n"
+            seed_tok = random_seed if random_seed is not None else "SEED_VAR"
+            eq_start = f"random_seed               {seed_tok}\ninitial_temperature       1\n"
         elif initial_temp is not None:
-            eq_start = f"random_seed               SEED_VAR\ninitial_temperature       {initial_temp}\n"
+            seed_tok = random_seed if random_seed is not None else "SEED_VAR"
+            eq_start = f"random_seed               {seed_tok}\ninitial_temperature       {initial_temp}\n"
+        elif random_seed is not None:
+            eq_start = f"random_seed               {random_seed}\n"
         else:
             eq_start = ""
         ene_int = f"energy                    {self.cfg.interval_energy}\n" if energy_file else ""
@@ -807,7 +823,7 @@ class QNEQABFESetup:
             f"constraint_algorithm      lincs settle\n"
             f"lrf                       on\n"
             f"separate_scaling          on\n"
-            f"{excl_thermo_line}{hmr_line}{fast_nb_line}{nb_prec_line}\n"
+            f"{thermo_line}{excl_thermo_line}{hmr_line}{fast_nb_line}{nb_prec_line}\n"
             f"[cut-offs]\n"
             f"solute_solvent            10\n"
             f"solute_solute             10\n"
@@ -976,6 +992,12 @@ class QNEQABFESetup:
                 'sed -i "s/T_VAR/$temperature/g" *.inp',
                 'sed -i "s/FEP_VAR/FEP1.fep/g" *.inp',
                 'sed -i "s/SEED_VAR/$seed/g" eq1.inp',
+                'for inp_f in *.inp; do',
+                '    [ "$inp_f" = "eq1.inp" ] && continue',
+                '    if grep -q \'^random_seed[[:space:]]\' "$inp_f" 2>/dev/null; then',
+                '        awk -v rep="$run_num" -v rseed="$seed" \'/^random_seed[[:space:]]+/ { if (rep > 1) { val = (($2 + (rep - 1) * 1000003 + rseed * 7919) % 2147483646) + 1; printf "random_seed               %d\\n", val; next } } {print}\' "$inp_f" > "$inp_f.tmp" && mv "$inp_f.tmp" "$inp_f"',
+                '    fi',
+                'done',
                 "",
             ]
         )
@@ -1277,7 +1299,22 @@ class QNEQABFESetup:
                 eq_seq = f"{lig_serials[0]:<6d} {lig_serials[-1]:<6d} 10.0 0  0"
                 if eff_seq:
                     eq_seq = f"{eq_seq}\n{eff_seq}"
-            eq_dt, eq_bc, eq_nb = resolve_eq_stage_md_params(self.cfg.timestep, idx_eq)
+            eq_dt, eq_bc, eq_nb = resolve_eq_stage_md_params(
+                self.cfg.timestep,
+                idx_eq,
+                thermostat=self.cfg.thermostat if idx_eq == 5 else None,
+                tau_t=self.cfg.tau_t if idx_eq == 5 else None,
+            )
+            eq_thermo = (
+                self.cfg.thermostat
+                if idx_eq == 5
+                else ("berendsen" if self.cfg.thermostat is not None else None)
+            )
+            eq_seed = (
+                derive_window_seed(1, 0, self.cfg.random_seed)
+                if (idx_eq == 5 and self.cfg.thermostat == "csvr")
+                else None
+            )
             txt = self._render_md_inp(
                 steps=s_eq,
                 stepsize=eq_dt,
@@ -1294,15 +1331,27 @@ class QNEQABFESetup:
                 boresch_line=boresch_line,
                 seq_restraints=eq_seq,
                 charge_changing_solvent=has_ligand,
+                thermostat=eq_thermo,
+                random_seed=eq_seed,
             )
             (inputdir / f"eq{idx_eq}.inp").write_text(txt)
             eq_stems.append(f"eq{idx_eq}")
 
+        prod_bc = (
+            self.cfg.tau_t
+            if self.cfg.tau_t is not None
+            else (100.0 if self.cfg.thermostat == "csvr" else 10.0)
+        )
+        prod_seed = (
+            derive_window_seed(1, 1, self.cfg.random_seed)
+            if self.cfg.thermostat == "csvr"
+            else None
+        )
         prod_txt = self._render_md_inp(
             steps=self.cfg.eq_prod_steps,
             stepsize=stepsize,
             temperature="T_VAR",
-            bath_coupling=10.0,
+            bath_coupling=prod_bc,
             lambda1=lambda1,
             lambda2=lambda2,
             final_file="eq_prod.re",
@@ -1315,6 +1364,8 @@ class QNEQABFESetup:
             boresch_line=boresch_line,
             seq_restraints=eff_seq,
             charge_changing_solvent=has_ligand,
+            thermostat=self.cfg.thermostat,
+            random_seed=prod_seed,
         )
         (inputdir / "eq_prod.inp").write_text(prod_txt)
         eq_stems.append("eq_prod")
@@ -1382,11 +1433,16 @@ class QNEQABFESetup:
         )
 
         stepsize = TIMESTEP_FS[self.cfg.timestep]
+        switch_bc = (
+            self.cfg.tau_t
+            if self.cfg.tau_t is not None
+            else (100.0 if self.cfg.thermostat == "csvr" else 10.0)
+        )
         inp_txt = self._render_md_inp(
             steps=self.cfg.switch_steps,
             stepsize=stepsize,
             temperature="T_VAR",
-            bath_coupling=10.0,
+            bath_coupling=switch_bc,
             lambda1=l1,
             lambda2=l2,
             final_file="switch.re",
@@ -1400,6 +1456,7 @@ class QNEQABFESetup:
             seq_restraints=seq_restraints,
             neq_abfe_block=neq_block,
             charge_changing_solvent=True,
+            thermostat=self.cfg.thermostat,
         )
         (inputdir / "switch.inp").write_text(inp_txt)
         script_path = self._write_neq_array_script(switch_dir, leg_name, direction, eq_source_dir)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Literal
 
@@ -285,14 +286,24 @@ def _validate_perf_options(
     hmr_mass: float,
     fast_nonbond: str | None,
     nb_precision: str | None,
-) -> str | None:
+    thermostat: str | None = None,
+    tau_t: float | None = None,
+) -> tuple[str | None, str | None, float | None]:
     if timestep not in {"1fs", "2fs", "3fs", "4fs"}:
         raise ValueError(f"Unsupported timestep: {timestep!r}")
     if timestep in {"3fs", "4fs"} and hmr_mass <= 0.0:
         raise ValueError(f"timestep={timestep!r} requires hmr_mass > 0.0 (e.g. 2.5 for 3fs, 3.024 for 4fs)")
+    if thermostat is not None:
+        thermostat = thermostat.strip().lower()
+        if thermostat not in {"berendsen", "csvr"}:
+            raise ValueError(f"Unsupported thermostat: {thermostat!r}")
+    if tau_t is not None:
+        tau_t = float(tau_t)
+        if not math.isfinite(tau_t) or tau_t <= 0.0:
+            raise ValueError(f"tau_t must be positive and finite, got {tau_t!r}")
     if fast_nonbond != "off" and nb_precision is None:
-        return "double"
-    return nb_precision
+        return "double", thermostat, tau_t
+    return nb_precision, thermostat, tau_t
 
 
 def get_resfep_equilibration_configs(
@@ -303,11 +314,13 @@ def get_resfep_equilibration_configs(
     hmr_mass: float = 0.0,
     fast_nonbond: Literal["on", "off"] | None = None,
     nb_precision: Literal["double", "mixed"] | None = None,
+    thermostat: Literal["berendsen", "csvr"] | None = None,
+    tau_t: float | None = None,
 ) -> list[EquilibrationConfig]:
     """Return the QresFEP equilibration configurations.
 
     Args:
-        timestep: Production timestep ("1fs", "2fs", or "4fs"); only eq5 follows it.
+        timestep: Production timestep ("1fs", "2fs", "3fs", or "4fs"); only eq5 follows it.
         shell_radius: Inner radius of the restrained boundary shell.
         eq5_steps: Length of the final equilibration in steps.
         separate_scaling: Scale solute and solvent independently.
@@ -315,19 +328,26 @@ def get_resfep_equilibration_configs(
         fast_nonbond: Q6 [MD] fast_nonbond ("on"/"off", or None to omit).
         nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None; defaults to
             "double" unless fast_nonbond="off").
+        thermostat: Thermostat for eq5 ("berendsen"/"csvr", or None to omit); eq1-eq4
+            heating always stays Berendsen.
+        tau_t: Thermostat relaxation time tau_T (fs) for eq5 (defaults to 100.0 for csvr,
+            10.0 for berendsen/None).
 
     Returns:
         List of EquilibrationConfig for eq1 through eq5.
     """
-    nb_precision = _validate_perf_options(timestep, hmr_mass, fast_nonbond, nb_precision)
+    nb_precision, thermostat, tau_t = _validate_perf_options(
+        timestep, hmr_mass, fast_nonbond, nb_precision, thermostat, tau_t
+    )
     steps, stepsize, constrain_hydrogens, eq5_non_bond = _RESFEP_EQ5_BY_TIMESTEP[timestep]
     if eq5_steps is not None:
         steps = int(eq5_steps)
+    eq5_bath_coupling = tau_t if tau_t is not None else (100.0 if thermostat == "csvr" else 10.0)
     eq5_params = dict(
         steps=steps,
         stepsize=stepsize,
         temperature="T_VAR",
-        bath_coupling=10.0,
+        bath_coupling=eq5_bath_coupling,
         constrain_hydrogens=constrain_hydrogens,
         interval_output=5,
         interval_non_bond=eq5_non_bond,
@@ -357,6 +377,9 @@ def get_resfep_equilibration_configs(
                     "hmr_qatoms": hmr_mass > 0.0,
                     "fast_nonbond": fast_nonbond,
                     "nb_precision": nb_precision,
+                    "thermostat": (
+                        thermostat if name == "eq5" else ("berendsen" if thermostat is not None else None)
+                    ),
                 },
                 shell_radius=shell_radius,
             ),
@@ -375,6 +398,8 @@ def get_equilibration_configs(
     hmr_mass: float = 0.0,
     fast_nonbond: Literal["on", "off"] | None = None,
     nb_precision: Literal["double", "mixed"] | None = None,
+    thermostat: Literal["berendsen", "csvr"] | None = None,
+    tau_t: float | None = None,
 ) -> list[EquilibrationConfig]:
     """Return equilibration configurations for the given timestep.
 
@@ -386,18 +411,24 @@ def get_equilibration_configs(
     - eq5: Final equilibration at target temperature (T_VAR)
 
     Args:
-        timestep: Simulation timestep ("1fs", "2fs", or "4fs")
+        timestep: Simulation timestep ("1fs", "2fs", "3fs", or "4fs")
         shell_radius: Spherical boundary radius
         minimize: Run FIRE minimization before eq1. Disabled by default.
         hmr_mass: Target hydrogen mass (amu) for HMR (0.0 disables).
         fast_nonbond: Q6 [MD] fast_nonbond ("on"/"off", or None to omit).
         nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None; defaults to
             "double" unless fast_nonbond="off").
+        thermostat: Thermostat for eq5 ("berendsen"/"csvr", or None to omit); eq1-eq4
+            heating always stays Berendsen.
+        tau_t: Thermostat relaxation time tau_T (fs) for eq5 (defaults to 100.0 for csvr,
+            10.0 for berendsen/None).
 
     Returns:
         List of EquilibrationConfig for eq1 through eq5
     """
-    nb_precision = _validate_perf_options(timestep, hmr_mass, fast_nonbond, nb_precision)
+    nb_precision, thermostat, tau_t = _validate_perf_options(
+        timestep, hmr_mass, fast_nonbond, nb_precision, thermostat, tau_t
+    )
     configs_by_ts = {"1fs": _CONFIGS_1FS, "2fs": _CONFIGS_2FS, "3fs": _CONFIGS_3FS, "4fs": _CONFIGS_4FS}
     raw_configs = configs_by_ts[timestep]
     configs = []
@@ -407,6 +438,14 @@ def get_equilibration_configs(
         stage_params["hmr_qatoms"] = hmr_mass > 0.0
         stage_params["fast_nonbond"] = fast_nonbond
         stage_params["nb_precision"] = nb_precision
+        if name == "eq5":
+            stage_params["thermostat"] = thermostat
+            if tau_t is not None:
+                stage_params["bath_coupling"] = tau_t
+            elif thermostat == "csvr":
+                stage_params["bath_coupling"] = 100.0
+        elif thermostat is not None:
+            stage_params["thermostat"] = "berendsen"
         if name == "eq1":
             stage_params["minimize"] = minimize
             # FIRE always constrains hydrogen bonds internally. Match the

@@ -181,6 +181,20 @@ def parse_arguments() -> argparse.Namespace:
         help="Q6 [MD] nb_precision setting (double/mixed; defaults to double when --fast-nonbond on).",
     )
     optional.add_argument(
+        "--thermostat",
+        dest="thermostat",
+        choices=["berendsen", "csvr"],
+        default=None,
+        help="Q6 [MD] thermostat (berendsen or csvr; omitted uses engine default berendsen).",
+    )
+    optional.add_argument(
+        "--tau-t",
+        dest="tau_t",
+        type=float,
+        default=None,
+        help="Thermostat relaxation time tau_T in fs for eq5/production (defaults to 100.0 for csvr).",
+    )
+    optional.add_argument(
         "--compact-outputs",
         dest="compact_outputs",
         action=argparse.BooleanOptionalAction,
@@ -380,6 +394,12 @@ def _qresfep_options(args: argparse.Namespace) -> list[str]:
     nb_precision = getattr(args, "nb_precision", None)
     if nb_precision is not None:
         options += ["--nb-precision", nb_precision]
+    thermostat = getattr(args, "thermostat", None)
+    if thermostat is not None:
+        options += ["--thermostat", thermostat]
+    tau_t = getattr(args, "tau_t", None)
+    if tau_t is not None:
+        options += ["--tau-t", str(tau_t)]
     compact_outputs = getattr(args, "compact_outputs", None)
     if compact_outputs is True:
         options += ["--compact-outputs"]

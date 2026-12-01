@@ -185,6 +185,20 @@ def parse_arguments(program: str, argv: list[str] | None = None) -> argparse.Nam
         help="Q6 [MD] nb_precision setting (double/mixed; defaults to double when --fast-nonbond on)",
     )
     parser.add_argument(
+        "--thermostat",
+        dest="thermostat",
+        choices=["berendsen", "csvr"],
+        default=None,
+        help="Q6 [MD] thermostat (berendsen or csvr; omitted uses engine default berendsen)",
+    )
+    parser.add_argument(
+        "--tau-t",
+        dest="tau_t",
+        type=float,
+        default=None,
+        help="Thermostat relaxation time tau_T in fs for eq5/production (defaults to 100.0 for csvr, 10.0 for berendsen)",
+    )
+    parser.add_argument(
         "--compact-outputs",
         dest="compact_outputs",
         action=argparse.BooleanOptionalAction,

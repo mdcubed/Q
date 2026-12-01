@@ -29,6 +29,7 @@ import os
 import re
 import stat
 import subprocess
+from dataclasses import replace as dc_replace
 from pathlib import Path
 
 from . import amino_acids
@@ -43,6 +44,7 @@ from .settings.settings import CLUSTER_DICT, CONFIGS, resolve_io_options
 from .sphere_prep import SpherePrep, residue_distance_from_center
 from .templates import (
     QprepResFEPParameters,
+    derive_window_seed,
     format_sequence_restraint,
     format_wall_restraints,
     get_production_config,
@@ -236,6 +238,8 @@ class QresFEP:
         hmr_mass: float = 0.0,
         fast_nonbond: str | None = None,
         nb_precision: str | None = None,
+        thermostat: str | None = None,
+        tau_t: float | None = None,
         compact_outputs: bool | None = None,
         scratch_dir: str | None = None,
     ):
@@ -291,12 +295,22 @@ class QresFEP:
             raise ValueError(f"Unsupported fast_nonbond: {fast_nonbond!r}")
         if nb_precision is not None and nb_precision not in {"double", "mixed"}:
             raise ValueError(f"Unsupported nb_precision: {nb_precision!r}")
+        if thermostat is not None:
+            thermostat = thermostat.strip().lower()
+            if thermostat not in {"berendsen", "csvr"}:
+                raise ValueError(f"Unsupported thermostat: {thermostat!r}")
+        if tau_t is not None:
+            tau_t = float(tau_t)
+            if not math.isfinite(tau_t) or tau_t <= 0.0:
+                raise ValueError(f"tau_t must be positive and finite, got {tau_t!r}")
         if fast_nonbond == "on" and nb_precision is None:
             nb_precision = "double"
         self.softcore_method = softcore_method
         self.hmr_mass = float(hmr_mass)
         self.fast_nonbond = fast_nonbond
         self.nb_precision = nb_precision
+        self.thermostat = thermostat
+        self.tau_t = tau_t
         self.compact_outputs = compact_outputs
         self.scratch_dir = scratch_dir
         self.cluster = cluster
@@ -1145,8 +1159,12 @@ class QresFEP:
             hmr_mass=self.hmr_mass,
             fast_nonbond=self.fast_nonbond,
             nb_precision=self.nb_precision,
+            thermostat=self.thermostat,
+            tau_t=self.tau_t,
         )
         for index, config in enumerate(configs):
+            if self.thermostat == "csvr" and config.name == "eq5":
+                config.params.random_seed = derive_window_seed(1, 0, self.seeds[0])
             if config.use_water_restraint:
                 sequence_restraints = anchor
             else:
@@ -1185,9 +1203,12 @@ class QresFEP:
             hmr_mass=self.hmr_mass,
             fast_nonbond=self.fast_nonbond,
             nb_precision=self.nb_precision,
+            thermostat=self.thermostat,
+            tau_t=self.tau_t,
         )
 
         stage_files = []
+        win_idx = 0
         for stage, lambdas in enumerate(self.lambda_schedule(), start=1):
             windows = []
             for window in range(self.windows):
@@ -1209,14 +1230,23 @@ class QresFEP:
             names = []
             previous = "eq5.re"  # stage 2 inherits stage 1's endpoint under this name
             for basename, first, second in windows:
+                win_idx += 1
                 foreign = (
                     neighbour_state2_weights(second, stage_weights)
                     if self.softcore_method in NONLINEAR_SOFTCORE_METHODS
                     else None
                 )
+                win_params = (
+                    dc_replace(
+                        config.params,
+                        random_seed=derive_window_seed(1, win_idx, self.seeds[0]),
+                    )
+                    if self.thermostat == "csvr"
+                    else config.params
+                )
 
                 content = render_md_input(
-                    params=config.params,
+                    params=win_params,
                     lambda1=first,
                     lambda2=second,
                     trajectory_file=f"{basename}.dcd" if self.write_trajectories else None,

@@ -3,6 +3,22 @@
 from dataclasses import dataclass
 
 
+def derive_window_seed(replicate: int, window: int, base_seed: int = 0) -> int:
+    """Return a deterministic positive 31-bit integer seed from ``(replicate, window)``.
+
+    Uses a 64-bit SplitMix finalizer so adjacent replicates, windows, or base seeds
+    produce uncorrelated positive integer seeds in ``[1, 2147483646]`` suitable for
+    Q6 ``random_seed`` / ``csvr_seed_rng``.
+    """
+    x = ((int(base_seed) & 0xFFFFFFFF) + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+    x = (x ^ ((int(replicate) + 1) * 0xBF58476D1CE4E5B9)) & 0xFFFFFFFFFFFFFFFF
+    x = (x ^ ((int(window) + 1) * 0x94D049BB133111EB)) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    x = x ^ (x >> 31)
+    return int(x % 2147483646) + 1
+
+
 @dataclass
 class MDParameters:
     """Parameters for a Q molecular-dynamics input (.inp) file.
@@ -35,9 +51,13 @@ class MDParameters:
     # Other MD settings
     lrf: bool = True  # Local Reaction Field Taylor expansion beyond the cutoff
     separate_scaling: bool = True  # couple solute and solvent to the heat bath separately
-    # Thermostat treatment for excluded atoms: None omits when stepsize <= 2.0 fs
-    # and emits 'none' when stepsize > 2.0 fs (avoiding Berendsen parametric
-    # resonance on non-collisional excluded modes).
+    # Thermostat algorithm: "berendsen" or "csvr"; None omits (engine default berendsen).
+    thermostat: str | None = None
+    # Optional explicit random_seed emitted in [MD] (for CSVR per-window/segment RNG).
+    random_seed: int | str | None = None
+    # Thermostat treatment for excluded atoms: None omits when stepsize <= 2.0 fs,
+    # emits 'separate' when stepsize > 2.0 fs under CSVR, and emits 'none' when
+    # stepsize > 2.0 fs under Berendsen (avoiding Berendsen parametric resonance).
     excluded_thermostat: str | None = None
 
     # Cut-offs in Angstrom (usually constant)
@@ -100,6 +120,11 @@ class MDParameters:
             raise ValueError(f"Unsupported fast_nonbond: {self.fast_nonbond!r}")
         if self.nb_precision is not None and self.nb_precision not in {"double", "mixed"}:
             raise ValueError(f"Unsupported nb_precision: {self.nb_precision!r}")
+        if self.thermostat is not None:
+            t_mode = self.thermostat.strip().lower()
+            if t_mode not in {"berendsen", "csvr"}:
+                raise ValueError(f"Unsupported thermostat: {self.thermostat!r}")
+            self.thermostat = t_mode
         if self.excluded_thermostat is not None:
             mode = self.excluded_thermostat.strip().lower()
             if mode not in {"separate", "none", "legacy"}:
@@ -158,9 +183,13 @@ def render_md_input(
     # The template literal below is written flush-left so the rendered output
     # carries no leading whitespace regardless of how multi-line restraint
     # sections are passed in.
-    equilibration_start = (
-        "random_seed               SEED_VAR\ninitial_temperature       1\n" if is_eq1 else ""
-    )
+    if is_eq1:
+        seed_tok = params.random_seed if params.random_seed is not None else "SEED_VAR"
+        equilibration_start = f"random_seed               {seed_tok}\ninitial_temperature       1\n"
+    elif params.random_seed is not None:
+        equilibration_start = f"random_seed               {params.random_seed}\n"
+    else:
+        equilibration_start = ""
 
     minimization_settings = (
         (
@@ -194,11 +223,17 @@ def render_md_input(
     foreign_mode_setting = (
         f"foreign_hamiltonian_mode  {foreign_hamiltonian_mode}\n" if foreign_lambdas else ""
     )
-    excl_thermostat = (
-        params.excluded_thermostat
-        if params.excluded_thermostat is not None
-        else ("none" if params.stepsize > 2.0 else None)
+    thermostat_setting = (
+        f"thermostat                {params.thermostat}\n"
+        if params.thermostat is not None
+        else ""
     )
+    if params.excluded_thermostat is not None:
+        excl_thermostat = params.excluded_thermostat
+    elif params.stepsize > 2.0:
+        excl_thermostat = "separate" if params.thermostat == "csvr" else "none"
+    else:
+        excl_thermostat = None
     excluded_thermostat_setting = (
         f"excluded_thermostat       {excl_thermostat}\n"
         if excl_thermostat is not None
@@ -230,6 +265,7 @@ constrain_solute          {onoff(params.constrain_solute)}
 constraint_algorithm      {params.constraint_algorithm}
 lrf                       {onoff(params.lrf)}
 separate_scaling          {onoff(params.separate_scaling)}
+{thermostat_setting}\
 {excluded_thermostat_setting}\
 {hmr_setting}\
 {hmr_qatoms_setting}\

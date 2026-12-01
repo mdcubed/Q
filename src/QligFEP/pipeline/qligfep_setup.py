@@ -125,6 +125,10 @@ def parser():
                    help='Q6 [MD] fast_nonbond (on/off; omitted uses engine default)')
     g.add_argument('--nb-precision', choices=['double', 'mixed'], default=None,
                    help='Q6 [MD] nb_precision (double/mixed; defaults to double with --fast-nonbond on)')
+    g.add_argument('--thermostat', choices=['berendsen', 'csvr'], default=None,
+                   help='Q6 [MD] thermostat (berendsen or csvr; omitted uses engine default berendsen)')
+    g.add_argument('--tau-t', type=float, default=None,
+                   help='thermostat relaxation time tau_T in fs for eq5/production (default 100.0 for csvr)')
     g.add_argument('--compact-outputs', action=argparse.BooleanOptionalAction, default=None,
                    help='archive logs and compact bulky outputs on completion (default: cluster profile)')
     g.add_argument('--scratch-dir', type=str, default=None,
@@ -1107,6 +1111,10 @@ def stage_fep(args, out, ligands):
         command += ['--fast-nonbond', args.fast_nonbond]
     if getattr(args, 'nb_precision', None) is not None:
         command += ['--nb-precision', args.nb_precision]
+    if getattr(args, 'thermostat', None) is not None:
+        command += ['--thermostat', args.thermostat]
+    if getattr(args, 'tau_t', None) is not None:
+        command += ['--tau-t', args.tau_t]
     if getattr(args, 'compact_outputs', None) is True:
         command += ['--compact-outputs']
     elif getattr(args, 'compact_outputs', None) is False:

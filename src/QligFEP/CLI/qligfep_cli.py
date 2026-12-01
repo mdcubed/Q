@@ -58,6 +58,8 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
             "hmr_mass": getattr(args, "hmr_mass", 0.0),
             "fast_nonbond": getattr(args, "fast_nonbond", None),
             "nb_precision": getattr(args, "nb_precision", None),
+            "thermostat": getattr(args, "thermostat", None),
+            "tau_t": getattr(args, "tau_t", None),
             "compact_outputs": getattr(args, "compact_outputs", None),
             "scratch_dir": getattr(args, "scratch_dir", None),
             "parallel_chains": getattr(args, "parallel_chains", False),
@@ -113,6 +115,12 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
         elif k == "nb_precision":
             if v is not None:
                 command_str += f" --nb-precision {v}"
+        elif k == "thermostat":
+            if v is not None:
+                command_str += f" --thermostat {v}"
+        elif k == "tau_t":
+            if v is not None:
+                command_str += f" --tau-t {v}"
         elif k == "compact_outputs":
             if v is True:
                 command_str += " --compact-outputs"

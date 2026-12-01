@@ -1,5 +1,6 @@
 """Production MD configurations for FEP simulations."""
 
+import math
 from dataclasses import dataclass
 from typing import Literal
 
@@ -79,6 +80,8 @@ def get_production_config(
     hmr_mass: float = 0.0,
     fast_nonbond: Literal["on", "off"] | None = None,
     nb_precision: Literal["double", "mixed"] | None = None,
+    thermostat: Literal["berendsen", "csvr"] | None = None,
+    tau_t: float | None = None,
     **overrides,
 ) -> ProductionConfig:
     """Return production MD configuration for the given timestep.
@@ -87,13 +90,16 @@ def get_production_config(
     for sequence restraints (empty for protein systems).
 
     Args:
-        timestep: Simulation timestep ("1fs", "2fs", or "4fs")
+        timestep: Simulation timestep ("1fs", "2fs", "3fs", or "4fs")
         shell_radius: Spherical boundary radius
         distance_restraint_force: Force constant for distance restraints
         hmr_mass: Target hydrogen mass (amu) for HMR (0.0 disables)
         fast_nonbond: Q6 [MD] fast_nonbond ("on"/"off", or None to omit)
         nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None; defaults to
             "double" unless fast_nonbond="off")
+        thermostat: Q6 [MD] thermostat ("berendsen"/"csvr", or None to omit)
+        tau_t: Thermostat relaxation time tau_T in fs (defaults to 100.0 for csvr,
+            10.0 for berendsen/None)
         **overrides: Override any base parameter by name (e.g., steps=10000,
             bath_coupling=5.0, interval_energy=5)
 
@@ -104,6 +110,14 @@ def get_production_config(
         raise ValueError(f"Unsupported timestep: {timestep!r}")
     if timestep in {"3fs", "4fs"} and hmr_mass <= 0.0:
         raise ValueError(f"timestep={timestep!r} requires hmr_mass > 0.0 (e.g. 2.5 for 3fs, 3.024 for 4fs)")
+    if thermostat is not None:
+        thermostat = thermostat.strip().lower()
+        if thermostat not in {"berendsen", "csvr"}:
+            raise ValueError(f"Unsupported thermostat: {thermostat!r}")
+    if tau_t is not None:
+        tau_t = float(tau_t)
+        if not math.isfinite(tau_t) or tau_t <= 0.0:
+            raise ValueError(f"tau_t must be positive and finite, got {tau_t!r}")
     if fast_nonbond != "off" and nb_precision is None:
         nb_precision = "double"
 
@@ -120,9 +134,14 @@ def get_production_config(
         "hmr_qatoms": hmr_mass > 0.0,
         "fast_nonbond": fast_nonbond,
         "nb_precision": nb_precision,
-        **overrides,
-        "shell_radius": shell_radius,
+        "thermostat": thermostat,
     }
+    if tau_t is not None:
+        merged_params["bath_coupling"] = tau_t
+    elif thermostat == "csvr":
+        merged_params["bath_coupling"] = 100.0
+    merged_params.update(overrides)
+    merged_params["shell_radius"] = shell_radius
 
     return ProductionConfig(
         params=MDParameters(**merged_params),

@@ -184,6 +184,10 @@ def resfep_options(args, timestep, center):
         opts += ['--fast-nonbond', args.fast_nonbond]
     if getattr(args, 'nb_precision', None) is not None:
         opts += ['--nb-precision', args.nb_precision]
+    if getattr(args, 'thermostat', None) is not None:
+        opts += ['--thermostat', args.thermostat]
+    if getattr(args, 'tau_t', None) is not None:
+        opts += ['--tau-t', str(args.tau_t)]
     if getattr(args, 'compact_outputs', None) is True:
         opts += ['--compact-outputs']
     elif getattr(args, 'compact_outputs', None) is False:
@@ -405,6 +409,10 @@ def parse_args(argv=None):
                    help='Q6 [MD] fast_nonbond (on/off; omitted uses engine default)')
     s.add_argument('--nb-precision', choices=('double', 'mixed'), default=None,
                    help='Q6 [MD] nb_precision (double/mixed; defaults to double with --fast-nonbond on)')
+    s.add_argument('--thermostat', choices=('berendsen', 'csvr'), default=None,
+                   help='Q6 [MD] thermostat (berendsen or csvr; omitted uses engine default berendsen)')
+    s.add_argument('--tau-t', type=float, default=None,
+                   help='thermostat relaxation time tau_T in fs for eq5/production (default 100.0 for csvr)')
     s.add_argument('--compact-outputs', action=argparse.BooleanOptionalAction, default=None,
                    help='archive logs and compact bulky outputs on completion (default: cluster profile)')
     s.add_argument('--scratch-dir', type=str, default=None,
