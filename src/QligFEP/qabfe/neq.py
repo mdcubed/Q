@@ -28,7 +28,8 @@ import numpy as np
 from scipy.special import logsumexp
 from scipy.stats import gaussian_kde
 
-from ..forcefields.registry import default_forcefield
+from ..forcefields.registry import default_forcefield, get_forcefield
+from ..forcefields.water_models import get_water_model
 from ..IO import get_force_field_paths
 from ..logger import logger
 from ..pdb_utils import pdb_parse_out
@@ -39,13 +40,16 @@ from .charge_correction import (
     APBS_BIN,
     BORN_DIELECTRIC_DEFAULT,
     WATER_RESNAMES,
+    _fmt_cwt_float,
     analytical_born_sphere,
     build_coion_water_leg_position,
     compute_pb_outer_sphere_correction,
     detect_cysbonds,
     detect_membrane_slab,
     extract_engine_born_params,
+    extract_offxml_sha256,
     is_heavy_atom_record,
+    resolve_born_dielectric,
     select_coion_water,
     write_cwt_parameters,
 )
@@ -526,7 +530,7 @@ class QNEQABFEConfig:
     kdihedral: float = 10.0
     symmetry_correction: Literal["off", "anchor"] = "off"
     ligand_sigma: int | None = None
-    born_dielectric: float = BORN_DIELECTRIC_DEFAULT
+    born_dielectric: float | None = None
     lig_resname: str = "LIG"
     cysbond: str = "auto"
     smoke: bool = False
@@ -538,6 +542,10 @@ class QNEQABFEConfig:
     )
 
     def __post_init__(self) -> None:
+        if self.born_dielectric is None:
+            self.born_dielectric = resolve_born_dielectric(self.forcefield)
+        else:
+            self.born_dielectric = float(self.born_dielectric)
         if self.mode not in {"abfe", "hydration"}:
             raise ValueError(f"Unsupported mode: {self.mode!r}")
         if self.charge_mode not in {"auto", "coion", "pb", "none"}:
@@ -588,7 +596,9 @@ class QNEQABFESetup:
     def __init__(self, config: QNEQABFEConfig) -> None:
         self.cfg = config
         self._resolve_paths()
+        self.ff_spec = get_forcefield(self.cfg.forcefield)
         self.ff_lib, self.ff_prm = (Path(p) for p in get_force_field_paths(self.cfg.forcefield))
+        self.water_model = get_water_model(self.ff_spec.water_model)
 
     def _resolve_paths(self) -> None:
         anchor = self.cfg.ligand_sdf or self.cfg.ligand_pdb or self.cfg.ligand_lib
@@ -694,7 +704,9 @@ class QNEQABFESetup:
                 for qi, qa in zip(grp, cwt_info["qatoms_per_cwt"]):
                     q1 = qa["charge_s1"]
                     q2 = qa["charge_s1"] if stage_mode == "restr" else qa["charge_s2"]
-                    lines.append(f"{qi:<5d}{q1:>10.4f}{q2:>10.4f}")
+                    q1_s = _fmt_cwt_float(q1, 4, 6)
+                    q2_s = _fmt_cwt_float(q2, 4, 6)
+                    lines.append(f"{qi:<5d}{q1_s:>10s}{q2_s:>10s}")
         lines.append("")
 
         lines.append("[atom_types]")
@@ -796,9 +808,13 @@ class QNEQABFESetup:
         fep_line = f"fep                       {fep_file}\n" if fep_file else ""
         boresch_sec = f"\n[boresch_restraints]\n{boresch_line}\n" if boresch_line else ""
         neq_sec = f"\n[neq_abfe]\n{neq_abfe_block}\n" if neq_abfe_block else ""
+        emit_born_eps = (
+            self.ff_spec.ligand_offxml is not None
+            or abs(float(self.cfg.born_dielectric) - BORN_DIELECTRIC_DEFAULT) > 1e-6
+        )
         born_eps_line = (
             f"born_dielectric           {self.cfg.born_dielectric:.2f}\n"
-            if charge_changing_solvent and abs(float(self.cfg.born_dielectric) - BORN_DIELECTRIC_DEFAULT) > 1e-6
+            if charge_changing_solvent and emit_born_eps
             else ""
         )
         solvent_extra = (
@@ -1960,7 +1976,12 @@ if __name__ == "__main__":
             water_cwt_serials = []
             for i_cwt in range(cwt_info["n_cwt"]):
                 ang = 2.0 * np.pi * i_cwt / max(1, cwt_info["n_cwt"])
-                cwt_pos = build_coion_water_leg_position(center, r_ion, direction=(np.cos(ang), np.sin(ang), 0.0))
+                cwt_pos = build_coion_water_leg_position(
+                    center,
+                    r_ion,
+                    direction=(np.cos(ang), np.sin(ang), 0.0),
+                    water_model=self.water_model,
+                )
                 if water_cwt_o_xyz is None:
                     water_cwt_o_xyz = [float(v) for v in cwt_pos["O"]]
                 resseq_cwt = 2 + i_cwt
@@ -2087,6 +2108,13 @@ if __name__ == "__main__":
         else:
             manifest["apbs_sphere_radius_A"] = apbs_r_water
             manifest["apbs_eps_water"] = apbs_eps_water
+        if (
+            self.ff_spec.ligand_offxml is not None
+            or abs(float(manifest["apbs_eps_water"]) - BORN_DIELECTRIC_DEFAULT) > 1e-6
+        ):
+            manifest["eps_water"] = float(manifest["apbs_eps_water"])
+            manifest["forcefield_id"] = self.ff_spec.id
+            manifest["offxml_sha256"] = extract_offxml_sha256(self.cfg.ligand_prm, self.ff_prm)
 
         complex_env_charge = 0.0
         if self.cfg.mode == "abfe" and not self.cfg.dry_run:

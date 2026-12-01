@@ -78,6 +78,7 @@ from ..services.qabfe_service import (
     export_qabfe_batch_bundle,
     export_qabfe_cluster_bundle,
     format_qabfe_status_reason,
+    get_qabfe_forcefield_options,
     load_qabfe_batch,
     load_qabfe_run,
     preview_boresch_anchors,
@@ -1443,7 +1444,7 @@ def _build_qabfe_setup_children(
                         "Protein and ligand force field family.",
                         dcc.Dropdown(
                             id="md3-qabfe-ff",
-                            options=[{"label": ff, "value": ff} for ff in QABFE_FORCE_FIELDS],
+                            options=get_qabfe_forcefield_options(),
                             value=pf_ff,
                             clearable=False,
                         ),
