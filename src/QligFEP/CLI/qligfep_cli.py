@@ -60,6 +60,7 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
             "nb_precision": getattr(args, "nb_precision", None),
             "compact_outputs": getattr(args, "compact_outputs", None),
             "scratch_dir": getattr(args, "scratch_dir", None),
+            "parallel_chains": getattr(args, "parallel_chains", False),
         }
         if args.protein_charge is not None:
             param_dict["protein_charge"] = args.protein_charge
@@ -87,9 +88,9 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
                 command_str += f" --{k}".replace("_", "-")
         elif k == "dr_force":
             command_str += f" --{k} {v}".replace("dr_force", "distance_restraint_force")
-        elif k in ("neq", "minimize", "production"):
+        elif k in ("neq", "minimize", "production", "parallel_chains"):
             if v:
-                command_str += f" --{k}"
+                command_str += f" --{k.replace('_', '-')}"
         elif k == "neq_L":
             command_str += f" --neq-steepness {v}"
         elif k in ("neq_reps", "neq_steps", "neq_eq_steps", "neq_relax_steps", "neq_schedule"):

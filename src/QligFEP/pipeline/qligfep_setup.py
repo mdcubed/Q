@@ -116,6 +116,8 @@ def parser():
                    choices=['linear', 'sigmoidal', 'exponential', 'reverse_exponential', 'custom'],
                    help='lambda spacing (default: sigmoidal)')
     g.add_argument('--lambda-file', default=None, help='custom lambda schedule file (used with --sampling custom)')
+    g.add_argument('--parallel-chains', action='store_true', default=False,
+                   help='run lambda->1 and lambda->0 chains concurrently after md_0500_0500 (default: off)')
     g.add_argument('--timestep', default='2fs', choices=['1fs', '2fs', '3fs', '4fs'])
     g.add_argument('--hmr-mass', type=float, default=0.0,
                    help='Target H mass (amu) for HMR (0.0 disables; e.g. 3.024 for 4fs)')
@@ -1097,6 +1099,8 @@ def stage_fep(args, out, ligands):
                '-rs', args.seed, '-rest', args.restraint, '-j', 'mapping.json']
     if getattr(args, 'lambda_file', None) is not None:
         command += ['--lambda-file', str(args.lambda_file)]
+    if getattr(args, 'parallel_chains', False):
+        command += ['--parallel-chains']
     if getattr(args, 'hmr_mass', 0.0) > 0.0:
         command += ['--hmr-mass', args.hmr_mass]
     if getattr(args, 'fast_nonbond', None) is not None:

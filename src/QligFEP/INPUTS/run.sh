@@ -46,6 +46,28 @@ resolve_scratch_base() {
     return 1
 }
 
+_expand_cpulist() {
+    local spec="$1"
+    local part lo hi idx
+    local -a cpus=()
+    local -a parts=()
+    IFS=',' read -ra parts <<< "$spec"
+    for part in "${parts[@]}"; do
+        if [[ "$part" == *-* ]]; then
+            lo="${part%-*}"
+            hi="${part#*-}"
+            for ((idx=lo; idx<=hi; idx++)); do
+                cpus+=("$idx")
+            done
+        elif [ -n "$part" ]; then
+            cpus+=("$part")
+        fi
+    done
+    if [ ${#cpus[@]} -gt 0 ]; then
+        printf '%s\n' "${cpus[@]}"
+    fi
+}
+
 active_scratch_dir=""
 active_rundir=""
 

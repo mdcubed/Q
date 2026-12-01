@@ -75,6 +75,8 @@ def create_call(**kwargs):
         template += " --scratch-dir " + shlex.quote(str(kwargs["scratch_dir"]))
     if kwargs.get("lambda_file") is not None:
         template += " --lambda-file " + shlex.quote(str(kwargs["lambda_file"]))
+    if kwargs.get("parallel_chains"):
+        template += " --parallel-chains"
     return template.format(**kwargs)
 
 
@@ -193,6 +195,7 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
                 compact_outputs=getattr(args, "compact_outputs", None),
                 scratch_dir=getattr(args, "scratch_dir", None),
                 lambda_file=getattr(args, "lambda_file", None),
+                parallel_chains=getattr(args, "parallel_chains", False),
             )
             command = create_call(**call_kwargs)
             logger.info(f"Submitting the command:\n{command}")
