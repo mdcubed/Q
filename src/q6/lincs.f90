@@ -44,6 +44,7 @@ module lincs
 
   public :: copy_lincs_data, lincs_data_type, lincs_linear_step, lincs_rotation_step, measure_constraint_error
   public :: setup_lincs, initialize_lincs_positions, lincs_positions, lincs_is_active
+  public :: lincs_constraint_atoms
 
 contains
 
@@ -757,6 +758,23 @@ subroutine report_failure(constraint, failed_constraint)
 
   if (present(failed_constraint)) failed_constraint = constraint
 end subroutine report_failure
+
+
+subroutine lincs_constraint_atoms(constraint_id, atom_a, atom_b, context)
+  integer, intent(in) :: constraint_id
+  integer, intent(out) :: atom_a, atom_b
+  type(lincs_data_type), intent(in), optional, target :: context
+  type(lincs_data_type), pointer :: data
+
+  atom_a = 0
+  atom_b = 0
+  data => default_data
+  if (present(context)) data => context
+  if (constraint_id < 1 .or. constraint_id > data%constraint_count) return
+  if (.not. allocated(data%atom_i) .or. .not. allocated(data%atom_j)) return
+  atom_a = data%atom_i(constraint_id)
+  atom_b = data%atom_j(constraint_id)
+end subroutine lincs_constraint_atoms
 
 
 end module lincs

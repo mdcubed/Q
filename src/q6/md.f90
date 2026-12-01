@@ -532,6 +532,10 @@ module md
   integer                           :: lincs_constraints = 0
   integer                           :: lincs_solute_constraints = 0
   integer                           :: lincs_solvent_constraints = 0
+  integer                           :: lincs_order = 8
+  integer                           :: lincs_iter = 2
+  integer                           :: lincs_max_iter = 8
+  real(8)                           :: lincs_tol = 1.0d-6
   integer                           :: constraint_count = 0
   type(shake_mol_type), allocatable :: shake_mol(:)
 
@@ -2580,6 +2584,14 @@ subroutine init_nodes
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast equilibrium_simulation')
   call MPI_Bcast(hmr_qatoms, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast hmr_qatoms')
+  call MPI_Bcast(lincs_order, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast lincs_order')
+  call MPI_Bcast(lincs_iter, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast lincs_iter')
+  call MPI_Bcast(lincs_max_iter, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast lincs_max_iter')
+  call MPI_Bcast(lincs_tol, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast lincs_tol')
 
   ! water parameters: crg_ow, crg_hw (used by nonbond_ww)
   call MPI_Bcast(crg_ow, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
@@ -3265,7 +3277,7 @@ subroutine init_constraints
   real(8) :: initial_lincs_error
   integer :: failed_lincs_constraint
   logical :: initialized_lincs
-  character(len=120) :: message
+  character(len=256) :: message
 
   settle_constraints = 0
   lincs_constraints = 0
@@ -3295,8 +3307,8 @@ subroutine init_constraints
     initialized_lincs = initialize_lincs_positions(x, failed_lincs_constraint, &
                                                    initial_lincs_error)
     if (.not. initialized_lincs) then
-      write(message,'(a,i0,a,es12.4)') 'Initial LINCS projection failed at constraint ', &
-        failed_lincs_constraint, '; maximum relative error = ', initial_lincs_error
+      call format_lincs_failure('Initial LINCS projection failed at constraint ', &
+                                failed_lincs_constraint, initial_lincs_error, message)
       call die(trim(message))
     end if
   end if
@@ -3428,13 +3440,14 @@ subroutine init_lincs(excluded_constraints, excluded_solvent_constraints)
     ! Two corrections are normally sufficient. Difficult but valid steps can
     ! refine to 1e-6 relative error with at most eight bounded corrections.
     call setup_lincs(atom_i(1:count), atom_j(1:count), target_length(1:count), &
-                     inverse_mass, 8, 2, 1.0d-6, 8)
+                     inverse_mass, lincs_order, lincs_iter, lincs_tol, lincs_max_iter)
   end if
   lincs_constraints = count
 
-  write(*,100) lincs_solute_constraints, lincs_solvent_constraints
+  write(*,100) lincs_solute_constraints, lincs_solvent_constraints, &
+               lincs_order, lincs_iter, lincs_max_iter, lincs_tol
 100 format(/,'LINCS constraints: solute = ',i8,', solvent = ',i8, &
-           ', expansion order = 8, rotations = 2..8, tolerance = 1e-6')
+           ', expansion order = ',i0,', rotations = ',i0,'..',i0,', tolerance = ',es10.3)
   deallocate(atom_i, atom_j, target_length, inverse_mass)
 end subroutine init_lincs
 
@@ -3552,7 +3565,7 @@ subroutine apply_constraints(x_reference, x_candidate, shake_iterations, skip_li
   integer :: iterations, failed_oxygen, failed_lincs_constraint
   logical :: settled, lincs_applied, do_lincs
   real(8) :: lincs_error
-  character(len=100) :: message
+  character(len=256) :: message
 #if defined(PROFILING)
   real(8) :: constraint_start_time
   constraint_start_time = rtime()
@@ -3565,15 +3578,11 @@ subroutine apply_constraints(x_reference, x_candidate, shake_iterations, skip_li
     lincs_applied = lincs_positions(x_reference, x_candidate, &
                                     failed_lincs_constraint, lincs_error)
     if (.not. lincs_applied) then
-      if (lincs_error >= 0.0d0) then
-        write(message,'(a,i0,a,es12.4)') 'LINCS failed for constraint ', &
-          failed_lincs_constraint, '; maximum relative error = ', lincs_error
-      else
-        write(message,'(a,i0)') 'LINCS failed for constraint ', failed_lincs_constraint
-      end if
+      call format_lincs_failure('LINCS failed for constraint ', &
+                                failed_lincs_constraint, lincs_error, message)
       call die(trim(message))
     end if
-    if (lincs_error > 1.0d-4) then
+    if (lincs_error > max(1.0d-4, lincs_tol)) then
       write(message,'(a,es12.4)') 'LINCS maximum relative constraint error = ', &
                                   lincs_error
       call die(trim(message))
@@ -3601,7 +3610,7 @@ subroutine apply_dynamics_constraints(iterations)
   logical :: success
   integer :: failed
   real(8) :: error
-  character(len=120) :: message
+  character(len=256) :: message
 #if defined(PROFILING)
   real(8) :: start_time
 #endif
@@ -3619,8 +3628,16 @@ subroutine apply_dynamics_constraints(iterations)
     profile(7)%time = profile(7)%time + rtime() - start_time
 #endif
     if (.not. success) then
-      write(message,'(a,i0,a,es12.4)') 'MPI LINCS failed at constraint ', failed, &
-                                    '; maximum relative error = ', error
+      if (nodeid == 0) then
+        call format_lincs_failure('MPI LINCS failed at constraint ', failed, error, message)
+      else
+        write(message,'(a,i0,a,es12.4)') 'MPI LINCS failed at constraint ', failed, &
+                                      '; maximum relative error = ', error
+      end if
+      call die(trim(message))
+    end if
+    if (error > max(1.0d-4, lincs_tol)) then
+      write(message,'(a,es12.4)') 'MPI LINCS maximum relative constraint error = ', error
       call die(trim(message))
     end if
     already_applied = .true.
@@ -4110,6 +4127,30 @@ logical function initialize()
     write(*,'(a,a,1x,a)') 'Constraint algorithms = ', trim(solute_algorithm_name), &
                           trim(solvent_algorithm_name)
 17  format('Constrain ',a,t32,'= ',a3)
+
+    yes = prm_get_integer_by_key('lincs_order', lincs_order, 8)
+    if (lincs_order < 0) then
+      write(*,'(a)') '>>> Error: lincs_order must be >= 0.'
+      initialize = .false.
+    end if
+    yes = prm_get_integer_by_key('lincs_iter', lincs_iter, 2)
+    if (lincs_iter < 0) then
+      write(*,'(a)') '>>> Error: lincs_iter must be >= 0.'
+      initialize = .false.
+    end if
+    if (prm_get_integer_by_key('lincs_max_iter', lincs_max_iter)) then
+      if (lincs_max_iter < lincs_iter) then
+        write(*,'(a)') '>>> Error: lincs_max_iter must be >= lincs_iter.'
+        initialize = .false.
+      end if
+    else
+      lincs_max_iter = max(8, lincs_iter)
+    end if
+    yes = prm_get_real8_by_key('lincs_tol', lincs_tol, 1.0d-6)
+    if (.not. ieee_is_finite(lincs_tol) .or. lincs_tol <= 0.0_8) then
+      write(*,'(a)') '>>> Error: lincs_tol must be finite and > 0.0.'
+      initialize = .false.
+    end if
 
     yes = prm_get_logical_by_key('lrf', use_LRF, .false.)
     if(use_LRF) then
@@ -22692,5 +22733,67 @@ subroutine dump_debug_forces(fname)
   close(fu)
 end subroutine dump_debug_forces
 #endif
+
+integer function find_atom_residue(atom_idx) result(res_idx)
+  integer, intent(in) :: atom_idx
+  integer :: r
+
+  res_idx = 0
+  if (.not. allocated(res) .or. nres <= 0 .or. atom_idx <= 0) return
+  do r = 1, nres
+    if (res(r)%start > atom_idx) exit
+    res_idx = r
+  end do
+end function find_atom_residue
+
+
+subroutine format_lincs_failure(prefix, constraint_id, rel_error, message)
+  character(len=*), intent(in) :: prefix
+  integer, intent(in) :: constraint_id
+  real(8), intent(in) :: rel_error
+  character(len=*), intent(out) :: message
+
+  integer :: ia, ja, r_i, r_j
+  character(len=16) :: aname_i, aname_j, rname_i, rname_j
+  character(len=128) :: detail
+
+  call lincs_constraint_atoms(constraint_id, ia, ja)
+  if (ia > 0 .and. ja > 0) then
+    aname_i = '?'
+    aname_j = '?'
+    if (allocated(iac) .and. allocated(tac)) then
+      if (ia <= size(iac) .and. iac(ia) >= 1 .and. iac(ia) <= size(tac)) then
+        aname_i = trim(adjustl(tac(iac(ia))))
+      end if
+      if (ja <= size(iac) .and. iac(ja) >= 1 .and. iac(ja) <= size(tac)) then
+        aname_j = trim(adjustl(tac(iac(ja))))
+      end if
+    end if
+    r_i = find_atom_residue(ia)
+    r_j = find_atom_residue(ja)
+    if (r_i > 0) then
+      write(rname_i, '(a,":",i0)') trim(adjustl(res(r_i)%name)), r_i
+    else
+      rname_i = '?'
+    end if
+    if (r_j > 0) then
+      write(rname_j, '(a,":",i0)') trim(adjustl(res(r_j)%name)), r_j
+    else
+      rname_j = '?'
+    end if
+    write(detail, '(a,i0,a,a,1x,a,a,i0,a,a,1x,a,a)') ' (atoms ', ia, ' [', trim(aname_i), &
+      trim(rname_i), '] - ', ja, ' [', trim(aname_j), trim(rname_j), '])'
+  else
+    detail = ''
+  end if
+
+  if (rel_error >= 0.0d0) then
+    write(message, '(a,1x,i0,a,a,es12.4)') trim(prefix), constraint_id, trim(detail), &
+      '; maximum relative error = ', rel_error
+  else
+    write(message, '(a,1x,i0,a)') trim(prefix), constraint_id, trim(detail)
+  end if
+end subroutine format_lincs_failure
+
 
 end module md
