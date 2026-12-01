@@ -1,28 +1,23 @@
-"""Command-line entrypoints for QABFE setup (`qabfe`) and analysis (`qabfe_analyze`)."""
+"""Command-line entrypoints for QABFE setup (`qabfe`), batch (`qabfe_batch`), and analysis (`qabfe_analyze`)."""
 
 from __future__ import annotations
 
 import argparse
 import json
 from pathlib import Path
+from typing import Any
 
 from ..logger import logger, setup_logger
+from ..pipeline.qabfe_batch import analyze_qabfe_batch, run_qabfe_batch
 from ..qabfe.analysis import analyze_abfe
 from ..qabfe.neq import QNEQABFEConfig, QNEQABFESetup, analyze_neq_abfe
 from ..qabfe.setup import QABFEConfig, QABFESetup, _default_windows
 from ..settings.settings import CLUSTER_DICT
 
 
-def build_setup_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="qabfe",
-        description="Set up staged equilibrium or non-equilibrium (NEQ-TI) ABFE / hydration calculations for Q6.",
-    )
+def _add_common_abfe_options(parser: argparse.ArgumentParser) -> None:
+    """Register single- and batch-ligand QABFE setup options without duplicating FF lists."""
     parser.add_argument("--protocol", choices=["eq", "neq"], default="eq", help="ABFE protocol: eq or neq")
-    parser.add_argument("--ligand", type=Path, required=True, help="Ligand structure (.sdf/.pdb)")
-    parser.add_argument("--ligand-pdb", type=Path, default=None, help="Ligand PDB file (defaults to <ligand>.pdb)")
-    parser.add_argument("--ligand-lib", type=Path, default=None, help="Ligand Q .lib file (defaults to <ligand>.lib)")
-    parser.add_argument("--ligand-prm", type=Path, default=None, help="Ligand Q .prm file (defaults to <ligand>.prm)")
     parser.add_argument("--protein", type=Path, default=None, help="Prepared protein/system PDB (required for abfe mode)")
     parser.add_argument("--water", type=Path, default=None, help="Optional prepared water sphere PDB")
     parser.add_argument("--trajectory", type=Path, default=None, help="Optional trajectory (.dcd/.pdb) for Boresch anchors")
@@ -35,7 +30,14 @@ def build_setup_parser() -> argparse.ArgumentParser:
         choices=["AMBER14sb", "OPLS2015", "OPLS2005", "OPLSAAM", "CHARMM36"],
         help="Force field",
     )
-    parser.add_argument("--charge-mode", choices=["auto", "coion", "pb", "none"], default="auto")
+    parser.add_argument(
+        "--charge-mode",
+        "--charge-correction",
+        dest="charge_mode",
+        choices=["auto", "coion", "pb", "none"],
+        default="auto",
+        help="Charge correction mode for net-charged ligands (auto, coion, pb, none)",
+    )
     parser.add_argument("--softcore-method", choices=["beutler", "gapsys"], default="beutler")
     parser.add_argument(
         "--foreign-targets",
@@ -44,6 +46,12 @@ def build_setup_parser() -> argparse.ArgumentParser:
         help="Foreign-lambda targets written per equilibrium window: 'all' (MBAR+BAR, default) or 'adjacent' (k+/-1 BAR-only)",
     )
     parser.add_argument("--sphere-radius", type=float, default=25.0, help="Spherical boundary radius in Angstrom")
+    parser.add_argument(
+        "--water-radius",
+        type=float,
+        default=None,
+        help="Optional water-leg spherical radius in Angstrom (batch mode; defaults to --sphere-radius)",
+    )
     parser.add_argument("--center", type=float, nargs=3, metavar=("X", "Y", "Z"), default=None)
     parser.add_argument("-c", "--cluster", choices=sorted(CLUSTER_DICT.keys()), default="ILF")
     parser.add_argument("--q-bin", type=Path, default=None, help="Path to directory with qdyn/qdynp/qprep/qfep")
@@ -121,13 +129,144 @@ def build_setup_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true", help="Generate inputs without running qprep")
     parser.add_argument("--skip-pb", action="store_true", help="Skip calling APBS during setup")
     parser.add_argument("--log", default="INFO", help="Logging level")
+
+
+def _add_batch_options(parser: argparse.ArgumentParser) -> None:
+    """Register options specific to multi-ligand QABFE batch setup."""
+    parser.add_argument("--apo-ref", type=Path, default=None, help="Optional shared apo reference directory")
+    parser.add_argument("--exp-key", default="r_exp_dg", help="SDF property name holding experimental dG (kcal/mol)")
+    parser.add_argument("--workers", type=int, default=1, help="Parallel worker count for parameterization and setup")
+    parser.add_argument("--resume", action="store_true", help="Skip ligands already prepared/parameterized in --out")
+    parser.add_argument("--am1bcc", action="store_true", help="Use AM1-BCC instead of NAGL partial charges in OpenFF")
+    parser.add_argument("--openff-ff", default="openff-2.3.0.offxml", help="OpenFF force field XML name")
+    parser.add_argument("--nagl-model", default="openff-gnn-am1bcc-1.0.0.pt", help="OpenFF NAGL charge model name")
+    parser.add_argument("--fail-fast", action="store_true", help="Abort batch immediately on the first ligand error")
+    parser.add_argument("--json", action="store_true", help="Print JSON batch manifest summary")
+
+
+def build_setup_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="qabfe",
+        description="Set up staged equilibrium or non-equilibrium (NEQ-TI) ABFE / hydration calculations for Q6.",
+    )
+    parser.add_argument("--ligand", type=Path, required=False, default=None, help="Ligand structure (.sdf/.pdb)")
+    parser.add_argument(
+        "--sdf-batch",
+        nargs="?",
+        const="__FROM_LIGAND__",
+        default=None,
+        help="Multi-ligand SDF file or directory of .sdf/.mol2 files for batch QABFE setup",
+    )
+    parser.add_argument("--ligand-pdb", type=Path, default=None, help="Ligand PDB file (defaults to <ligand>.pdb)")
+    parser.add_argument("--ligand-lib", type=Path, default=None, help="Ligand Q .lib file (defaults to <ligand>.lib)")
+    parser.add_argument("--ligand-prm", type=Path, default=None, help="Ligand Q .prm file (defaults to <ligand>.prm)")
+    _add_common_abfe_options(parser)
+    _add_batch_options(parser)
     return parser
+
+
+def build_batch_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="qabfe_batch",
+        description="Parameterize and set up multi-ligand QABFE (Eq or NEQ) campaigns against a shared receptor.",
+    )
+    parser.add_argument(
+        "--ligands",
+        "--sdf-batch",
+        "--ligand",
+        dest="ligands",
+        type=Path,
+        required=True,
+        help="Multi-ligand SDF file or directory containing .sdf/.mol2 ligand files",
+    )
+    _add_common_abfe_options(parser)
+    _add_batch_options(parser)
+    return parser
+
+
+def _run_batch_from_args(args: argparse.Namespace, ligand_source: Path) -> dict[str, Any]:
+    manifest = run_qabfe_batch(
+        ligands=ligand_source,
+        out_dir=args.out,
+        protein_pdb=args.protein,
+        water_pdb=args.water,
+        trajectory_path=args.trajectory,
+        apo_ref=args.apo_ref,
+        protocol=args.protocol,
+        mode=args.mode,
+        forcefield=args.ff,
+        charge_mode=args.charge_mode,
+        softcore_method=args.softcore_method,
+        foreign_targets=args.foreign_targets,
+        sphere_radius=args.sphere_radius,
+        water_radius=args.water_radius,
+        center=tuple(args.center) if args.center is not None else None,
+        cluster=args.cluster,
+        q_bin=args.q_bin,
+        apbs_bin=args.apbs_bin,
+        replicates=args.replicates,
+        temperature=args.temperature,
+        timestep=args.timestep,
+        hmr_mass=args.hmr_mass,
+        fast_nonbond=args.fast_nonbond,
+        nb_precision=args.nb_precision,
+        thermostat=args.thermostat,
+        tau_t=args.tau_t,
+        compact_outputs=args.compact_outputs,
+        scratch_dir=args.scratch_dir,
+        symmetry_correction=args.symmetry_correction,
+        ligand_sigma=args.ligand_sigma,
+        lig_resname=args.lig_resname,
+        cysbond=args.cysbond,
+        eq_steps=args.eq_steps,
+        eq_final_steps=args.eq_final_steps,
+        prod_steps=args.prod_steps,
+        eq_prod_steps=args.eq_prod_steps,
+        n_restr_windows=args.n_restr_windows,
+        n_elec_windows=args.n_elec_windows,
+        n_vdw_windows=args.n_vdw_windows,
+        n_switches=args.n_switches,
+        switch_steps=args.switch_steps,
+        work_interval=args.work_interval,
+        smoke=args.smoke,
+        dry_run=args.dry_run,
+        run_pb=not args.skip_pb,
+        exp_key=args.exp_key,
+        workers=args.workers,
+        resume=args.resume,
+        use_am1bcc=args.am1bcc,
+        openff_forcefield=args.openff_ff,
+        nagl_model=args.nagl_model,
+        fail_fast=args.fail_fast,
+    )
+    if args.json:
+        print(json.dumps(manifest, indent=2))
+    else:
+        print(
+            f"QABFE batch setup written to {args.out} "
+            f"(protocol={manifest['protocol']}, total={manifest['n_total']}, "
+            f"prepared={manifest['n_prepared']}, skipped={manifest['n_skipped']}, failed={manifest['n_failed']}; "
+            f"manifest={manifest['manifest_path']}, submit={manifest['submit_script']})"
+        )
+    if manifest["n_failed"] > 0 and manifest["n_prepared"] + manifest["n_skipped"] == 0:
+        raise RuntimeError(f"All {manifest['n_failed']} ligand(s) in QABFE batch failed setup")
+    return manifest
 
 
 def main_setup(argv: list[str] | None = None) -> None:
     parser = build_setup_parser()
     args = parser.parse_args(argv)
     setup_logger(level=args.log.upper())
+
+    if args.sdf_batch is not None:
+        batch_src = args.ligand if args.sdf_batch == "__FROM_LIGAND__" else Path(args.sdf_batch)
+        if batch_src is None:
+            parser.error("--sdf-batch requires a path or --ligand pointing to a multi-ligand SDF/directory")
+        _run_batch_from_args(args, batch_src)
+        return
+
+    if args.ligand is None:
+        parser.error("one of --ligand or --sdf-batch is required")
 
     lig_sdf = args.ligand if args.ligand.suffix.lower() in {".sdf", ".mol"} else None
     lig_pdb = args.ligand_pdb or (args.ligand if args.ligand.suffix.lower() == ".pdb" else args.ligand.with_suffix(".pdb"))
@@ -244,17 +383,35 @@ def main_setup(argv: list[str] | None = None) -> None:
     print(f"QABFE setup written to {args.out} (mode={manifest['mode']}, charge_mode={manifest['charge_mode']})")
 
 
+def main_batch(argv: list[str] | None = None) -> None:
+    parser = build_batch_parser()
+    args = parser.parse_args(argv)
+    setup_logger(level=args.log.upper())
+    _run_batch_from_args(args, args.ligands)
+
+
 def build_analyze_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="qabfe_analyze",
-        description="Analyze equilibrium (MBAR/BAR) or NEQ-TI (Crooks/BAR) QABFE results.",
+        description="Analyze equilibrium (MBAR/BAR), NEQ-TI (Crooks/BAR), or batch QABFE results.",
     )
-    parser.add_argument("project_dir", type=Path, help="QABFE project directory")
-    parser.add_argument("--protocol", choices=["eq", "neq"], default="eq", help="ABFE protocol: eq or neq")
+    parser.add_argument("project_dir", nargs="?", type=Path, default=None, help="QABFE project or batch directory")
+    parser.add_argument(
+        "--batch",
+        nargs="?",
+        const="__FROM_POS__",
+        default=None,
+        help="Analyze a multi-ligand QABFE batch directory and write abfe_benchmark_summary.{csv,json}",
+    )
+    parser.add_argument("--protocol", choices=["eq", "neq"], default=None, help="ABFE protocol: eq or neq")
     parser.add_argument("-T", "--temperature", type=float, default=298.15)
     parser.add_argument("--skip", type=int, default=0, help="Initial samples to discard per window (eq)")
     parser.add_argument("--stride", type=int, default=1, help="Sample stride (eq)")
     parser.add_argument("--n-boot", type=int, default=200, help="Bootstrap resamples (neq)")
+    parser.add_argument("--n-bench-boot", type=int, default=1000, help="Bootstrap resamples for batch benchmark CIs")
+    parser.add_argument("--seed", type=int, default=42, help="RNG seed for batch benchmark bootstrap CIs")
+    parser.add_argument("--exp-data", type=Path, default=None, help="Optional CSV/JSON with experimental dG for batch mode")
+    parser.add_argument("--recompute", action="store_true", help="Re-run per-ligand analysis even if result JSON exists")
     parser.add_argument(
         "--symmetry-correction",
         choices=["off", "anchor"],
@@ -279,7 +436,37 @@ def build_analyze_parser() -> argparse.ArgumentParser:
 def main_analyze(argv: list[str] | None = None) -> None:
     parser = build_analyze_parser()
     args = parser.parse_args(argv)
-    if args.protocol == "neq":
+
+    if args.batch is not None:
+        batch_dir = args.project_dir if args.batch == "__FROM_POS__" else Path(args.batch)
+        if batch_dir is None:
+            parser.error("--batch requires a directory path (or positional project_dir)")
+        res = analyze_qabfe_batch(
+            batch_dir,
+            protocol=args.protocol,
+            temperature=args.temperature,
+            skip=args.skip,
+            stride=args.stride,
+            n_boot=args.n_boot,
+            n_bench_boot=args.n_bench_boot,
+            seed=args.seed,
+            symmetry_correction=args.symmetry_correction,
+            ligand_sigma=args.ligand_sigma,
+            exp_data=args.exp_data,
+            output_dir=args.output_dir,
+            recompute=args.recompute,
+        )
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(res["formatted_summary"])
+        return
+
+    if args.project_dir is None:
+        parser.error("project_dir is required unless --batch <dir> is provided")
+
+    protocol = args.protocol or "eq"
+    if protocol == "neq":
         res = analyze_neq_abfe(
             args.project_dir,
             temperature=args.temperature,
