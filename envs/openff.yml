@@ -1,0 +1,32 @@
+# Setup-time OpenFF environment for QligFEP (parameterization & parity tests only;
+# compute nodes running qprep/qdyn/qfep never import openff).
+#
+# Create locally:
+#   micromamba create -f envs/openff.yml
+#
+# Provenance (conda-forge, verified 2026-12-01):
+# - openff-forcefields==2026.11.0 (first release bundling both Sage 2.3.0 and Rosemary 3.0.0-rc1)
+#   conda-forge URL: https://conda.anaconda.org/conda-forge/noarch/openff-forcefields-2026.11.0-pyhd8ed1ab_0.conda
+#   conda-forge pkg sha256: 00c53d365b851a1335e5535eb6b2bdd211c6ef39134081d8bb479f7294ed28b3
+#   - openff-2.3.0.offxml               sha256: 7a0d7195a4b717e29fe14aa2cf1bc3203e87ce4aef9cc2ef10fb5145b7edcf63
+#   - openff_unconstrained-2.3.0.offxml sha256: 65b926cf38ae4bc2f6f9cac907c3cadba154cc84988dd10ab2c3895aaf2dd995
+#   - openff-3.0.0-rc1.offxml           sha256: e9fc46e05019ee03514529931494f2079eccb436becfd0f5b164f35f8f6f5c62
+#   - openff_unconstrained-3.0.0-rc1.offxml sha256: 576d670323deb7c9d5c00a6ff0b98c2fcf433ef6aaf2411b6087ea337cad960d
+#   - opc3-1.0.1.offxml                 sha256: 0fc8f9fdbbb3389cbc094a9a796acd8fa6a2d16751a8fd5c603f58c92a42f819
+# - openff-nagl-models==2026.9.0
+#   - openff-gnn-am1bcc-1.0.0.pt        sha256: 7981e7f5b0b1e424c9e10a40d9e7606d96dcd3dd2b095cb4eeff6829f92238ee
+name: openff_q
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.13.18
+  - openff-toolkit=0.19.0
+  - openff-interchange=0.5.5
+  - openff-nagl=0.6.1
+  - openff-nagl-models=2026.9.0
+  - openff-forcefields=2026.11.0
+  - openmm=8.6.1
+  - rdkit=2026.09.3
+  - ambertools=26.0  # optional: cross-checking ion parameters & AM1-BCC fallback
+  - pip=26.2.2

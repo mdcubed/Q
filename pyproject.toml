@@ -55,6 +55,17 @@ gui = [
     "dash-molstar>=1.0",
     "plotly>=5.22",
 ]
+# Setup-time OpenFF stack (pip-installable subset, requires Python >=3.12;
+# for the full reproducible conda-forge env including RDKit and optional
+# AmberTools, see envs/openff.yml).
+openff = [
+    "openff-toolkit==0.19.0",
+    "openff-interchange==0.5.5",
+    "openff-nagl==0.6.1",
+    "openff-nagl-models==2026.9.0",
+    "openforcefields==2026.11.0",
+    "OpenMM==8.6.1",
+]
 
 [tool.setuptools]
 include-package-data = true
