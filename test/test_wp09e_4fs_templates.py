@@ -18,11 +18,11 @@ from QligFEP.templates.md_template import MDParameters, render_md_input
 from QligFEP.templates.production import PRODUCTION_4FS_PARAMS, get_production_config
 
 TYK2_LIG = (
-    Path(__file__).resolve().parents[1]
-    / "examples"
-    / "qabfe"
-    / "tyk2_benchmark"
-    / "lig_ejm_42.sdf"
+    Path(__file__).resolve().parent
+    / "qligfep"
+    / "resources"
+    / "tyk2_ejm_31_ejm_45"
+    / "ejm_31.sdf"
 )
 
 
@@ -294,8 +294,7 @@ def test_qabfe_4fs_defaults_and_explicit_lincs_verlet_overrides(tmp_path: Path):
     with pytest.raises(ValueError, match="lincs_max_iter"):
         QABFEConfig(ligand_sdf=TYK2_LIG, out_dir=tmp_path / "bad2", lincs_iter=4, lincs_max_iter=2)
 
-    if not TYK2_LIG.is_file():
-        pytest.skip("Tyk2 test fixture unavailable")
+    assert TYK2_LIG.is_file(), f"Missing fixture: {TYK2_LIG}"
 
     out_override = tmp_path / "qabfe_override"
     QABFESetup(
