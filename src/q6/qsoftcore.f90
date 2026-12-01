@@ -23,6 +23,8 @@ module qsoftcore
   public :: eval_beutler_lj, eval_beutler_coulomb
   public :: eval_beutler_lj_r6, eval_beutler_coulomb_r2
   public :: beutler_lj_energy_r6, beutler_coulomb_energy_r2
+  public :: beutler_lj_dV_drsc6, beutler_coulomb_dV_drsc2
+  public :: gapsys_lj_dV_drsc, gapsys_coulomb_dV_drsc
   public :: beutler_lj_energy_difference, beutler_coulomb_energy_difference
 
 contains
@@ -480,5 +482,72 @@ pure subroutine eval_gapsys_coulomb(qq_energy, r_sc, r2, energy, dVdr_over_r, ex
     dVdr_over_r = -energy*invr2
   end if
 end subroutine eval_gapsys_coulomb
+
+
+pure real(8) function beutler_lj_dV_drsc6(c12, c6, rsc6, r6) result(dV)
+  real(8), intent(in) :: c12, c6, rsc6, r6
+  real(8) :: denominator, inv_d, va, vb
+  dV = 0.0_8
+  if(c12 == 0.0_8 .and. c6 == 0.0_8) return
+  denominator = r6 + rsc6
+  if(denominator <= 0.0_8) return
+  inv_d = 1.0_8/denominator
+  va = c12*inv_d*inv_d
+  vb = c6*inv_d
+  dV = (-2.0_8*va + vb)*inv_d
+end function beutler_lj_dV_drsc6
+
+
+pure real(8) function beutler_coulomb_dV_drsc2(qq, rsc2, r2) result(dV)
+  real(8), intent(in) :: qq, rsc2, r2
+  real(8) :: denominator, inv_sq
+  dV = 0.0_8
+  if(qq == 0.0_8) return
+  denominator = r2 + rsc2
+  if(denominator <= 0.0_8) return
+  inv_sq = 1.0_8/sqrt(denominator)
+  dV = -0.5_8*qq*inv_sq*(inv_sq*inv_sq)
+end function beutler_coulomb_dV_drsc2
+
+
+pure real(8) function gapsys_lj_dV_drsc(c12, c6, r_sc, r2, r) result(dV)
+  real(8), intent(in) :: c12, c6, r_sc, r2, r
+  real(8) :: inv, inv2, inv6, inv7, inv13, ratio
+  dV = 0.0_8
+  if((c12 == 0.0_8 .and. c6 == 0.0_8) .or. r_sc <= 0.0_8) return
+  if(r2 <= 0.0_8) then
+    inv = 1.0_8/r_sc
+    inv2 = inv*inv
+    inv6 = inv2*inv2*inv2
+    inv7 = inv6*inv
+    inv13 = inv6*inv7
+    dV = -1092.0_8*c12*inv13 + 168.0_8*c6*inv7
+  else if(r < r_sc) then
+    inv = 1.0_8/r_sc
+    inv2 = inv*inv
+    inv6 = inv2*inv2*inv2
+    inv7 = inv6*inv
+    inv13 = inv6*inv7
+    ratio = 1.0_8 - r*inv
+    dV = (-1092.0_8*c12*inv13 + 168.0_8*c6*inv7)*(ratio*ratio)
+  end if
+end function gapsys_lj_dV_drsc
+
+
+pure real(8) function gapsys_coulomb_dV_drsc(qq_energy, r_sc, r2, r) result(dV)
+  real(8), intent(in) :: qq_energy, r_sc, r2, r
+  real(8) :: inv, inv2, ratio
+  dV = 0.0_8
+  if(qq_energy == 0.0_8 .or. r_sc <= 0.0_8) return
+  if(r2 <= 0.0_8) then
+    inv = 1.0_8/r_sc
+    dV = -3.0_8*qq_energy*(inv*inv)
+  else if(r < r_sc) then
+    inv = 1.0_8/r_sc
+    inv2 = inv*inv
+    ratio = 1.0_8 - r*inv
+    dV = -3.0_8*qq_energy*inv2*(ratio*ratio)
+  end if
+end function gapsys_coulomb_dV_drsc
 
 end module qsoftcore

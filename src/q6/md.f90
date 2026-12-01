@@ -342,6 +342,7 @@ module md
   real(8)                   :: dlambda = 0.0_8     ! lambda step of the work integral
   real(8)                   :: dU_dlambda = 0.0_8
   real(8)                   :: work_accumulated = 0.0_8
+  real(8)                   :: neq_sc_dE_dlam(2) = 0.0_8
 
   ! NEQ-TI ABFE multi-channel piecewise-linear switching + exact discrete work.
   type(neq_abfe_config_type) :: neq_cfg
@@ -2041,7 +2042,6 @@ subroutine get_fep
     if (lambda_dependent_softcore()) then
       if(.not. qvdw_flag) call die('nonlinear softcore requires [atom_types] and [change_atoms]')
       if(use_PBC) call die('nonlinear softcore does not yet support periodic boundaries')
-      if(.not. equilibrium_simulation) call die('nonlinear softcore does not yet support NEQ lambda scaling')
       if(nstates /= 2) call die('nonlinear softcore currently requires exactly two FEP states')
       if(noffd > 0) call die('nonlinear softcore does not yet support EVB off-diagonal elements')
       if(monitor_group_pairs > 0) call die('nonlinear softcore does not yet support nonbonded monitor groups')
@@ -2053,7 +2053,8 @@ subroutine get_fep
         if(wpol_born) call die('charge-changing nonlinear softcore requires charge_correction off')
         if(.not. perstate_born) call die('charge-changing nonlinear softcore requires perstate_born_correction on')
       end if
-      if((iene_cycle > 0 .or. energy_final) .and. n_foreign_lambda == 0 .and. .not. neq_abfe_active) then
+      if((iene_cycle > 0 .or. energy_final) .and. n_foreign_lambda == 0 .and. &
+         .not. neq_abfe_active .and. equilibrium_simulation) then
         call die('nonlinear softcore production energy output requires [foreign_lambdas] direct-H targets')
       end if
       if(n_foreign_lambda > 0) then
@@ -13332,24 +13333,36 @@ subroutine nonbon2_qq
   real(8)                                         :: dv_lj,dv_el
   real(8)                                         :: c12,c6,sigma,qi_e,qj_e,decoupling,inv_sqrt_kc
   real(8)                                         :: s_lj6(nstates),s_q2(nstates),s_lj(nstates),s_q(nstates)
+  real(8)                                         :: ds_lj6_dw(nstates),ds_q2_dw(nstates),ds_lj_dw(nstates),ds_q_dw(nstates)
   real(8)                                         :: s_lj6_c(nstates),s_q2_c(nstates),s_lj_c(nstates),s_q_c(nstates)
   real(8)                                         :: qi_c,qj_c,gap_qq_c,rsc6_c,rsc2_c,rsc_lj_c,rsc_q_c
-  real(8)                                         :: e_lj_c,e_el_c,dv_dummy
+  real(8)                                         :: e_lj_c,e_el_c,dv_dummy,r_dist
   logical                                         :: overlap_lj,overlap_q,do_sc_nonlinear,intra_decoupled
-  logical                                         :: is_beutler
+  logical                                         :: is_beutler,do_sc_neq_deriv
   real(8)                                         :: gap_qq
 
   if(lambda_dependent_softcore()) then
     is_beutler = (softcore_method == SC_BEUTLER)
     inv_sqrt_kc = 1.0_8 / sqrt(coulomb_constant)
+    do_sc_neq_deriv = (.not. equilibrium_simulation) .and. (.not. foreign_hamiltonian_evaluation) .and. &
+                      (.not. neq_abfe_active)
     do istate = 1, nstates
       decoupling = max(0.0_8, 1.0_8 - EQ(istate)%lambda)
       if(is_beutler) then
         s_lj6(istate) = nonlinear_beutler_lj_scale6(decoupling)
         s_q2(istate)  = nonlinear_beutler_q_scale2(decoupling)
+        ds_lj6_dw(istate) = -2.0_8 * beutler_alpha_lj * decoupling
+        ds_q2_dw(istate)  = -2.0_8 * beutler_alpha_c  * decoupling
       else
         s_lj(istate) = nonlinear_gapsys_lj_scale(decoupling)
         s_q(istate)  = nonlinear_gapsys_q_scale(decoupling)
+        if(decoupling > 0.0_8) then
+          ds_lj_dw(istate) = -s_lj(istate) / (6.0_8 * decoupling)
+          ds_q_dw(istate)  = -s_q(istate)  / (6.0_8 * decoupling)
+        else
+          ds_lj_dw(istate) = 0.0_8
+          ds_q_dw(istate)  = 0.0_8
+        end if
       end if
       if(neq_fused_step) then
         decoupling = max(0.0_8, 1.0_8 - neq_curr_lam_state(istate))
@@ -13473,6 +13486,19 @@ subroutine nonbon2_qq
         end if
         V_b = 0.0_8
         dv = (dv_lj+dv_el)*EQ(istate)%lambda
+        if(do_sc_neq_deriv .and. do_sc_nonlinear) then
+          if(is_beutler) then
+            neq_sc_dE_dlam(istate) = neq_sc_dE_dlam(istate) + &
+              beutler_lj_dV_drsc6(c12, c6, rsc6, r2*r2*r2) * (ds_lj6_dw(istate) * sig6) + &
+              beutler_coulomb_dV_drsc2(gap_qq, rsc2, r2) * ds_q2_dw(istate)
+          else
+            r_dist = merge(sqrt(r2), 0.0_8, r2 > 0.0_8)
+            neq_sc_dE_dlam(istate) = neq_sc_dE_dlam(istate) + &
+              gapsys_lj_dV_drsc(c12, c6, r_sc_lj, r2, r_dist) * (ds_lj_dw(istate) * max(0.0_8, sigma)) + &
+              gapsys_coulomb_dV_drsc(gap_qq, r_sc_q, r2, r_dist) * &
+                (ds_q_dw(istate) * (1.0_8 + gapsys_sigma_q*abs(qi_e*qj_e)))
+          end if
+        end if
 
         if(neq_fused_step) then
           if(intra_decoupled) then
@@ -14053,10 +14079,12 @@ subroutine nonbon2_qp_nonlinear
   real(8) :: e_lj_acc, e_el_acc, e_lj_c_acc, e_el_c_acc, sum_q_inv, e_lj_c, e_el_c
   real(8) :: inv, inv2, inv3, inv6, inv7, inv8, inv12, inv13, inv14, a_p, b_p, c_p
   real(8) :: s_lj6(nstates), s_q2(nstates), s_lj(nstates), s_q(nstates)
+  real(8) :: ds_lj6_dw(nstates), ds_q2_dw(nstates), ds_lj_dw(nstates), ds_q_dw(nstates)
   real(8) :: s_lj6_c(nstates), s_q2_c(nstates), s_lj_c(nstates), s_q_c(nstates)
+  real(8) :: dE_dl_acc, ds_lj6, ds_q2, ds_lj, ds_q, ds_lj_val, ds_q_val, r_dist, qf_gap
   real(8) :: dx_b(BLK), dy_b(BLK), dz_b(BLK), r2_b(BLK), r6_b(BLK), dv_b(BLK)
   real(8) :: r_b(BLK), invr_b(BLK), invr2_b(BLK), invr6_b(BLK)
-  logical :: is_beutler, sc_on, do_lj, do_q, any_active, any_lj_iq, overlap_lj, overlap_q
+  logical :: is_beutler, sc_on, do_lj, do_q, any_active, any_lj_iq, overlap_lj, overlap_q, do_sc_neq_deriv
 
   if(qp_soa_dirty) call build_qp_soa_table
   if(nbqp_pair <= 0 .or. nqat <= 0) return
@@ -14064,6 +14092,8 @@ subroutine nonbon2_qp_nonlinear
 
   is_beutler = (softcore_method == SC_BEUTLER)
   inv_sqrt_kc = 1.0_8 / sqrt(coulomb_constant)
+  do_sc_neq_deriv = (.not. equilibrium_simulation) .and. (.not. foreign_hamiltonian_evaluation) .and. &
+                    (.not. neq_abfe_active)
 
   ! Factorize per-state softcore scales ONCE per call (zero per-pair pow(1/6)).
   do istate = 1, nstates
@@ -14071,9 +14101,18 @@ subroutine nonbon2_qp_nonlinear
     if(is_beutler) then
       s_lj6(istate) = nonlinear_beutler_lj_scale6(decoupling)
       s_q2(istate)  = nonlinear_beutler_q_scale2(decoupling)
+      ds_lj6_dw(istate) = -2.0_8 * beutler_alpha_lj * decoupling
+      ds_q2_dw(istate)  = -2.0_8 * beutler_alpha_c  * decoupling
     else
       s_lj(istate) = nonlinear_gapsys_lj_scale(decoupling)
       s_q(istate)  = nonlinear_gapsys_q_scale(decoupling)
+      if(decoupling > 0.0_8) then
+        ds_lj_dw(istate) = -s_lj(istate) / (6.0_8 * decoupling)
+        ds_q_dw(istate)  = -s_q(istate)  / (6.0_8 * decoupling)
+      else
+        ds_lj_dw(istate) = 0.0_8
+        ds_q_dw(istate)  = 0.0_8
+      end if
     end if
     if(neq_fused_step) then
       decoupling = max(0.0_8, 1.0_8 - neq_curr_lam_state(istate))
@@ -14171,6 +14210,21 @@ subroutine nonbon2_qp_nonlinear
               dv_b(m) = dv_b(m) + (dv_lj + dv_el) * EQ(istate)%lambda
               EQ(istate)%qp%vdw = EQ(istate)%qp%vdw + e_lj
               EQ(istate)%qp%el  = EQ(istate)%qp%el  + e_el
+              if(do_sc_neq_deriv .and. sc_on) then
+                if(is_beutler) then
+                  neq_sc_dE_dlam(istate) = neq_sc_dE_dlam(istate) + &
+                    beutler_lj_dV_drsc6(c12, c6, rsc6, r2*r2*r2) * &
+                      (ds_lj6_dw(istate) * qp_soa_sig6(kk, iq, istate)) + &
+                    beutler_coulomb_dV_drsc2(qq, rsc2, r2) * ds_q2_dw(istate)
+                else
+                  r_dist = merge(sqrt(r2), 0.0_8, r2 > 0.0_8)
+                  qf_gap = 1.0_8 + gapsys_sigma_q*abs(qi_n)*inv_sqrt_kc*qp_soa_abs_qje(kk)
+                  neq_sc_dE_dlam(istate) = neq_sc_dE_dlam(istate) + &
+                    gapsys_lj_dV_drsc(c12, c6, rsc_lj, r2, r_dist) * &
+                      (ds_lj_dw(istate) * qp_soa_sig(kk, iq, istate)) + &
+                    gapsys_coulomb_dV_drsc(qq, rsc_q, r2, r_dist) * (ds_q_dw(istate) * qf_gap)
+                end if
+              end if
 
               if(neq_fused_step) then
                 qi_c = qeff_curr(iq, istate)
@@ -14235,14 +14289,31 @@ subroutine nonbon2_qp_nonlinear
                   e_lj_c_acc = e_lj_c_acc + (c12 * inv_dc - c6) * inv_dc
                 end do
               else
-                do m = 1, nb
-                  kk = k0 + m - 1
-                  inv_d = 1.0_8 / (r6_b(m) + slj6 * qp_soa_sig6(kk, iq, istate))
-                  vb = qp_soa_c6(kk, iq, istate) * inv_d
-                  va = qp_soa_c12(kk, iq, istate) * inv_d * inv_d
-                  e_lj_acc = e_lj_acc + (va - vb)
-                  dv_b(m) = dv_b(m) + w_s * (-12.0_8*va + 6.0_8*vb) * (r2_b(m) * r2_b(m) * inv_d)
-                end do
+                if(do_sc_neq_deriv .and. sc_on) then
+                  dE_dl_acc = 0.0_8
+                  ds_lj6 = ds_lj6_dw(istate)
+                  do m = 1, nb
+                    kk = k0 + m - 1
+                    c12 = qp_soa_c12(kk, iq, istate)
+                    c6  = qp_soa_c6(kk, iq, istate)
+                    inv_d = 1.0_8 / (r6_b(m) + slj6 * qp_soa_sig6(kk, iq, istate))
+                    vb = c6 * inv_d
+                    va = c12 * inv_d * inv_d
+                    e_lj_acc = e_lj_acc + (va - vb)
+                    dv_b(m) = dv_b(m) + w_s * (-12.0_8*va + 6.0_8*vb) * (r2_b(m) * r2_b(m) * inv_d)
+                    dE_dl_acc = dE_dl_acc + ((-2.0_8*va + vb) * inv_d) * (ds_lj6 * qp_soa_sig6(kk, iq, istate))
+                  end do
+                  neq_sc_dE_dlam(istate) = neq_sc_dE_dlam(istate) + dE_dl_acc
+                else
+                  do m = 1, nb
+                    kk = k0 + m - 1
+                    inv_d = 1.0_8 / (r6_b(m) + slj6 * qp_soa_sig6(kk, iq, istate))
+                    vb = qp_soa_c6(kk, iq, istate) * inv_d
+                    va = qp_soa_c12(kk, iq, istate) * inv_d * inv_d
+                    e_lj_acc = e_lj_acc + (va - vb)
+                    dv_b(m) = dv_b(m) + w_s * (-12.0_8*va + 6.0_8*vb) * (r2_b(m) * r2_b(m) * inv_d)
+                  end do
+                end if
                 e_lj_c_acc = e_lj_acc
               end if
               EQ(istate)%qp%vdw = EQ(istate)%qp%vdw + e_lj_acc
@@ -14278,13 +14349,27 @@ subroutine nonbon2_qp_nonlinear
                 sum_q_inv = 0.0_8
                 if(qi_n /= 0.0_8) then
                   w_qi = w_s * qi_n
-                  do m = 1, nb
-                    kk = k0 + m - 1
-                    inv_sq = 1.0_8 / sqrt(r2_b(m) + sq2)
-                    qs_inv = qp_soa_qscale(kk, iq) * inv_sq
-                    sum_q_inv = sum_q_inv + qs_inv
-                    dv_b(m) = dv_b(m) - w_qi * qs_inv * (inv_sq * inv_sq)
-                  end do
+                  if(do_sc_neq_deriv .and. sc_on) then
+                    dE_dl_acc = 0.0_8
+                    do m = 1, nb
+                      kk = k0 + m - 1
+                      inv_sq = 1.0_8 / sqrt(r2_b(m) + sq2)
+                      qs_inv = qp_soa_qscale(kk, iq) * inv_sq
+                      sum_q_inv = sum_q_inv + qs_inv
+                      dv_b(m) = dv_b(m) - w_qi * qs_inv * (inv_sq * inv_sq)
+                      dE_dl_acc = dE_dl_acc + qs_inv * (inv_sq * inv_sq)
+                    end do
+                    neq_sc_dE_dlam(istate) = neq_sc_dE_dlam(istate) - &
+                      0.5_8 * qi_n * ds_q2_dw(istate) * dE_dl_acc
+                  else
+                    do m = 1, nb
+                      kk = k0 + m - 1
+                      inv_sq = 1.0_8 / sqrt(r2_b(m) + sq2)
+                      qs_inv = qp_soa_qscale(kk, iq) * inv_sq
+                      sum_q_inv = sum_q_inv + qs_inv
+                      dv_b(m) = dv_b(m) - w_qi * qs_inv * (inv_sq * inv_sq)
+                    end do
+                  end if
                   e_el_acc = qi_n * sum_q_inv
                   if(neq_fused_step) e_el_c_acc = qi_c * sum_q_inv
                 else if(qi_c /= 0.0_8) then
@@ -14379,6 +14464,11 @@ subroutine nonbon2_qp_nonlinear
                     c_p = 91.0_8*c12*inv12 - 28.0_8*c6*inv6
                     e_lj  = a_p*r2_b(m) - b_p*r_b(m) + c_p
                     dv_lj = (2.0_8*a_p*r_b(m) - b_p) * invr_b(m)
+                    if(do_sc_neq_deriv .and. sc_on) then
+                      neq_sc_dE_dlam(istate) = neq_sc_dE_dlam(istate) + &
+                        gapsys_lj_dV_drsc(c12, c6, rsc_lj, r2_b(m), r_b(m)) * &
+                          (ds_lj_dw(istate) * qp_soa_sig(kk, iq, istate))
+                    end if
                   else
                     va = c12 * invr6_b(m) * invr6_b(m)
                     vb = c6 * invr6_b(m)
@@ -14470,6 +14560,11 @@ subroutine nonbon2_qp_nonlinear
                       c_p = 3.0_8 * qq * inv
                       e_el  = a_p*r2_b(m) - b_p*r_b(m) + c_p
                       dv_el = (2.0_8*a_p*r_b(m) - b_p) * invr_b(m)
+                      if(do_sc_neq_deriv .and. sc_on) then
+                        qf_gap = 1.0_8 + gapsys_sigma_q*abs(qi_n)*inv_sqrt_kc*qp_soa_abs_qje(kk)
+                        neq_sc_dE_dlam(istate) = neq_sc_dE_dlam(istate) + &
+                          gapsys_coulomb_dV_drsc(qq, rsc_q, r2_b(m), r_b(m)) * (ds_q_dw(istate) * qf_gap)
+                      end if
                     else
                       e_el  = qq * invr_b(m)
                       dv_el = -e_el * invr2_b(m)
@@ -14586,6 +14681,20 @@ subroutine nonbon2_qp_nonlinear
       d(j3+3) = d(j3+3) + dv*dx3
       EQ(istate)%qp%el  = EQ(istate)%qp%el  + e_el
       EQ(istate)%qp%vdw = EQ(istate)%qp%vdw + e_lj
+      if(do_sc_neq_deriv .and. sc_on) then
+        if(is_beutler) then
+          neq_sc_dE_dlam(istate) = neq_sc_dE_dlam(istate) + &
+            beutler_lj_dV_drsc6(c12, c6, rsc6, r2*r2*r2) * (ds_lj6_dw(istate) * r6_v) + &
+            beutler_coulomb_dV_drsc2(qq, rsc2, r2) * ds_q2_dw(istate)
+        else
+          r_dist = merge(sqrt(r2), 0.0_8, r2 > 0.0_8)
+          qf_gap = 1.0_8 + gapsys_sigma_q*abs(qi_n*real(crg(j),8))*inv_sqrt_kc*inv_sqrt_kc
+          neq_sc_dE_dlam(istate) = neq_sc_dE_dlam(istate) + &
+            gapsys_lj_dV_drsc(c12, c6, rsc_lj, r2, r_dist) * &
+              (ds_lj_dw(istate) * max(0.0_8, sc_pair_sigma(iq, iacj, istate, iLJ))) + &
+            gapsys_coulomb_dV_drsc(qq, rsc_q, r2, r_dist) * (ds_q_dw(istate) * qf_gap)
+        end if
+      end if
 
       if(neq_fused_step) then
         qi_c = qeff_curr(iq, istate)
@@ -14977,11 +15086,13 @@ subroutine nonbon2_qw_softcore
   real(8) :: inv, inv2, inv3, inv6, inv7, inv8, inv12, inv13, inv14
   real(8) :: a_lj, b_lj, c_lj, a_q, b_q, c_q
   real(8) :: s_lj6(nstates), s_q2(nstates), s_lj(nstates), s_q(nstates)
+  real(8) :: ds_lj6_dw(nstates), ds_q2_dw(nstates), ds_lj_dw(nstates), ds_q_dw(nstates)
   real(8) :: s_lj6_c(nstates), s_q2_c(nstates), s_lj_c(nstates), s_q_c(nstates)
+  real(8) :: dE_dl_acc, ds_lj6, ds_q2, ds_lj, ds_q, r_dist, qf_gap
   real(8) :: dx_b(BLK), dy_b(BLK), dz_b(BLK), r2_b(BLK), r6_b(BLK), dv_b(BLK)
   real(8) :: r_b(BLK), invr_b(BLK), invr2_b(BLK), invr6_b(BLK)
   real(8) :: vel_w(BLK, nstates), vel_wc(BLK, nstates)
-  logical :: is_beutler, sc_on, do_lj, do_q, any_active, any_lj_site, overlap_lj, overlap_q
+  logical :: is_beutler, sc_on, do_lj, do_q, any_active, any_lj_site, overlap_lj, overlap_q, do_sc_neq_deriv
   logical :: site_active(3), site_has_lj(3)
 
   if(natom < nat_solute + 3 .or. nbqw_pair <= 0 .or. nqat <= 0) return
@@ -15008,15 +15119,26 @@ subroutine nonbon2_qw_softcore
 
   is_beutler = (softcore_method == SC_BEUTLER)
   inv_sqrt_kc = 1.0_8 / sqrt(coulomb_constant)
+  do_sc_neq_deriv = (.not. equilibrium_simulation) .and. (.not. foreign_hamiltonian_evaluation) .and. &
+                    (.not. neq_abfe_active)
 
   do istate = 1, nstates
     decoupling = max(0.0_8, 1.0_8 - EQ(istate)%lambda)
     if(is_beutler) then
       s_lj6(istate) = nonlinear_beutler_lj_scale6(decoupling)
       s_q2(istate)  = nonlinear_beutler_q_scale2(decoupling)
+      ds_lj6_dw(istate) = -2.0_8 * beutler_alpha_lj * decoupling
+      ds_q2_dw(istate)  = -2.0_8 * beutler_alpha_c  * decoupling
     else
       s_lj(istate) = nonlinear_gapsys_lj_scale(decoupling)
       s_q(istate)  = nonlinear_gapsys_q_scale(decoupling)
+      if(decoupling > 0.0_8) then
+        ds_lj_dw(istate) = -s_lj(istate) / (6.0_8 * decoupling)
+        ds_q_dw(istate)  = -s_q(istate)  / (6.0_8 * decoupling)
+      else
+        ds_lj_dw(istate) = 0.0_8
+        ds_q_dw(istate)  = 0.0_8
+      end if
     end if
     if(neq_fused_step) then
       decoupling = max(0.0_8, 1.0_8 - neq_curr_lam_state(istate))
@@ -15130,6 +15252,21 @@ subroutine nonbon2_qw_softcore
               dv_b(m) = dv_b(m) + (dv_lj + dv_el) * EQ(istate)%lambda
               EQ(istate)%qw%vdw = EQ(istate)%qw%vdw + e_lj
               vel_w(m, istate)  = vel_w(m, istate)  + e_el
+              if(do_sc_neq_deriv .and. sc_on) then
+                if(is_beutler) then
+                  neq_sc_dE_dlam(istate) = neq_sc_dE_dlam(istate) + &
+                    beutler_lj_dV_drsc6(c12, c6, rsc6, r2*r2*r2) * &
+                      (ds_lj6_dw(istate) * qw_sc_sig6(site, iq, istate)) + &
+                    beutler_coulomb_dV_drsc2(qq, rsc2, r2) * ds_q2_dw(istate)
+                else
+                  r_dist = merge(sqrt(r2), 0.0_8, r2 > 0.0_8)
+                  qf_gap = 1.0_8 + gapsys_sigma_q*abs(qeff(iq,istate))*inv_sqrt_kc*qw_sc_abs_qwe(site)
+                  neq_sc_dE_dlam(istate) = neq_sc_dE_dlam(istate) + &
+                    gapsys_lj_dV_drsc(c12, c6, rsc_lj, r2, r_dist) * &
+                      (ds_lj_dw(istate) * qw_sc_sig(site, iq, istate)) + &
+                    gapsys_coulomb_dV_drsc(qq, rsc_q, r2, r_dist) * (ds_q_dw(istate) * qf_gap)
+                end if
+              end if
 
               if(neq_fused_step) then
                 qq_c = qeff_curr(iq, istate) * qw_sc_crg_w(site)
@@ -15195,13 +15332,27 @@ subroutine nonbon2_qw_softcore
                   e_lj_c_acc = e_lj_c_acc + (c12 * inv_dc - c6) * inv_dc
                 end do
               else
-                do m = 1, nb
-                  inv_d = 1.0_8 / (r6_b(m) + rsc6)
-                  vb = c6 * inv_d
-                  va = c12 * inv_d * inv_d
-                  e_lj_acc = e_lj_acc + (va - vb)
-                  dv_b(m) = dv_b(m) + w_s * (-12.0_8*va + 6.0_8*vb) * (r2_b(m) * r2_b(m) * inv_d)
-                end do
+                if(do_sc_neq_deriv .and. sc_on) then
+                  dE_dl_acc = 0.0_8
+                  ds_lj6 = ds_lj6_dw(istate)
+                  do m = 1, nb
+                    inv_d = 1.0_8 / (r6_b(m) + rsc6)
+                    vb = c6 * inv_d
+                    va = c12 * inv_d * inv_d
+                    e_lj_acc = e_lj_acc + (va - vb)
+                    dv_b(m) = dv_b(m) + w_s * (-12.0_8*va + 6.0_8*vb) * (r2_b(m) * r2_b(m) * inv_d)
+                    dE_dl_acc = dE_dl_acc + ((-2.0_8*va + vb) * inv_d) * (ds_lj6 * qw_sc_sig6(site, iq, istate))
+                  end do
+                  neq_sc_dE_dlam(istate) = neq_sc_dE_dlam(istate) + dE_dl_acc
+                else
+                  do m = 1, nb
+                    inv_d = 1.0_8 / (r6_b(m) + rsc6)
+                    vb = c6 * inv_d
+                    va = c12 * inv_d * inv_d
+                    e_lj_acc = e_lj_acc + (va - vb)
+                    dv_b(m) = dv_b(m) + w_s * (-12.0_8*va + 6.0_8*vb) * (r2_b(m) * r2_b(m) * inv_d)
+                  end do
+                end if
                 e_lj_c_acc = e_lj_acc
               end if
               EQ(istate)%qw%vdw = EQ(istate)%qw%vdw + e_lj_acc
@@ -15236,11 +15387,23 @@ subroutine nonbon2_qw_softcore
                       dv_b(m) = dv_b(m) - w_qq * inv_sq * (inv_sq * inv_sq)
                     end do
                   else
-                    do m = 1, nb
-                      inv_sq = 1.0_8 / sqrt(r2_b(m) + rsc2)
-                      vel_w(m, istate) = vel_w(m, istate) + qq * inv_sq
-                      dv_b(m) = dv_b(m) - w_qq * inv_sq * (inv_sq * inv_sq)
-                    end do
+                    if(do_sc_neq_deriv .and. sc_on) then
+                      dE_dl_acc = 0.0_8
+                      do m = 1, nb
+                        inv_sq = 1.0_8 / sqrt(r2_b(m) + rsc2)
+                        vel_w(m, istate) = vel_w(m, istate) + qq * inv_sq
+                        dv_b(m) = dv_b(m) - w_qq * inv_sq * (inv_sq * inv_sq)
+                        dE_dl_acc = dE_dl_acc + inv_sq * (inv_sq * inv_sq)
+                      end do
+                      neq_sc_dE_dlam(istate) = neq_sc_dE_dlam(istate) - &
+                        0.5_8 * qq * ds_q2_dw(istate) * dE_dl_acc
+                    else
+                      do m = 1, nb
+                        inv_sq = 1.0_8 / sqrt(r2_b(m) + rsc2)
+                        vel_w(m, istate) = vel_w(m, istate) + qq * inv_sq
+                        dv_b(m) = dv_b(m) - w_qq * inv_sq * (inv_sq * inv_sq)
+                      end do
+                    end if
                   end if
                 else if(qq_c /= 0.0_8) then
                   do m = 1, nb
@@ -15315,6 +15478,11 @@ subroutine nonbon2_qw_softcore
                   if(r_b(m) < rsc_lj) then
                     e_lj  = a_lj*r2_b(m) - b_lj*r_b(m) + c_lj
                     dv_lj = (2.0_8*a_lj*r_b(m) - b_lj) * invr_b(m)
+                    if(do_sc_neq_deriv .and. sc_on) then
+                      neq_sc_dE_dlam(istate) = neq_sc_dE_dlam(istate) + &
+                        gapsys_lj_dV_drsc(c12, c6, rsc_lj, r2_b(m), r_b(m)) * &
+                          (ds_lj_dw(istate) * qw_sc_sig(site, iq, istate))
+                    end if
                   else
                     va = c12 * invr6_b(m) * invr6_b(m)
                     vb = c6 * invr6_b(m)
@@ -15390,6 +15558,11 @@ subroutine nonbon2_qw_softcore
                     if(r_b(m) < rsc_q) then
                       e_el  = a_q*r2_b(m) - b_q*r_b(m) + c_q
                       dv_el = (2.0_8*a_q*r_b(m) - b_q) * invr_b(m)
+                      if(do_sc_neq_deriv .and. sc_on) then
+                        qf_gap = 1.0_8 + gapsys_sigma_q*abs(qeff(iq,istate))*inv_sqrt_kc*qw_sc_abs_qwe(site)
+                        neq_sc_dE_dlam(istate) = neq_sc_dE_dlam(istate) + &
+                          gapsys_coulomb_dV_drsc(qq, rsc_q, r2_b(m), r_b(m)) * (ds_q_dw(istate) * qf_gap)
+                      end if
                     else
                       e_el  = qq * invr_b(m)
                       dv_el = -e_el * invr2_b(m)
@@ -19006,6 +19179,7 @@ subroutine pot_energy(calc_energy)
 
   !reset derivatives ---
   d(:) = 0.
+  neq_sc_dE_dlam(:) = 0.0_8
   if (neq_fused_step) then
     neq_curr_qp_el  = 0.0_8
     neq_curr_qp_vdw = 0.0_8
@@ -19208,6 +19382,10 @@ subroutine pot_energy(calc_energy)
          (EQ(2)%restraint  - EQ(1)%restraint)
     if (perstate_born) dU = dU + born_self_state(2) - born_self_state(1)
     dU_dlambda = -dU
+    if (lambda_dependent_softcore() .and. .not. neq_abfe_active) then
+      dU_dlambda = dU_dlambda + EQ(1)%lambda * neq_sc_dE_dlam(1) - &
+                                EQ(2)%lambda * neq_sc_dE_dlam(2)
+    end if
     EQ(1:2)%lambda = old_lambda(:)
   end if
 end subroutine pot_energy
@@ -21953,6 +22131,7 @@ subroutine new_potential( old )
 
   !reset derivatives ---
   d(:) = 0.0
+  neq_sc_dE_dlam(:) = 0.0_8
   call update_qeff()
 
 #if defined (USE_MPI)

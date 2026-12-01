@@ -348,9 +348,8 @@ class QligFEP:
         self.production = production
         if softcore_method not in {"standard", "beutler", "gapsys"}:
             raise ValueError(f"Unsupported softcore method: {softcore_method}")
-        if softcore_method in {"gapsys", "beutler"} and neq:
-            raise ValueError(f"{softcore_method} currently supports equilibrium FEP only")
         self.softcore_method = softcore_method
+        self._charge_changing_nonlinear: bool = False
         self.lig1 = lig1
         self.lig2 = lig2
         self.FF = FF
@@ -679,8 +678,6 @@ class QligFEP:
             softcore_method = self.softcore_method
         if softcore_method not in {"standard", "beutler", "gapsys"}:
             raise ValueError(f"Unsupported softcore method: {softcore_method}")
-        if softcore_method in {"gapsys", "beutler"} and self.neq:
-            raise ValueError(f"{softcore_method} currently supports equilibrium FEP only")
         self.softcore_method = softcore_method
         lig_size1 = int(lig_size1)
         lig_size2 = int(lig_size2)
@@ -697,12 +694,14 @@ class QligFEP:
 
         net_s1 = sum(float(c[1]) for c in change_charges)
         net_s2 = sum(float(c[2]) for c in change_charges)
-        if softcore_method in {"gapsys", "beutler"} and (
-            self.counter_water_atoms or self.counter_ion_vdw or abs(net_s1 - net_s2) > 1e-2
-        ):
-            raise ValueError(
-                f"{softcore_method} has not yet been validated for charge-changing or counter transformations"
-            )
+        if self.counter_water_atoms:
+            for cw in self.counter_water_atoms:
+                for qatom in cw["qatoms"]:
+                    net_s1 += float(qatom["charge_s1"])
+                    net_s2 += float(qatom["charge_s2"])
+        self._charge_changing_nonlinear = (
+            softcore_method in {"gapsys", "beutler"} and abs(net_s1 - net_s2) > 1e-2
+        )
 
         # Counter-water Q-atom topology indices (3 per counter-water). Empty
         # unless place_counter_water() populated them (Method 3 only).
@@ -763,14 +762,31 @@ class QligFEP:
                 # Activate the fixed-parameter REAL state while its Hamiltonian
                 # weight vanishes. The DUM state has zero LJ/charge and needs no
                 # regularization. Derive semantics from [change_atoms], not from
-                # ligand-size assumptions, so mixed and future topologies remain
-                # correct.
+                # ligand-size assumptions, so mixed and counter-water topologies
+                # remain correct.
+                all_change_vdw = list(change_vdw)
+                all_change_charges = list(change_charges)
+                all_vdw_lines = list(FEP_vdw) + list(self.counter_ion_vdw)
+                if self.counter_water_atoms:
+                    q_idx = total_atoms
+                    for cw in self.counter_water_atoms:
+                        for qatom in cw["qatoms"]:
+                            q_idx += 1
+                            all_change_vdw.append((q_idx, qatom["type_s1"], qatom["type_s2"]))
+                            all_change_charges.append((q_idx, qatom["charge_s1"], qatom["charge_s2"]))
                 activation = nonlinear_softcore_activation(
-                    change_vdw, zero_lj_atom_types(FEP_vdw), charges=change_charges
+                    all_change_vdw, zero_lj_atom_types(all_vdw_lines), charges=all_change_charges
                 )
                 for i in range(1, lig_tot + 1):
                     flag_s1, flag_s2 = activation.get(i, (0, 0))
                     outfile.write(f"{i:<5}{flag_s1:>10}{flag_s2:>10}\n")
+                if self.counter_water_atoms:
+                    q_idx = total_atoms
+                    for cw in self.counter_water_atoms:
+                        for qatom in cw["qatoms"]:
+                            q_idx += 1
+                            flag_s1, flag_s2 = activation.get(q_idx, (0, 0))
+                            outfile.write(f"{q_idx:<5}{flag_s1:>10}{flag_s2:>10}\n")
             else:
                 # Preserve historical, dormant ghost-state orientation exactly.
                 for i in range(1, lig_size1 + 1):
@@ -778,16 +794,16 @@ class QligFEP:
 
                 for i in range(1 + lig_size1, lig_tot + 1):
                     outfile.write("{:<5}{:>10}{:>10}\n".format(str(i), "20", "0"))
-            if self.counter_water_atoms:
-                q_idx = total_atoms
-                for cw in self.counter_water_atoms:
-                    for qatom in cw["qatoms"]:
-                        q_idx += 1
-                        outfile.write(
-                            "{:<5}{:>10}{:>10}\n".format(
-                                str(q_idx), qatom["softcore_s1"], qatom["softcore_s2"]
+                if self.counter_water_atoms:
+                    q_idx = total_atoms
+                    for cw in self.counter_water_atoms:
+                        for qatom in cw["qatoms"]:
+                            q_idx += 1
+                            outfile.write(
+                                "{:<5}{:>10}{:>10}\n".format(
+                                    str(q_idx), qatom["softcore_s1"], qatom["softcore_s2"]
+                                )
                             )
-                        )
 
             outfile.write("\n\n")
 
@@ -980,6 +996,7 @@ class QligFEP:
         self.ion_type = chloride if ion_real_charge < 0 else "SOD"
         ion_real_charge = round(ion_real_charge)
 
+        h_sc_real = "1" if self.softcore_method in {"gapsys", "beutler"} else "0"
         if ion_real_in_state1:
             o_qatom = {
                 "charge_s1": float(ion_real_charge),
@@ -995,7 +1012,7 @@ class QligFEP:
                 "type_s1": "DUM",
                 "type_s2": water_h,
                 "softcore_s1": "0",
-                "softcore_s2": "0",
+                "softcore_s2": h_sc_real,
             }
         else:
             o_qatom = {
@@ -1011,7 +1028,7 @@ class QligFEP:
                 "charge_s2": 0.0,
                 "type_s1": water_h,
                 "type_s2": "DUM",
-                "softcore_s1": "0",
+                "softcore_s1": h_sc_real,
                 "softcore_s2": "0",
             }
 
@@ -1312,6 +1329,38 @@ class QligFEP:
             )
         return torestraint_list
 
+    def _requires_perstate_born(self) -> bool:
+        """Whether nonlinear softcore needs in-loop per-state Born correction."""
+        if getattr(self, "softcore_method", "standard") not in {"gapsys", "beutler"}:
+            return False
+        if self.system == "vacuum":
+            return False
+        if getattr(self, "_charge_changing_nonlinear", False):
+            return True
+        if self.counter_water_atoms or self.charge_method == "coalchemical_water":
+            return False
+        return getattr(self, "same_charge", None) is False
+
+    def _finalize_md_input(self, content: str) -> str:
+        """Apply edge-level Born/LRF solvent flags when required by nonlinear softcore."""
+        if not self._requires_perstate_born():
+            return content
+        if "lrf                       off" in content:
+            content = content.replace("lrf                       off", "lrf                       on", 1)
+        if "perstate_born_correction" in content:
+            return content
+        return re.sub(
+            r"(polarization_force[^\n]*\n)",
+            (
+                r"\1charge_correction         off\n"
+                r"perstate_born_correction  on\n"
+                r"polarization_adaptation   off\n"
+                r"polarization_zero_offsets on\n"
+            ),
+            content,
+            count=1,
+        )
+
     def _write_equilibration_files(
         self,
         writedir,
@@ -1361,7 +1410,7 @@ class QligFEP:
                 wall_restraints=wall_restraints,
                 is_eq1=(i == 0),
             )
-            (Path(writedir) / f"{eq_config.name}.inp").write_text(content)
+            (Path(writedir) / f"{eq_config.name}.inp").write_text(self._finalize_md_input(content))
             file_list.append(f"{eq_config.name}.inp")
             logger.debug(f"Writing {eq_config.name}.inp")
         return file_list
@@ -1563,7 +1612,7 @@ class QligFEP:
             foreign_lambdas=self._foreign_targets("0.500", "0.500", lambdas),
         )
         filepath = Path(writedir) / "md_0500_0500.inp"
-        filepath.write_text(content)
+        filepath.write_text(self._finalize_md_input(content))
         file_list1.append("md_0500_0500.inp")
 
         # Write lambda window files
@@ -1599,7 +1648,7 @@ class QligFEP:
                     foreign_lambdas=self._foreign_targets(l1, l2, lambdas),
                 )
                 filepath = Path(writedir) / f"{filename}.inp"
-                filepath.write_text(content)
+                filepath.write_text(self._finalize_md_input(content))
 
                 filename_N = filename
 
@@ -1653,7 +1702,7 @@ class QligFEP:
             foreign_lambdas=self._foreign_targets("1.000", "0.000", lambdas),
         )
         filepath = Path(writedir) / "md_1000_0000.inp"
-        filepath.write_text(content)
+        filepath.write_text(self._finalize_md_input(content))
         file_list1.append("md_1000_0000.inp")
 
         filename_N = "md_1000_0000"
@@ -1691,7 +1740,7 @@ class QligFEP:
                 foreign_lambdas=self._foreign_targets(l1, l2, lambdas),
             )
             filepath = Path(writedir) / f"{filename}.inp"
-            filepath.write_text(content)
+            filepath.write_text(self._finalize_md_input(content))
 
             filename_N = filename
             file_list2.append(f"{filename}.inp")
@@ -1743,7 +1792,7 @@ class QligFEP:
             wall_restraints=wall_restraints,
             lambda_scaling=lambda_scaling,
         )
-        Path(file_out).write_text(content)
+        Path(file_out).write_text(self._finalize_md_input(content))
 
     def write_MD_neq(self, writedir, lig_size1, lig_size2, overlapping_atoms, wall_restraints=""):
         """Write the non-equilibrium input files: eq1-5 (equilibration), relax_{0,1}

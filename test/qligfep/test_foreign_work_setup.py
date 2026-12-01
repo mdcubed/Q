@@ -52,9 +52,14 @@ def test_activation_covers_atoms_whose_lj_wall_vanishes():
     ) == {1: (1, 0), 2: (0, 1), 3: (1, 0), 4: (0, 0), 5: (0, 0)}
 
 
-def test_neq_is_rejected_at_setup():
-    with pytest.raises(ValueError, match="equilibrium FEP only"):
-        QligFEP("a", "b", "AMBER14sb", "water", neq=True, softcore_method="gapsys")
+@pytest.mark.parametrize("method", ["gapsys", "beutler"])
+def test_neq_setup_supports_nonlinear_softcore(tmp_path, method):
+    run = QligFEP("a", "b", "AMBER14sb", "water", cluster="SNELLIUS", neq=True, softcore_method=method)
+    assert run.softcore_method == method
+    files = run.write_MD_neq(str(tmp_path), 2, 2, [])
+    assert "neq_0.inp" in files and "neq_1.inp" in files
+    assert "[lambda_scaling]" in (tmp_path / "neq_0.inp").read_text()
+    assert "[lambda_scaling]" in (tmp_path / "neq_1.inp").read_text()
 
 
 @pytest.mark.parametrize("method", ["standard", "beutler", "gapsys"])

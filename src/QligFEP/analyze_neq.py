@@ -242,6 +242,99 @@ def bar_delta_f(
     return brentq(objective, lo, hi)
 
 
+def _solve_bar_batch(
+    wf_batch: np.ndarray,
+    wr_batch: np.ndarray,
+    beta: float,
+    count_offset: float,
+    count_correction: bool,
+    x0: np.ndarray,
+) -> np.ndarray:
+    """Vectorized damped-Newton BAR solver over a ``(B, n)`` batch of resamples."""
+    df = x0.copy()
+    max_step = 2.0 / max(beta, 1e-12)
+    for _ in range(30):
+        a = expit(-(beta * (wf_batch - df[:, None]) + count_offset))
+        b = expit(-(beta * (wr_batch + df[:, None]) - count_offset))
+        f = a.sum(axis=1) - b.sum(axis=1)
+        if np.max(np.abs(f)) < 1e-10:
+            break
+        fp = beta * (np.sum(a * (1.0 - a), axis=1) + np.sum(b * (1.0 - b), axis=1))
+        valid = fp > 1e-15
+        step = np.where(valid, -f / np.where(valid, fp, 1.0), 0.0)
+        step = np.clip(step, -max_step, max_step)
+        df = np.where(np.abs(f) > 1e-10, df + step, df)
+
+    a = expit(-(beta * (wf_batch - df[:, None]) + count_offset))
+    b = expit(-(beta * (wr_batch + df[:, None]) - count_offset))
+    residual = np.abs(a.sum(axis=1) - b.sum(axis=1))
+    for bad in np.flatnonzero((residual > 1e-6) | ~np.isfinite(df)):
+        df[bad] = bar_delta_f(wf_batch[bad], wr_batch[bad], beta=beta, count_correction=count_correction)
+    return df
+
+
+def bootstrap_bar_delta_f(
+    work_forward,
+    work_reverse,
+    beta: float = 1.0,
+    count_correction: bool = True,
+    n_bootstrap: int = 10000,
+    confidence: float = 0.95,
+    seed: Optional[int] = 42,
+    return_samples: bool = False,
+) -> dict:
+    """Estimate BAR free energy and percentile bootstrap confidence interval.
+
+    Resamples ``work_forward`` and ``work_reverse`` independently with replacement
+    ``n_bootstrap`` times and solves the bidirectional Crooks/BAR equation for each
+    resample. Returns a dict with keys ``dF``, ``bootstrap_mean``, ``bootstrap_std``,
+    ``ci_low``, ``ci_high``, ``confidence``, and ``n_bootstrap`` (plus ``samples`` when
+    ``return_samples=True``).
+    """
+    wf = np.asarray(work_forward, dtype=float)
+    wr = np.asarray(work_reverse, dtype=float)
+    if wf.size == 0 or wr.size == 0:
+        raise ValueError("BAR needs at least one forward and one reverse work value")
+    if n_bootstrap < 1:
+        raise ValueError(f"n_bootstrap must be >= 1, got {n_bootstrap}")
+    if not (0.0 < confidence < 1.0):
+        raise ValueError(f"confidence must be strictly between 0 and 1, got {confidence}")
+
+    df = float(bar_delta_f(wf, wr, beta=beta, count_correction=count_correction))
+    count_offset = float(np.log(wf.size / wr.size)) if (count_correction and wf.size != wr.size) else 0.0
+    rng = np.random.default_rng(seed)
+    samples = np.empty(n_bootstrap, dtype=float)
+    chunk_size = 1000
+    for start in range(0, n_bootstrap, chunk_size):
+        stop = min(start + chunk_size, n_bootstrap)
+        batch = stop - start
+        idx_f = rng.integers(0, wf.size, size=(batch, wf.size))
+        idx_r = rng.integers(0, wr.size, size=(batch, wr.size))
+        samples[start:stop] = _solve_bar_batch(
+            wf[idx_f],
+            wr[idx_r],
+            beta=beta,
+            count_offset=count_offset,
+            count_correction=count_correction,
+            x0=np.full(batch, df, dtype=float),
+        )
+
+    alpha = 1.0 - confidence
+    ci_low, ci_high = np.quantile(samples, [alpha / 2.0, 1.0 - alpha / 2.0])
+    result = {
+        "dF": df,
+        "bootstrap_mean": float(np.mean(samples)),
+        "bootstrap_std": float(np.std(samples, ddof=1)) if n_bootstrap > 1 else 0.0,
+        "ci_low": float(ci_low),
+        "ci_high": float(ci_high),
+        "confidence": float(confidence),
+        "n_bootstrap": int(n_bootstrap),
+    }
+    if return_samples:
+        result["samples"] = samples
+    return result
+
+
 def work_overlap(work_forward, work_reverse) -> float:
     """Overlap of the forward and negated-reverse work distributions (0 = none, 1 = full)."""
     wf = np.asarray(work_forward, dtype=float)
@@ -316,24 +409,54 @@ def leg_dF_by_replicate(
     )
 
 
-def analyze_leg(
+def _analyze_leg_with_bootstrap(
     folder: str,
     beta: float,
     work_units: str,
     temperature: float,
     count_correction: bool = True,
-) -> dict:
-    """Per-replicate BAR for a single leg, plus pooled data-quality diagnostics.
-
-    Reads the leg once (``_scan_leg``) and derives everything from that single pass: the
-    per-replicate dF in kcal/mol (``dF_by_rep``), the completed/failed switch counts over the
-    whole leg, and the pooled forward/reverse work overlap.
-    """
+    n_bootstrap: int = 10000,
+    confidence: float = 0.95,
+    seed: Optional[int] = 42,
+) -> tuple[dict, Optional[np.ndarray]]:
+    """Run ``analyze_leg`` and also return pooled bootstrap samples in kcal/mol."""
     by_rep, counts = _scan_leg(folder)
     forward, reverse = _pool_works(by_rep)
+    dF_pooled_kcal = float("nan")
+    dF_boot_std_kcal = float("nan")
+    dF_ci_low_kcal = float("nan")
+    dF_ci_high_kcal = float("nan")
+    samples_kcal: Optional[np.ndarray] = None
+
     if not forward or not reverse:
         logger.warning(f"No complete forward/reverse work values found in {folder}")
-    return {
+    else:
+        try:
+            scale = dF_to_kcal(1.0, work_units, temperature)
+            if n_bootstrap > 0:
+                boot = bootstrap_bar_delta_f(
+                    forward,
+                    reverse,
+                    beta=beta,
+                    count_correction=count_correction,
+                    n_bootstrap=n_bootstrap,
+                    confidence=confidence,
+                    seed=seed,
+                    return_samples=True,
+                )
+                dF_pooled_kcal = boot["dF"] * scale
+                dF_boot_std_kcal = boot["bootstrap_std"] * scale
+                dF_ci_low_kcal = boot["ci_low"] * scale
+                dF_ci_high_kcal = boot["ci_high"] * scale
+                samples_kcal = boot["samples"] * scale
+            else:
+                dF_pooled_kcal = bar_delta_f(
+                    forward, reverse, beta=beta, count_correction=count_correction
+                ) * scale
+        except (ValueError, RuntimeError):
+            logger.warning(f"Pooled BAR bootstrap failed in {folder}")
+
+    summary = {
         "dF_by_rep": _dF_by_rep_from_works(
             by_rep,
             beta,
@@ -341,11 +464,44 @@ def analyze_leg(
             temperature,
             count_correction=count_correction,
         ),
+        "dF_pooled_kcal": dF_pooled_kcal,
+        "dF_boot_std_kcal": dF_boot_std_kcal,
+        "dF_ci_low_kcal": dF_ci_low_kcal,
+        "dF_ci_high_kcal": dF_ci_high_kcal,
         "n_forward": len(forward),
         "n_reverse": len(reverse),
         "n_failed": counts["failed"],
         "overlap": work_overlap(forward, reverse),
     }
+    return summary, samples_kcal
+
+
+def analyze_leg(
+    folder: str,
+    beta: float,
+    work_units: str,
+    temperature: float,
+    count_correction: bool = True,
+    n_bootstrap: int = 10000,
+    confidence: float = 0.95,
+    seed: Optional[int] = 42,
+) -> dict:
+    """Per-replicate BAR for a single leg, plus pooled BAR bootstrap and data-quality diagnostics.
+
+    Reads the leg once (``_scan_leg``) and derives everything from that single pass: the
+    per-replicate dF in kcal/mol (``dF_by_rep``), the pooled BAR dF with bootstrap CIs,
+    the completed/failed switch counts over the whole leg, and the pooled work overlap.
+    """
+    return _analyze_leg_with_bootstrap(
+        folder,
+        beta,
+        work_units,
+        temperature,
+        count_correction=count_correction,
+        n_bootstrap=n_bootstrap,
+        confidence=confidence,
+        seed=seed,
+    )[0]
 
 
 def analyze_edge(
@@ -356,15 +512,38 @@ def analyze_edge(
     work_units,
     temperature,
     count_correction: bool = True,
+    n_bootstrap: int = 10000,
+    confidence: float = 0.95,
+    seed: Optional[int] = 42,
 ) -> dict:
     """Relative binding free energy for one edge, matching the manuscript's estimator.
 
     BAR is run within each replicate (that replicate's forward + reverse switches) to give one
     ``dF`` per replicate per leg; ``ddG(rep) = dF_protein(rep) - dF_water(rep)`` is formed for
     each replicate present in both legs, and reported as the mean +/- SEM across replicates.
+    Also computes pooled bidirectional BAR ``ddG_pooled_kcal`` with ``n_bootstrap`` bootstrap CIs.
     """
-    protein = analyze_leg(str(protein_dir), beta, work_units, temperature, count_correction=count_correction)
-    water = analyze_leg(str(water_dir), beta, work_units, temperature, count_correction=count_correction)
+    water_seed = seed + 1 if seed is not None else None
+    protein, samples_p = _analyze_leg_with_bootstrap(
+        str(protein_dir),
+        beta,
+        work_units,
+        temperature,
+        count_correction=count_correction,
+        n_bootstrap=n_bootstrap,
+        confidence=confidence,
+        seed=seed,
+    )
+    water, samples_w = _analyze_leg_with_bootstrap(
+        str(water_dir),
+        beta,
+        work_units,
+        temperature,
+        count_correction=count_correction,
+        n_bootstrap=n_bootstrap,
+        confidence=confidence,
+        seed=water_seed,
+    )
     p_rep, w_rep = protein["dF_by_rep"], water["dF_by_rep"]
     # ddG(rep) = dF_protein(rep) - dF_water(rep) for reps both legs completed; the mean/SEM below
     # are order-independent, so the shared replicate set needs no sorting.
@@ -380,14 +559,32 @@ def analyze_edge(
     std = float(np.std(ddg, ddof=1)) if n > 1 else float("nan")
     dF_p = [v for v in p_rep.values() if v is not None]
     dF_w = [v for v in w_rep.values() if v is not None]
+
+    ddG_pooled = protein["dF_pooled_kcal"] - water["dF_pooled_kcal"]
+    if samples_p is not None and samples_w is not None and samples_p.size == samples_w.size:
+        ddg_samples = samples_p - samples_w
+        alpha = 1.0 - confidence
+        ddG_ci_low, ddG_ci_high = np.quantile(ddg_samples, [alpha / 2.0, 1.0 - alpha / 2.0])
+        ddG_boot_std = float(np.std(ddg_samples, ddof=1)) if ddg_samples.size > 1 else 0.0
+    else:
+        ddG_ci_low = float("nan")
+        ddG_ci_high = float("nan")
+        ddG_boot_std = float("nan")
+
     return {
         "edge": name,
         "ddG_kcal": float(np.mean(ddg)) if n else float("nan"),
         "ddG_sem_kcal": std / np.sqrt(n) if n > 1 else float("nan"),
         "ddG_std_kcal": std,
+        "ddG_pooled_kcal": float(ddG_pooled),
+        "ddG_boot_std_kcal": float(ddG_boot_std),
+        "ddG_ci_low_kcal": float(ddG_ci_low),
+        "ddG_ci_high_kcal": float(ddG_ci_high),
         "n_replicates": n,
         "dF_protein_kcal": float(np.mean(dF_p)) if dF_p else float("nan"),
         "dF_water_kcal": float(np.mean(dF_w)) if dF_w else float("nan"),
+        "dF_protein_pooled_kcal": protein["dF_pooled_kcal"],
+        "dF_water_pooled_kcal": water["dF_pooled_kcal"],
         "overlap_protein": protein["overlap"],
         "overlap_water": water["overlap"],
         "n_forward_protein": protein["n_forward"],
@@ -566,6 +763,20 @@ def parse_arguments() -> argparse.Namespace:
         help="Target name used in the plot title and output file names. Defaults to `neq`.",
     )
     parser.add_argument(
+        "--bootstrap",
+        dest="bootstrap",
+        type=int,
+        default=10000,
+        help="Number of bootstrap resamples for pooled Crooks/BAR confidence intervals (default: 10000; 0 disables).",
+    )
+    parser.add_argument(
+        "--confidence",
+        dest="confidence",
+        type=float,
+        default=0.95,
+        help="Confidence level for bootstrap percentile intervals (default: 0.95).",
+    )
+    parser.add_argument(
         "-norun",
         "--no-run-data",
         dest="no_run_data",
@@ -595,6 +806,8 @@ def main(args: argparse.Namespace) -> pd.DataFrame:
             raise FileNotFoundError(f"No shared FEP_* edges found in {args.protein_dir} and {args.water_dir}")
 
     count_correction = getattr(args, "bar_count_correction", "on") != "off"
+    n_bootstrap = getattr(args, "bootstrap", 10000)
+    confidence = getattr(args, "confidence", 0.95)
     rows = [
         analyze_edge(
             name,
@@ -604,6 +817,8 @@ def main(args: argparse.Namespace) -> pd.DataFrame:
             args.work_units,
             args.temperature,
             count_correction=count_correction,
+            n_bootstrap=n_bootstrap,
+            confidence=confidence,
         )
         for name, pdir, wdir in edges
     ]
