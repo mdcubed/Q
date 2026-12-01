@@ -3,6 +3,7 @@ import glob
 import os
 import re
 import stat
+from itertools import zip_longest
 from pathlib import Path
 from typing import Literal, Optional, Union
 
@@ -12,8 +13,8 @@ from sklearn.neighbors import NearestNeighbors
 
 from .CLI.utils import handle_cysbonds, parse_restraint_method
 from .counter_ions import minimize_coulomb_on_sphere
-from .functions import COG, overlapping_pairs, sigmoid
-from .IO import get_force_field_paths, qprep_error_check, replace, run_qprep
+from .functions import COG, overlapping_pairs
+from .IO import get_force_field_paths, get_lambdas as _shared_get_lambdas, qprep_error_check, replace, run_qprep
 from .logger import logger
 from .pdb_utils import (
     calculate_distance,
@@ -167,7 +168,8 @@ class QligFEP:
         start: Literal["0.0", "0.5"] = "0.0",
         temperature: str = "298",
         replicates: str = "10",
-        sampling: Literal["sigmoidal", "linear", "exponential", "reverse_exponential"] = "sigmoidal",
+        sampling: Literal["sigmoidal", "linear", "exponential", "reverse_exponential", "custom"] = "sigmoidal",
+        lambda_file: Optional[str] = None,
         timestep: Literal["1fs", "2fs", "3fs", "4fs"] = "2fs",
         to_clean: Optional[list[str]] = None,
         water_thresh: Union[float, int] = 1.4,
@@ -230,7 +232,10 @@ class QligFEP:
         self.include = ["ATOM", "HETATM"]
         self.temperature = temperature
         self.replicates = replicates
+        if sampling == "custom" and not lambda_file:
+            raise ValueError("sampling='custom' requires lambda_file")
         self.sampling = sampling
+        self.lambda_file = lambda_file
         if to_clean is not None:
             self.to_clean = list(to_clean)
         elif self.production:
@@ -1045,39 +1050,9 @@ class QligFEP:
                     continue
                 outfile.write(line)
 
-    def get_lambdas(self, windows, sampling):
-        # Constructing the lambda partition scheme
-        windows = int(windows)
-        step = int(windows / 2)
-        lambdas = []
-        lmbda_1 = []
-        lmbda_2 = []
-        k_dic = {"sigmoidal": -1.1, "linear": 1000, "exponential": -1.1, "reverse_exponential": 1.1}
-        k = k_dic[sampling]
-
-        if sampling == "sigmoidal":
-            for i in range(0, step + 1):
-                # lambda 2 + lambda 1 should be 1.0
-                lmbda1 = f"{0.5 * (sigmoid(float(i) / float(step), k) + 1):.3f}"
-                lmbda2 = f"{1.0 - float(lmbda1):.3f}"
-                lmbda_1.append(lmbda1)
-                lmbda_2.append(lmbda2)
-
-            lmbda_2 = lmbda_2[1:]
-
-            for i in reversed(lmbda_2):
-                lambdas.append(i)
-
-            for i in lmbda_1:
-                lambdas.append(i)
-
-        else:
-            for i in range(0, windows + 1):
-                lmbda = f"{sigmoid(float(i) / float(windows), k):.3f}"
-                lambdas.append(lmbda)
-
-        lambdas = lambdas[::-1]
-        return lambdas
+    def get_lambdas(self, windows, sampling, lambda_file: Optional[str] = None):
+        lf = lambda_file if lambda_file is not None else getattr(self, "lambda_file", None)
+        return _shared_get_lambdas(windows, sampling, lambda_file=lf)
 
     def set_restraints(self, writedir, restraint_method, strict_check: bool = True) -> list[list[int]]:
         """Function to set the restraints for FEP. Originally, this was performed on
@@ -1394,6 +1369,8 @@ class QligFEP:
         file_list3 = []
 
         # Split lambdas into forward and reverse from center
+        if "0.500" not in lambdas:
+            raise ValueError("start='0.5' requires '0.500' to be present in the lambda schedule")
         lambda_1 = []
         lambda_2 = []
         block = 0
@@ -1430,13 +1407,9 @@ class QligFEP:
         for index, lambda_list in enumerate([lambda_1, lambda_2], start=1):
             filename_N = "md_0500_0500"
 
-            for filenr, _ in enumerate(lambda_list):
-                if index == 1:
-                    l1 = lambda_1[filenr]
-                    l2 = lambda_2[filenr]
-                else:
-                    l1 = lambda_2[filenr]
-                    l2 = lambda_1[filenr]
+            for l1 in lambda_list:
+                val2 = 1.0 - float(l1)
+                l2 = "0.000" if abs(val2) < 0.0005 else f"{val2:.3f}"
 
                 filename = f"md_{l1.replace('.', '')}_{l2.replace('.', '')}"
 
@@ -1502,15 +1475,14 @@ class QligFEP:
         file_list1.append("md_1000_0000.inp")
 
         filename_N = "md_1000_0000"
-        filenr = 0
 
         for lmbda in lambdas:
             if lmbda == "1.000":
                 continue
 
-            step_n = total_lambda - filenr - 2
             l1 = lmbda
-            l2 = lambdas[step_n]
+            val2 = 1.0 - float(l1)
+            l2 = "0.000" if abs(val2) < 0.0005 else f"{val2:.3f}"
 
             filename = f"md_{l1.replace('.', '')}_{l2.replace('.', '')}"
 
@@ -1531,7 +1503,6 @@ class QligFEP:
             filepath.write_text(content)
 
             filename_N = filename
-            filenr += 1
             file_list2.append(f"{filename}.inp")
 
         return file_list1, file_list2, file_list3
@@ -1755,9 +1726,11 @@ class QligFEP:
                 md_basenames = initial_mds + [Path(f).stem for f in file_list[1]]
             else:
                 md_basenames = initial_mds
-                for md1, md2 in zip(file_list[1], file_list[2]):
-                    md_basenames.append(Path(md1).stem)
-                    md_basenames.append(Path(md2).stem)
+                for md1, md2 in zip_longest(file_list[1], file_list[2]):
+                    if md1 is not None:
+                        md_basenames.append(Path(md1).stem)
+                    if md2 is not None:
+                        md_basenames.append(Path(md2).stem)
         elif self.start == "1":
             md_basenames = [Path(f).stem for f in reversed(sorted(glob.glob(writedir + "/md*.inp")))]
         elif self.start == "0.5":
@@ -1907,9 +1880,11 @@ class QligFEP:
 
                     elif self.start == "0.5":
                         outfile.write(f"{mpirun} md_0500_0500.inp > md_0500_0500.log\n\n")
-                        for md1, md2 in zip(md_1, md_2):
-                            outfile.write(f"{mpirun} {md1[:-4]}.inp > {md1[:-4]}.log\n")
-                            outfile.write(f"{mpirun} {md2[:-4]}.inp > {md2[:-4]}.log\n")
+                        for md1, md2 in zip_longest(md_1, md_2):
+                            if md1 is not None:
+                                outfile.write(f"{mpirun} {md1[:-4]}.inp > {md1[:-4]}.log\n")
+                            if md2 is not None:
+                                outfile.write(f"{mpirun} {md2[:-4]}.inp > {md2[:-4]}.log\n")
                             outfile.write("\n")
                 if line.strip() == "#CLEANUP" and self.to_clean is not None:
                     replacements["CLEANUP"] = "#Cleaned {} files\n".format(" ".join(self.to_clean))

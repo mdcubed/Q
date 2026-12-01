@@ -37,6 +37,7 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
             "temperature": args.temperature,
             "replicates": args.replicates,
             "sampling": args.sampling,
+            "lambda_file": getattr(args, "lambda_file", None),
             "timestep": args.timestep,
             "minimize": args.minimize,
             "production": args.production,
@@ -119,6 +120,9 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
         elif k == "scratch_dir":
             if v is not None:
                 command_str += f" --scratch-dir {shlex.quote(str(v))}"
+        elif k == "lambda_file":
+            if v is not None:
+                command_str += f" --lambda-file {shlex.quote(str(v))}"
         else:
             command_str += f" --{k} {v}"
     command_str += f" --restraint_method {args.restraint_method}"
@@ -168,7 +172,7 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
 
     if not run.neq:
         logger.debug("Getting the lambdas")
-        lambdas = run.get_lambdas(args.windows, args.sampling)
+        lambdas = run.get_lambdas(args.windows, args.sampling, lambda_file=getattr(args, "lambda_file", None))
     logger.debug("Writing atom mapping for distance restraints")
 
     run.avoid_water_protein_clashes(

@@ -73,6 +73,8 @@ def create_call(**kwargs):
         template += " --no-compact-outputs"
     if kwargs.get("scratch_dir") is not None:
         template += " --scratch-dir " + shlex.quote(str(kwargs["scratch_dir"]))
+    if kwargs.get("lambda_file") is not None:
+        template += " --lambda-file " + shlex.quote(str(kwargs["lambda_file"]))
     return template.format(**kwargs)
 
 
@@ -190,6 +192,7 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
                 nb_precision=getattr(args, "nb_precision", None),
                 compact_outputs=getattr(args, "compact_outputs", None),
                 scratch_dir=getattr(args, "scratch_dir", None),
+                lambda_file=getattr(args, "lambda_file", None),
             )
             command = create_call(**call_kwargs)
             logger.info(f"Submitting the command:\n{command}")
