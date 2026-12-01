@@ -259,8 +259,13 @@ def setup(args):
     runner.note('{} mutation(s) {} in chain {}; force field {}; {}'.format(
         len(names), ' '.join(names), args.chain, args.ff,
         'holo/apo/tripeptide legs (ligand {})'.format(args.ligands) if holo else 'protein/tripeptide legs'))
-    from QligFEP.forcefields.registry import default_forcefield, get_forcefield
-    if args.ligand_params == 'ffld' and get_forcefield(args.ff).vdw_rule != 'geometric':
+    from QligFEP.forcefields.registry import default_forcefield, get_forcefield, list_forcefields
+    ff_spec = get_forcefield(args.ff)
+    if 'qresfep' not in ff_spec.supports:
+        raise ValueError(
+            f"Force field {args.ff!r} does not support qresfep; expected one of {list_forcefields('qresfep')}"
+        )
+    if args.ligand_params == 'ffld' and ff_spec.vdw_rule != 'geometric':
         raise ValueError(
             f"--ligand-params ffld gives OPLS parameters; use it with --ff {default_forcefield('qresfep')}"
         )

@@ -34,8 +34,9 @@ from pathlib import Path
 
 from . import amino_acids
 from .forcefields.registry import default_forcefield, get_forcefield, list_forcefields
+from .forcefields.water_models import get_water_model
 from .functions import euclidian_overlap, resfep_lambda_ladder, sphere_solute_density
-from .IO import AA, get_force_field_paths, read_prm, replace, run_qprep
+from .IO import AA, read_prm, replace, run_qprep
 from .logger import logger
 from .pdb_utils import pdb_parse_in, pdb_parse_out
 from .peptide_caps import PeptideBuildError, build_reference_peptide
@@ -60,20 +61,6 @@ from .templates import (
 #: QresFEP-2 protocol, is the default.
 QRESFEP_FORCE_FIELDS = list_forcefields("qresfep")
 QRESFEP_FORCE_FIELD = default_forcefield("qresfep")
-
-#: Residue and atom names of the reference-peptide caps where a library differs from the
-#: reference cap template names.
-_CAP_NAMES = {
-    ff_id: get_forcefield(ff_id).qresfep_caps
-    for ff_id in QRESFEP_FORCE_FIELDS
-    if get_forcefield(ff_id).qresfep_caps
-}
-
-#: Chloride residue name of each library (sodium comes from the registry).
-_CHLORIDE = {ff_id: get_forcefield(ff_id).ion_names["Cl-"] for ff_id in QRESFEP_FORCE_FIELDS}
-
-#: Ghost type of the FEP files, for libraries whose .prm does not define one.
-_DUMMY_TYPE = get_forcefield(QRESFEP_FORCE_FIELD).dummy_type
 
 #: The two stages of a dual-topology mutation, in the order they must run.
 FEP_STAGES = ("FEP1.fep", "FEP2.fep")
@@ -314,11 +301,18 @@ class QresFEP:
         self.chain = chain
         self.system = system
         self.force_field = force_field
-        if self.force_field not in QRESFEP_FORCE_FIELDS:
+        try:
+            self._ff_spec = get_forcefield(self.force_field)
+        except FileNotFoundError as exc:
+            supported = list_forcefields("qresfep")
             raise MutationError(
-                f"QresFEP supports {', '.join(QRESFEP_FORCE_FIELDS)}, got {self.force_field!r}"
+                f"QresFEP supports {', '.join(supported)}, got {self.force_field!r}"
+            ) from exc
+        if "qresfep" not in self._ff_spec.supports:
+            supported = list_forcefields("qresfep")
+            raise MutationError(
+                f"QresFEP supports {', '.join(supported)}, got {self.force_field!r}"
             )
-        self._ff_spec = get_forcefield(self.force_field)
         if softcore_method not in SOFTCORE_METHODS:
             raise MutationError(f"Unsupported softcore method: {softcore_method!r}")
         if timestep not in {"1fs", "2fs", "3fs", "4fs"}:
@@ -536,8 +530,8 @@ class QresFEP:
                 )
 
         self.inputfiles.mkdir(parents=True, exist_ok=True)
-        lib_path, _ = get_force_field_paths(self.force_field)
-        self.ff_lib_name = Path(lib_path).name
+        lib_path = Path(self._ff_spec.lib)
+        self.ff_lib_name = lib_path.name
         generator = "QligFEP.qresfep.QresFEP.create_environment"
         copy_with_provenance(
             lib_path,
@@ -648,14 +642,14 @@ class QresFEP:
         topology to the shared backbone.
         """
         headers = ["[atoms]", "[bonds]", "[connections]", "[impropers]", "[info]"]
-        if Path(self.force_field).name.startswith("OPLS"):
+        if self._ff_spec.switch_atoms:
             headers.append("[charge_groups]")
 
-        lib_path, _ = get_force_field_paths(self.force_field)
-        entries = self._read_library_entries(Path(lib_path), {self.wild_type, self.mutant})
+        lib_path = Path(self._ff_spec.lib)
+        entries = self._read_library_entries(lib_path, {self.wild_type, self.mutant})
         for residue in (self.wild_type, self.mutant):
             if residue not in entries:
-                raise MutationError(f"{residue} has no entry in {Path(lib_path).name}")
+                raise MutationError(f"{residue} has no entry in {lib_path.name}")
 
         atoms = {residue: self._library_atoms(entries[residue]) for residue in (self.wild_type, self.mutant)}
         self.backbone_charges = {
@@ -831,8 +825,7 @@ class QresFEP:
 
     def _parameter_files(self) -> list[Path]:
         """Return the parameter files the hybrid topology is built from."""
-        _, prm_path = get_force_field_paths(self.force_field)
-        return [Path(prm_path)] + [self.workdir / f"{c}.prm" for c in self.cofactors]
+        return [Path(self._ff_spec.prm)] + [self.workdir / f"{c}.prm" for c in self.cofactors]
 
     def write_merged_prm(self) -> None:
         """Write the parameter file, including the hybrid residue's zero-force terms."""
@@ -999,7 +992,12 @@ class QresFEP:
 
         # The protein leg reuses the water sphere built during preparation; the
         # reference peptide is small enough that qprep solvates it from scratch.
-        solvent = "4 water.pdb" if self.system == "protein" else "1 HOH"
+        water_res = (
+            get_water_model(self._ff_spec.water_model).resname
+            if self._ff_spec.water_model
+            else "HOH"
+        )
+        solvent = "4 water.pdb" if self.system == "protein" else f"1 {water_res}"
 
         cysbonds = ""
         if self.system == "protein":
@@ -1353,8 +1351,7 @@ class QresFEP:
         A mutation out of glycine has its two stages swapped, so that the
         transformation always begins from the larger side chain.
         """
-        _, prm_path = get_force_field_paths(self.force_field)
-        vdw_parameters = read_prm([str(prm_path)])["[atom_types]"]
+        vdw_parameters = read_prm([str(self._ff_spec.prm)])["[atom_types]"]
 
         filenames = list(FEP_STAGES)
         if self.from_gly:
@@ -1421,6 +1418,7 @@ class QresFEP:
                     "emitting perstate_born_correction on / charge_correction off in .inp inputs."
                 )
 
+        dummy_name = dummy_type[0]
         lines += ["", "[softcore]"]
         for index, entry in enumerate(self.merged_lib["[atoms]"], start=1):
             name = entry.split()[1]
@@ -1429,7 +1427,7 @@ class QresFEP:
                 flags = nonlinear_activation_flags(
                     charge_pairs[index - 1],
                     walls,
-                    is_backbone=(name in self.backbone and "DUM" not in type_pairs[index - 1]),
+                    is_backbone=(name in self.backbone and dummy_name not in type_pairs[index - 1]),
                 )
                 pair = (str(flags[0]), str(flags[1]))
             elif name in self.backbone:
@@ -1478,14 +1476,15 @@ class QresFEP:
 
     def _type_pair(self, name: str, atom_type: str, is_first_stage: bool) -> tuple[str, str]:
         """Return one hybrid atom's type in both states of a stage."""
+        dummy = self._ff_spec.dummy_type[0]
         if name.islower():  # mutant side chain (glycine's ha included): grown in during stage 2
-            return ("DUM", atom_type) if is_first_stage else (atom_type, atom_type)
+            return (dummy, atom_type) if is_first_stage else (atom_type, atom_type)
 
         if self.to_gly and name == "HA":
-            return (atom_type, atom_type) if is_first_stage else (atom_type, "DUM")
+            return (atom_type, atom_type) if is_first_stage else (atom_type, dummy)
         if name in self.backbone:
             return (atom_type, atom_type)
-        return (atom_type, atom_type) if is_first_stage else (atom_type, "DUM")
+        return (atom_type, atom_type) if is_first_stage else (atom_type, dummy)
 
     def _zero_angles(self) -> list[str]:
         """Zero the angles that would couple the two side chains through CA."""
