@@ -727,6 +727,47 @@ def grade_fep_edge(
 # ---------------------------------------------------------------------------
 
 
+def extract_mapping_anchors(mapping: Mapping[str, Any]) -> dict[str, float]:
+    """Extract experimental node ``dG`` anchors from a mapping JSON payload."""
+    anchors: dict[str, float] = {}
+    raw_nodes = mapping.get("nodes")
+    items: list[tuple[str, Mapping[str, Any]]] = []
+    if isinstance(raw_nodes, Mapping):
+        for key, val in raw_nodes.items():
+            if isinstance(val, Mapping):
+                node_id = str(val.get("id") or val.get("name") or key or "").strip()
+                if node_id:
+                    items.append((node_id, val))
+    elif isinstance(raw_nodes, Iterable) and not isinstance(raw_nodes, (str, bytes)):
+        for raw in raw_nodes:
+            if not isinstance(raw, Mapping):
+                continue
+            node_id = str(raw.get("id") or raw.get("name") or "").strip()
+            if node_id:
+                items.append((node_id, raw))
+
+    for node_id, raw in items:
+        payload = raw.get("payload", {}) if isinstance(raw.get("payload"), Mapping) else {}
+        exp_val = None
+        for candidate in (
+            raw.get("dg_value"),
+            raw.get("dGexpt"),
+            raw.get("dg_exp"),
+            payload.get("dg_value"),
+            payload.get("dGexpt"),
+            payload.get("dg_exp"),
+        ):
+            if candidate is not None:
+                exp_val = candidate
+                break
+        try:
+            if exp_val is not None and np.isfinite(float(exp_val)):
+                anchors[node_id] = float(exp_val)
+        except (ValueError, TypeError):
+            continue
+    return anchors
+
+
 def _normalize_ccc_edges(
     edges_or_data: Sequence[Mapping[str, Any]] | Mapping[str, Any],
     *,
@@ -836,6 +877,7 @@ def solve_cycle_closure_mle(
     visited: set[str] = set()
     components: list[dict[str, Any]] = []
     node_results: dict[str, dict[str, Any]] = {}
+    node_covariance: dict[str, dict[str, float]] = {}
     corrected_edge_map: dict[int, tuple[float | None, float | None, float | None]] = {}
 
     # Map edge object index back cleanly for both active and inactive rows
@@ -863,23 +905,28 @@ def solve_cycle_closure_mle(
 
         if not comp_edges:
             n0 = comp_nodes[0]
-            dg0 = anchor_map[n0] if n0 in anchor_map else 0.0
+            is_anc = n0 in anchor_map
+            dg0 = anchor_map[n0] if is_anc else 0.0
             node_results[n0] = {
                 "dg": float(dg0),
-                "sem": 0.0 if n0 in anchor_map else None,
+                "sem": 0.0 if is_anc else None,
                 "component": comp_id,
-                "anchored": n0 in anchor_map,
+                "anchored": is_anc,
                 "n_edges": 0,
             }
+            if is_anc:
+                node_covariance[n0] = {n0: 0.0}
             components.append(
                 {
                     "component": comp_id,
                     "nodes": comp_nodes,
                     "n_edges": 0,
                     "anchors": comp_anchors,
-                    "anchored": bool(comp_anchors),
+                    "anchored": is_anc,
                     "chi2": 0.0,
                     "dof": 0,
+                    "cov_nodes": [[0.0]] if is_anc else None,
+                    "trace_cov": 0.0 if is_anc else None,
                 }
             )
             continue
@@ -918,6 +965,18 @@ def solve_cycle_closure_mle(
             gauge_vec = np.full(n_v, 1.0 / float(n_v), dtype=float)
             anchored = False
 
+        # Gauge-fixed node covariance: (I - 1 c^T) L^+ (I - c 1^T).
+        # Reduces to L^+ for zero-mean gauge and (L_{-a,-a})^-1 for a single anchor a.
+        proj = np.eye(n_v, dtype=float) - np.outer(np.ones(n_v, dtype=float), gauge_vec)
+        cov_nodes = proj @ lap_pinv @ proj.T
+        cov_nodes = 0.5 * (cov_nodes + cov_nodes.T)
+        trace_cov = float(np.trace(cov_nodes))
+        for i_u, u_name in enumerate(comp_nodes):
+            node_covariance[u_name] = {
+                v_name: float(cov_nodes[i_u, i_v])
+                for i_v, v_name in enumerate(comp_nodes)
+            }
+
         g_hat = g_raw + shift
         residuals = (A @ g_hat) - y
         chi2 = float(np.sum(weights * (residuals**2)))
@@ -925,9 +984,7 @@ def solve_cycle_closure_mle(
 
         for n in comp_nodes:
             i = node_idx[n]
-            contrast = -gauge_vec.copy()
-            contrast[i] += 1.0
-            var_i = max(0.0, float(contrast @ lap_pinv @ contrast))
+            var_i = max(0.0, float(cov_nodes[i, i]))
             node_results[n] = {
                 "dg": float(g_hat[i]),
                 "sem": float(np.sqrt(var_i)),
@@ -957,6 +1014,8 @@ def solve_cycle_closure_mle(
                 "anchored": anchored,
                 "chi2": chi2,
                 "dof": dof,
+                "cov_nodes": cov_nodes.tolist(),
+                "trace_cov": trace_cov,
             }
         )
 
@@ -972,10 +1031,13 @@ def solve_cycle_closure_mle(
             }
         )
 
+    trace_vals = [c["trace_cov"] for c in components if c["trace_cov"] is not None]
     return {
         "nodes": node_results,
         "edges": out_edges,
         "components": components,
+        "node_covariance": node_covariance,
+        "trace_cov": float(sum(trace_vals)) if trace_vals else None,
         "total_chi2": float(sum(c["chi2"] for c in components)),
         "total_dof": int(sum(c["dof"] for c in components)),
     }
