@@ -493,7 +493,7 @@ def test_qdyn_hrex_smoke_acceptance_roundtrips_and_bar_agreement(tmp_path: Path)
     shutil.copyfile(hdir / "eq5.re", sdir / "eq5.re")
 
     lambdas = np.linspace(0.0, 1.0, 4)
-    n_segments = 40
+    n_segments = 80
     seg_steps = 500
     total_steps = n_segments * seg_steps
 
