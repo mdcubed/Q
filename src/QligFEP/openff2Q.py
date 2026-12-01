@@ -8,9 +8,19 @@ import numpy as np
 from joblib import Parallel, delayed, parallel_config
 from openff.toolkit import ForceField, Molecule, Topology
 from openff.toolkit.utils.nagl_wrapper import NAGLToolkitWrapper
+from openff.units import unit
 from tqdm import tqdm
 
 from .chemIO import MoleculeIO
+from .forcefields.smirnoff_q import (
+    QParameterSet,
+    build_q_parameter_set,
+    format_atom_name,
+    round_charges_preserving_sum,
+    write_lib,
+    write_pdb,
+    write_prm,
+)
 from .IO import get_force_field_paths, parse_prm
 from .logger import logger
 from .pdb_utils import (
@@ -22,34 +32,7 @@ from .pdb_utils import (
 from .provenance import provenance_header
 from .settings.settings import FF_DIR
 
-
-def round_charges_preserving_sum(charges: np.ndarray, decimals: int = 3) -> np.ndarray:
-    """Round atomic charges while retaining the molecule's integer net charge.
-
-    Rounding every atom independently can accumulate a millielectron-scale net-charge
-    error.  Use largest-remainder rounding so every returned charge is representable at
-    the requested precision and their sum is the nearest integer to the unrounded sum.
-    """
-    charges = np.asarray(charges, dtype=float)
-    if charges.ndim != 1 or charges.size == 0 or not np.all(np.isfinite(charges)):
-        raise ValueError("charges must be a non-empty, finite one-dimensional array")
-
-    target_charge = round(float(charges.sum()))
-    if not np.isclose(charges.sum(), target_charge, atol=1e-6):
-        raise ValueError(f"Partial charges sum to {charges.sum():.10f}, not an integer net charge")
-
-    scale = 10**decimals
-    scaled = charges * scale
-    rounded_units = np.floor(scaled).astype(np.int64)
-    units_to_add = target_charge * scale - int(rounded_units.sum())
-    if not 0 <= units_to_add <= charges.size:
-        raise ValueError("Could not preserve the net charge at the requested precision")
-
-    # Stable sorting makes ties deterministic. Each atom is rounded to one of its two
-    # nearest representable values, with the largest fractional remainders rounded up.
-    order = np.argsort(-(scaled - rounded_units), kind="stable")
-    rounded_units[order[:units_to_add]] += 1
-    return rounded_units.astype(float) / scale
+__all__ = ["OpenFF2Q", "round_charges_preserving_sum"]
 
 
 class OpenFF2Q(MoleculeIO):
@@ -61,7 +44,8 @@ class OpenFF2Q(MoleculeIO):
         forcefield: OpenFF ForceField object.
         topologies: Dict with mol names as keys and `openff.toolkit.topology.Topology` objects as values.
         parameters: Dict with mol names as keys and `openff.toolkit.typing.engines.smirnoff.parameters.ParameterList`
-            objects as values.
+            objects as values (populated in ``legacy_writer`` mode).
+        param_sets: Dict with mol names as keys and ``QParameterSet`` objects as values (v2 mode).
         charges_list_magnitude: Dictionary to store the partial charge magnitude for each
             atom in the ligand for each ligand.
         total_charges: Dictionary to store the total charges for each ligand.
@@ -75,25 +59,25 @@ class OpenFF2Q(MoleculeIO):
         nagl: bool = True,
         n_jobs: int = 1,
         forcefield: str = "openff-2.3.0.offxml",
-        nagl_model: str = "openff-gnn-am1bcc-1.0.0.pt",
+        nagl_model: Optional[str] = None,
+        legacy_writer: bool = False,
     ):
-        """Initializes a new instance of OpenFF2Q to process the `.sdf` input as lig.
+        """Initialize OpenFF2Q to process ``.sdf`` ligand inputs.
 
         Args:
             lig: sdf file containing several molecules or directory containing the sdf files.
-            pattern: If desired, a pattern can be used to search for sdf files within a directory with
-                `glob`. If lig is a sdf file, this argument will be ignored. Defaults to None.
-            reindex_hydrogens: If True, loading molecules will assert that hydrogen atoms are at the end
-                of the atom list and reindex them if they are not (needed by restraint setting algorithm).
-                If False, the molecules will be loaded as is. Defaults to True.
-            nagl: if True (default), the partial charges will be calculated with NAGL. Assigned via
-                a graph neural network, this method is faster than AM1-BCC. Set to False to use
-                AM1-BCC as a fallback.
-            n_jobs: number of jobs to calculate the partial charges in parallel.
-            forcefield: OpenFF forcefield file to use for ligand parameters. Defaults to "openff-2.3.0.offxml".
-                See https://github.com/openforcefield/openff-forcefields for available forcefields.
-            nagl_model: NAGL model to use for partial charge assignment. Defaults to "openff-gnn-am1bcc-1.0.0.pt".
-                See https://github.com/openforcefield/openff-nagl-models for available models.
+            pattern: Glob pattern used when ``lig`` is a directory. Defaults to ``"*.sdf"``.
+            reindex_hydrogens: If True, assert hydrogens are at the end of the atom list and
+                reindex if needed. Defaults to True.
+            nagl: If True (default), use the force field's NAGL/offxml charge handler (or
+                ``nagl_model`` if overridden). Set to False to use AM1-BCC.
+            n_jobs: Number of jobs to parallelize ligand parameterization / charge calculation.
+            forcefield: OpenFF forcefield file to use for ligand parameters. Defaults to ``"openff-2.3.0.offxml"``.
+            nagl_model: Optional explicit NAGL model override (e.g. ``"openff-gnn-am1bcc-1.0.0.pt"``).
+                Defaults to None (uses the ``.offxml`` file's own charge handler in v2, or
+                ``"openff-gnn-am1bcc-1.0.0.pt"`` in ``legacy_writer`` mode).
+            legacy_writer: If True, reproduce legacy v1 3-decimal/truncated-epsilon/single-improper
+                output for campaign comparison. Defaults to False (v2 Interchange converter).
         """
         super().__init__(lig, pattern=pattern, reindex_hydrogens=reindex_hydrogens)
         self.n_jobs = n_jobs
@@ -101,30 +85,40 @@ class OpenFF2Q(MoleculeIO):
         self.mapping = {lname: {} for lname in self.lig_names}
         self.forcefield_name = forcefield if forcefield is not None else "openff-2.3.0.offxml"
         self.forcefield = self._set_forcefield(forcefield)
-        self.topologies, self.parameters = self.set_topologies_and_parameters()
-        self.charges_list_magnitude = {}  # store charge magnitude for each ligand
-        self.total_charges = {}  # store the total charges
-        self._set_nagl(nagl=nagl, nagl_model=nagl_model)
+        self.legacy_writer = bool(legacy_writer)
+        self.param_sets: dict[str, QParameterSet] = {}
+        self.charges_list_magnitude = {}
+        self.total_charges = {}
+
+        if not nagl:
+            self.charge_method = "am1bcc"
+        elif nagl_model is not None:
+            self.charge_method = nagl_model
+        else:
+            self.charge_method = "offxml"
+
+        if self.legacy_writer:
+            self.topologies, self.parameters = self.set_topologies_and_parameters()
+            legacy_model = nagl_model if nagl_model is not None else "openff-gnn-am1bcc-1.0.0.pt"
+            self._set_nagl(nagl=nagl, nagl_model=legacy_model)
+        else:
+            self.topologies = {
+                lname: Topology.from_molecules(mol) for lname, mol in zip(self.lig_names, self.molecules)
+            }
+            self.parameters = {}
+            self.nagl = None
+            self.nagl_partial_charg_str = nagl_model if nagl else None
 
     def _set_forcefield(self, ffstring: Optional[str]) -> ForceField:
         if ffstring is None:
-            # why not the constrained: https://docs.openforcefield.org/projects/toolkit/en/stable/faq.html
             ffstring = "openff-2.3.0.offxml"
-            # for a list of the forcefields: https://github.com/openforcefield/openff-forcefields/tree/main/openforcefields/offxml
         logger.debug(f"Forcefield for the ligand parameters: {ffstring}")
         return ForceField(ffstring)
 
     def _set_nagl(self, nagl: bool, nagl_model: str = "openff-gnn-am1bcc-1.0.0.pt"):
-        """Set the NAGL model to be used for partial charge calculation.
-
-        Args:
-            nagl: if True, use NAGL for charge assignment. If False, use AM1-BCC.
-            nagl_model: NAGL model file to use. Defaults to "openff-gnn-am1bcc-1.0.0.pt".
-        """
+        """Set the NAGL model to be used for partial charge calculation in legacy mode."""
         if nagl:
             self.nagl = NAGLToolkitWrapper()
-            # Implementation following the OMSF demo @ Naturalis, Leiden:
-            # https://github.com/openforcefield/symposium_2024_demo/tree/main
             logger.debug(f"Warming up the NAGL toolkit with model: {nagl_model}")
             self.nagl_partial_charg_str = nagl_model
             self.nagl.assign_partial_charges(Molecule.from_smiles("C"), self.nagl_partial_charg_str)
@@ -133,26 +127,32 @@ class OpenFF2Q(MoleculeIO):
             self.nagl = None
 
     def _assign_charge(self, molecule: Molecule) -> np.ndarray:
-        """Private method that assigns partial charges to an input Molecule and returns their magnitudes"""
+        """Assign partial charges to an input Molecule and return elementary-charge magnitudes."""
+        mol_label = getattr(molecule, "name", None) or "<unnamed>"
         try:
             if self.nagl is not None:
-                # Nagl is much faster than the default amber method, but not all ligands are supported
                 self.nagl.assign_partial_charges(molecule, partial_charge_method=self.nagl_partial_charg_str)
             else:
-                # Seems like the fastest way of doing this with Amber (if you're not OpenEye licensed);
-                # for details on this, see: https://github.com/openforcefield/openff-toolkit/issues/1853
                 molecule.assign_partial_charges(partial_charge_method="am1bcc")
-        except Exception as e:
-            print(f"Failed to assign charges for a molecule: {e}")
-        charges_magnitudes = np.array([c._magnitude for c in molecule.partial_charges])
-        return charges_magnitudes
+        except Exception as exc:
+            raise RuntimeError(f"Failed to assign charges for molecule {mol_label!r}: {exc}") from exc
+
+        if molecule.partial_charges is None:
+            raise RuntimeError(f"Charge assignment produced None for molecule {mol_label!r}")
+
+        return np.asarray(molecule.partial_charges.m_as(unit.elementary_charge), dtype=np.float64)
 
     def _provenance(self, generator: str, **details) -> str:
         """Provenance header for the ligand .lib/.prm files written by this class."""
-        charges = (
-            f"NAGL ({self.nagl_partial_charg_str})" if self.nagl is not None else "AM1-BCC (OpenFF toolkit)"
-        )
-        info = {"Force field": f"OpenFF {self.forcefield_name}", "Charges": charges}
+        if self.legacy_writer:
+            charges = (
+                f"NAGL ({self.nagl_partial_charg_str})"
+                if self.nagl is not None
+                else "AM1-BCC (OpenFF toolkit)"
+            )
+            info = {"Force field": f"OpenFF {self.forcefield_name}", "Charges": charges, "Writer": "legacy-v1"}
+        else:
+            info = {"Force field": f"OpenFF {self.forcefield_name}", "Charges": self.charge_method}
         info.update(details)
         return provenance_header(f"QligFEP.openff2Q.OpenFF2Q.{generator}", details=info)
 
@@ -165,36 +165,64 @@ class OpenFF2Q(MoleculeIO):
             parameters.update({lname: self.forcefield.label_molecules(topology)[0]})
         return topologies, parameters
 
+    def _build_v2_param_set(self, lname: str, molecule: Molecule) -> QParameterSet:
+        return build_q_parameter_set(
+            molecule,
+            self.forcefield,
+            forcefield_name=self.forcefield_name,
+            ligand_name=lname,
+            charge_method=self.charge_method,
+        )
+
     def process_ligands(self) -> None:
-        """Assigns partial charges and writes the .lib, .prm and .pdb files for each ligand."""
-        logger.info("Calculating charges")
-        backend = "threading" if self.nagl else "multiprocessing"
-        with parallel_config(n_jobs=self.n_jobs, backend=backend):
-            molecules = tqdm(self.molecules)
-            charges_magnitudes = Parallel()(delayed(self._assign_charge)(molecule) for molecule in molecules)
-        logger.info("Done! Writing .lib, .prm and .pdb files for each ligand")
-        logger.debug(f"Output path: {self.out_dir}")
-        for lname, charges in zip(self.lig_names, charges_magnitudes):
-            charges = round_charges_preserving_sum(charges)
-            self.charges_list_magnitude.update({lname: charges})
-            formatted_sum = f"{charges.sum():.3f}"
-            if formatted_sum == "-0.000":
-                formatted_sum = "0.000"
-            self.total_charges.update({lname: formatted_sum})
-            self.create_atom_prm_mapping(lname)
+        """Assigns partial charges and builds parameter mappings for each ligand."""
+        if self.legacy_writer:
+            logger.info("Calculating charges (legacy writer)")
+            backend = "threading" if self.nagl else "multiprocessing"
+            with parallel_config(n_jobs=self.n_jobs, backend=backend):
+                molecules = tqdm(self.molecules)
+                charges_magnitudes = Parallel()(delayed(self._assign_charge)(molecule) for molecule in molecules)
+            logger.info("Done! Preparing legacy .lib, .prm and .pdb mappings for each ligand")
+            logger.debug(f"Output path: {self.out_dir}")
+            for lname, charges in zip(self.lig_names, charges_magnitudes):
+                charges = round_charges_preserving_sum(charges, decimals=3)
+                self.charges_list_magnitude.update({lname: charges})
+                formatted_sum = f"{charges.sum():.3f}"
+                if formatted_sum == "-0.000":
+                    formatted_sum = "0.000"
+                self.total_charges.update({lname: formatted_sum})
+                self.create_atom_prm_mapping(lname)
+        else:
+            logger.info("Parameterizing ligands via Interchange (v2)")
+            backend = "multiprocessing" if self.charge_method == "am1bcc" else "threading"
+            with parallel_config(n_jobs=self.n_jobs, backend=backend):
+                pairs = list(zip(self.lig_names, self.molecules))
+                param_sets = Parallel()(
+                    delayed(self._build_v2_param_set)(lname, mol) for lname, mol in tqdm(pairs)
+                )
+            logger.info("Done! Preparing .lib, .prm and .pdb mappings for each ligand")
+            logger.debug(f"Output path: {self.out_dir}")
+            for lname, ps in zip(self.lig_names, param_sets):
+                self.param_sets[lname] = ps
+                charges = ps.rounded_charges(decimals=6)
+                self.charges_list_magnitude[lname] = charges
+                formatted_sum = f"{charges.sum():.6f}"
+                if formatted_sum == "-0.000000":
+                    formatted_sum = "0.000000"
+                self.total_charges[lname] = formatted_sum
+                self.create_atom_prm_mapping(lname)
+
         all_formal_charges = [self.total_charges[n] for n in self.lig_names]
         if np.unique(all_formal_charges).size > 1:
             logger.warning(f"Formal charges of ligands in .sdf are not unique: {self.total_charges}")
         else:
-            logger.info(f"Output files written for {len(self.lig_names)} ligands")
+            logger.info(f"Output files prepared for {len(self.lig_names)} ligands")
 
     def write_ligand_files(self, prefix=None, residue_name: str = "LIG") -> None:
         """Writes the .lib, .prm and .pdb files for each ligand.
 
         Args:
-            prefix: a custom prefix to be added to the atom names on the .lib file. Element symbols will be
-                lowercase not to be confused with protein atoms. Prefix should be used if more than one
-                ligand will be present in the system. E.g.: "X", used as standard for ligand 2 in QligFEP.
+            prefix: a custom prefix to be added to the atom types on the .lib/.prm files.
                 Defaults to None.
             residue_name: name of the residue in the .lib file, matching the residue on the pdb file.
                 Defaults to "LIG".
@@ -206,50 +234,39 @@ class OpenFF2Q(MoleculeIO):
         logger.info(f"Output files written for {len(self.lig_names)} ligands")
 
     def create_atom_prm_mapping(self, lname):
-        """Get the mapping of the ligand atoms to the forcefield parameters.
+        """Populate ``self.mapping[lname]`` from OpenFF ``Molecule`` atom data and conformer coordinates."""
+        mol = self[lname]
+        if mol is None:
+            raise KeyError(f"Ligand {lname!r} not found in MoleculeIO")
 
-        Args:
-            lname: name of the ligand for the mapping.
-        """
-        # Splitting the SDF content into individual entries
-        sdf_content = self.sdf_contents[lname]
-        if len(sdf_content) < 4:
-            logger.error("Entry is too short to have atom data!")
+        n_atoms = mol.n_atoms
+        if mol.n_conformers > 0 and mol.conformers[0] is not None:
+            coords_arr = np.asarray(mol.conformers[0].m_as(unit.angstrom), dtype=np.float64)
+        else:
+            coords_arr = np.zeros((n_atoms, 3), dtype=np.float64)
 
-        # Safely extract atom count
-        try:
-            atom_count = int(sdf_content[3].split()[0])
-        except ValueError:
-            # Skip this ligand if counts line is not properly formatted
-            logger.error("Could not extract atom count from SDF file!")
+        charges = self.charges_list_magnitude[lname]
+        if len(charges) != n_atoms:
+            raise ValueError(
+                f"Ligand {lname!r}: charge count ({len(charges)}) does not match atom count ({n_atoms})"
+            )
 
-        cnt = -1
-
-        for line in sdf_content[4 : 4 + atom_count]:  # Process only atom lines
-            cnt += 1
-            atom_data = line.split()
-
-            if len(atom_data) < 4:
-                continue  # Skip if line does not have enough data
-
+        self.mapping[lname] = {}
+        for cnt, atom in enumerate(mol.atoms):
             atom_index = cnt + 1
-            try:
-                charge = self.charges_list_magnitude[lname][cnt]
-                self.mapping[lname][cnt] = [
-                    str(atom_index),  # atom index
-                    atom_data[3] + str(atom_index),  # atom name
-                    atom_data[3],  # atom type
-                    f"{charge:.3f}",  # charge
-                    atom_data[0],  # X coordinate
-                    atom_data[1],  # Y coordinate
-                    atom_data[2],  # Z coordinate
-                ]
-            except IndexError as e:
-                logger.error(
-                    f"Error: Atom index {cnt} out of range for ligand {lname}. "
-                    f"Check the number of atoms in the SDF file."
-                )
-                raise e
+            elem = atom.symbol
+            atom_name = f"{elem}{atom_index}" if self.legacy_writer else format_atom_name(elem, atom_index)
+            charge_str = f"{charges[cnt]:.3f}" if self.legacy_writer else f"{charges[cnt]:.6f}"
+            xyz = coords_arr[cnt]
+            self.mapping[lname][cnt] = [
+                str(atom_index),
+                atom_name,
+                elem,
+                charge_str,
+                f"{xyz[0]:.4f}",
+                f"{xyz[1]:.4f}",
+                f"{xyz[2]:.4f}",
+            ]
 
     def write_lib_Q(
         self,
@@ -258,18 +275,19 @@ class OpenFF2Q(MoleculeIO):
         prefix: Optional[str] = None,
         residue_name: str = "LIG",
     ):
-        """Writes Q's .lib file for a given ligand.
+        """Writes Q's .lib file for a given ligand."""
+        if not self.legacy_writer:
+            target: Path | TextIO = outfile if outfile is not None else (self.out_dir / f"{lname}.lib")
+            write_lib(
+                self.param_sets[lname],
+                target,
+                prefix=prefix,
+                residue_name=residue_name,
+                include_provenance=(outfile is None),
+                generator="QligFEP.openff2Q.OpenFF2Q.write_lib_Q",
+            )
+            return
 
-        Args:
-            lname: name of the ligand for the .lib file.
-            outfile: file to write the .lib file to. Defaults to None, writing self.out_dir / lname.lib.
-            prefix: a custom prefix to be added to the atom names on the .lib file. Element symbols will be
-                lowercase not to be confused with protein atoms. Prefix should be used if more than one
-                ligand will be present in the system. E.g.: "X", used as standard for ligand 2 in QligFEP.
-                Defaults to None.
-            residue_name: name of the residue in the .lib file, matching the residue on the pdb file.
-                Defaults to "LIG".
-        """
         parameters = self.parameters[lname]
         mapping = self.mapping[lname]
         total_charge = self.total_charges[lname]
@@ -288,21 +306,18 @@ class OpenFF2Q(MoleculeIO):
 
             outfile.write("[info] \n SYBYLtype RESIDUE \n\n")
 
-            # atom and charge block:
             outfile.write("[atoms] \n")
             for at in mapping:
                 at_name = prefix + mapping[at][1].lower() if prefix is not None else mapping[at][1].lower()
                 outfile.write(
                     f"{mapping[at][0]:>4s}   {mapping[at][1]:10}{at_name:11}{mapping[at][3]:>10s}\n"
                 )
-            # bonded block
             outfile.write("\n[bonds]\n")
             for bond in parameters["Bonds"]:
                 ai = mapping[bond[0]][1]
                 aj = mapping[bond[1]][1]
                 outfile.write(f"{ai:10s}{aj}\n")
 
-            # improper block
             outfile.write("\n[impropers]\n")
             for torsion in parameters["ImproperTorsions"]:
                 ai = mapping[torsion[0]][1]
@@ -315,18 +330,18 @@ class OpenFF2Q(MoleculeIO):
                 outfile.close()
 
     def write_prm_Q(self, lname: str, outfile: Optional[TextIO] = None, prefix: Optional[str] = None):
-        """Writes Q's .prm file for a given ligand.
-
-        Args:
-            lname: name of the ligand for the .prm file.
-            outfile: file to write the .prm file to. Defaults to None, writing self.out_dir / lname.prm.
-            prefix: a custom prefix to be added to the atom names on the .prm file. Element symbols will be
-                lowercase not to be confused with protein atoms. Prefix should be used if more than one
-                ligand will be present in the system. E.g.: "X", used as standard for ligand 2 in QligFEP.
-                Defaults to None.
-            residue_name: name of the residue in the .prm file, matching the residue on the pdb file.
-                Defaults to "LIG".
-        """
+        """Writes Q's .prm file for a given ligand."""
+        if not self.legacy_writer:
+            target: Path | TextIO = outfile if outfile is not None else (self.out_dir / f"{lname}.prm")
+            write_prm(
+                self.param_sets[lname],
+                target,
+                prefix=prefix,
+                include_provenance=(outfile is None),
+                include_options=True,
+                generator="QligFEP.openff2Q.OpenFF2Q.write_prm_Q",
+            )
+            return
 
         def insert_prefix(at_name, prefix: Optional[str]):
             if prefix is not None:
@@ -367,15 +382,11 @@ class OpenFF2Q(MoleculeIO):
                         for atom_indices, parameter in parameters["vdW"].items():
                             ai = atom_indices[0]
                             ai_name = insert_prefix(mapping[ai][1].lower(), prefix)
-                            # This is a bit hacky, check how to get the float out directly
-                            epsilon = float(f"{parameter.epsilon}".split()[0])
+                            epsilon = float(parameter.epsilon.m_as(unit.kilocalorie_per_mole))
                             epsilon23 = epsilon / 2
-                            # TO DO: CHECK IF THIS IS CORRECT!
-                            Rmin = f"{parameter.rmin_half}"
-                            Rmin = Rmin.split()[0]
-                            Rmin = float(Rmin)
+                            Rmin = float(parameter.rmin_half.m_as(unit.angstrom))
                             assert len(atom_indices) == 1, f"More than 1 atom indices present: {atom_indices}"
-                            mass = f"{round(mol.atoms[atom_indices[0]].mass.magnitude, 2):.2f}"
+                            mass = f"{round(mol.atoms[atom_indices[0]].mass.m_as(unit.dalton), 2):.2f}"
                             outfile.write(
                                 f"{ai_name:<6}{Rmin:>16.3f}{0.00: 12.1f}{epsilon:>10.3f}{Rmin:>12.3f}{epsilon23:>11.5f}{mass:>11s}\n"
                             )
@@ -386,8 +397,8 @@ class OpenFF2Q(MoleculeIO):
                             ai_name = insert_prefix(mapping[ai][1].lower(), prefix)
                             aj = atom_indices[1]
                             aj_name = insert_prefix(mapping[aj][1].lower(), prefix)
-                            fc = float(f"{parameter.k}".split()[0])
-                            leng = float(f"{parameter.length}".split()[0])
+                            fc = float(parameter.k.m_as(unit.kilocalorie_per_mole / unit.angstrom**2))
+                            leng = float(parameter.length.m_as(unit.angstrom))
                             outfile.write(f"{ai_name:13}{aj_name:13}{fc:10.1f}{leng:>11.4f}\n")
 
                     if block == 3:
@@ -398,9 +409,8 @@ class OpenFF2Q(MoleculeIO):
                             aj_name = insert_prefix(mapping[aj][1].lower(), prefix)
                             ak = atom_indices[2]
                             ak_name = insert_prefix(mapping[ak][1].lower(), prefix)
-                            fc = float(f"{parameter.k}".split()[0])
-                            angle = float(f"{parameter.angle}".split()[0])
-
+                            fc = float(parameter.k.m_as(unit.kilocalorie_per_mole / unit.radian**2))
+                            angle = float(parameter.angle.m_as(unit.degree))
                             outfile.write(f"{ai_name:13}{aj_name:13}{ak_name:13}{fc:>10.2f}{angle:>11.3f}\n")
 
                     if block == 4:
@@ -416,20 +426,17 @@ class OpenFF2Q(MoleculeIO):
                             al_name = insert_prefix(mapping[al][1].lower(), prefix)
                             max_phase = len(parameter.phase)
 
-                            # Now check if there are multiple minima
                             for i in range(0, max_phase):
-                                fc = float(f"{parameter.k[i]}".split()[0])
-                                phase = float(f"{parameter.phase[i]}".split()[0])
+                                fc = float(parameter.k[i].m_as(unit.kilocalorie_per_mole))
+                                phase = float(parameter.phase[i].m_as(unit.degree))
                                 paths = int(parameter.idivf[i])
 
                                 if i != max_phase - 1 and max_phase > 1:
                                     minimum = float(parameter.periodicity[i]) * -1
-
                                 else:
                                     minimum = float(parameter.periodicity[i])
 
-                                force = (fc, minimum, phase, paths)
-                                forces.append(force)
+                                forces.append((fc, minimum, phase, paths))
 
                             for force in forces:
                                 outfile.write(
@@ -446,8 +453,8 @@ class OpenFF2Q(MoleculeIO):
                             ak_name = insert_prefix(mapping[ak][1].lower(), prefix)
                             al = atom_indices[3]
                             al_name = insert_prefix(mapping[al][1].lower(), prefix)
-                            fc = float(f"{parameter.k[0]}".split()[0])
-                            phase = float(f"{parameter.phase[0]}".split()[0])
+                            fc = float(parameter.k[0].m_as(unit.kilocalorie_per_mole))
+                            phase = float(parameter.phase[0].m_as(unit.degree))
                             outfile.write(
                                 f"""{ai_name:13}{aj_name:13}{ak_name:13}{al_name:13}{fc:10.1f}{phase:11.1f}\n"""
                             )
@@ -456,18 +463,12 @@ class OpenFF2Q(MoleculeIO):
                 outfile.close()
 
     def write_PDB(self, lname: str, outfile: Optional[TextIO] = None, residue_name: str = "LIG"):
-        """Writes pdb file for a given ligand.
+        """Writes pdb file for a given ligand."""
+        if not self.legacy_writer:
+            target: Path | TextIO = outfile if outfile is not None else (self.out_dir / f"{lname}.pdb")
+            write_pdb(self.param_sets[lname], target, residue_name=residue_name)
+            return
 
-        Args:
-            lname: name of the ligand to be written.
-            outfile: file to write the .pdb file to. Defaults to None, writing self.out_dir / lname.pdb.
-            prefix: a custom prefix to be added to the atom names in Q's .prm file. Element symbols will be
-                lowercase not to be confused with protein atoms. Prefix should be used if more than one
-                ligand will be present in the system. E.g.: "X", used as standard for ligand 2 in QligFEP.
-                Defaults to None.
-            residue_name: name of the residue in the .prm file, matching the residue on the pdb file.
-                Defaults to "LIG".
-        """
         mapping = self.mapping[lname]
 
         if outfile is None:
@@ -486,21 +487,21 @@ class OpenFF2Q(MoleculeIO):
                 ay = float(mapping[atom][5])
                 az = float(mapping[atom][6])
                 at_entry = [
-                    "HETATM",  #  0 ATOM/HETATM
-                    ai,  #  1 ATOM serial number
-                    ai_name,  #  2 ATOM name
-                    "",  #  3 Alternate location indicator
-                    residue_name,  #  4 Residue name
-                    "",  #  5 Chain identifier
-                    1,  #  6 Residue sequence number
-                    "",  #  7 Code for insertion of residue
-                    ax,  #  8 Orthogonal coordinates for X
-                    ay,  #  9 Orthogonal coordinates for Y
-                    az,  # 10 Orthogonal coordinates for Z
-                    0.0,  # 11 Occupancy
-                    0.0,  # 12 Temperature factor
-                    a_el,  # 13 Element symbol
-                    "",  # 14 Charge on atom
+                    "HETATM",
+                    ai,
+                    ai_name,
+                    "",
+                    residue_name,
+                    "",
+                    1,
+                    "",
+                    ax,
+                    ay,
+                    az,
+                    0.0,
+                    0.0,
+                    a_el,
+                    "",
                 ]
                 outfile.write(pdb_parse_out(at_entry) + "\n")
 
@@ -517,9 +518,8 @@ class OpenFF2Q(MoleculeIO):
         protein_prm_header = [line for line in protein_prm_lines[:15] if line.startswith("*")]
 
         prefixes = list("QWERTY")
-        residues = ["CFA", "CFB", "CFC", "CFD", "CFE", "CFF"]  # cofactor a, b, ... f
+        residues = ["CFA", "CFB", "CFC", "CFD", "CFE", "CFF"]
 
-        # raise an error if there are more cofactors than prefixes available
         if len(self.lig_names) > len(prefixes):
             raise ValueError(
                 "More cofactors than prefixes available. Are you sure you have that many "
@@ -548,7 +548,7 @@ class OpenFF2Q(MoleculeIO):
             lig_prm_contents[name] = sections
             prm_out.close()
 
-            pdb_out = StringIO()  # get the pdb file to output as cofactors.pdb
+            pdb_out = StringIO()
             self.write_PDB(name, outfile=pdb_out, residue_name=res)
             if prefix == prefixes[0]:
                 cofactor = read_pdb_to_dataframe(pdb_out.getvalue().split("\n"))
@@ -559,7 +559,7 @@ class OpenFF2Q(MoleculeIO):
             pdb_out.close()
 
         final_prm_contents = [*protein_prm_header]
-        for header, lines in protein_prm_sections.items():
+        for header, _lines in protein_prm_sections.items():
             final_prm_contents.append(f"[{header}]")
             final_prm_contents.append(protein_prm_sections[header])
 
@@ -579,23 +579,21 @@ class OpenFF2Q(MoleculeIO):
                 final_prm_contents.append(f"! End cofactor {header} parameters")
             final_prm_contents.append("")
 
-        # Write the final files
-        lib_out = self.out_dir / f"{ff}_plus_cofactor.lib"
-        prm_out = self.out_dir / f"{ff}_plus_cofactor.prm"
+        ff_label = Path(ff).stem if ("/" in str(ff) or "\\" in str(ff)) else str(ff)
+        lib_out = self.out_dir / f"{ff_label}_plus_cofactor.lib"
+        prm_out = self.out_dir / f"{ff_label}_plus_cofactor.prm"
 
         cofactors = ", ".join(f"{n} -> {r}" for n, r in zip(self.lig_names, residues))
+        extra_prov = {"Protein FF": Path(ff).name, "Cofactors": cofactors}
+        if not self.legacy_writer and self.lig_names:
+            first_ps = self.param_sets.get(self.lig_names[0])
+            if first_ps is not None and first_ps.provenance.offxml_sha256:
+                extra_prov["OFFXML sha256"] = first_ps.provenance.offxml_sha256
+
         with open(lib_out, "w") as f:
-            f.write(
-                self._provenance(
-                    "write_cofactor_plus_ff_files", **{"Protein FF": Path(ff).name, "Cofactors": cofactors}
-                )
-            )
+            f.write(self._provenance("write_cofactor_plus_ff_files", **extra_prov))
             f.write("\n".join(protein_lib_lines))
         with open(prm_out, "w") as f:
-            f.write(
-                self._provenance(
-                    "write_cofactor_plus_ff_files", **{"Protein FF": Path(ff).name, "Cofactors": cofactors}
-                )
-            )
+            f.write(self._provenance("write_cofactor_plus_ff_files", **extra_prov))
             f.write("\n".join(final_prm_contents))
         write_dataframe_to_pdb(cofactor, self.out_dir / "all_cofactors.pdb")
