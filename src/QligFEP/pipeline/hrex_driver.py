@@ -50,8 +50,10 @@ from ..templates.md_template import derive_window_seed
 
 logger = logging.getLogger(__name__)
 
-_SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(?:!.*)?$")
+_SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(?:[!#*].*)?$")
 _KV_RE = re.compile(r"^\s*([A-Za-z0-9_]+)\s+(.*?)\s*$")
+_COMMENT_SPLIT_RE = re.compile(r"[!#*]")
+_NONLINEAR_SOFTCORE_METHODS = frozenset({"beutler", "gapsys"})
 _DEFAULT_ALLOWED_THERMOSTATS = {"berendsen", "csvr"}
 
 
@@ -373,12 +375,34 @@ def discover_window_inputs(workdir: Path | str) -> list[Path]:
 
 
 def detect_nonlinear_fep(fep_path: Path | str) -> bool:
-    """Return True if a Q ``.fep`` file declares ``[softcore]`` or ``[lambda_scaling]``."""
+    """Return True if a Q ``.fep`` file enables nonlinear lambda coupling.
+
+    Matches Q6 ``qatom_load_atoms`` / ``prmfile`` rules: nonlinear softcore is
+    enabled when ``[FEP]`` sets ``softcore_method`` to ``beutler`` or ``gapsys``
+    (case-insensitive), or when a ``[lambda_scaling]`` section is present. A
+    ``[softcore]`` section without a lambda-dependent ``softcore_method`` is
+    Q6's standard lambda-independent LJ softcore and remains linear in lambda.
+    """
     p = Path(fep_path)
     if not p.is_file():
         return False
-    sections = {name.lower() for name, _ in parse_q_sections(p.read_text(encoding="utf-8"))}
-    return "softcore" in sections or "lambda_scaling" in sections
+    sections = parse_q_sections(p.read_text(encoding="utf-8"))
+    for sec_name, body in sections:
+        norm = sec_name.lower().replace("-", "_")
+        if norm == "lambda_scaling":
+            return True
+        if norm == "fep":
+            for line in body:
+                clean = _COMMENT_SPLIT_RE.split(line, maxsplit=1)[0].strip()
+                if not clean:
+                    continue
+                tokens = clean.split()
+                if len(tokens) >= 2 and tokens[0].lower() == "softcore_method":
+                    if tokens[1].lower() in _NONLINEAR_SOFTCORE_METHODS:
+                        return True
+                    # Q6 prm_get_string_by_key uses the first matching key in [FEP].
+                    break
+    return False
 
 
 def prepare_segment_input(
@@ -862,18 +886,27 @@ def run_hrex(config: HREXConfig) -> HREXResult:
     if inferred_t is not None and config.temperature == 298.0:
         temp_val = inferred_t
 
-    # Warn if nonlinear softcore / lambda_scaling is present in .fep
+    # Reject nonlinear softcore / [lambda_scaling] (linear Metropolis violates detailed balance)
     for idx, txt in enumerate(base_texts):
-        _, fep_ref, _ = _extract_inp_file_refs(txt)
-        if fep_ref is not None and detect_nonlinear_fep(workdir / fep_ref):
-            logger.warning(
-                "Window %d (%s) uses %s with [softcore]/[lambda_scaling]; linear-lambda "
-                "Metropolis HREX is only exact for linear Q6 coupling without softcore.",
-                idx,
-                inp_paths[idx].name,
-                fep_ref,
+        inp_sections = parse_q_sections(txt)
+        if _find_section_index(inp_sections, "lambda_scaling") is not None:
+            raise ValueError(
+                f"Window {idx} ({inp_paths[idx].name}) contains a [lambda_scaling] section; "
+                "linear-lambda Metropolis HREX is incompatible with nonlinear [lambda_scaling]."
             )
-            break
+        _, fep_ref, _ = _extract_inp_file_refs(txt)
+        if fep_ref is not None:
+            fep_name = _COMMENT_SPLIT_RE.split(fep_ref, maxsplit=1)[0].strip()
+            fep_path = Path(fep_name)
+            if not fep_path.is_absolute():
+                cand = workdir / fep_path
+                fep_path = cand if cand.is_file() else (inp_paths[idx].parent / fep_path)
+            if detect_nonlinear_fep(fep_path):
+                raise ValueError(
+                    f"Window {idx} ({inp_paths[idx].name}) uses {fep_name} with nonlinear "
+                    "lambda coupling (softcore_method beutler/gapsys or [lambda_scaling]); "
+                    "linear-lambda Metropolis HREX violates detailed balance and is not supported."
+                )
 
     segment_steps = config.segment_steps
     n_segments = config.n_segments

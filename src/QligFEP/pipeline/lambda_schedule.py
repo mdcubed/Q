@@ -1,9 +1,10 @@
 """Thermodynamic-length-based adaptive lambda schedule generator (WP-06b).
 
 Computes per-window fluctuations ``sigma(lambda)`` of ``dU/dlambda = E_1 - E_2``
-after autocorrelation-based decorrelation, fits a monotone PCHIP interpolant,
-integrates thermodynamic length ``L(lambda)``, and places ``n`` points at equal
-intervals of ``L`` (rounded to 0.001, deduplicated, forcing 0.000, 0.500, 1.000).
+over the full post-equilibration series (reporting statistical inefficiency ``g``
+for diagnostics), fits a monotone PCHIP interpolant, integrates thermodynamic
+length ``L(lambda)``, and places target ``n`` points at equal intervals of ``L``
+(rounded to 0.001, deduplicated, forcing 0.000, 0.500, 1.000).
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ def decorrelated_dudl_sigma(
     skip: int = 0,
     equil: str = "fixed",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute per-window ``sigma(lambda)`` of ``dU/dlambda = E_1 - E_2`` after decorrelation.
+    """Compute per-window ``sigma(lambda)`` of ``dU/dlambda = E_1 - E_2`` on the full post-equilibration series.
 
     Args:
         lams: Window lambdas, shape ``(W,)`` or ``(W, n_states)`` (state-1 lambda in col 0).
@@ -37,7 +38,10 @@ def decorrelated_dudl_sigma(
         equil: ``"fixed"`` or ``"auto"`` equilibration truncation.
 
     Returns:
-        ``(lam1_sorted, sigma_sorted, g_sorted)`` sorted ascending by ``lam1``.
+        ``(lam1_sorted, sigma_sorted, g_sorted)`` sorted ascending by ``lam1``,
+        where ``sigma_sorted`` uses all post-equilibration frames (lower variance
+        than thinning by ``g``) and ``g_sorted`` reports the statistical
+        inefficiency for diagnostics.
     """
     lams_arr = np.asarray(lams, dtype=np.float64)
     lam1 = lams_arr[:, 0] if lams_arr.ndim == 2 else lams_arr
@@ -61,13 +65,7 @@ def decorrelated_dudl_sigma(
         if de.size < 2:
             raise ValueError(f"Too few frames ({de.size}) remaining after equilibration skip={t0}")
         g = float(statistical_inefficiency(de))
-        stride = max(1, int(round(g)))
-        decorr = de[::stride]
-        if decorr.size < min(5, de.size):
-            # Fall back to a smaller stride when trajectory is short relative to g
-            stride = max(1, de.size // min(5, de.size))
-            decorr = de[::stride]
-        sigma = float(np.std(decorr, ddof=1)) if decorr.size > 1 else 0.0
+        sigma = float(np.std(de, ddof=1))
         sigmas.append(max(sigma, 1e-8))
         gs.append(g)
 
@@ -130,11 +128,12 @@ def schedule_from_sigma(
     *,
     force_points: Sequence[str] = ("0.000", "0.500", "1.000"),
 ) -> tuple[list[str], dict[str, np.ndarray]]:
-    """Place ``n_windows`` points at equal thermodynamic length ``L(lambda)``.
+    """Place target ``n_windows`` points at equal thermodynamic length ``L(lambda)``.
 
     Rounds to ``0.001``, deduplicates, forces ``0.000``, ``0.500``, and ``1.000``,
     and returns lambdas sorted descending from ``1.000`` to ``0.000`` (matching
-    :func:`QligFEP.IO.get_lambdas`).
+    :func:`QligFEP.IO.get_lambdas`). Because of 3-decimal rounding, deduplication,
+    and forced points, ``len(schedule)`` can differ from ``n_windows``.
     """
     if n_windows < 3:
         raise ValueError(f"n_windows must be >= 3 to accommodate endpoints and 0.500, got {n_windows}")
@@ -203,27 +202,41 @@ def write_lambda_file(path: str | Path, lambdas: Sequence[str]) -> Path:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Derive an equal-thermodynamic-length lambda schedule from existing FEP replicates."
+        description=(
+            "Derive an equal-thermodynamic-length lambda schedule from existing FEP replicates. "
+            "Points are rounded to 0.001, deduplicated, and forced to include 0.000, 0.500, "
+            "and 1.000, so the actual output count may differ from -n/--n-windows."
+        )
     )
     parser.add_argument(
         "rep_dirs",
         nargs="+",
         help="Replicate directories containing energies.npz or qfep.inp + *.en",
     )
-    parser.add_argument("-n", "--n-windows", type=int, required=True, help="Target number of lambda points")
+    parser.add_argument(
+        "-n",
+        "--n-windows",
+        type=int,
+        required=True,
+        help=(
+            "Target number of lambda points (actual output count may differ after 0.001 "
+            "rounding, deduplication, and forced 0.000/0.500/1.000 points)"
+        ),
+    )
     parser.add_argument("-o", "--output", required=True, help="Output lambda file path")
     parser.add_argument(
         "--equil",
         choices=["fixed", "auto"],
         default="fixed",
-        help="Equilibration truncation mode before decorrelation (default: fixed)",
+        help="Equilibration truncation mode before computing sigma and g (default: fixed)",
     )
     args = parser.parse_args(argv)
     sched, diag = design_lambda_schedule(args.rep_dirs, args.n_windows, equil=args.equil)
     out = write_lambda_file(args.output, sched)
     pred = diag["pred_interval_std"]
     cv = float(np.std(pred) / np.mean(pred)) if pred.size else 0.0
-    print(f"wrote {len(sched)} lambdas to {out} (L={diag['total_L'][0]:.2f}, interval_std CV={cv:.3f})")
+    note = f" (requested -n {args.n_windows})" if len(sched) != args.n_windows else ""
+    print(f"wrote {len(sched)} lambdas{note} to {out} (L={diag['total_L'][0]:.2f}, interval_std CV={cv:.3f})")
     return 0
 
 
