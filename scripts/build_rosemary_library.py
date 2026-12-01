@@ -189,9 +189,14 @@ def render_off300rc1_lib(
                 lines.append(f"        {a_i:<6s}{a_j:<6s}{a_k:<6s}{a_l}")
 
         if defn.charge_groups:
-            lines.append("    [charge_groups]")
-            for grp in defn.charge_groups:
-                lines.append("        " + " ".join(grp))
+            q_by_atom = dict(zip(defn.atom_names, rounded_q))
+            if all(
+                abs(sum(q_by_atom[a] for a in grp) - round(sum(q_by_atom[a] for a in grp))) <= 1e-4
+                for grp in defn.charge_groups
+            ):
+                lines.append("    [charge_groups]")
+                for grp in defn.charge_groups:
+                    lines.append("        " + " ".join(grp))
 
         if defn.head_atom is not None or defn.tail_atom is not None or resname == "POP":
             lines.append("    [connections]")

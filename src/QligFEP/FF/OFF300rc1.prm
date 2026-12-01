@@ -1,5 +1,5 @@
 *---- QligFEP provenance -------------------------------------------------------
-* Generated : by QligFEP 2.1.0, git db8498d7a1f8
+* Generated : by QligFEP 2.1.0, git e4c26e807d1a (uncommitted changes)
 * Generator : scripts/build_rosemary_library.py
 * Date      : 2026-11-02, 00:00:00 UTC
 * ForceField: openff_unconstrained-3.0.0-rc1.offxml
