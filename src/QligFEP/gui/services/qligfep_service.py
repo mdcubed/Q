@@ -6,13 +6,15 @@ import math
 import os
 import re
 import shlex
+import shutil
 import stat
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
 from scipy.optimize import brentq
@@ -699,6 +701,16 @@ def _read_leg_directory(edge_dir: Optional[Path], leg_name: str, is_neq_hint: bo
 
     return {
         "exists": True,
+        "has_inputs": bool(
+            (edge_dir / "inputfiles").is_dir()
+            and (
+                bool(inputs)
+                or (edge_dir / "inputfiles" / "FEP_submit.sh").exists()
+                or (edge_dir / "inputfiles" / "run_neq.sh").exists()
+                or (edge_dir / "inputfiles" / "fep_config.json").exists()
+                or (edge_dir / "FEP_submit.sh").exists()
+            )
+        ),
         "leg": leg_name,
         "fep_stage": fep_stage,
         "temperature": temperature,
@@ -912,6 +924,60 @@ def _read_single_edge_bundle(
     }
 
 
+_REASON_NUM_RE = re.compile(r"^([a-z_]+)\(([^)]+)\)$")
+
+
+def status_reason(edge: Mapping[str, Any]) -> str:
+    """Format existing ``grade_convergence`` criteria into a concise human-readable reason."""
+    if edge.get("setup_not_run") and not edge.get("has_outputs"):
+        return "Set up, not run"
+    raw_reasons = list(edge.get("reasons") or ())
+    if not raw_reasons:
+        return ""
+    parts = []  # type: List[str]
+    for raw in raw_reasons:
+        token = str(raw or "").strip()
+        if not token:
+            continue
+        if token == "missing_outputs":
+            parts.append("missing outputs")
+            continue
+        if token == "input_mismatch":
+            parts.append("input mismatch between legs")
+            continue
+        m = _REASON_NUM_RE.match(token)
+        if m:
+            kind, detail = m.group(1), m.group(2)
+            if kind in ("high_hysteresis", "moderate_hysteresis") and ">" in detail:
+                val, lim = detail.split(">", 1)
+                parts.append("hysteresis {0} kcal/mol (limit {1})".format(val, lim))
+                continue
+            if kind in ("high_sem", "elevated_sem") and ">" in detail:
+                val, lim = detail.split(">", 1)
+                parts.append("SEM {0} kcal/mol (limit {1})".format(val, lim))
+                continue
+            if kind in ("high_cycle_error", "moderate_cycle_error") and ">" in detail:
+                val, lim = detail.split(">", 1)
+                parts.append("cycle error {0} kcal/mol (limit {1})".format(val, lim))
+                continue
+            if kind.endswith("_insufficient_replicates") and "<" in detail:
+                leg = kind.split("_", 1)[0]
+                nv, lim = detail.split("<", 1)
+                parts.append("{0} {1} replicate(s) (min {2})".format(leg, nv, lim))
+                continue
+            if kind.endswith("_partial_failures") and "/" in detail:
+                leg = kind.split("_", 1)[0]
+                nv_s, ne_s = detail.split("/", 1)
+                try:
+                    failed = max(0, int(ne_s) - int(nv_s))
+                    parts.append("{0} failed replicate{1} ({2})".format(failed, "" if failed == 1 else "s", leg))
+                except ValueError:
+                    parts.append("{0} {1} replicates".format(leg, detail))
+                continue
+        parts.append(token.replace("_", " "))
+    return ", ".join(parts)
+
+
 def _recompute_summary(
     project_payload: Mapping[str, Any],
     *,
@@ -1036,6 +1102,16 @@ def _recompute_summary(
                 and prot_leg["exists"]
                 and (water_qc["n_replicates"] > 0 or prot_qc["n_replicates"] > 0)
             ),
+            "setup_not_run": bool(
+                not (
+                    water_leg["exists"]
+                    and prot_leg["exists"]
+                    and (water_qc["n_replicates"] > 0 or prot_qc["n_replicates"] > 0)
+                )
+                and (water_leg.get("has_inputs") or prot_leg.get("has_inputs"))
+                and not (water_leg.get("replicates") or prot_leg.get("replicates"))
+                and not (water_leg.get("run_data") or prot_leg.get("run_data"))
+            ),
         }
 
     # Cycles & per-edge worst cycle closure error on active graph
@@ -1130,16 +1206,16 @@ def _recompute_summary(
             consistent=row["consistent"],
             thresholds=thresholds,
         )
-        edge_rows.append(
-            {
-                **row,
-                "ddg_ccc": ccc_edge.get("ddg_ccc"),
-                "ddg_ccc_sem": ccc_edge.get("sem_ccc"),
-                "ccc_residual": ccc_edge.get("residual"),
-                "worst_ccc": worst_ccc,
-                **grading,
-            }
-        )
+        edge_row = {
+            **row,
+            "ddg_ccc": ccc_edge.get("ddg_ccc"),
+            "ddg_ccc_sem": ccc_edge.get("sem_ccc"),
+            "ccc_residual": ccc_edge.get("residual"),
+            "worst_ccc": worst_ccc,
+            **grading,
+        }
+        edge_row["status_reason"] = status_reason(edge_row)
+        edge_rows.append(edge_row)
 
     node_rows = []  # type: List[Dict[str, Any]]
     depictions = payload.get("depictions", {})
@@ -1898,17 +1974,50 @@ def refresh_network_annotations(network: Mapping[str, Any], *, depictions: bool 
     return updated
 
 
-def suggest_cycle_closure_edges(network: Mapping[str, Any], max_suggestions: int = 3) -> List[Dict[str, Any]]:
+def _resolve_focus_edge_pair(
+    focus_edge: Optional[Union[str, Sequence[str]]],
+    node_ids: Sequence[str],
+) -> Optional[Tuple[str, str]]:
+    """Parse ``"FEP_a_b"``, ``"a->b"``, or ``("a", "b")`` into a pair of node IDs."""
+    if not focus_edge:
+        return None
+    if isinstance(focus_edge, (list, tuple)) and len(focus_edge) >= 2:
+        return (str(focus_edge[0]), str(focus_edge[1]))
+    raw = str(focus_edge).strip()
+    if not raw:
+        return None
+    body = raw[4:] if raw.startswith("FEP_") else raw
+    known = sorted({str(n) for n in node_ids if n}, key=len, reverse=True)
+    for src in known:
+        prefix = src + "_"
+        if body.startswith(prefix):
+            rest = body[len(prefix) :]
+            if rest in known:
+                return (src, rest)
+    if "_" in body:
+        left, right = body.split("_", 1)
+        return (left, right)
+    return None
+
+
+def suggest_cycle_closure_edges(
+    network: Mapping[str, Any],
+    max_suggestions: int = 3,
+    *,
+    focus_edge: Optional[Union[str, Sequence[str]]] = None,
+) -> List[Dict[str, Any]]:
     """Suggest high-similarity edges that connect components or close cycles through uncycled ligands.
 
-    Returns dicts with ``from``, ``to``, ``similarity``, ``mcs_atoms``, ``sim_grade``, ``sim_color``,
-    ``reason``.  Suggestions are chosen greedily so they do not duplicate each other.
+    When ``focus_edge`` is given (e.g. from a Bad/Fair edge's Detail Drawer), suggestions that
+    close or subdivide a cycle involving that edge are ranked first.
     """
     working = {"nodes": list(network.get("nodes", [])), "edges": [dict(e) for e in network.get("edges", [])]}
     smiles = {_node_key(n): n.get("smiles") for n in working["nodes"]}
+    focus_pair = _resolve_focus_edge_pair(focus_edge, list(smiles.keys()))
     suggestions = []  # type: List[Dict[str, Any]]
+    max_out = max(0, int(max_suggestions))
 
-    for _ in range(max(0, int(max_suggestions))):
+    for _ in range(max_out):
         ids, adj = _network_adjacency(working)
         if len(ids) < 2:
             break
@@ -1929,31 +2038,52 @@ def suggest_cycle_closure_edges(network: Mapping[str, Any], max_suggestions: int
                 if labels[a] != labels[b]:
                     connect, benefit, cycle_len = 1.0, 0, 0
                     reason = "connects separate map components"
+                    closes_focus = bool(
+                        focus_pair
+                        and {labels[a], labels[b]} == {labels.get(focus_pair[0]), labels.get(focus_pair[1])}
+                    )
                 else:
                     path = _shortest_path(adj, a, b)
                     n_bridge = sum(1 for x, y in zip(path[:-1], path[1:]) if frozenset((x, y)) in bridges)
-                    if n_bridge == 0:
+                    shares_focus_node = bool(focus_pair and (a in focus_pair or b in focus_pair))
+                    path_pairs = {frozenset((x, y)) for x, y in zip(path[:-1], path[1:])}
+                    closes_focus = bool(
+                        focus_pair
+                        and (
+                            frozenset(focus_pair) in path_pairs
+                            or (shares_focus_node and (focus_pair[0] in path or focus_pair[1] in path))
+                        )
+                    )
+                    if n_bridge == 0 and not closes_focus:
                         continue
                     new_nodes = sum(1 for n in path if n not in cycle_nodes)
                     connect, benefit, cycle_len = 0.0, n_bridge + new_nodes, len(path)
-                    reason = "closes a {0}-membered cycle covering {1} uncycled ligand(s)".format(cycle_len, new_nodes)
+                    if closes_focus and n_bridge == 0:
+                        reason = "adds a {0}-membered cycle closure chord via {1}–{2}".format(
+                            cycle_len, focus_pair[0], focus_pair[1]
+                        )
+                    else:
+                        reason = "closes a {0}-membered cycle covering {1} uncycled ligand(s)".format(cycle_len, new_nodes)
                 sim = compute_pair_similarity(str(smiles.get(a) or ""), str(smiles.get(b) or ""))
                 score = float(sim["score"]) if sim["valid"] else 0.3
                 utility = score * (1.0 + 0.5 * benefit) / (1.0 + 0.15 * max(0, cycle_len - 3))
-                key = (connect, round(utility, 6), score)
+                if focus_pair is not None:
+                    key = (1.0 if closes_focus else 0.0, connect, round(utility, 6), score)
+                else:
+                    key = (connect, round(utility, 6), score)
                 if best is None or key > best[0]:
-                    best = (
-                        key,
-                        {
-                            "from": a,
-                            "to": b,
-                            "similarity": sim["score"] if sim["valid"] else None,
-                            "mcs_atoms": sim["mcs_atoms"] if sim["valid"] else None,
-                            "sim_grade": sim["grade"] if sim["valid"] else "UNSCORED",
-                            "sim_color": sim["color"] if sim["valid"] else SIMILARITY_GRADE_COLORS["UNSCORED"],
-                            "reason": reason,
-                        },
-                    )
+                    item = {
+                        "from": a,
+                        "to": b,
+                        "similarity": sim["score"] if sim["valid"] else None,
+                        "mcs_atoms": sim["mcs_atoms"] if sim["valid"] else None,
+                        "sim_grade": sim["grade"] if sim["valid"] else "UNSCORED",
+                        "sim_color": sim["color"] if sim["valid"] else SIMILARITY_GRADE_COLORS["UNSCORED"],
+                        "reason": reason,
+                    }
+                    if focus_pair is not None:
+                        item["closes_focus"] = bool(closes_focus)
+                    best = (key, item)
         if best is None:
             break
         suggestions.append(best[1])
@@ -2800,9 +2930,20 @@ def export_qligfep_bundle(
     Virtual intermediates (``is_intermediate`` nodes) are additionally listed in ``intermediates.smi``
     so they can be parametrized before running ``setup_qligfep.sh``.
     """
+    from QligFEP import __version__ as _qfep_version
     from QligFEP.project import save_project_manifest
 
     root = Path(project_dir)
+    extra_manifest_keys = (
+        "temperature",
+        "receptor_pdb",
+        "water_pdb",
+        "ligand_files",
+        "param_dir",
+        "map_method",
+        "cysbonds",
+        "wath",
+    )
     root.mkdir(parents=True, exist_ok=True)
     water_dir = root / "1.water"
     protein_dir = root / "2.protein"
@@ -2818,7 +2959,7 @@ def export_qligfep_bundle(
             encoding="utf-8",
         )
 
-    plan_params = dict(setup_params)
+    plan_params = {k: v for k, v in dict(setup_params).items() if k not in extra_manifest_keys}
     if plan_params.get("include_intermediates") and intermediates_path is not None:
         plan_params.setdefault("intermediates_smi", str(intermediates_path))
     plan = build_qligfep_setup_plan(root, network, **plan_params)
@@ -2845,6 +2986,20 @@ def export_qligfep_bundle(
     submit_path.write_text("\n".join(submit_lines) + "\n", encoding="utf-8")
     os.chmod(submit_path, os.stat(submit_path).st_mode | stat.S_IEXEC)
 
+    full_params = dict(plan)
+    for extra_k in (
+        "temperature",
+        "receptor_pdb",
+        "water_pdb",
+        "ligand_files",
+        "param_dir",
+        "map_method",
+        "cysbonds",
+        "wath",
+    ):
+        if extra_k in setup_params and setup_params.get(extra_k) not in (None, ""):
+            full_params[extra_k] = setup_params.get(extra_k)
+
     manifest_path = save_project_manifest(
         root,
         {
@@ -2852,7 +3007,10 @@ def export_qligfep_bundle(
             "protocol": plan["protocol"],
             "name": root.name,
             "mapping_json": str(mapping_path),
+            "qfep_version": _qfep_version,
+            "cli_commands": list(plan.get("cli_commands") or []),
             "setup_plan": plan,
+            "setup_params": full_params,
             "dry_run": bool(dry_run),
         },
     )
@@ -2864,5 +3022,372 @@ def export_qligfep_bundle(
         "setup_script": str(setup_path),
         "intermediates_smi": str(intermediates_path) if intermediates_path else None,
         "qfep_project_json": str(manifest_path),
+        "plan": plan,
+    }
+
+
+def _edge_pair_from_item(
+    item: Union[str, Sequence[str], Mapping[str, Any]],
+    known_edges: Optional[Mapping[str, Mapping[str, Any]]] = None,
+) -> Tuple[str, str, str]:
+    """Normalize an edge spec or ID into ``(src, dst, fep_dir_name)``."""
+    if isinstance(item, Mapping):
+        src = str(item.get("from") or item.get("source") or "").strip()
+        dst = str(item.get("to") or item.get("target") or "").strip()
+        eid = str(item.get("edge_id") or item.get("fep") or ("FEP_{0}_{1}".format(src, dst) if src and dst else ""))
+        return src, dst, eid
+    if isinstance(item, (list, tuple)) and len(item) >= 2:
+        src, dst = str(item[0]).strip(), str(item[1]).strip()
+        return src, dst, "FEP_{0}_{1}".format(src, dst)
+    raw = str(item or "").strip()
+    if known_edges and raw in known_edges:
+        ref = known_edges[raw]
+        return str(ref.get("from") or ""), str(ref.get("to") or ""), raw
+    body = raw[4:] if raw.startswith("FEP_") else raw
+    if "_" in body:
+        src, dst = body.split("_", 1)
+        eid = raw if raw.startswith("FEP_") else "FEP_{0}_{1}".format(src, dst)
+        return src, dst, eid
+    return "", "", raw
+
+
+def _leg_dir_has_inputs(leg_dir: Path) -> bool:
+    inp = leg_dir / "inputfiles"
+    if not inp.is_dir():
+        return False
+    return bool(
+        any(inp.glob("md*.inp"))
+        or (inp / "FEP_submit.sh").exists()
+        or (inp / "run_neq.sh").exists()
+        or (inp / "fep_config.json").exists()
+        or (leg_dir / "FEP_submit.sh").exists()
+        or any(inp.glob("run*.sh"))
+    )
+
+
+def _leg_dir_has_runs(leg_dir: Path, leg_parsed: Optional[Mapping[str, Any]] = None) -> bool:
+    if leg_parsed:
+        if leg_parsed.get("replicates") or leg_parsed.get("run_data"):
+            return True
+    if any(leg_dir.glob("slurm*.out")):
+        return True
+    for stage_dir in leg_dir.glob("FEP[0-9]*"):
+        if stage_dir.is_dir():
+            for child in stage_dir.rglob("*"):
+                if child.is_file() and (
+                    child.name == "qfep.out"
+                    or child.suffix in (".en", ".log", ".out")
+                    or child.name.startswith("neq_")
+                ):
+                    return True
+    for child in leg_dir.iterdir():
+        if child.is_dir() and child.name.isdigit():
+            for sub in child.rglob("*"):
+                if sub.is_file():
+                    return True
+    return False
+
+
+def _classify_single_leg(
+    leg_dir: Path,
+    leg_name: str,
+    leg_parsed: Optional[Mapping[str, Any]],
+    *,
+    is_session_new: bool,
+) -> str:
+    if not leg_dir.is_dir():
+        return "new" if is_session_new else "missing"
+    has_inputs = _leg_dir_has_inputs(leg_dir)
+    has_runs = _leg_dir_has_runs(leg_dir, leg_parsed)
+    if not has_inputs and not has_runs:
+        return "new" if is_session_new else "missing"
+    if has_inputs and not has_runs:
+        return "setup_not_run"
+
+    info = dict(leg_parsed) if isinstance(leg_parsed, Mapping) else _read_leg_directory(leg_dir, leg_name)
+    reps = list(info.get("replicates") or [])
+    n_expected = int(info.get("n_expected") or 0)
+    if not reps:
+        return "failed_partial"
+    n_failed = sum(1 for r in reps if r.get("failed") or str(r.get("status") or "").upper() in ("FAILED", "TIMEOUT", "MISSING"))
+    n_valid = sum(1 for r in reps if not r.get("failed") and str(r.get("status") or "").upper() not in ("FAILED", "TIMEOUT", "MISSING"))
+    if n_failed > 0 or n_valid == 0 or (n_expected > 0 and n_valid < n_expected):
+        return "failed_partial"
+    return "done"
+
+
+def classify_qligfep_edge_states(
+    project_root: Union[str, Path],
+    edges: Sequence[Mapping[str, Any]],
+    *,
+    session_new_edges: Sequence[Union[str, Sequence[str], Mapping[str, Any]]] = (),
+    parsed_edges_by_id: Optional[Mapping[str, Mapping[str, Any]]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Classify each perturbation edge as ``done``, ``failed_partial``, ``setup_not_run``, ``missing``, or ``new``.
+
+    Reads ``project_root/1.water/FEP_*`` and ``project_root/2.protein/FEP_*`` strictly read-only.
+    """
+    root = Path(project_root) if project_root else None
+    new_pairs = set()  # type: Set[Tuple[str, str]]
+    new_ids = set()  # type: Set[str]
+    for item in session_new_edges or ():
+        s, d, eid = _edge_pair_from_item(item)
+        if s and d:
+            new_pairs.add((s, d))
+            new_pairs.add((d, s))
+        if eid:
+            new_ids.add(eid)
+
+    results = {}  # type: Dict[str, Dict[str, Any]]
+    for edge in edges or ():
+        src, dst, eid = _edge_pair_from_item(edge)
+        if not eid:
+            continue
+        is_new = eid in new_ids or (src, dst) in new_pairs
+        parsed = (parsed_edges_by_id or {}).get(eid)
+        legs = {}  # type: Dict[str, str]
+        for leg in ("1.water", "2.protein"):
+            if root is None:
+                legs[leg] = "new" if is_new else "missing"
+            else:
+                leg_parsed = (parsed or {}).get(leg) if isinstance(parsed, Mapping) else None
+                legs[leg] = _classify_single_leg(root / leg / eid, leg, leg_parsed, is_session_new=is_new)
+
+        states_set = set(legs.values())
+        if "failed_partial" in states_set:
+            overall = "failed_partial"
+        elif states_set == {"done"}:
+            overall = "done"
+        elif states_set <= {"new"}:
+            overall = "new"
+        elif "new" in states_set or "missing" in states_set:
+            overall = "new" if is_new and "done" not in states_set and "setup_not_run" not in states_set else "missing"
+        elif "setup_not_run" in states_set:
+            overall = "setup_not_run"
+        else:
+            overall = "missing"
+
+        setup_legs = [leg for leg in ("1.water", "2.protein") if legs[leg] in ("new", "missing")]
+        submit_legs = [leg for leg in ("1.water", "2.protein") if legs[leg] in ("new", "missing", "setup_not_run")]
+        results[eid] = {
+            "edge_id": eid,
+            "from": src,
+            "to": dst,
+            "state": overall,
+            "legs": legs,
+            "setup_legs": setup_legs,
+            "submit_legs": submit_legs,
+            "setup_needed": bool(setup_legs),
+            "submit_needed": bool(submit_legs),
+            "locked": overall in ("done", "failed_partial"),
+        }
+    return results
+
+
+def export_qligfep_extension(
+    project_dir: Union[str, Path],
+    network: Mapping[str, Any],
+    new_edge_keys: Sequence[Union[str, Sequence[str], Mapping[str, Any]]],
+    setup_params: Mapping[str, Any],
+    *,
+    new_ligands: Optional[Sequence[Union[str, Mapping[str, Any]]]] = None,
+    dry_run: bool = True,
+) -> Dict[str, Any]:
+    """Safely export only newly added / missing / not-yet-run edges of an existing QligFEP project.
+
+    Guarantees:
+    - Refuses with ``ValueError`` before writing if any edge in ``new_edge_keys`` is already
+      ``done`` or ``failed_partial``.
+    - Never touches existing ``done``/``failed_partial`` edge folders, ``setup_qligfep.sh``,
+      or ``submit_all.sh``.
+    - Backs up existing ``mapping.json`` to ``mapping.<timestamp>.json`` before updating it.
+    - Writes timestamped ``setup_extend_<timestamp>.sh`` (setup for New/Missing edges) and
+      ``submit_extend_<timestamp>.sh`` (submission for New, Missing, and Setup-not-run edges).
+    - Appends an extension entry to ``qfep_project.json["extensions"]`` without overwriting the
+      original ``setup_plan`` or parameters.
+    """
+    from QligFEP import __version__ as _qfep_version
+    from QligFEP.project import save_project_manifest
+
+    root = Path(project_dir)
+    if not root.is_dir():
+        raise ValueError("Project directory does not exist: {0}".format(root))
+
+    edges_list = [dict(e) for e in (network.get("edges") or [])]
+    edges_by_id = {}  # type: Dict[str, Dict[str, Any]]
+    for edge in edges_list:
+        src, dst, eid = _edge_pair_from_item(edge)
+        if eid:
+            edges_by_id[eid] = {**edge, "edge_id": eid, "from": src, "to": dst}
+
+    requested_ids = []  # type: List[str]
+    seen_req = set()  # type: Set[str]
+    for item in new_edge_keys or ():
+        src, dst, eid = _edge_pair_from_item(item, known_edges=edges_by_id)
+        if eid not in edges_by_id and src and dst:
+            rev = "FEP_{0}_{1}".format(dst, src)
+            if rev in edges_by_id:
+                eid = rev
+        if not eid or eid not in edges_by_id:
+            raise ValueError("Requested extension edge is not present in network: {0}".format(item))
+        if eid not in seen_req:
+            seen_req.add(eid)
+            requested_ids.append(eid)
+
+    classifications = classify_qligfep_edge_states(root, edges_list)
+    protected = [eid for eid in requested_ids if classifications.get(eid, {}).get("state") in ("done", "failed_partial")]
+    if protected:
+        raise ValueError(
+            "Refusing to overwrite completed or partial edge folder(s): {0}".format(", ".join(protected))
+        )
+
+    setup_edges = [
+        edges_by_id[eid]
+        for eid in requested_ids
+        if classifications.get(eid, {}).get("setup_needed", True)
+    ]
+    submit_targets = []  # type: List[Tuple[str, str]]
+    submit_only_edges = []  # type: List[str]
+    added_edges = []  # type: List[str]
+    for eid in requested_ids:
+        cls = classifications.get(eid, {})
+        if cls.get("setup_needed", True):
+            added_edges.append(eid)
+        else:
+            submit_only_edges.append(eid)
+        for leg in cls.get("submit_legs") or ("1.water", "2.protein"):
+            submit_targets.append((leg, eid))
+    # Also include existing setup_not_run edges in submit script if not already listed
+    for eid, cls in classifications.items():
+        if cls.get("state") == "setup_not_run" and eid not in seen_req:
+            submit_only_edges.append(eid)
+            for leg in cls.get("submit_legs") or ():
+                if (leg, eid) not in submit_targets:
+                    submit_targets.append((leg, eid))
+
+    extra_manifest_keys = (
+        "temperature",
+        "receptor_pdb",
+        "water_pdb",
+        "ligand_files",
+        "param_dir",
+        "map_method",
+        "cysbonds",
+        "wath",
+    )
+    plan_kwargs = {k: v for k, v in dict(setup_params).items() if k not in extra_manifest_keys and v is not None}
+    ext_network = {"nodes": list(network.get("nodes") or []), "edges": setup_edges}
+    plan = build_qligfep_setup_plan(root, ext_network, **plan_kwargs)
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    mapping_path = root / "mapping.json"
+    existing_map_source = next(
+        (root / cand for cand in ("mapping.json", "lomap.json", "qmap.json") if (root / cand).is_file()),
+        None,
+    )
+    mapping_backup_path = None  # type: Optional[Path]
+    if existing_map_source is not None:
+        mapping_backup_path = root / "{0}.{1}.json".format(existing_map_source.stem, stamp)
+        shutil.copy2(existing_map_source, mapping_backup_path)
+    mapping_path.write_text(json.dumps(_slim_network_for_export(network), indent=2) + "\n", encoding="utf-8")
+
+    # Create ONLY missing/new leg/inputfiles folders — never touch done/failed_partial/setup_not_run
+    for edge in setup_edges:
+        eid = edge["edge_id"]
+        cls = classifications.get(eid, {})
+        for leg in cls.get("setup_legs") or ("1.water", "2.protein"):
+            leg_root = root / leg
+            leg_root.mkdir(exist_ok=True)
+            (leg_root / eid / "inputfiles").mkdir(parents=True, exist_ok=True)
+
+    setup_extend_path = root / "setup_extend_{0}.sh".format(stamp)
+    setup_lines = ["#!/bin/bash", "set -euo pipefail", "# Generated by Q-FEP GUI: QligFEP extension setup"]
+    setup_lines.extend(plan.get("cli_commands") or [])
+    setup_extend_path.write_text("\n".join(setup_lines) + "\n", encoding="utf-8")
+    os.chmod(setup_extend_path, os.stat(setup_extend_path).st_mode | stat.S_IEXEC)
+
+    submit_extend_path = root / "submit_extend_{0}.sh".format(stamp)
+    submit_lines = ["#!/bin/bash", "set -euo pipefail", "# Generated by Q-FEP GUI (QligFEP extension submit)"]
+    for leg, eid in submit_targets:
+        submit_lines.append('(cd "{0}/{1}" && [ -f FEP_submit.sh ] && bash FEP_submit.sh || true)'.format(leg, eid))
+    submit_extend_path.write_text("\n".join(submit_lines) + "\n", encoding="utf-8")
+    os.chmod(submit_extend_path, os.stat(submit_extend_path).st_mode | stat.S_IEXEC)
+
+    involved_nodes = {e["from"] for e in setup_edges} | {e["to"] for e in setup_edges}
+    intermediates = [
+        n
+        for n in network.get("nodes", [])
+        if n.get("smiles")
+        and (n.get("is_intermediate") or n.get("param_ready") is False)
+        and (_node_key(n) in involved_nodes or not setup_edges)
+    ]
+    intermediates_path = None  # type: Optional[Path]
+    if intermediates:
+        intermediates_path = root / "intermediates_extend_{0}.smi".format(stamp)
+        intermediates_path.write_text(
+            "".join("{0} {1}\n".format(n["smiles"], _node_key(n)) for n in intermediates),
+            encoding="utf-8",
+        )
+
+    manifest_file = root / "qfep_project.json"
+    existing_manifest = {}  # type: Dict[str, Any]
+    if manifest_file.is_file():
+        try:
+            loaded = json.loads(manifest_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing_manifest = loaded
+        except (OSError, ValueError):
+            existing_manifest = {}
+
+    if not existing_manifest:
+        existing_manifest = {
+            "workflow": "qligfep",
+            "protocol": plan["protocol"],
+            "name": root.name,
+            "mapping_json": str(mapping_path),
+            "qfep_version": _qfep_version,
+            "dry_run": bool(dry_run),
+        }
+    else:
+        existing_manifest["mapping_json"] = str(mapping_path)
+
+    ext_list = list(existing_manifest.get("extensions") or [])
+    added_lig_names = []  # type: List[str]
+    for lig in new_ligands or ():
+        if isinstance(lig, Mapping):
+            nm = str(lig.get("name") or lig.get("node_id") or lig.get("id") or "").strip()
+        else:
+            nm = str(lig or "").strip()
+        if nm:
+            added_lig_names.append(nm)
+    ext_list.append(
+        {
+            "timestamp": stamp,
+            "added_edges": added_edges,
+            "submit_only_edges": submit_only_edges,
+            "added_ligands": added_lig_names,
+            "cli_commands": list(plan.get("cli_commands") or []),
+            "setup_script": str(setup_extend_path),
+            "submit_script": str(submit_extend_path),
+            "mapping_backup": str(mapping_backup_path) if mapping_backup_path else None,
+            "intermediates_smi": str(intermediates_path) if intermediates_path else None,
+            "qfep_version": _qfep_version,
+            "dry_run": bool(dry_run),
+        }
+    )
+    existing_manifest["extensions"] = ext_list
+    manifest_path = save_project_manifest(root, existing_manifest)
+
+    return {
+        "project_dir": str(root),
+        "timestamp": stamp,
+        "mapping_json": str(mapping_path),
+        "mapping_backup": str(mapping_backup_path) if mapping_backup_path else None,
+        "setup_script": str(setup_extend_path),
+        "submit_script": str(submit_extend_path),
+        "intermediates_smi": str(intermediates_path) if intermediates_path else None,
+        "qfep_project_json": str(manifest_path),
+        "added_edges": added_edges,
+        "submit_only_edges": submit_only_edges,
         "plan": plan,
     }

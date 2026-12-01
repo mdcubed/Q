@@ -206,8 +206,8 @@ def test_job_runner_progress_eta_and_service_progress_callbacks(tmp_path):
     assert batch_events and batch_events[-1][0] == batch_events[-1][1]
 
 
-def test_qfep_overlap_logo_assets_and_app_theme_switching():
-    """All 8 qfep-overlap-*.svg assets load and app.py updates md3-qfep-logo on light/dark toggle."""
+def test_qfep_overlap_logo_assets_and_app_light_only_shell():
+    """All 8 qfep-overlap-*.svg assets load and v3 app renders light-only lockup without theme store."""
     assert len(QFEP_LOGO_VARIANTS) == 8
     for variant in QFEP_LOGO_VARIANTS:
         svg = load_qfep_logo_svg(variant)
@@ -224,11 +224,9 @@ def test_qfep_overlap_logo_assets_and_app_theme_switching():
     app = create_app(theme="light")
     layout_json = app.server.test_client().get("/_dash-layout").data.decode("utf-8")
     assert '"lockup-blue"' not in layout_json and qfep_logo_data_uri("lockup-blue") in layout_json.replace("\\u002f", "/").replace("\\/", "/")
-
-    # Find registered _sync_qfep_logo callback by output id
-    sync_cb = app.callback_map["md3-qfep-logo.src"]["callback"].__wrapped__
-    assert sync_cb("light") == qfep_logo_data_uri("lockup-blue")
-    assert sync_cb("dark") == qfep_logo_data_uri("lockup-dark")
+    assert "md3-qfep-logo.src" not in app.callback_map
+    assert "md3-theme-store" not in layout_json
+    assert "md3-topbar" in layout_json
 
 
 def test_qligfep_setup_plan_compact_outputs_and_scratch_dir(tmp_path):

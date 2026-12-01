@@ -9,6 +9,7 @@ import plotly.graph_objects as go
 from scipy.stats import kendalltau, pearsonr, spearmanr
 
 from .. import get_dash_modules
+from .hints import with_hint
 from .graph_view import (
     PUBLICATION_PALETTE,
     QFEP_DIVERGING_SCALE,
@@ -20,11 +21,16 @@ from .graph_view import (
 
 ESTIMATOR_FIELD_MAP = {
     "BAR": ("ddg_bar", "ddg_bar_sem"),
+    "MBAR": ("ddg_bar", "ddg_bar_sem"),
+    "BAR (Python)": ("ddg_bar", "ddg_bar_sem"),
     "CCC-BAR": ("ddg_ccc", "ddg_ccc_sem"),
     "OS": ("ddg_os", "ddg_bar_sem"),
     "Zwanzig": ("ddg_zwanzig", "ddg_bar_sem"),
     "NEQ-BAR": ("ddg_neq", "ddg_bar_sem"),
     "dGbar": ("ddg_bar", "ddg_bar_sem"),
+    "bar_qfep": ("ddg_bar", "ddg_bar_sem"),
+    "mbar": ("ddg_bar", "ddg_bar_sem"),
+    "bar_python": ("ddg_bar", "ddg_bar_sem"),
     "ccc_bar": ("ddg_ccc", "ddg_ccc_sem"),
     "dGos": ("ddg_os", "ddg_bar_sem"),
     "dG": ("ddg_zwanzig", "ddg_bar_sem"),
@@ -481,6 +487,8 @@ def build_correlation_figure(
     theme: str = "light",
     selected_edge: Optional[str] = None,
     excluded_ids: Optional[Iterable[str]] = None,
+    show_title: bool = True,
+    height: int = 440,
 ) -> Tuple[go.Figure, Dict[str, Any]]:
     """Build interactive ΔΔG or Node ΔG correlation plot with ±1/±2 kcal/mol bands & KPIs.
 
@@ -510,14 +518,16 @@ def build_correlation_figure(
             font={"color": tok["in_plot_text"]},
         )
         apply_md3_figure_theme(fig, theme=theme)
-        fig.update_layout(
-            title=dict(layout_extra["title"], text=title_prefix + " Correlation"),
-            xaxis_title=x_title,
-            yaxis_title=y_title,
-            height=440,
-            legend=layout_extra["legend"],
-            margin=layout_extra["margin"],
-        )
+        empty_layout = {
+            "xaxis_title": x_title,
+            "yaxis_title": y_title,
+            "height": int(height),
+            "legend": layout_extra["legend"],
+            "margin": layout_extra["margin"],
+        }
+        if show_title:
+            empty_layout["title"] = dict(layout_extra["title"], text=title_prefix + " Correlation")
+        fig.update_layout(**empty_layout)
         return fig, kpis
 
     id_key = "node_id" if kind == "dg" else "edge_id"
@@ -577,20 +587,6 @@ def build_correlation_figure(
         )
     )
     label_font = {"family": QFEP_FONT_FAMILY, "size": 12, "color": tok["in_plot_text"]}
-    x_lab = lo + 0.04 * span
-    for offset, text in ((1.0, "\u00b11"), (2.0, "\u00b12 kcal/mol")):
-        fig.add_annotation(
-            x=x_lab,
-            y=x_lab + offset,
-            xref="x",
-            yref="y",
-            text=text,
-            showarrow=False,
-            xanchor="left",
-            yanchor="bottom",
-            font=label_font,
-            opacity=0.85,
-        )
     fig.add_annotation(
         x=hi - 0.04 * span,
         y=hi - 0.04 * span,
@@ -669,22 +665,7 @@ def build_correlation_figure(
                     "color": [float(p["y_pred"]) - float(p["x_exp"]) for p in main_points],
                     "colorscale": QFEP_DIVERGING_SCALE,
                     "cmid": 0.0,
-                    "showscale": True,
-                    "colorbar": {
-                        "title": {
-                            "text": RESIDUAL_COLORBAR_TITLE,
-                            "side": "right",
-                            "font": {"family": QFEP_FONT_FAMILY, "size": 12, "color": tok["caption"]},
-                        },
-                        "x": 1.02,
-                        "xanchor": "left",
-                        "y": 0.5,
-                        "yanchor": "middle",
-                        "len": 0.85,
-                        "thickness": 12,
-                        "outlinewidth": 0,
-                        "tickfont": {"family": QFEP_FONT_FAMILY, "size": 12, "color": tok["caption"]},
-                    },
+                    "showscale": False,
                     "line": {"width": 1, "color": POINT_OUTLINE_COLOR},
                 },
                 customdata=[p["id"] for p in main_points],
@@ -722,7 +703,10 @@ def build_correlation_figure(
                 go.Scatter(
                     x=[p["x_exp"]],
                     y=[p["y_pred"]],
-                    mode="markers",
+                    mode="markers+text",
+                    text=[str(p.get("label") or p["id"])],
+                    textposition="top center",
+                    textfont={"family": QFEP_FONT_FAMILY, "size": 12, "color": SELECTED_RING_COLOR},
                     name="Selected",
                     marker={
                         "size": 20,
@@ -741,15 +725,36 @@ def build_correlation_figure(
             )
 
     apply_md3_figure_theme(fig, theme=theme)
-    fig.update_layout(
-        title=dict(layout_extra["title"], text=title_prefix + " Correlation"),
-        xaxis={"title": {"text": x_title}, "range": [lo, hi]},
-        yaxis={"title": {"text": y_title}, "range": [lo, hi]},
-        hovermode="closest",
-        height=440,
-        legend=layout_extra["legend"],
-        margin=layout_extra["margin"],
+    legend_cfg = (
+        layout_extra["legend"]
+        if show_title
+        else {
+            "orientation": "h",
+            "x": 0.0,
+            "xanchor": "left",
+            "y": -0.22,
+            "yanchor": "top",
+            "bgcolor": "rgba(0,0,0,0)",
+            "font": {"family": QFEP_FONT_FAMILY, "size": 12, "color": tok["body"]},
+        }
     )
+    fig_layout = {
+        "xaxis": {"title": {"text": x_title}, "range": [lo, hi], "constrain": "domain"},
+        "yaxis": {
+            "title": {"text": y_title},
+            "range": [lo, hi],
+            "scaleanchor": "x",
+            "scaleratio": 1,
+            "constrain": "domain",
+        },
+        "hovermode": "closest",
+        "height": int(height),
+        "legend": legend_cfg,
+        "margin": layout_extra["margin"] if show_title else {"l": 64, "r": 24, "t": 8, "b": 72},
+    }
+    if show_title:
+        fig_layout["title"] = dict(layout_extra["title"], text=title_prefix + " Correlation")
+    fig.update_layout(**fig_layout)
     return fig, kpis
 
 
@@ -844,14 +849,17 @@ def format_kpi_cards(kpis: Dict[str, Any], *, html: Any = None) -> List[Any]:
         if unit and mle is not None:
             value_children.append(html.Small(" " + unit, className="md3-caption md3-unit"))
         cards.append(
-            html.Div(
-                className="md3-stat-chip md3-kpi-chip",
-                title="{0}: maximum-likelihood estimate with bootstrap 95% confidence interval".format(label),
-                children=[
-                    html.Div(label, className="md3-caption md3-greek md3-kpi-label"),
-                    html.Div(value_children, className="md3-kpi-value"),
-                    html.Div(ci_str, className="md3-caption md3-num md3-kpi-ci"),
-                ],
+            with_hint(
+                html.Div(
+                    id="md3-kpi-" + "".join(c if c.isalnum() else "-" for c in label.lower()).strip("-"),
+                    className="md3-stat-chip md3-kpi-chip",
+                    children=[
+                        html.Div(label, className="md3-caption md3-greek md3-kpi-label"),
+                        html.Div(value_children, className="md3-kpi-value"),
+                        html.Div(ci_str, className="md3-caption md3-num md3-kpi-ci"),
+                    ],
+                ),
+                text="{0}: maximum-likelihood estimate with bootstrap 95% confidence interval".format(label),
             )
         )
     return cards
