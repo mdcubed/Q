@@ -216,7 +216,7 @@ subroutine topo_set_max(max, max_lib, max_nbr)
   max_bonds       = 2*max
   max_angles      = 3*max
   max_tors        = 12*max
-  max_imps        = max
+  max_imps        = 4*max
 
   if(max_lib > MAX_SHRT) then
     write(*,*) 'ERROR: Cannot have larger libraries than ',MAX_SHRT,&

@@ -2040,6 +2040,12 @@ subroutine makeimps
 
   do i = 1, nat_pro
     if(nconn(i) ==3) then
+      if(nimps >= max_imps) then
+        write(*,'(a,i0,a)') '>>>>> ERROR: Number of impropers exceeds max_imps (', max_imps, ').'
+        topo_ok = .false.
+        nimps = max_imps
+        return
+      end if
       nimps = nimps + 1
       if(i <= nat_solute) nimps_solute = nimps_solute + 1
       imp(nimps)%i = iconn(1, i)
@@ -2175,6 +2181,7 @@ subroutine makeimps_explicit
 !!-------------------------------------------------------------------------------
   ! *** local variables
   integer                         :: ires, irc, iimp, i
+  integer                         :: ii, jj, kk, ll
 
   nimps = 0
   nimps_solute = 0
@@ -2182,18 +2189,23 @@ subroutine makeimps_explicit
   do ires = 1, nres !loop over residues
     irc = res(ires)%irc
     do iimp = 1, lib(irc)%nimp !loop over improper defs
-      nimps = nimps+1
-      if(ires <= nres_solute) nimps_solute = nimps_solute + 1
-      imp(nimps)%i = find_atom(ires, lib(irc)%imp(iimp)%i)
-      imp(nimps)%j = find_atom(ires, lib(irc)%imp(iimp)%j)
-      imp(nimps)%k = find_atom(ires, lib(irc)%imp(iimp)%k)
-      imp(nimps)%l = find_atom(ires, lib(irc)%imp(iimp)%l)
-      if(imp(nimps)%i == 0 .or. imp(nimps)%j == 0 .or. &
-        imp(nimps)%k == 0 .or. imp(nimps)%l == 0) then
-        !not found
-        nimps = nimps - 1 !take a step back, discard this one
-        if(ires <= nres_solute) nimps_solute = nimps_solute - 1
+      ii = find_atom(ires, lib(irc)%imp(iimp)%i)
+      jj = find_atom(ires, lib(irc)%imp(iimp)%j)
+      kk = find_atom(ires, lib(irc)%imp(iimp)%k)
+      ll = find_atom(ires, lib(irc)%imp(iimp)%l)
+      if(ii == 0 .or. jj == 0 .or. kk == 0 .or. ll == 0) cycle
+      if(nimps >= max_imps) then
+        write(*,'(a,i0,a)') '>>>>> ERROR: Number of impropers exceeds max_imps (', max_imps, ').'
+        topo_ok = .false.
+        nimps = max_imps
+        return
       end if
+      nimps = nimps + 1
+      if(ires <= nres_solute) nimps_solute = nimps_solute + 1
+      imp(nimps)%i = ii
+      imp(nimps)%j = jj
+      imp(nimps)%k = kk
+      imp(nimps)%l = ll
     end do
   end do
 
