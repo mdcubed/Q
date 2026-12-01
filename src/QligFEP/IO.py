@@ -563,19 +563,51 @@ def parse_prm(prm_contents: list[str]) -> dict[str, list[str]]:
     return sections
 
 
-def get_lambdas(windows, sampling):
+def load_lambda_file(lambda_file: str | Path) -> list[str]:
+    """Read custom lambda values (one per line) and return sorted descending ``0.000``-formatted strings."""
+    path = Path(lambda_file)
+    if not path.is_file():
+        raise FileNotFoundError(f"Custom lambda file not found: {path}")
+    raw_vals: list[float] = []
+    for raw in path.read_text().splitlines():
+        line = raw.split("#", 1)[0].split("!", 1)[0].strip()
+        if not line:
+            continue
+        for tok in line.split():
+            val = float(tok)
+            if not (0.0 <= val <= 1.0):
+                raise ValueError(f"{path}: lambda value {val} out of [0, 1] range")
+            raw_vals.append(val)
+    if len(raw_vals) < 2:
+        raise ValueError(f"{path}: expected at least 2 lambda values, got {len(raw_vals)}")
+    formatted = {
+        "0.000" if abs(round(v, 3)) < 0.0005 else f"{round(v, 3):.3f}"
+        for v in raw_vals
+    }
+    return sorted(formatted, key=float, reverse=True)
+
+
+def get_lambdas(windows, sampling, lambda_file: str | Path | None = None):
+    """Return descending 3-decimal lambda strings from ``1.000`` to ``0.000``."""
+    if sampling == "custom":
+        if lambda_file is None:
+            raise ValueError("sampling='custom' requires lambda_file")
+        return load_lambda_file(lambda_file)
+
     windows = int(windows)
     step = int(windows / 2)
     lambdas = []
     lmbda_1 = []
     lmbda_2 = []
     k_dic = {"sigmoidal": -1.1, "linear": 1000, "exponential": -1.1, "reverse_exponential": 1.1}
+    if sampling not in k_dic:
+        raise ValueError(f"Unknown sampling scheme: {sampling!r}")
     k = k_dic[sampling]
 
     if sampling == "sigmoidal":
         for i in range(0, step + 1):
             # lambda 2 + lambda 1 should be 1.0
-            lmbda1 = f"{0.5 * (sigmoid(float(i)/float(step), k) + 1):.3f}"
+            lmbda1 = f"{0.5 * (sigmoid(float(i) / float(step), k) + 1):.3f}"
             lmbda2 = f"{1.0 - float(lmbda1):.3f}"
             lmbda_1.append(lmbda1)
             lmbda_2.append(lmbda2)
@@ -590,7 +622,7 @@ def get_lambdas(windows, sampling):
 
     else:
         for i in range(0, windows + 1):
-            lmbda = f"{sigmoid(float(i)/float(windows), k):.3f}"
+            lmbda = f"{sigmoid(float(i) / float(windows), k):.3f}"
             lambdas.append(lmbda)
 
     lambdas = lambdas[::-1]

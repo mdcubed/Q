@@ -5,7 +5,7 @@ import argparse
 from ..settings.settings import CLUSTER_DICT
 
 
-def parse_arguments(program: str) -> argparse.Namespace:
+def parse_arguments(program: str, argv: list[str] | None = None) -> argparse.Namespace:
     if program == "QligFEP":
         parser = argparse.ArgumentParser(
             prog="QligFEP",
@@ -102,8 +102,15 @@ def parse_arguments(program: str) -> argparse.Namespace:
         "--sampling",
         dest="sampling",
         default="sigmoidal",
-        choices=["linear", "sigmoidal", "exponential", "reverse_exponential"],
+        choices=["linear", "sigmoidal", "exponential", "reverse_exponential", "custom"],
         help="Lambda spacing type to be used. Defaults to `sigmoidal`.",
+    )
+    parser.add_argument(
+        "--lambda-file",
+        dest="lambda_file",
+        type=str,
+        default=None,
+        help="Path to custom lambda schedule file (one value per line in [0, 1]; used with --sampling custom)",
     )
     parser.add_argument(
         "-w",
@@ -413,4 +420,7 @@ def parse_arguments(program: str) -> argparse.Namespace:
                 "the protein system charge so the water leg can match it with counter-ions."
             ),
         )
-    return parser.parse_args()
+    args = parser.parse_args(argv)
+    if getattr(args, "sampling", None) == "custom" and not getattr(args, "lambda_file", None):
+        parser.error("--lambda-file is required when --sampling custom")
+    return args

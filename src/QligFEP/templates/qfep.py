@@ -22,8 +22,7 @@ def format_energy_files(lambdas: list[str]) -> list[str]:
     """Generate energy filenames from lambda values.
 
     Converts lambda values to corresponding energy file names using the
-    pattern md_{lambda1}_{lambda2}.en where lambda values run forward
-    and backward through the list.
+    pattern ``md_{lambda1}_{lambda2}.en`` with ``lambda2 = 1.0 - lambda1``.
 
     Args:
         lambdas: List of lambda values as strings (e.g., ["1.000", "0.500", "0.000"])
@@ -32,12 +31,12 @@ def format_energy_files(lambdas: list[str]) -> list[str]:
         List of energy filenames (e.g., ["md_1000_0000.en", "md_0500_0500.en", ...])
     """
     filenames = []
-    total = len(lambdas)
-    for i in range(total):
-        j = -(i + 1)  # Reverse index
-        lambda1 = lambdas[i].replace(".", "")
-        lambda2 = lambdas[j].replace(".", "")
-        filenames.append(f"md_{lambda1}_{lambda2}.en")
+    for lam in lambdas:
+        val1 = float(lam)
+        val2 = 1.0 - val1
+        s1 = ("0.000" if abs(val1) < 0.0005 else f"{val1:.3f}").replace(".", "")
+        s2 = ("0.000" if abs(val2) < 0.0005 else f"{val2:.3f}").replace(".", "")
+        filenames.append(f"md_{s1}_{s2}.en")
     return filenames
 
 
