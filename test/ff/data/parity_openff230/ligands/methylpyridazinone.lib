@@ -1,0 +1,63 @@
+*---- QligFEP provenance -------------------------------------------------------
+* Generated : by QligFEP 2.1.0, git 70c11830e28d
+* Generator : QligFEP.forcefields.smirnoff_q.write_lib
+* Date      : 2026-12-01, 15:16:51 UTC
+* Ligand    : methylpyridazinone
+* Force field: custom.offxml
+* OFFXML sha256: 5b86db685ac42658ef3cb1d4830d42cb9dff2f39100c5f742d1c693ad6e7f36e
+* Charges   : offxml (openff-gnn-am1bcc-1.0.0.pt)
+* OpenFF    : toolkit=0.19.0, interchange=0.5.5, nagl=0.6.1
+* Residue   : LIG
+{LIG}    ! atoms no 14   total charge 0.000000 
+
+[info] 
+ SYBYLtype RESIDUE 
+
+[atoms] 
+   1   C1        c1             0.080669
+   2   N2        n2            -0.205043
+   3   N3        n3            -0.413520
+   4   C4        c4             0.304169
+   5   C5        c5            -0.169865
+   6   C6        c6            -0.207285
+   7   C7        c7             0.654560
+   8   O8        o8            -0.611679
+   9   H9        h9             0.066480
+  10   H10       h10            0.066480
+  11   H11       h11            0.066480
+  12   H12       h12            0.051575
+  13   H13       h13            0.154937
+  14   H14       h14            0.162042
+
+[bonds]
+C1        N2
+C1        H9
+C1        H10
+C1        H11
+N2        N3
+N2        C7
+N3        C4
+C4        C5
+C4        H12
+C5        C6
+C5        H13
+C6        C7
+C6        H14
+C7        O8
+
+[impropers]
+N2        C1        N3        C7
+N2        N3        C7        C1
+N2        C7        C1        N3
+C7        N2        C6        O8
+C7        C6        O8        N2
+C7        O8        N2        C6
+C4        N3        C5        H12
+C4        C5        H12       N3
+C4        H12       N3        C5
+C5        C4        C6        H13
+C5        C6        H13       C4
+C5        H13       C4        C6
+C6        C5        C7        H14
+C6        C7        H14       C5
+C6        H14       C5        C7

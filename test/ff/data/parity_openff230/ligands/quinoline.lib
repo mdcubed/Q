@@ -1,0 +1,82 @@
+*---- QligFEP provenance -------------------------------------------------------
+* Generated : by QligFEP 2.1.0, git 70c11830e28d
+* Generator : QligFEP.forcefields.smirnoff_q.write_lib
+* Date      : 2026-12-01, 15:16:47 UTC
+* Ligand    : quinoline
+* Force field: custom.offxml
+* OFFXML sha256: 5b86db685ac42658ef3cb1d4830d42cb9dff2f39100c5f742d1c693ad6e7f36e
+* Charges   : offxml (openff-gnn-am1bcc-1.0.0.pt)
+* OpenFF    : toolkit=0.19.0, interchange=0.5.5, nagl=0.6.1
+* Residue   : LIG
+{LIG}    ! atoms no 17   total charge 0.000000 
+
+[info] 
+ SYBYLtype RESIDUE 
+
+[atoms] 
+   1   C1        c1            -0.127562
+   2   C2        c2            -0.121569
+   3   C3        c3            -0.175930
+   4   C4        c4             0.408535
+   5   N5        n5            -0.657290
+   6   C6        c6             0.415160
+   7   C7        c7            -0.257684
+   8   C8        c8            -0.082969
+   9   C9        c9            -0.150827
+  10   C10       c10           -0.112323
+  11   H11       h11            0.133237
+  12   H12       h12            0.137838
+  13   H13       h13            0.148916
+  14   H14       h14            0.023197
+  15   H15       h15            0.145772
+  16   H16       h16            0.136817
+  17   H17       h17            0.136682
+
+[bonds]
+C1        C2
+C1        C10
+C1        H11
+C2        C3
+C2        H12
+C3        C4
+C3        H13
+C4        N5
+C4        C9
+N5        C6
+C6        C7
+C6        H14
+C7        C8
+C7        H15
+C8        C9
+C8        H16
+C9        C10
+C10       H17
+
+[impropers]
+C2        C1        C3        H12
+C2        C3        H12       C1
+C2        H12       C1        C3
+C10       C1        C9        H17
+C10       C9        H17       C1
+C10       H17       C1        C9
+C1        C2        C10       H11
+C1        C10       H11       C2
+C1        H11       C2        C10
+C3        C2        C4        H13
+C3        C4        H13       C2
+C3        H13       C2        C4
+C4        C3        N5        C9
+C4        N5        C9        C3
+C4        C9        C3        N5
+C9        C4        C8        C10
+C9        C8        C10       C4
+C9        C10       C4        C8
+C6        N5        C7        H14
+C6        C7        H14       N5
+C6        H14       N5        C7
+C7        C6        C8        H15
+C7        C8        H15       C6
+C7        H15       C6        C8
+C8        C7        C9        H16
+C8        C9        H16       C7
+C8        H16       C7        C9

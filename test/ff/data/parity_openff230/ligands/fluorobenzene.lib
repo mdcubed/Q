@@ -1,0 +1,62 @@
+*---- QligFEP provenance -------------------------------------------------------
+* Generated : by QligFEP 2.1.0, git 70c11830e28d
+* Generator : QligFEP.forcefields.smirnoff_q.write_lib
+* Date      : 2026-12-01, 15:16:35 UTC
+* Ligand    : fluorobenzene
+* Force field: custom.offxml
+* OFFXML sha256: 5b86db685ac42658ef3cb1d4830d42cb9dff2f39100c5f742d1c693ad6e7f36e
+* Charges   : offxml (openff-gnn-am1bcc-1.0.0.pt)
+* OpenFF    : toolkit=0.19.0, interchange=0.5.5, nagl=0.6.1
+* Residue   : LIG
+{LIG}    ! atoms no 12   total charge 0.000000 
+
+[info] 
+ SYBYLtype RESIDUE 
+
+[atoms] 
+   1   F1        f1            -0.141583
+   2   C2        c2             0.131013
+   3   C3        c3            -0.168643
+   4   C4        c4            -0.105976
+   5   C5        c5            -0.147800
+   6   C6        c6            -0.105976
+   7   C7        c7            -0.168643
+   8   H8        h8             0.148544
+   9   H9        h9             0.137181
+  10   H10       h10            0.136158
+  11   H11       h11            0.137181
+  12   H12       h12            0.148544
+
+[bonds]
+F1        C2
+C2        C3
+C2        C7
+C3        C4
+C3        H8
+C4        C5
+C4        H9
+C5        C6
+C5        H10
+C6        C7
+C6        H11
+C7        H12
+
+[impropers]
+C2        F1        C3        C7
+C2        C3        C7        F1
+C2        C7        F1        C3
+C3        C2        C4        H8
+C3        C4        H8        C2
+C3        H8        C2        C4
+C7        C2        C6        H12
+C7        C6        H12       C2
+C7        H12       C2        C6
+C4        C3        C5        H9
+C4        C5        H9        C3
+C4        H9        C3        C5
+C5        C4        C6        H10
+C5        C6        H10       C4
+C5        H10       C4        C6
+C6        C5        C7        H11
+C6        C7        H11       C5
+C6        H11       C5        C7

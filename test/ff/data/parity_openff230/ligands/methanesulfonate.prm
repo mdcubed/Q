@@ -1,0 +1,74 @@
+*---- QligFEP provenance -------------------------------------------------------
+* Generated : by QligFEP 2.1.0, git 70c11830e28d
+* Generator : QligFEP.forcefields.smirnoff_q.write_prm
+* Date      : 2026-12-01, 15:16:53 UTC
+* Ligand    : methanesulfonate
+* Force field: custom.offxml
+* OFFXML sha256: 5b86db685ac42658ef3cb1d4830d42cb9dff2f39100c5f742d1c693ad6e7f36e
+* Charges   : offxml (openff-gnn-am1bcc-1.0.0.pt)
+* OpenFF    : toolkit=0.19.0, interchange=0.5.5, nagl=0.6.1
+[options]
+name                           Q-OpenFF
+type                           AMBER
+vdw_rule                       arithmetic
+scale_14                       0.833333
+switch_atoms                   off
+improper_potential             periodic
+improper_definition            explicit
+coulomb_constant               332.0637
+
+[atom_types]
+! Ligand vdW parameters
+c1              1.9014     0.0     0.12056989      1.9014    0.060284946    12.0108
+s2              2.0000     0.0           0.25      2.0000          0.125    32.0655
+o3              1.7019     0.0     0.22456051      1.7019     0.11228025    15.9994
+o4              1.7019     0.0     0.22456051      1.7019     0.11228025    15.9994
+o5              1.7019     0.0     0.22456051      1.7019     0.11228025    15.9994
+h6              1.4360     0.0    0.018919974      1.4360   0.0094599871     1.0079
+h7              1.4360     0.0    0.018919974      1.4360   0.0094599871     1.0079
+h8              1.4360     0.0    0.018919974      1.4360   0.0094599871     1.0079
+! End ligand vdW parameters
+
+[bonds]
+! Ligand bond parameters
+c1           s2                 288.5140     1.8460
+c1           h6                 680.7664     1.0924
+c1           h7                 680.7664     1.0924
+c1           h8                 680.7664     1.0924
+s2           o3                1263.3148     1.4757
+s2           o4                1263.3148     1.4757
+s2           o5                1263.3148     1.4757
+! End ligand bond parameters
+
+[angles]
+! Ligand angle parameters
+c1           s2           o3                 113.1947    108.438
+c1           s2           o4                 113.1947    108.438
+c1           s2           o5                 113.1947    108.438
+s2           c1           h6                  99.6922    109.651
+s2           c1           h7                  99.6922    109.651
+s2           c1           h8                  99.6922    109.651
+o3           s2           o4                 252.3833    114.139
+o3           s2           o5                 252.3833    114.139
+o4           s2           o5                 252.3833    114.139
+h6           c1           h7                  39.4319    108.005
+h6           c1           h8                  39.4319    108.005
+h7           c1           h8                  39.4319    108.005
+! End ligand angle parameters
+
+[torsions]
+! Ligand torsion parameters
+o3           s2           c1           h6                0.157650    3.0      0.000   1.0
+o3           s2           c1           h7                0.157650    3.0      0.000   1.0
+o3           s2           c1           h8                0.157650    3.0      0.000   1.0
+o4           s2           c1           h6                0.157650    3.0      0.000   1.0
+o4           s2           c1           h7                0.157650    3.0      0.000   1.0
+o4           s2           c1           h8                0.157650    3.0      0.000   1.0
+o5           s2           c1           h6                0.157650    3.0      0.000   1.0
+o5           s2           c1           h7                0.157650    3.0      0.000   1.0
+o5           s2           c1           h8                0.157650    3.0      0.000   1.0
+! End Ligand torsion parameters
+
+[impropers]
+! Ligand improper parameters
+! End ligand improper parameters

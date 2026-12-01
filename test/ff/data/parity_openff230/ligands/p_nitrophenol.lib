@@ -1,0 +1,71 @@
+*---- QligFEP provenance -------------------------------------------------------
+* Generated : by QligFEP 2.1.0, git 70c11830e28d
+* Generator : QligFEP.forcefields.smirnoff_q.write_lib
+* Date      : 2026-12-01, 15:16:39 UTC
+* Ligand    : p_nitrophenol
+* Force field: custom.offxml
+* OFFXML sha256: 5b86db685ac42658ef3cb1d4830d42cb9dff2f39100c5f742d1c693ad6e7f36e
+* Charges   : offxml (openff-gnn-am1bcc-1.0.0.pt)
+* OpenFF    : toolkit=0.19.0, interchange=0.5.5, nagl=0.6.1
+* Residue   : LIG
+{LIG}    ! atoms no 15   total charge 0.000000 
+
+[info] 
+ SYBYLtype RESIDUE 
+
+[atoms] 
+   1   O1        o1            -0.483110
+   2   C2        c2             0.161707
+   3   C3        c3            -0.196834
+   4   C4        c4            -0.030063
+   5   C5        c5            -0.207878
+   6   N6        n6             0.317835
+   7   O7        o7            -0.207449
+   8   O8        o8            -0.207449
+   9   C9        c9            -0.030063
+  10   C10       c10           -0.196834
+  11   H11       h11            0.429258
+  12   H12       h12            0.156851
+  13   H13       h13            0.168589
+  14   H14       h14            0.168589
+  15   H15       h15            0.156851
+
+[bonds]
+O1        C2
+O1        H11
+C2        C3
+C2        C10
+C3        C4
+C3        H12
+C4        C5
+C4        H13
+C5        N6
+C5        C9
+N6        O7
+N6        O8
+C9        C10
+C9        H14
+C10       H15
+
+[impropers]
+C2        O1        C3        C10
+C2        C3        C10       O1
+C2        C10       O1        C3
+C3        C2        C4        H12
+C3        C4        H12       C2
+C3        H12       C2        C4
+C10       C2        C9        H15
+C10       C9        H15       C2
+C10       H15       C2        C9
+C4        C3        C5        H13
+C4        C5        H13       C3
+C4        H13       C3        C5
+C5        C4        N6        C9
+C5        N6        C9        C4
+C5        C9        C4        N6
+N6        C5        O7        O8
+N6        O7        O8        C5
+N6        O8        C5        O7
+C9        C5        C10       H14
+C9        C10       H14       C5
+C9        H14       C5        C10
