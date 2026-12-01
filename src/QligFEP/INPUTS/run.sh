@@ -115,7 +115,7 @@ write_footer() {
         mkdir -p "$active_rundir"
         for diag in "$active_scratch_dir"/*.log "$active_scratch_dir"/*.tar.gz "$active_scratch_dir"/*.gz \
                     "$active_scratch_dir"/qfep.out "$active_scratch_dir"/foreign_bar.* \
-                    "$active_scratch_dir"/energies.csv "$active_scratch_dir"/*.status \
+                    "$active_scratch_dir"/energies.csv "$active_scratch_dir"/energies.npz "$active_scratch_dir"/*.status \
                     "$active_scratch_dir"/*.work "$active_scratch_dir"/*.done \
                     "$active_scratch_dir"/*.minimization; do
             [ -f "$diag" ] && cp -f -- "$diag" "$active_rundir/" 2>/dev/null || true
@@ -245,6 +245,25 @@ if ! awk '
     exit 1
 fi
 #QFEP_END
+if [ -f qfep.inp ]; then
+    _py_cmd=""
+    if command -v qligfep_analyze >/dev/null 2>&1; then
+        _qlig_bin="$(command -v qligfep_analyze)"
+        _shebang="$(head -n 1 "$_qlig_bin" 2>/dev/null || true)"
+        case "$_shebang" in
+            '#!'*)
+                _py_cmd="${_shebang#\#!}"
+                _py_cmd="${_py_cmd%% *}"
+                ;;
+        esac
+    fi
+    if [ -z "$_py_cmd" ] || [ ! -x "$_py_cmd" ]; then
+        _py_cmd="$(command -v python3 || command -v python || true)"
+    fi
+    if [ -n "$_py_cmd" ]; then
+        "$_py_cmd" -c "from QligFEP.estimators import write_energies_npz; write_energies_npz('.')" 2>/dev/null || echo "WARNING: failed to write energies.npz"
+    fi
+fi
 #CLEANUP
 if [ "${QFEP_COMPACT_OUTPUTS:-0}" -eq 1 ]; then
     if [ "${QFEP_ARCHIVE_LOGS:-0}" -eq 1 ]; then

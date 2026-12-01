@@ -10,6 +10,14 @@ import numpy as np
 import pandas as pd
 
 from QligFEP.analysis_qc import summarize_cycle_closure_qc, summarize_fep_system_qc
+from QligFEP.estimators import (
+    bar_dg,
+    detect_equilibration,
+    load_replicate_windows,
+    mbar_dg,
+    orientation_sign,
+    zwanzig,
+)
 
 from .analysis_plotting import create_ddG_plot, prepare_df
 from .IO import (
@@ -35,6 +43,8 @@ class FepReader:
         mapping_json: str,
         n_lambdas: Optional[int] = None,
         allow_missing_edges: bool = False,
+        estimator: str = "bar",
+        equil: str = "fixed",
     ) -> None:
         """Initialize the FEP reader class. This class will store the FEP information inside
         `self.data` and will be used to analyze the results & generate plots.
@@ -48,7 +58,15 @@ class FepReader:
             allow_missing_edges: if True, will not raise an error if FEP directories are missing. Defaults to False.
                 Skipped edges are also appeded to self.ignored_edges list to help user differ between crashes and
                 missing data.
+            estimator: free-energy estimator (``"bar"`` or ``"mbar"``). Defaults to ``"bar"``.
+            equil: equilibration skip policy (``"fixed"`` or ``"auto"``). Defaults to ``"fixed"``.
         """
+        if estimator not in {"bar", "mbar"}:
+            raise ValueError(f"Unsupported estimator {estimator!r}; expected 'bar' or 'mbar'")
+        if equil not in {"fixed", "auto"}:
+            raise ValueError(f"Unsupported equil mode {equil!r}; expected 'fixed' or 'auto'")
+        self.estimator = estimator
+        self.equil = equil
         self._load_mapping_json(mapping_json)
         self.n_lambdas = n_lambdas
         self.allow_missing_edges = allow_missing_edges
@@ -232,6 +250,48 @@ class FepReader:
             logger.error(f"Failed to read foreign BAR in {directory}: {exc}")
             return energies, [int(directory.name)], None, None
 
+    def _read_raw_replicate(self, directory: Path):
+        energies = np.full(len(self.methods_list), np.nan)
+        rep_id = int(directory.name)
+        try:
+            lams, e_raw, kt, skip = load_replicate_windows(directory)
+            e_wins = []
+            for arr in e_raw:
+                if self.equil == "auto":
+                    de = arr[:, 0] - arr[:, 1] if arr.shape[1] >= 2 else arr[:, 0]
+                    t0, _, _ = detect_equilibration(de)
+                else:
+                    t0 = skip
+                if arr.shape[0] <= t0 + 2:
+                    raise ValueError(f"too few frames ({arr.shape[0]}) after skip={t0}")
+                e_wins.append(arr[t0:])
+
+            sign = orientation_sign(lams)
+            beta = 1.0 / kt
+            dgf_sum = 0.0
+            dgr_sum = 0.0
+            for idx in range(lams.shape[0] - 1):
+                dl = lams[idx + 1] - lams[idx]
+                dgf_sum += zwanzig(e_wins[idx] @ dl, beta)
+                dgr_sum += zwanzig(-(e_wins[idx + 1] @ dl), beta)
+            dgf = sign * dgf_sum
+            dgr = sign * dgr_sum
+            dg_zw = 0.5 * (dgf - dgr)
+
+            if self.estimator == "mbar":
+                dg_est, _ = mbar_dg(lams, e_wins, kt)
+            else:
+                dg_est, _ = bar_dg(lams, e_wins, kt)
+
+            energies[self.methods_list.index("dG")] = dg_zw
+            energies[self.methods_list.index("dGf")] = dgf
+            energies[self.methods_list.index("dGr")] = dgr
+            energies[self.methods_list.index("dGbar")] = sign * dg_est
+            return energies, [], None, None
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.error(f"Failed to read raw replicate energies in {directory}: {exc}")
+            return energies, [rep_id], None, None
+
     def read_single_replicate(self, qfep_repli_path: Path):
         """Reads a single replicate qfep.out file and returns the energies and a list.
         If the list is not empty, it means that the replicate failed to be read.
@@ -246,6 +306,8 @@ class FepReader:
         failed_replicate = []
         if self._uses_foreign_work(qfep_repli_path.parent):
             return self._read_foreign_replicate(qfep_repli_path.parent)
+        if self.estimator != "bar" or self.equil != "fixed":
+            return self._read_raw_replicate(qfep_repli_path.parent)
         qEnergies, q_dgBAR = None, None
         if qfep_repli_path.stat().st_size == 0:  # if the file is empty, try runnign qfep again
             logger.warning(f"Empty qfep.out file: {qfep_repli_path}. Trying to run qfep again...")
@@ -300,8 +362,11 @@ class FepReader:
             )
 
             # deal with missing qfep.out files
-            if not any(self._uses_foreign_work(rep.parent) for rep in replicate_qfep_files) and any(
-                not rep.exists() for rep in replicate_qfep_files
+            if (
+                self.estimator == "bar"
+                and self.equil == "fixed"
+                and not any(self._uses_foreign_work(rep.parent) for rep in replicate_qfep_files)
+                and any(not rep.exists() for rep in replicate_qfep_files)
             ):
                 logger.warning(
                     "Not all replicates have qfep.out files in the directory. Creating empty files..."
@@ -556,7 +621,7 @@ class FepReader:
             json.dump(self.data, f, indent=4)
 
 
-def parse_arguments() -> argparse.Namespace:
+def parse_arguments(argv=None) -> argparse.Namespace:
     """Method to parse the arguments."""
     parser = argparse.ArgumentParser(
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -680,6 +745,18 @@ def parse_arguments() -> argparse.Namespace:
         action="store_true",
         help="Generate FEP replicate and cycle-closure quality-control CSV files.",
     )
+    parser.add_argument(
+        "--estimator",
+        choices=["bar", "mbar"],
+        default="bar",
+        help="Free-energy estimator for windowed runs (default: bar; 'mbar' reads energies.npz or *.en).",
+    )
+    parser.add_argument(
+        "--equil",
+        choices=["fixed", "auto"],
+        default="fixed",
+        help="Equilibration skip policy: fixed (qfep.inp skip) or auto (Chodera N_eff maximization).",
+    )
 
     parser.add_argument(
         "-log",
@@ -691,7 +768,7 @@ def parse_arguments() -> argparse.Namespace:
         choices=["trace", "debug", "info", "warning", "error", "critical"],
     )
 
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def main(args: argparse.Namespace):
@@ -702,6 +779,8 @@ def main(args: argparse.Namespace):
         mapping_json=args.json_file,
         n_lambdas=args.n_lambdas,
         allow_missing_edges=args.allow_missing,
+        estimator=getattr(args, "estimator", "bar"),
+        equil=getattr(args, "equil", "fixed"),
     )
     fep_reader.read_perturbations(add_run_data=not args.no_run_data)
     fep_reader.load_new_system(system=args.protein_dir)

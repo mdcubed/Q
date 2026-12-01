@@ -38,7 +38,6 @@ import glob
 import math
 import os
 import re
-import struct
 import sys
 
 import numpy as np  # noqa: E402
@@ -46,7 +45,19 @@ import matplotlib  # noqa: E402
 
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt  # noqa: E402
-from scipy.special import expit, logsumexp  # noqa: E402
+
+from QligFEP.estimators import (  # noqa: E402
+    bar_many,
+    detect_equilibration,
+    load_energies_npz,
+    mbar_dg,
+    parse_qfep_inp,
+    read_en,
+    thin_indices,
+    thin_replicates_dg,
+    window_autocorrelation_summary,
+    zwanzig,
+)
 
 MIN_REPS_OUTLIER = 4             # a median/MAD outlier test needs at least this many replicates
 FLAG_COLOR, FWD_COLOR, REV_COLOR = '#d62728', '#2a9d3c', '#2f4fd8'
@@ -58,43 +69,6 @@ TIME_FRACTIONS = np.round(np.arange(0.1, 1.01, 0.1), 2)
 
 # ----------------------------------------------------------------------------------- reading
 
-def parse_qfep_inp(path):
-    """(n_states, kT, points skipped, [energy files]) from a qfep input."""
-    lines = [l.split('!')[0].strip() for l in open(path)]
-    lines = [l for l in lines if l]
-    nfiles = int(lines[0].split()[0])
-    nstates = int(lines[1].split()[0])
-    kt, skip = float(lines[2].split()[0]), int(lines[2].split()[1])
-    files = [l.split()[0] for l in lines if l.split()[0].endswith('.en')]
-    return nstates, kt, skip, files[:nfiles]
-
-
-def read_en(path, nstates):
-    """(lambda per state, EQtot array frames x states) from a Q energy file (Fortran records).
-
-    Each frame holds one record per state (int state, real*8 lambda, real*8 energies; the first
-    energy is EQtot) followed by an empty record."""
-    b = open(path, 'rb').read()
-    lam, rows, cur, i = [None] * nstates, [], [None] * nstates, 0
-    while i + 4 <= len(b):
-        n = struct.unpack_from('<i', b, i)[0]
-        if i + 8 + n > len(b):
-            break  # truncated last record (killed run)
-        if n >= 20:
-            st = struct.unpack_from('<i', b, i + 4)[0]
-            lm, etot = struct.unpack_from('<2d', b, i + 8)
-            if 1 <= st <= nstates:
-                lam[st - 1] = lm
-                cur[st - 1] = etot
-                if st == nstates:
-                    if None not in cur:
-                        rows.append(cur)
-                    cur = [None] * nstates
-        i += 8 + n
-    if not rows or None in lam:
-        return None, None
-    return np.array(lam), np.array(rows, float)
-
 
 def rep_key(name):
     return (0, int(name), '') if name.isdigit() else (1, 0, name)
@@ -104,8 +78,9 @@ def find_legs(root):
     legs = []
     for name in sorted(os.listdir(root)):
         d = os.path.join(root, name)
-        if os.path.isdir(d) and name not in SKIP_DIRS and \
-                glob.glob(os.path.join(d, 'FEP_*', 'FEP*', '*', '*', 'qfep.inp')):
+        if os.path.isdir(d) and name not in SKIP_DIRS and (
+                glob.glob(os.path.join(d, 'FEP_*', 'FEP*', '*', '*', 'qfep.inp'))
+                or glob.glob(os.path.join(d, 'FEP_*', 'FEP*', '*', '*', 'energies.npz'))):
             legs.append((name, d))
     return legs
 
@@ -116,7 +91,8 @@ def find_roots(parent):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith('.') and d not in SKIP_DIRS)
         fep = [d for d in dirnames if d.startswith('FEP_')]
         if fep:
-            if any(glob.glob(os.path.join(dirpath, d, 'FEP*', '*', '*', 'qfep.inp')) for d in fep):
+            if any(glob.glob(os.path.join(dirpath, d, 'FEP*', '*', '*', 'qfep.inp'))
+                   or glob.glob(os.path.join(dirpath, d, 'FEP*', '*', '*', 'energies.npz')) for d in fep):
                 roots.add(os.path.dirname(dirpath))
             dirnames[:] = [d for d in dirnames if not d.startswith('FEP_')]
     return sorted(roots)
@@ -142,7 +118,7 @@ def pick_temperature(stage, temperature):
     return temps[0]
 
 
-def load_replicates(fep_dir, temperature):
+def load_replicates(fep_dir, temperature, equil='fixed'):
     """{replicate: [stage dict]}; a stage dict holds the windows of one qfep run."""
     stages = stage_dirs(fep_dir)
     reps = {}
@@ -153,20 +129,48 @@ def load_replicates(fep_dir, temperature):
         for rdir in sorted(glob.glob(os.path.join(sdir, tname, '*')),
                            key=lambda p: rep_key(os.path.basename(p))):
             inp = os.path.join(rdir, 'qfep.inp')
-            if not os.path.isfile(inp):
+            npz_path = os.path.join(rdir, 'energies.npz')
+            if not os.path.isfile(inp) and not os.path.isfile(npz_path):
                 continue
-            nstates, kt, skip, files = parse_qfep_inp(inp)
-            windows, missing = [], []
-            for f in files:
-                lam, e = read_en(os.path.join(rdir, f), nstates)
-                if lam is None or e.shape[0] <= skip + 2:
+            if os.path.isfile(inp):
+                nstates, kt, skip, files = parse_qfep_inp(inp)
+            else:
+                loaded = load_energies_npz(npz_path)
+                kt = loaded['kT'] or (0.001987204259 * float(tname))
+                skip = 100 if loaded['skip'] is None else loaded['skip']
+                files = loaded['files'] or [f'win_{i}' for i in range(len(loaded['windows']))]
+                nstates = loaded['lambdas'].shape[1]
+
+            raw_windows, windows, missing = [], [], []
+            npz_loaded = None
+            for idx, f in enumerate(files):
+                en_path = os.path.join(rdir, f)
+                lam, e = (read_en(en_path, nstates) if os.path.isfile(en_path) else (None, None))
+                if (lam is None or e is None) and os.path.isfile(npz_path):
+                    if npz_loaded is None:
+                        npz_loaded = load_energies_npz(npz_path)
+                    if idx < len(npz_loaded['windows']):
+                        lam, e = npz_loaded['windows'][idx]
+                if lam is None or e is None:
                     missing.append(f)
+                    raw_windows.append(None)
+                    windows.append(None)
+                    continue
+                if equil == 'auto':
+                    de = e[:, 0] - e[:, 1] if e.shape[1] >= 2 else e[:, 0]
+                    t0, _, _ = detect_equilibration(de)
+                else:
+                    t0 = skip
+                if e.shape[0] <= t0 + 2:
+                    missing.append(f)
+                    raw_windows.append(None)
                     windows.append(None)
                 else:
-                    windows.append((lam, e[skip:]))
+                    raw_windows.append((lam, e))
+                    windows.append((lam, e[t0:]))
             reps.setdefault(os.path.basename(rdir), []).append(
                 {'stage': os.path.basename(sdir), 'kT': kt, 'skip': skip, 'files': files,
-                 'windows': windows, 'missing': missing, 'dir': rdir})
+                 'windows': windows, 'raw_windows': raw_windows, 'missing': missing, 'dir': rdir})
     n_stages = len([s for s in stages if pick_temperature(s, temperature)])
     return reps, n_stages
 
@@ -186,76 +190,71 @@ def pair_works(stage, a=0.0, b=1.0):
     return out
 
 
-def bar_many(pairs, beta):
-    """BAR dF for many window pairs at once (vectorised bisection, Bennett 1976)."""
-    p = len(pairs)
-    nf = np.array([len(f) for f, _ in pairs], float)
-    nr = np.array([len(r) for _, r in pairs], float)
-    width = int(max(nf.max(), nr.max()))
-    wf = np.full((p, width), np.nan)
-    wr = np.full((p, width), np.nan)
-    for i, (f, r) in enumerate(pairs):
-        wf[i, :len(f)] = f
-        wr[i, :len(r)] = r
-    mf, mr = np.isfinite(wf), np.isfinite(wr)
-    wf0, wr0 = np.where(mf, wf, 0.0), np.where(mr, wr, 0.0)
-    m = np.log(nf / nr)[:, None]
-    lo = np.minimum(np.nanmin(wf, 1), np.nanmin(-wr, 1)) - 50.0
-    hi = np.maximum(np.nanmax(wf, 1), np.nanmax(-wr, 1)) + 50.0
-    for _ in range(80):
-        mid = 0.5 * (lo + hi)[:, None]
-        left = np.where(mf, expit(-(m + beta * (wf0 - mid))), 0.0).sum(1)
-        right = np.where(mr, expit(-(-m + beta * (wr0 + mid))), 0.0).sum(1)
-        up = left - right > 0
-        hi = np.where(up, mid[:, 0], hi)
-        lo = np.where(up, lo, mid[:, 0])
-    return 0.5 * (lo + hi)
-
-
-def zwanzig(w, beta):
-    w = np.asarray(w, float)
-    return -(logsumexp(-beta * w) - math.log(w.size)) / beta
-
-
 def orientation(stage):
     """+1 if the stage runs state-1 lambda 1 -> 0 (the reported direction), else -1."""
     first, last = stage['windows'][0][0][0], stage['windows'][-1][0][0]
     return 1.0 if first >= last else -1.0
 
 
-def stage_dg(stage, a=0.0, b=1.0):
+def stage_dg(stage, a=0.0, b=1.0, estimator='bar'):
+    if estimator == 'mbar':
+        w = stage['windows']
+        lams = np.vstack([lam for lam, _ in w])
+        e_sub = [
+            e[int(a * len(e)):max(int(b * len(e)), int(a * len(e)) + 2)]
+            for _, e in w
+        ]
+        dg, _ = mbar_dg(lams, e_sub, stage['kT'])
+        return orientation(stage) * dg
     beta = 1.0 / stage['kT']
     return orientation(stage) * float(bar_many(pair_works(stage, a, b), beta).sum())
 
 
-def replicate_dg(stages, a=0.0, b=1.0):
-    return sum(stage_dg(s, a, b) for s in stages)
+def replicate_dg(stages, a=0.0, b=1.0, estimator='bar'):
+    return sum(stage_dg(s, a, b, estimator=estimator) for s in stages)
 
 
 def analyse_replicate(stages, args):
     """Totals, per-window values, block SEM and time series of one replicate."""
+    est = getattr(args, 'estimator', 'bar')
     win = []   # per window pair, in reported direction, stages concatenated
-    tot = {'dG_bar': 0.0, 'dGf': 0.0, 'dGr': 0.0}
+    tot = {'dG_bar': 0.0, 'dG_mbar': 0.0, 'dGf': 0.0, 'dGr': 0.0}
     for s in stages:
         beta, sign = 1.0 / s['kT'], orientation(s)
         works = pair_works(s)
         dfs = bar_many(works, beta)
         lam1 = [w[0][0] for w in s['windows']]
+        raw_w = s.get('raw_windows') or s['windows']
+        raw_lams = np.vstack([w[0] for w in raw_w])
+        raw_e = [w[1] for w in raw_w]
+        ac_rows = window_autocorrelation_summary(raw_lams, raw_e, fixed_skip=s['skip'])
+        lams_2d = np.vstack([w[0] for w in s['windows']])
+        e_wins = [w[1] for w in s['windows']]
+        dg_m, _ = mbar_dg(lams_2d, e_wins, s['kT'])
+        tot['dG_mbar'] += sign * dg_m
         for i, ((wf, wr), df) in enumerate(zip(works, dfs)):
             zf, zr = zwanzig(wf, beta), zwanzig(wr, beta)
+            ac = ac_rows[i]
             win.append({'stage': s['stage'], 'window': i + 1, 'lambda_from': lam1[i],
                         'lambda_to': lam1[i + 1], 'dG_bar': sign * df, 'dGf': sign * zf,
-                        'dGr': sign * zr, 'hysteresis': zf + zr})
+                        'dGr': sign * zr, 'hysteresis': zf + zr,
+                        'g_fixed': ac['g_fixed'], 'n_eff_fixed': ac['n_eff_fixed'],
+                        't0_auto': ac['t0_auto'], 'g_auto': ac['g_auto'],
+                        'n_eff_auto': ac['n_eff_auto']})
             tot['dG_bar'] += sign * df
             tot['dGf'] += sign * zf
             tot['dGr'] += sign * zr
     k = args.blocks
-    blocks = [replicate_dg(stages, j / float(k), (j + 1) / float(k)) for j in range(k)]
-    fwd = [replicate_dg(stages, 0.0, f) for f in TIME_FRACTIONS]
-    rev = [replicate_dg(stages, 1.0 - f, 1.0) for f in TIME_FRACTIONS]
-    first, second = replicate_dg(stages, 0.0, 0.5), replicate_dg(stages, 0.5, 1.0)
+    blocks = [replicate_dg(stages, j / float(k), (j + 1) / float(k), estimator=est) for j in range(k)]
+    fwd = [replicate_dg(stages, 0.0, f, estimator=est) for f in TIME_FRACTIONS]
+    rev = [replicate_dg(stages, 1.0 - f, 1.0, estimator=est) for f in TIME_FRACTIONS]
+    first = replicate_dg(stages, 0.0, 0.5, estimator=est)
+    second = replicate_dg(stages, 0.5, 1.0, estimator=est)
     return {
-        'dG_bar': tot['dG_bar'], 'dGf': tot['dGf'], 'dGr': tot['dGr'],
+        'dG_bar': tot['dG_bar'] if est == 'bar' else tot['dG_mbar'],
+        'dG_bar_only': tot['dG_bar'],
+        'dG_mbar': tot['dG_mbar'],
+        'dGf': tot['dGf'], 'dGr': tot['dGr'],
         'hysteresis': tot['dGf'] + tot['dGr'],
         'block_sem': float(np.std(blocks, ddof=1) / math.sqrt(k)) if k > 1 else float('nan'),
         'dG_first_half': first, 'dG_second_half': second, 'drift': second - first,
@@ -538,15 +537,69 @@ def write_csv(path, rows, fields):
             w.writerow({k: fmt(r.get(k, '')) for k in fields})
 
 
-REP_FIELDS = ['name', 'leg', 'replicate', 'flags', 'notes', 'dG_bar', 'block_sem',
+REP_FIELDS = ['name', 'leg', 'replicate', 'flags', 'notes', 'dG_bar', 'dG_mbar', 'block_sem',
               'dev_from_median', 'robust_z', 'loo_shift', 'dGf', 'dGr', 'hysteresis',
               'dG_first_half', 'dG_second_half', 'drift', 'n_samples']
 WIN_FIELDS = ['name', 'leg', 'replicate', 'stage', 'window', 'lambda_from', 'lambda_to', 'dG_bar',
-              'dGf', 'dGr', 'hysteresis']
+              'dGf', 'dGr', 'hysteresis', 'g_fixed', 'n_eff_fixed', 't0_auto', 'g_auto', 'n_eff_auto']
 SUM_FIELDS = ['name', 'leg', 'n_reps', 'n_no_data', 'dG_mean_reps', 'dG_sem_reps', 'dG_sd_reps',
               'dG_median_reps', 'dGf_mean', 'dGr_mean', 'flagged', 'notes']
 DDG_FIELDS = ['name', 'quantity', 'legs', 'ddG', 'ddG_sem', 'ddG_unflagged', 'ddG_unflagged_sem',
               'excluded']
+THIN_FIELDS = ['name', 'leg', 'stride', 'n_windows', 'n_replicates',
+               'dG_bar_mean', 'dG_bar_sd', 'dG_bar_sem',
+               'dG_mbar_mean', 'dG_mbar_sd', 'dG_mbar_sem']
+
+
+def compute_leg_thinning(reps, n_stages, strides=(1, 2, 3, 4)):
+    """Compute thinned BAR and MBAR dG and SD vs ``n_windows`` across complete replicates."""
+    complete = [
+        stages for stages in reps.values()
+        if len(stages) >= n_stages and not any(s['missing'] for s in stages)
+    ]
+    if not complete:
+        return []
+    # Single-stage thinning is the standard QligFEP case; multi-stage sums per-stage thinned values.
+    n_stage_count = len(complete[0])
+    if n_stage_count == 1:
+        rep_tuples = [
+            (np.vstack([w[0] for w in stages[0]['windows']]),
+             [w[1] for w in stages[0]['windows']],
+             stages[0]['kT'])
+            for stages in complete
+        ]
+        return thin_replicates_dg(rep_tuples, strides=strides)
+
+    rows = []
+    for stride in strides:
+        per_stage = []
+        for s_idx in range(n_stage_count):
+            st_tuples = [
+                (np.vstack([w[0] for w in stages[s_idx]['windows']]),
+                 [w[1] for w in stages[s_idx]['windows']],
+                 stages[s_idx]['kT'])
+                for stages in complete
+            ]
+            res = thin_replicates_dg(st_tuples, strides=(stride,))
+            if res:
+                per_stage.append(res[0])
+        if len(per_stage) != n_stage_count:
+            continue
+        bar_sum = np.sum([r['bar_per_rep'] for r in per_stage], axis=0)
+        mbar_sum = np.sum([r['mbar_per_rep'] for r in per_stage], axis=0)
+        n_rep = bar_sum.size
+        rows.append({
+            'stride': int(stride),
+            'n_windows': int(sum(r['n_windows'] for r in per_stage)),
+            'n_replicates': int(n_rep),
+            'dG_bar_mean': float(np.mean(bar_sum)),
+            'dG_bar_sd': float(np.std(bar_sum, ddof=1)) if n_rep > 1 else float('nan'),
+            'dG_bar_sem': float(np.std(bar_sum, ddof=1) / math.sqrt(n_rep)) if n_rep > 1 else float('nan'),
+            'dG_mbar_mean': float(np.mean(mbar_sum)),
+            'dG_mbar_sd': float(np.std(mbar_sum, ddof=1)) if n_rep > 1 else float('nan'),
+            'dG_mbar_sem': float(np.std(mbar_sum, ddof=1) / math.sqrt(n_rep)) if n_rep > 1 else float('nan'),
+        })
+    return rows
 
 
 def leg_mean(rows, exclude=()):
@@ -593,16 +646,20 @@ def run_root(root, args):
     print('%s: %d leg(s) %s, %d perturbation(s) -> %s'
           % (root, len(legs), ', '.join(n for n, _ in legs), len(names), outdir))
     all_rep, all_win, all_sum, all_ddg = [], [], [], []
+    equil = getattr(args, 'equil', 'fixed')
     for name in names:
         done = []
+        thin_rows = []
         for leg, leg_dir in legs:
             fep_dir = os.path.join(leg_dir, name)
             if not os.path.isdir(fep_dir):
                 continue
-            reps, n_stages = load_replicates(fep_dir, args.temperature)
+            reps, n_stages = load_replicates(fep_dir, args.temperature, equil=equil)
             if not reps:
                 continue
             rows, results, summ = analyse_leg(reps, n_stages, args)
+            for t_row in compute_leg_thinning(reps, n_stages):
+                thin_rows.append(dict(t_row, name=name, leg=leg))
             for r in rows:
                 r.update(name=name, leg=leg)
             for rep, res in results.items():
@@ -621,6 +678,8 @@ def run_root(root, args):
                   [r for _, rows, _, _ in done for r in rows], REP_FIELDS)
         write_csv(os.path.join(outdir, '%s_windows.csv' % name),
                   [w for w in all_win if w['name'] == name], WIN_FIELDS)
+        if thin_rows:
+            write_csv(os.path.join(outdir, '%s_thinning.csv' % name), thin_rows, THIN_FIELDS)
         print('\n== %s' % name)
         for leg, rows, _, s in done:
             print('  %-12s mean of %d reps %7.2f ± %.2f (median %.2f) | Zwanzig fwd %7.2f, '
@@ -670,6 +729,10 @@ def parse_args(argv=None):
                    help='flag |dG(second half) - dG(first half)| above this, kcal/mol (default 1.0)')
     p.add_argument('--window-hysteresis', type=float, default=0.3,
                    help='note windows whose own |dGf + dGr| exceeds this, kcal/mol (default 0.3)')
+    p.add_argument('--estimator', choices=['bar', 'mbar'], default='bar',
+                   help='free-energy estimator (default: bar)')
+    p.add_argument('--equil', choices=['fixed', 'auto'], default='fixed',
+                   help='equilibration skip mode: fixed (qfep.inp skip) or auto (Chodera N_eff max) (default: fixed)')
     args = p.parse_args(argv)
     if args.batch and args.output:
         p.error('-o cannot be combined with --batch (each folder gets its own windowed_convergence/)')
