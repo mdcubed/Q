@@ -3,6 +3,7 @@ import re
 import shlex
 import stat
 import subprocess
+import warnings
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -559,7 +560,12 @@ def parse_prm(prm_contents: list[str]) -> dict[str, list[str]]:
 
 
 def load_lambda_file(lambda_file: str | Path) -> list[str]:
-    """Read custom lambda values (one per line) and return sorted descending ``0.000``-formatted strings."""
+    """Read custom lambda values (one per line) and return sorted descending ``0.000``-formatted strings.
+
+    Raises ``ValueError`` if either endpoint (``1.000`` or ``0.000``) is missing
+    after 3-decimal rounding, and emits a warning if rounding or deduplication
+    reduces the number of lambda points.
+    """
     path = Path(lambda_file)
     if not path.is_file():
         raise FileNotFoundError(f"Custom lambda file not found: {path}")
@@ -579,6 +585,19 @@ def load_lambda_file(lambda_file: str | Path) -> list[str]:
         "0.000" if abs(round(v, 3)) < 0.0005 else f"{round(v, 3):.3f}"
         for v in raw_vals
     }
+    missing_endpoints = [ep for ep in ("1.000", "0.000") if ep not in formatted]
+    if missing_endpoints:
+        raise ValueError(
+            f"{path}: custom lambda file must include endpoints 1.000 and 0.000 "
+            f"(missing {', '.join(missing_endpoints)})"
+        )
+    if len(formatted) != len(raw_vals):
+        msg = (
+            f"{path}: 3-decimal rounding/deduplication merged {len(raw_vals)} input "
+            f"lambda values into {len(formatted)} unique values"
+        )
+        logger.warning(msg)
+        warnings.warn(msg, UserWarning, stacklevel=2)
     return sorted(formatted, key=float, reverse=True)
 
 

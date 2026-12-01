@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import subprocess
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -57,7 +58,8 @@ def test_custom_lambda_file_roundtrip_and_asymmetric_setup(tmp_path):
         "0.910\n"
         "1.000\n"
     )
-    loaded = load_lambda_file(lam_file)
+    with pytest.warns(UserWarning, match="merged 9 input lambda values into 8 unique values"):
+        loaded = load_lambda_file(lam_file)
     assert loaded == ["1.000", "0.910", "0.780", "0.620", "0.500", "0.250", "0.123", "0.000"]
 
     args = parse_arguments(
@@ -81,7 +83,8 @@ def test_custom_lambda_file_roundtrip_and_asymmetric_setup(tmp_path):
         lambda_file=str(lam_file),
         replicates="2",
     )
-    lambdas = qlig.get_lambdas(100, "custom")
+    with pytest.warns(UserWarning, match="merged 9 input lambda values into 8 unique values"):
+        lambdas = qlig.get_lambdas(100, "custom")
     assert lambdas == loaded
 
     # Verify asymmetric branch counts work cleanly in write_md_files, write_runfile, write_qfep
@@ -198,3 +201,91 @@ def test_lambda_schedule_uniform_predicted_bar_variance_and_roundtrip(tmp_path):
     dg_b, _ = bar_dg(lams_2d, e_sim, kt)
     assert abs(dg_m - analytic_dg) < max(4.0 * err_m, 0.05)
     assert abs(dg_m - dg_b) < 0.03
+
+
+def test_load_lambda_file_requires_endpoints(tmp_path):
+    missing_one = tmp_path / "missing_1.txt"
+    missing_one.write_text("0.000\n0.500\n0.900\n")
+    with pytest.raises(ValueError, match=r"1\.000"):
+        load_lambda_file(missing_one)
+
+    missing_zero = tmp_path / "missing_0.txt"
+    missing_zero.write_text("0.100\n0.500\n1.000\n")
+    with pytest.raises(ValueError, match=r"0\.000"):
+        load_lambda_file(missing_zero)
+
+    missing_both = tmp_path / "missing_both.txt"
+    missing_both.write_text("0.200\n0.500\n0.800\n")
+    with pytest.raises(ValueError, match=r"1\.000.*0\.000"):
+        load_lambda_file(missing_both)
+
+
+def test_load_lambda_file_warns_on_rounding_merge(tmp_path):
+    merged_file = tmp_path / "merged.txt"
+    merged_file.write_text("0.0\n0.0004\n0.5\n1.0\n")
+    with pytest.warns(UserWarning, match="merged 4 input lambda values into 3 unique values"):
+        loaded = load_lambda_file(merged_file)
+    assert loaded == ["1.000", "0.500", "0.000"]
+
+    clean_file = tmp_path / "clean.txt"
+    clean_file.write_text("0.000\n0.500\n1.000\n")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        clean_loaded = load_lambda_file(clean_file)
+    assert clean_loaded == ["1.000", "0.500", "0.000"]
+    assert not [w for w in caught if issubclass(w.category, UserWarning)]
+
+
+def test_decorrelated_dudl_sigma_uses_full_post_equil_series():
+    rng = np.random.default_rng(12345)
+    phi = 0.75
+    n_frames = 300
+    skip = 30
+    de = np.zeros(n_frames, dtype=np.float64)
+    eps = rng.normal(0.0, 2.5, size=n_frames)
+    for t in range(1, n_frames):
+        de[t] = phi * de[t - 1] + eps[t]
+    e_win = np.column_stack([de, np.zeros_like(de)])
+
+    lam_asc, sig_asc, g_asc = decorrelated_dudl_sigma([0.5], [e_win], skip=skip, equil="fixed")
+    assert lam_asc.tolist() == [0.5]
+    assert g_asc[0] > 2.0
+
+    post_eq = de[skip:]
+    expected_full_sigma = float(np.std(post_eq, ddof=1))
+    stride = max(1, int(round(float(g_asc[0]))))
+    thinned_sigma = float(np.std(post_eq[::stride], ddof=1))
+    assert not math.isclose(expected_full_sigma, thinned_sigma, rel_tol=1e-4)
+    assert math.isclose(sig_asc[0], expected_full_sigma, rel_tol=1e-12, abs_tol=1e-12)
+
+
+def test_lambda_schedule_cli_help_and_actual_count_output(tmp_path, capsys):
+    with pytest.raises(SystemExit) as excinfo:
+        schedule_main(["--help"])
+    assert excinfo.value.code == 0
+    help_out = capsys.readouterr().out
+    assert "0.000" in help_out and "0.500" in help_out and "1.000" in help_out
+    assert "differ" in help_out.lower()
+
+    # Even -n=4 on uniform sigma produces {1.000, 0.667, 0.333, 0.000} + forced 0.500 -> 5 lambdas
+    rng = np.random.default_rng(99)
+    lams = np.array([1.0, 0.5, 0.0])
+    e_wins = [np.column_stack([rng.normal(0.0, 3.0, size=100), np.zeros(100)]) for _ in lams]
+    rep_dir = tmp_path / "rep_uniform"
+    rep_dir.mkdir()
+    np.savez_compressed(
+        rep_dir / "energies.npz",
+        lambdas=np.column_stack([lams, 1.0 - lams]),
+        EQtot=np.stack(e_wins, axis=0),
+        N_k=np.full(len(lams), 100, dtype=np.int64),
+        kT=np.float64(KB_KCAL * 300.0),
+        skip=np.int64(10),
+    )
+    out_path = tmp_path / "sched.txt"
+    rc = schedule_main([str(rep_dir), "-n", "4", "-o", str(out_path)])
+    assert rc == 0
+    out_txt = capsys.readouterr().out
+    loaded = load_lambda_file(out_path)
+    assert len(loaded) == 5
+    assert "wrote 5 lambdas" in out_txt
+    assert "requested -n 4" in out_txt
