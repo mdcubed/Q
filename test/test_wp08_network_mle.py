@@ -13,7 +13,11 @@ import pandas as pd
 import pytest
 
 from QligFEP import analyze_FEP
-from QligFEP.analysis_qc import extract_mapping_anchors, solve_cycle_closure_mle
+from QligFEP.analysis_qc import (
+    extract_mapping_anchors,
+    solve_cycle_closure_mle,
+    solve_cycle_closure_sfc,
+)
 from QligFEP.gui.services.qligfep_service import load_qligfep_project
 from QligFEP.pipeline.allocation import (
     allocate_replicates,
@@ -436,4 +440,191 @@ def test_analyze_fep_network_mle_matches_gui_node_dg_exactly(monkeypatch, tmp_pa
 
     assert extract_mapping_anchors(json.loads(mapping_path.read_text())) == (
         {"L1": -9.20, "L3": -7.85} if with_anchors else {}
+    )
+
+
+# ---------------------------------------------------------------------------
+# 4. PERF-C: Fast direct pinned-Laplacian SFC solver vs reference sweep mode
+# ---------------------------------------------------------------------------
+
+
+def _assert_sfc_parity(direct: dict, sweep: dict, *, atol: float = 1e-8) -> dict[str, float]:
+    assert direct["method"] == "sfc"
+    assert sweep["method"] == "sfc"
+    assert direct["total_dof"] == sweep["total_dof"]
+    assert direct["total_chi2"] == pytest.approx(sweep["total_chi2"], abs=atol)
+    if direct["trace_cov"] is None:
+        assert sweep["trace_cov"] is None
+    else:
+        assert direct["trace_cov"] == pytest.approx(sweep["trace_cov"], abs=atol)
+
+    max_dg_diff = 0.0
+    max_sem_diff = 0.0
+    for nid, n_dir in direct["nodes"].items():
+        n_swp = sweep["nodes"][nid]
+        dg_diff = abs(n_dir["dg"] - n_swp["dg"])
+        max_dg_diff = max(max_dg_diff, dg_diff)
+        assert dg_diff <= atol, f"node {nid} dg diff {dg_diff}"
+        if n_dir["sem"] is None:
+            assert n_swp["sem"] is None
+        else:
+            sem_diff = abs(n_dir["sem"] - n_swp["sem"])
+            max_sem_diff = max(max_sem_diff, sem_diff)
+            assert sem_diff <= atol, f"node {nid} sem diff {sem_diff}"
+
+    max_cov_diff = 0.0
+    for c_dir, c_swp in zip(direct["components"], sweep["components"]):
+        assert c_dir["nodes"] == c_swp["nodes"]
+        if c_dir["cov_nodes"] is None:
+            assert c_swp["cov_nodes"] is None
+        else:
+            cov_d = np.asarray(c_dir["cov_nodes"], dtype=float)
+            cov_s = np.asarray(c_swp["cov_nodes"], dtype=float)
+            cov_diff = float(np.max(np.abs(cov_d - cov_s)))
+            max_cov_diff = max(max_cov_diff, cov_diff)
+            assert cov_diff <= atol, f"component {c_dir['component']} cov diff {cov_diff}"
+
+    max_edge_ddg_diff = 0.0
+    max_edge_sem_diff = 0.0
+    for e_dir, e_swp in zip(direct["edges"], sweep["edges"]):
+        assert e_dir["edge_id"] == e_swp["edge_id"]
+        if e_dir["ddg_ccc"] is None:
+            assert e_swp["ddg_ccc"] is None
+            continue
+        ddg_diff = abs(e_dir["ddg_ccc"] - e_swp["ddg_ccc"])
+        sem_diff = abs(e_dir["sem_ccc"] - e_swp["sem_ccc"])
+        max_edge_ddg_diff = max(max_edge_ddg_diff, ddg_diff)
+        max_edge_sem_diff = max(max_edge_sem_diff, sem_diff)
+        assert ddg_diff <= atol
+        assert sem_diff <= atol
+        assert abs(e_dir["residual"] - e_swp["residual"]) <= atol
+
+    return {
+        "max_dg_diff": max_dg_diff,
+        "max_sem_diff": max_sem_diff,
+        "max_cov_diff": max_cov_diff,
+        "max_edge_ddg_diff": max_edge_ddg_diff,
+        "max_edge_sem_diff": max_edge_sem_diff,
+    }
+
+
+@pytest.mark.parametrize(
+    "anchors",
+    [
+        None,
+        {"A": -9.4},
+        {"D": -11.2},  # pin_node != 0
+        {"B": -8.1, "D": -11.2},  # multi-anchor gauge
+    ],
+)
+def test_solve_cycle_closure_sfc_direct_matches_sweep_and_mle(anchors):
+    # Includes cycles and parallel edges (same and opposite directions)
+    edges = [
+        {"edge_id": "eAB_1", "from": "A", "to": "B", "ddg": 1.25, "sem": 0.22},
+        {"edge_id": "eAB_2", "from": "B", "to": "A", "ddg": -1.10, "sem": 0.30},
+        {"edge_id": "eBC", "from": "B", "to": "C", "ddg": 1.15, "sem": 0.35},
+        {"edge_id": "eAC", "from": "A", "to": "C", "ddg": 2.10, "sem": 0.18},
+        {"edge_id": "eAD", "from": "A", "to": "D", "ddg": -0.60, "sem": 0.40},
+        {"edge_id": "eCD", "from": "C", "to": "D", "ddg": -2.85, "sem": 0.27},
+    ]
+
+    res_auto = solve_cycle_closure_sfc(edges, anchors=anchors, n_samples=500, seed=7)
+    res_direct = solve_cycle_closure_sfc(edges, anchors=anchors, n_samples=500, seed=7, solver="direct")
+    res_sweep = solve_cycle_closure_sfc(
+        edges, anchors=anchors, n_samples=500, seed=7, solver="sweep", tol=1e-12
+    )
+    res_mle = solve_cycle_closure_mle(edges, anchors=anchors)
+
+    _assert_sfc_parity(res_auto, res_direct, atol=1e-15)
+    _assert_sfc_parity(res_direct, res_sweep, atol=1e-8)
+
+    for nid, n_mle in res_mle["nodes"].items():
+        assert res_direct["nodes"][nid]["dg"] == pytest.approx(n_mle["dg"], abs=1e-12)
+
+
+def test_solve_cycle_closure_sfc_edge_cases():
+    # Disconnected: 2-node anchored, 2-node unanchored, 4-node cycle, isolated anchored, isolated unanchored
+    edges = [
+        {"edge_id": "eAB", "from": "A", "to": "B", "ddg": 1.0, "sem": 0.2},
+        {"edge_id": "eCD", "from": "C", "to": "D", "ddg": -0.5, "sem": 0.3},
+        {"edge_id": "eEF", "from": "E", "to": "F", "ddg": 0.7, "sem": 0.25},
+        {"edge_id": "eFG", "from": "F", "to": "G", "ddg": -0.4, "sem": 0.15},
+        {"edge_id": "eGH", "from": "G", "to": "H", "ddg": 0.9, "sem": 0.35},
+        {"edge_id": "eHE", "from": "H", "to": "E", "ddg": -1.1, "sem": 0.2},
+        {"edge_id": "eIsoInactive", "from": "X", "to": "Y", "ddg": None, "sem": 0.2},
+    ]
+    anchors = {"B": -8.0, "Z": -10.0}
+
+    res_direct = solve_cycle_closure_sfc(edges, anchors=anchors, n_samples=400, seed=11, solver="direct")
+    res_sweep = solve_cycle_closure_sfc(
+        edges, anchors=anchors, n_samples=400, seed=11, solver="sweep", tol=1e-12
+    )
+    _assert_sfc_parity(res_direct, res_sweep, atol=1e-8)
+
+    # Single-anchor 2-node component pinned at B has exact zero variance on B
+    assert res_direct["nodes"]["B"]["dg"] == pytest.approx(-8.0, abs=1e-12)
+    assert res_direct["nodes"]["B"]["sem"] == pytest.approx(0.0, abs=1e-12)
+    assert res_direct["nodes"]["A"]["dg"] == pytest.approx(-9.0, abs=1e-12)
+
+    # Threshold fallback: direct_max_nodes=3 routes 4-node component to sweep while 2-node uses direct
+    res_mixed = solve_cycle_closure_sfc(
+        edges, anchors=anchors, n_samples=400, seed=11, solver="auto", direct_max_nodes=3, tol=1e-12
+    )
+    _assert_sfc_parity(res_direct, res_mixed, atol=1e-8)
+
+    # Deterministic fallback when n_samples=0 matches sweep and MLE
+    res_det_dir = solve_cycle_closure_sfc(edges, anchors=anchors, n_samples=0, seed=11, solver="direct")
+    res_det_swp = solve_cycle_closure_sfc(
+        edges, anchors=anchors, n_samples=0, seed=11, solver="sweep", tol=1e-12
+    )
+    _assert_sfc_parity(res_det_dir, res_det_swp, atol=1e-8)
+
+    with pytest.raises(ValueError, match="Unsupported SFC solver"):
+        solve_cycle_closure_sfc(edges, solver="unknown")
+
+
+def test_solve_cycle_closure_sfc_100_node_parity_and_speedup():
+    import time
+
+    rng = np.random.default_rng(20261201)
+    n_nodes = 100
+    nodes = [f"L{i:03d}" for i in range(n_nodes)]
+    true_dg = rng.normal(-8.5, 1.5, size=n_nodes)
+
+    edges: list[dict] = []
+    seen_pairs: set[tuple[int, int]] = set()
+    # Random spanning tree guarantees connectivity
+    for i in range(1, n_nodes):
+        j = int(rng.integers(0, i))
+        sem = float(rng.uniform(0.15, 0.75))
+        ddg = float(true_dg[i] - true_dg[j] + rng.normal(0.0, sem))
+        edges.append({"edge_id": f"e_{j}_{i}", "from": nodes[j], "to": nodes[i], "ddg": ddg, "sem": sem})
+        seen_pairs.add((min(i, j), max(i, j)))
+
+    # Add 200 random cycle edges (total 299 edges, mean degree ~6)
+    while len(edges) < 299:
+        u = int(rng.integers(0, n_nodes))
+        v = int(rng.integers(0, n_nodes))
+        if u == v or (min(u, v), max(u, v)) in seen_pairs:
+            continue
+        seen_pairs.add((min(u, v), max(u, v)))
+        sem = float(rng.uniform(0.15, 0.75))
+        ddg = float(true_dg[v] - true_dg[u] + rng.normal(0.0, sem))
+        edges.append({"edge_id": f"e_{u}_{v}", "from": nodes[u], "to": nodes[v], "ddg": ddg, "sem": sem})
+
+    anchors = {nodes[0]: float(true_dg[0]), nodes[50]: float(true_dg[50])}
+
+    t0 = time.perf_counter()
+    res_direct = solve_cycle_closure_sfc(edges, anchors=anchors, n_samples=1000, seed=42)
+    t_direct = time.perf_counter() - t0
+
+    t1 = time.perf_counter()
+    res_sweep = solve_cycle_closure_sfc(edges, anchors=anchors, n_samples=1000, seed=42, solver="sweep")
+    t_sweep = time.perf_counter() - t1
+
+    diffs = _assert_sfc_parity(res_direct, res_sweep, atol=1e-8)
+    assert max(diffs.values()) <= 1e-8
+    assert t_direct < t_sweep / 5.0, (
+        f"Expected direct solver to be >=5x faster on 100-node network "
+        f"(direct={t_direct:.4f}s, sweep={t_sweep:.4f}s)"
     )

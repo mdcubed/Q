@@ -108,6 +108,19 @@
 | ilfgrid_spr OMP=4 (fast/mixed + HMR 4 fs) | test1/dc1 | 4.0 | 10000 | 45.549 | 4.555 | 75.87 | 3.78x |
 | ilfgrid_spr OMP=8 (fast/mixed + HMR 4 fs) | test1/dc1 | 4.0 | 10000 | 44.368 | 4.437 | 77.89 | 3.88x |
 
+> **Note on `nb_precision double` default (WP-01):** All `HMR 4 fs` rows in the table above were measured under the pre-WP-01 `fast/mixed` default (`ilfgrid_spr` native AVX-512, where `fast/double` at 1–2 fs was slightly faster than `fast/mixed`: `1.072` vs. `1.124 ms/step` on `ala_wat` and `5.086` vs. `5.294 ms/step` on `test1/dc1`). WP-01 subsequently restored `nb_precision double` as the default across all force fields and templates, and `AUD-039` switched portable cluster builds to `MARCH=x86-64-v3`. On portable `x86-64-v3` (WP-01 step 3b, 1000-step serial medians; full table in `docs/q6_cpu_optimization.md` § *`nb_precision double` vs `mixed` Speed Impact (WP-01, `x86-64-v3`)*), `nb_precision double` adds `1.7%–12.8%` per step (`mixed` is `+1.66%` to `+11.35%` faster) relative to opt-in `mixed`:
+>
+> | Node Class | System | dt | `double` (ms/step) | `mixed` (ms/step) | `mixed` Gain vs. `double` |
+> |---|---|---|---:|---:|---:|
+> | SPR (`n04fl`, Xeon 6442Y) | OPLS `test1/dc1` | `2 fs` / `3 fs HMR` | `3.164` / `3.567` | `2.805` / `3.222` | `+11.35%` / `+9.67%` |
+> | SPR (`n04fl`, Xeon 6442Y) | T4L water (AMBER14sb) | `2 fs` / `3 fs HMR` | `7.305` / `8.452` | `6.639` / `7.770` | `+9.12%` / `+8.07%` |
+> | SPR (`n04fl`, Xeon 6442Y) | T4L protein (AMBER14sb) | `2 fs` / `3 fs HMR` | `12.351` / `13.314` | `11.894` / `12.986` | `+3.70%` / `+2.46%` |
+> | EPYC (`n01fl`, AVX2) | OPLS `test1/dc1` | `2 fs` / `3 fs HMR` | `3.457` / `3.946` | `3.267` / `3.785` | `+5.50%` / `+4.08%` |
+> | EPYC (`n01fl`, AVX2) | T4L water (AMBER14sb) | `2 fs` / `3 fs HMR` | `8.511` / `10.125` | `8.144` / `9.594` | `+4.31%` / `+5.24%` |
+> | EPYC (`n01fl`, AVX2) | T4L protein (AMBER14sb) | `2 fs` / `3 fs HMR` | `14.400` / `15.432` | `13.815` / `15.176` | `+4.06%` / `+1.66%` |
+>
+> Accordingly, default `nb_precision double` 4 fs throughput on portable `x86-64-v3` binaries is ~`2%–11%` lower than the `fast/mixed + HMR 4 fs` rows above (well below the `15%` opt-in threshold for `mixed`).
+
 ---
 
 ## 5. 2-File Additive Merge Map Against `feat/qabfe`
@@ -162,6 +175,7 @@ Read-only `git merge-tree --write-tree perf/q6-cpu-opt feat/qabfe` confirms zero
 - **Engine (`src/q6/md.f90`):** Changed module defaults `nb_precision = 'double'`, `nb_mixed_precision = .false.` and parser default `prm_get_string_by_key('nb_precision', nb_precision, 'double')`. `MPI_Bcast(nb_mixed_precision, ...)` broadcasts the precision flag to all ranks.
 - **Python templates (`templates/production.py`, `templates/equilibration.py`, `templates/neq.py`, `qabfe/setup.py`):** Emit `nb_precision double` explicitly even when `fast_nonbond` is `None` (only omitting `nb_precision` when `fast_nonbond == "off"`).
 - **Backward-compatibility note for `OPLS` (`VDW_GEOMETRIC`) users:** `OPLS` inputs without an explicit `nb_precision` key previously defaulted to `nb_precision mixed` (FP32 pair math for `PP`/`PW`/`WW`). As of WP-01, inputs lacking `nb_precision` now default to `double` (`nb_precision mixed` is opt-in only). Reproducing older `mixed` `OPLS` runs requires adding `nb_precision mixed` explicitly in `[MD]`. Also note that `Gate A3-short` in `docs/physics_and_implementation.md` predates `PERF-2` (`39092251`), which wired `VDW_ARITHMETIC` into `nb_fast`.
+- **Measured `double` vs. `mixed` speed impact (WP-01 step 3b, `MARCH=x86-64-v3`):** Serial 1000-step medians on ILFGrid SPR (`n04fl`) and EPYC (`n01fl`) show opt-in `mixed` is `+1.66%` to `+11.35%` faster than default `double` (SPR: `test1/dc1` `3.164` vs. `2.805 ms/step` at `2 fs`, `3.567` vs. `3.222 ms/step` at `3 fs HMR`; T4L water `7.305` vs. `6.639` / `8.452` vs. `7.770 ms/step`; T4L protein `12.351` vs. `11.894` / `13.314` vs. `12.986 ms/step`; EPYC: `+1.66%` to `+5.50%`). See Section 4 above and `docs/q6_cpu_optimization.md` § *`nb_precision double` vs `mixed` Speed Impact*.
 
 ### WP-02: Vectorized `qw_spc2_kernel` (`nonbon2_qw_spc2`) & Build Flags
 - **Build flags (`src/q6/makefile`):** Added `-fopenmp-simd` to `COMP=gcc_native` and `COMP=ilfgrid_spr`, fixed `gcc_native` `MTUNE ?= $(if $(filter x86-64-v%,$(MARCH)),generic,$(MARCH))` (with `-mcpu=native` on `arm64`/`aarch64` when `MARCH=native`), and added `EXTRA_FFLAGS` passthrough (`ifx`/`ifort` builds untested locally on macOS arm64).
