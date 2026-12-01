@@ -175,9 +175,23 @@ def add_charge_groups(lib):
 
 
 def resfep_options(args, timestep, center):
-    opts = ['-mc', args.chain, '-FF', args.ff, '-r', str(args.radius), '-c', args.cluster,
-            '-w', str(args.windows), '-s', args.sampling, '-l', args.start, '-ts', timestep,
-            '-T', args.temperature, '-R', str(args.replicates), '-t', args.tripeptide]
+    is_manuscript = getattr(args, 'manuscript_settings', False) or getattr(args, 'protocol', 'custom') == 'manuscript'
+    opts = ['-mc', args.chain, '-FF', args.ff, '-r', str(args.radius), '-c', args.cluster]
+    if is_manuscript:
+        opts += ['--manuscript-settings']
+    else:
+        opts += ['-w', str(args.windows), '-s', args.sampling, '-l', args.start, '-ts', timestep,
+                 '-T', args.temperature, '-R', str(args.replicates), '-t', args.tripeptide]
+        eq5, prod = args.eq5_steps, args.production_steps  # None: setup_resFEP's own defaults
+        if eq5:
+            opts += ['-eqs', str(eq5)]
+        if prod:
+            opts += ['-ps', str(prod)]
+    softcore = getattr(args, 'softcore_method', 'standard')
+    if softcore and softcore != 'standard':
+        opts += ['-sc', softcore]
+    if getattr(args, 'mbar', False):
+        opts += ['--mbar']
     if getattr(args, 'hmr_mass', 0.0) > 0.0:
         opts += ['--hmr-mass', str(args.hmr_mass)]
     if getattr(args, 'fast_nonbond', None) is not None:
@@ -194,11 +208,6 @@ def resfep_options(args, timestep, center):
         opts += ['--no-compact-outputs']
     if getattr(args, 'scratch_dir', None) is not None:
         opts += ['--scratch-dir', str(args.scratch_dir)]
-    eq5, prod = args.eq5_steps, args.production_steps  # None: setup_resFEP's own defaults
-    if eq5:
-        opts += ['-eqs', str(eq5)]
-    if prod:
-        opts += ['-ps', str(prod)]
     if center:
         opts += ['-cog'] + ['{:.3f}'.format(c) if isinstance(c, (int, float)) else str(c) for c in center]
     if args.clean:
@@ -370,6 +379,7 @@ def setup(args):
 # ------------------------------------------------------------------------------------- main
 
 def parse_args(argv=None):
+    from QligFEP.resfep_protocols import RESFEP_PROTOCOLS, apply_protocol
     from QligFEP.settings.settings import CLUSTER_DICT
     p = argparse.ArgumentParser(
         description='Prepare QresFEP mutation legs (holo/apo/tripeptide with a ligand, '
@@ -426,6 +436,16 @@ def parse_args(argv=None):
     s.add_argument('--start', default='1', choices=('1', '0.5', '0'), help='lambda start (default 1)')
     s.add_argument('--replicates', type=int, default=10, help='replicates (default 10)')
     s.add_argument('--temperature', default='298', help='temperature(s), K (default 298)')
+    s.add_argument('--protocol', default='custom', choices=RESFEP_PROTOCOLS,
+                   help='protocol preset: qresfep2 (-w 50 -s sigmoidal -t Z -ps 10000), '
+                        'manuscript, or custom (default custom)')
+    s.add_argument('--manuscript-settings', action='store_true',
+                   help='force the residue-FEP manuscript protocol settings')
+    s.add_argument('-sc', '--softcore-method', default='standard',
+                   choices=('standard', 'gapsys', 'beutler'),
+                   help='soft-core method passed to setup_resFEP (default standard)')
+    s.add_argument('--mbar', action='store_true',
+                   help='archive energies.npz per replicate for MBAR/pybar analysis (WP-06)')
     s.add_argument('--tripeptide', default='A', choices=('A', 'G', 'X', 'Z'),
                    help='flanking residues of the reference peptide (default A)')
     s.add_argument('-c', '--cluster', required=True, choices=list(CLUSTER_DICT.keys()),
@@ -437,6 +457,12 @@ def parse_args(argv=None):
                                                 '(e.g. "--pose-from-system UNK=2cb")')
     p.add_argument('--dry-run', action='store_true', help='print the commands only')
     args = p.parse_args(argv)
+    if args.manuscript_settings and args.protocol not in ('custom', 'manuscript'):
+        p.error('--manuscript-settings cannot be combined with --protocol {}'.format(args.protocol))
+    if args.manuscript_settings:
+        args.protocol = 'manuscript'
+    if args.protocol != 'custom':
+        apply_protocol(args, args.protocol, include_preparation=(args.protocol == 'manuscript'))
     if not (args.system or args.system_q) or not args.out:
         p.error('give --system (or --system-q) and --out')
     if args.system_q and args.ligands:

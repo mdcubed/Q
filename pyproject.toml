@@ -147,6 +147,7 @@ qligfep_fhe_analyze = "QligFEP.analyze_fhe:main_exe"
 # workflow tools (QligFEP.pipeline): one-command setup, submission/check/stage, analysis, convergence
 qligfep_setup = "QligFEP.pipeline.qligfep_setup:main_exe"
 qresfep_setup = "QligFEP.pipeline.qresfep_setup:main_exe"
+qalascan = "QligFEP.CLI.alascan_cli:main_exe"
 qfep_workflow = "QligFEP.pipeline.workflow:main_exe"
 qfep_compact = "QligFEP.pipeline.compact:main_exe"
 qfep_analysis = "QligFEP.pipeline.analysis:main_exe"

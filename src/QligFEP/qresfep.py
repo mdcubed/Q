@@ -94,7 +94,10 @@ SOFTCORE_METHODS = frozenset({"standard"}) | NONLINEAR_SOFTCORE_METHODS
 
 
 def nonlinear_activation_flags(
-    charges: tuple[float, float], walls: tuple[tuple[float, float], tuple[float, float]]
+    charges: tuple[float, float],
+    walls: tuple[tuple[float, float], tuple[float, float]],
+    *,
+    is_backbone: bool = False,
 ) -> tuple[int, int]:
     """Return qdyn's nonlinear soft-core activation flags for one Q-atom.
 
@@ -104,14 +107,45 @@ def nonlinear_activation_flags(
     real and the other state's is a dummy, or when it has a wall the other
     state lacks. QresFEP needs this charge-aware rule because a side-chain atom
     can be neutral in both states of a stage (e.g. a polar hydrogen while its
-    side chain is grown in at zero charge).
+    side chain is grown in at zero charge). Shared backbone atoms (e.g.
+    ``CA``/``HA``) that retain matching non-dummy LJ status across both states stay
+    un-softcored ``(0, 0)`` while their partial charges interpolate linearly.
     """
     dummy = [walls[s][0] == 0.0 and walls[s][1] == 0.0 and charges[s] == 0.0 for s in (0, 1)]
     wall = [walls[s][0] != 0.0 and walls[s][1] != 0.0 for s in (0, 1)]
+    if is_backbone and not dummy[0] and not dummy[1] and wall[0] == wall[1]:
+        return (0, 0)
     return (
         int((not dummy[0] and dummy[1]) or (wall[0] and not wall[1])),
         int((not dummy[1] and dummy[0]) or (wall[1] and not wall[0])),
     )
+
+
+def _inject_perstate_born_correction(inp_text: str) -> str:
+    """Emit ``charge_correction off`` and ``perstate_born_correction on`` in ``[solvent]``."""
+    lines = inp_text.splitlines()
+    out: list[str] = []
+    in_solvent = False
+    injected = False
+    extras = ("charge_correction         off", "perstate_born_correction  on")
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            if in_solvent and not injected:
+                out.extend(extras)
+                injected = True
+            in_solvent = stripped.lower() == "[solvent]"
+            out.append(line)
+            continue
+        if in_solvent and stripped.split(None, 1)[0:1] in (
+            ["charge_correction"],
+            ["perstate_born_correction"],
+        ):
+            continue
+        out.append(line)
+    if in_solvent and not injected:
+        out.extend(extras)
+    return "\n".join(out) + ("\n" if inp_text.endswith("\n") else "")
 
 
 def neighbour_state2_weights(current: str, stage_weights: list[str]) -> list[str]:
@@ -242,6 +276,7 @@ class QresFEP:
         tau_t: float | None = None,
         compact_outputs: bool | None = None,
         scratch_dir: str | None = None,
+        mbar: bool = False,
     ):
         """
         Args:
@@ -313,6 +348,7 @@ class QresFEP:
         self.tau_t = tau_t
         self.compact_outputs = compact_outputs
         self.scratch_dir = scratch_dir
+        self.mbar = bool(mbar)
         self.cluster = cluster
         self.windows = int(windows)
         self.sampling = sampling
@@ -1144,12 +1180,34 @@ class QresFEP:
             return "0.000", "1.000"
         return "1.000", "0.000"
 
+    def _is_charge_changing_nonlinear(self) -> bool:
+        """Return True when nonlinear soft-core sees > 1e-3 e net Q-charge change in either stage."""
+        if self.softcore_method not in NONLINEAR_SOFTCORE_METHODS:
+            return False
+        atom_entries = self.merged_lib.get("[atoms]")
+        if atom_entries:
+            for first_stage in (True, False):
+                net_0 = 0.0
+                net_1 = 0.0
+                for entry in atom_entries:
+                    tokens = entry.split()
+                    c0, c1 = self._charge_pair(tokens[1], tokens[3], first_stage)
+                    net_0 += float(c0)
+                    net_1 += float(c1)
+                if abs(net_0 - net_1) > 1e-3:
+                    return True
+            return False
+        if CHARGED_RESIDUES & {self.wild_type, self.mutant}:
+            return True
+        return any(abs(float(a) - float(b)) > 1e-3 for a, b in self.backbone_charges.values())
+
     def write_equilibration(self) -> None:
         """Write eq1 through eq5."""
         distance_restraints = self._distance_restraints()
         anchor = self._anchor_restraint()
         wall = self._wall_restraints()
         lambda1, lambda2 = self._equilibration_lambdas()
+        perstate_born = self._is_charge_changing_nonlinear()
 
         configs = get_resfep_equilibration_configs(
             self.timestep,
@@ -1183,6 +1241,8 @@ class QresFEP:
                 wall_restraints=wall,
                 is_eq1=(index == 0),
             )
+            if perstate_born:
+                content = _inject_perstate_born_correction(content)
             (self.inputfiles / f"{config.name}.inp").write_text(content)
 
     def write_production(self) -> list[list[str]]:
@@ -1194,6 +1254,7 @@ class QresFEP:
         distance_restraints = self._distance_restraints()
         anchor = self._anchor_restraint()
         wall = self._wall_restraints()
+        perstate_born = self._is_charge_changing_nonlinear()
         config = get_production_config(
             self.timestep,
             self.shell_radius,
@@ -1258,6 +1319,8 @@ class QresFEP:
                     wall_restraints=wall,
                     foreign_lambdas=foreign,
                 )
+                if perstate_born:
+                    content = _inject_perstate_born_correction(content)
                 (self.inputfiles / f"{basename}.inp").write_text(content)
                 names.append(basename)
                 previous = f"{basename}.re"
@@ -1346,11 +1409,10 @@ class QresFEP:
         if nonlinear:
             net = [sum(pair[state] for pair in charge_pairs) for state in (0, 1)]
             if abs(net[0] - net[1]) > 1e-3:
-                # qdyn requires perstate_born_correction for charge-changing
-                # nonlinear soft-core, which QresFEP does not write yet.
-                raise MutationError(
-                    f"{self.softcore_method} soft-core has not yet been validated for "
-                    f"charge-changing mutations ({self.name})"
+                logger.info(
+                    f"{self.softcore_method} soft-core stage ({'FEP1' if is_first_stage else 'FEP2'}) "
+                    f"for {self.name} changes net Q-charge ({net[0]:+.4f} -> {net[1]:+.4f}); "
+                    "emitting perstate_born_correction on / charge_correction off in .inp inputs."
                 )
 
         lines += ["", "[softcore]"]
@@ -1358,7 +1420,11 @@ class QresFEP:
             name = entry.split()[1]
             if nonlinear:
                 walls = tuple(lj_parameters[atom_type] for atom_type in type_pairs[index - 1])
-                flags = nonlinear_activation_flags(charge_pairs[index - 1], walls)
+                flags = nonlinear_activation_flags(
+                    charge_pairs[index - 1],
+                    walls,
+                    is_backbone=(name in self.backbone and "DUM" not in type_pairs[index - 1]),
+                )
                 pair = (str(flags[0]), str(flags[1]))
             elif name in self.backbone:
                 pair = ("0", "0")  # the shared backbone is never softcored
@@ -1547,12 +1613,24 @@ class QresFEP:
                     if line.strip() == marker:
                         for name in stage_files[stage]:
                             out.write(f"echo {name}\n{mpirun} {name}.inp > {name}.log\n")
-                if line.strip() == "#CLEANUP" and self.to_clean:
-                    out.write(
-                        "rm -f -- "
-                        + " ".join(f"*{suffix}" for suffix in self.to_clean)
-                        + "\n"
-                    )
+                if line.strip() == "#CLEANUP":
+                    if self.mbar:
+                        out.write(
+                            "if [ -f qfep.inp ]; then\n"
+                            "    _py_cmd=\"$(command -v python3 || command -v python || true)\"\n"
+                            "    if [ -n \"$_py_cmd\" ]; then\n"
+                            "        \"$_py_cmd\" -c \"from QligFEP.estimators import write_energies_npz; "
+                            "write_energies_npz('.')\" 2>/dev/null || "
+                            "echo \"WARNING: failed to write energies.npz\"\n"
+                            "    fi\n"
+                            "fi\n"
+                        )
+                    if self.to_clean:
+                        out.write(
+                            "rm -f -- "
+                            + " ".join(f"*{suffix}" for suffix in self.to_clean)
+                            + "\n"
+                        )
 
         target.chmod(target.stat().st_mode | stat.S_IEXEC)
 
