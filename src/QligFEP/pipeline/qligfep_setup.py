@@ -109,6 +109,10 @@ def parser():
                    help='perturbations as FROM:TO ligand names (default: the single edge for two ligands, LOMAP otherwise)')
     g.add_argument('--network', type=Path, help='existing QligFEP mapping JSON (lomap.json/mapping.json) to use as is')
     g.add_argument('--exp-key', help='SDF property with experimental binding dG in kcal/mol (stored as dg_value/ddg_value)')
+    g.add_argument('--intermediates-smi', type=Path,
+                   help='SMILES file (SMILES name [parentA parentB]) of IMERGE-FEP intermediates to align and include')
+    g.add_argument('--chain-intermediate-poses', action='store_true',
+                   help='emit post-A->I pose-extraction hooks to seed I->B from equilibrated A->I endpoint poses')
     g = p.add_argument_group('FEP protocol (passed to setupFEP)')
     g.add_argument('-c', '--cluster', required=True, choices=list(CLUSTER_DICT.keys()),
                    help='cluster profile from QligFEP settings.py; it writes the run scripts')
@@ -628,6 +632,140 @@ def read_ligands(path, exp_key, posed=None, unposed=()):
     return ligands
 
 
+def _rdkit_constrained_embed(smiles, ref_ligands, seed=42):
+    """Pure-RDKit ConstrainedEmbed fallback when BiasedConformerGenerator deps (openff) are absent."""
+    from rdkit import Chem
+    from rdkit.Chem import AllChem, rdFMCS
+
+    mol_no_h = Chem.RemoveHs(Chem.MolFromSmiles(smiles))
+    best_ref = None
+    best_mcs = None
+    for ref in ref_ligands:
+        ref_no_h = Chem.RemoveHs(ref['mol'])
+        mcs = rdFMCS.FindMCS(
+            [ref_no_h, mol_no_h],
+            atomCompare=rdFMCS.AtomCompare.CompareElements,
+            bondCompare=rdFMCS.BondCompare.CompareAny,
+            ringMatchesRingOnly=True,
+            timeout=10,
+        )
+        if mcs is None or mcs.numAtoms < 3:
+            mcs = rdFMCS.FindMCS(
+                [ref_no_h, mol_no_h],
+                atomCompare=rdFMCS.AtomCompare.CompareAny,
+                bondCompare=rdFMCS.BondCompare.CompareAny,
+                ringMatchesRingOnly=True,
+                timeout=10,
+            )
+        if mcs is not None and (best_mcs is None or mcs.numAtoms > best_mcs.numAtoms):
+            best_mcs = mcs
+            best_ref = ref
+
+    mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
+    if best_ref is not None and best_mcs is not None and best_mcs.numAtoms >= 3:
+        ref_no_h = Chem.RemoveHs(best_ref['mol'])
+        ref_conf = best_ref['mol'].GetConformer()
+        core = Chem.MolFromSmarts(best_mcs.smartsString)
+        ref_match = ref_no_h.GetSubstructMatch(core) if core is not None else ()
+        if ref_match:
+            rw = Chem.RWMol(core)
+            conf = Chem.Conformer(rw.GetNumAtoms())
+            heavy_idxs = [a.GetIdx() for a in best_ref['mol'].GetAtoms() if a.GetAtomicNum() != 1]
+            for i, ri in enumerate(ref_match):
+                conf.SetAtomPosition(i, ref_conf.GetAtomPosition(heavy_idxs[ri]))
+            rw.AddConformer(conf)
+            try:
+                AllChem.ConstrainedEmbed(mol, rw.GetMol(), randomseed=seed)
+                return mol
+            except (ValueError, RuntimeError):
+                pass
+    AllChem.EmbedMolecule(mol, AllChem.ETKDGv3())
+    return mol
+
+
+def load_and_align_intermediates(smi_path, ligands, seed=42):
+    """Load IMERGE-FEP intermediates from SMILES file and align 3D conformers to parent poses."""
+    import tempfile
+    from rdkit import Chem
+    from ..restraints.intermediates import parse_intermediates_smi
+
+    entries = parse_intermediates_smi(smi_path)
+    if not entries:
+        return []
+
+    by_name = {l['name']: l for l in ligands}
+    added = []
+
+    try:
+        from ..conformer_generator import BiasedConformerGenerator
+    except ImportError:
+        BiasedConformerGenerator = None
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        for entry in entries:
+            name = entry['name']
+            if name in by_name:
+                continue
+            smiles = entry['smiles']
+            parent_a = entry.get('parent_a')
+            parent_b = entry.get('parent_b')
+
+            ref_ligands = []
+            for p_name in (parent_a, parent_b):
+                if p_name and p_name in by_name:
+                    ref_ligands.append(by_name[p_name])
+            if not ref_ligands:
+                ref_ligands = list(ligands)
+
+            mol = None
+            if BiasedConformerGenerator is not None:
+                ref_sdf = tmp / f'refs_{name}.sdf'
+                writer = Chem.SDWriter(str(ref_sdf))
+                for ref in ref_ligands:
+                    writer.write(ref['mol'])
+                writer.close()
+
+                gen = BiasedConformerGenerator(str(ref_sdf), random_seed=seed)
+                gen.add(name, smiles)
+                mols = gen.generate()
+                mol = mols.get(name)
+            if mol is None:
+                mol = _rdkit_constrained_embed(smiles, ref_ligands, seed=seed)
+            if mol is None:
+                raise RuntimeError(f'failed to generate 3D conformer for intermediate {name} ({smiles})')
+
+            # Optional fkcombu refinement when both fkcombu binary and openff are installed
+            if ref_ligands and shutil.which('fkcombu'):
+                try:
+                    from ..lig_aligner import fkcombuLigandAligner
+                    _ = fkcombuLigandAligner
+                except ImportError:
+                    pass
+
+            if not any(a.GetAtomicNum() == 1 for a in mol.GetAtoms()):
+                mol = Chem.AddHs(mol, addCoords=True)
+            mol.SetProp('_Name', name)
+
+            lig_dict = {
+                'name': name,
+                'mol': mol,
+                'charge': int(Chem.GetFormalCharge(mol)),
+                'smiles': Chem.MolToSmiles(Chem.RemoveHs(mol), isomericSmiles=True),
+                'dg_exp': None,
+                'is_intermediate': True,
+                'parents': [p for p in (parent_a, parent_b) if p],
+            }
+            ligands.append(lig_dict)
+            by_name[name] = lig_dict
+            added.append(lig_dict)
+
+    if added:
+        log('aligned {} intermediate(s) from {}: {}'.format(
+            len(added), smi_path, ', '.join(a['name'] for a in added)))
+    return added
+
+
 def force_field_vdw_rule(ff):
     """'geometric' or 'arithmetic' from the [options] of the Q force field's .prm."""
     from QligFEP.settings.settings import FF_DIR
@@ -1045,16 +1183,25 @@ def stage_network(args, out, ligands):
     stage = out / '4_fep'
     stage.mkdir()
     by_name = {l['name']: l for l in ligands}
+    non_intermediates = [l for l in ligands if not l.get('is_intermediate')]
     if args.network:
         mapping = json.loads(args.network.read_text())
         source = 'file ' + str(args.network)
-    elif args.edges or len(ligands) == 2:
-        pairs = [tuple(e.split(':', 1)) for e in args.edges] if args.edges else [(ligands[0]['name'], ligands[1]['name'])]
+    elif args.edges or len(non_intermediates) == 2:
+        pairs = (
+            [tuple(e.split(':', 1)) for e in args.edges]
+            if args.edges
+            else [(non_intermediates[0]['name'], non_intermediates[1]['name'])]
+        )
         mapping = {'nodes': {}, 'edges': []}
         for name, ligand in by_name.items():
             node = {'smiles': ligand['smiles'], 'formal_charge': ligand['charge']}
             if ligand['dg_exp'] is not None:
                 node['dg_value'] = ligand['dg_exp']
+            if ligand.get('is_intermediate'):
+                node['is_intermediate'] = True
+                if ligand.get('parents'):
+                    node['parents'] = ligand['parents']
             mapping['nodes'][name] = node
         for a, b in pairs:
             if a not in by_name or b not in by_name:
@@ -1072,6 +1219,57 @@ def stage_network(args, out, ligands):
         run(command, lomap_dir, lomap_dir / 'qlomap.log')
         mapping = json.loads((lomap_dir / 'ligands_q' / 'lomap.json').read_text())
         source = 'LOMAP'
+
+    # Splice intermediates from --intermediates-smi into mapping if their parent edge is still direct
+    intermediates = [l for l in ligands if l.get('is_intermediate')]
+    if intermediates:
+        nodes_map = mapping.setdefault('nodes', {})
+        if isinstance(nodes_map, dict):
+            for l in intermediates:
+                if l['name'] not in nodes_map:
+                    nodes_map[l['name']] = {
+                        'smiles': l['smiles'],
+                        'formal_charge': l['charge'],
+                        'is_intermediate': True,
+                        'parents': l.get('parents', []),
+                    }
+        for l in intermediates:
+            parents = l.get('parents', [])
+            if len(parents) != 2:
+                continue
+            pa, pb = parents[0], parents[1]
+            int_name = l['name']
+            updated_edges = []
+            replaced = False
+            for edge in mapping.get('edges', []):
+                if (edge['from'], edge['to']) in ((pa, pb), (pb, pa)) and not replaced:
+                    u, v = edge['from'], edge['to']
+                    updated_edges.append({
+                        'from': u,
+                        'to': int_name,
+                        'same_charge': by_name[u]['charge'] == l['charge'],
+                        'is_intermediate_edge': True,
+                        'bridged_edge': f'{u}->{v}',
+                    })
+                    updated_edges.append({
+                        'from': int_name,
+                        'to': v,
+                        'same_charge': l['charge'] == by_name[v]['charge'],
+                        'is_intermediate_edge': True,
+                        'bridged_edge': f'{u}->{v}',
+                    })
+                    replaced = True
+                else:
+                    updated_edges.append(edge)
+            if replaced:
+                mapping['edges'] = updated_edges
+                if isinstance(nodes_map, dict):
+                    idx_map = {n: i for i, n in enumerate(sorted(nodes_map))}
+                    for edge in mapping['edges']:
+                        if edge['from'] in idx_map and edge['to'] in idx_map:
+                            edge['source'] = idx_map[edge['from']]
+                            edge['target'] = idx_map[edge['to']]
+
     names = {n for e in mapping['edges'] for n in (e['from'], e['to'])}
     missing = names - set(by_name)
     if missing:
@@ -1246,7 +1444,96 @@ def stage_fep(args, out, ligands):
     for line in restraints:
         log('  setupFEP: ' + line)
     log('setupFEP: ' + ', '.join('{} {} directories'.format(len(v), k) for k, v in legs.items()) + ', all checked')
-    return {'legs': legs, 'restraint_messages': restraints, 'command': ' '.join(shlex.quote(str(c)) for c in command)}
+    result = {'legs': legs, 'restraint_messages': restraints, 'command': ' '.join(shlex.quote(str(c)) for c in command)}
+    if getattr(args, 'chain_intermediate_poses', False):
+        result['pose_chaining_hooks'] = emit_intermediate_pose_hooks(stage, mapping, by_name, legs_dirs)
+    return result
+
+
+def emit_intermediate_pose_hooks(stage, mapping, by_name, legs_dirs):
+    """Emit post-(A->I) pose-extraction hook scripts to seed downstream (I->B) FEP runs."""
+    nodes = mapping.get('nodes', {})
+    int_names = set()
+    if isinstance(nodes, dict):
+        for n, data in nodes.items():
+            if data.get('is_intermediate'):
+                int_names.add(n)
+    for n, data in by_name.items():
+        if data.get('is_intermediate'):
+            int_names.add(n)
+
+    # Pair incoming edge A->I with outgoing edge I->B
+    incoming = {}
+    outgoing = {}
+    for edge in mapping.get('edges', []):
+        u, v = edge['from'], edge['to']
+        if v in int_names:
+            incoming.setdefault(v, []).append(u)
+        if u in int_names:
+            outgoing.setdefault(u, []).append(v)
+
+    chains = []
+    for int_name in sorted(int_names):
+        for a in incoming.get(int_name, []):
+            for b in outgoing.get(int_name, []):
+                chains.append((a, int_name, b))
+
+    hooks = []
+    stage_script = stage / 'chain_intermediate_poses.sh'
+    script_lines = [
+        '#!/usr/bin/env bash',
+        '# Post-A->I pose extraction hooks generated by qligfep_setup --chain-intermediate-poses',
+        'set -euo pipefail',
+        'STAGE_DIR="$(cd "$(dirname "$0")" && pwd)"',
+        '',
+    ]
+
+    for a, int_name, b in chains:
+        for leg in legs_dirs:
+            fep_ai = stage / leg / f'FEP_{a}_{int_name}'
+            fep_ib = stage / leg / f'FEP_{int_name}_{b}'
+            hook_path = fep_ai / 'extract_intermediate_pose.sh'
+            if fep_ai.is_dir():
+                hook_content = '\n'.join([
+                    '#!/usr/bin/env bash',
+                    f'# Extract equilibrated end-state pose for {int_name} after {a}->{int_name} ({leg})',
+                    f'# to seed {int_name}->{b} before running {fep_ib.name}.',
+                    'set -euo pipefail',
+                    'REP_DIR="${1:-$(pwd)/1}"',
+                    'RESTART=$(ls -1 "${REP_DIR}"/*.re 2>/dev/null | sort | tail -n 1 || true)',
+                    'if [ -z "${RESTART}" ]; then',
+                    f'  echo "No restart (.re) found in ${{REP_DIR}} for {a}->{int_name}" >&2',
+                    '  exit 1',
+                    'fi',
+                    f'OUT_PDB="{fep_ib}/inputfiles/{int_name}_from_{a}.pdb"',
+                    'echo "[chain-intermediate-poses] extracting ${RESTART} -> ${OUT_PDB}"',
+                    'if command -v re2pdb >/dev/null 2>&1; then',
+                    '  re2pdb "${RESTART}" "${OUT_PDB}"',
+                    'fi',
+                    '',
+                ])
+                hook_path.write_text(hook_content)
+                hook_path.chmod(0o755)
+            hooks.append({
+                'leg': leg,
+                'from': a,
+                'intermediate': int_name,
+                'to': b,
+                'source_dir': str(fep_ai),
+                'target_dir': str(fep_ib),
+                'hook_script': str(hook_path),
+            })
+            script_lines.append(
+                f'# Chain {leg}: {a} -> {int_name} -> {b}\n'
+                f'if [ -x "{hook_path}" ] && [ -d "{fep_ai}/1" ]; then\n'
+                f'  "{hook_path}" "{fep_ai}/1"\n'
+                f'fi'
+            )
+
+    stage_script.write_text('\n'.join(script_lines) + '\n')
+    stage_script.chmod(0o755)
+    log('chain-intermediate-poses: wrote {} ({} chain hooks)'.format(stage_script.name, len(hooks)))
+    return {'script': str(stage_script), 'chains': hooks}
 
 
 def radius_text(radius):
@@ -1350,6 +1637,8 @@ def run_local(args):
         args.ligands = args.ligands.resolve()
     if args.network:
         args.network = args.network.resolve()
+    if getattr(args, 'intermediates_smi', None):
+        args.intermediates_smi = args.intermediates_smi.resolve()
     prepare_output(args.out, args.overwrite)
     out = args.out
     manifest = {'created': datetime.datetime.now().isoformat(timespec='seconds'), 'command': sys.argv,
@@ -1386,6 +1675,13 @@ def run_local(args):
             save()
             if args.stop_after == 'align':
                 return 0
+        if getattr(args, 'intermediates_smi', None):
+            added_ints = load_and_align_intermediates(args.intermediates_smi, ligands, seed=args.seed)
+            manifest['intermediates'] = [
+                {'name': l['name'], 'smiles': l['smiles'], 'parents': l.get('parents', [])}
+                for l in added_ints
+            ]
+            save()
         poses = [np.array(l['mol'].GetConformer().GetPositions()) for l in ligands]
         heavy_poses = [pose[[a.GetIdx() for a in l['mol'].GetAtoms() if a.GetAtomicNum() > 1]]
                        for pose, l in zip(poses, ligands)]

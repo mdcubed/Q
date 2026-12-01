@@ -15,7 +15,12 @@ from rdkit import Chem
 from rdkit.Chem import AllChem, rdFMCS
 
 from ..chemIO import MoleculeIO
+from ..conformer_generator import BiasedConformerGenerator
 from ..logger import logger, setup_logger
+from ..restraints.intermediates import (
+    bridge_low_similarity_edges,
+    write_intermediates_smi,
+)
 from ..scoring import RestraintLomapScorer, RestraintScorer
 from .lomap_wrap_cli import LomapWrap
 
@@ -135,6 +140,9 @@ class KonnektorWrap:
         charge_change_multiplier: float = 0.0,
         exp_key: Optional[str] = None,
         self_solve: bool = False,
+        imerge: bool = False,
+        imerge_threshold: float = 0.4,
+        imerge_max_intermediates: int = 1,
     ):
         self.inp = inp
         self.network_spec = _parse_network_type(network)
@@ -152,6 +160,9 @@ class KonnektorWrap:
         self.charge_change_multiplier = charge_change_multiplier
         self.exp_key = exp_key
         self.self_solve = self_solve
+        self.imerge = imerge
+        self.imerge_threshold = imerge_threshold
+        self.imerge_max_intermediates = imerge_max_intermediates
         self.nodes = {}
         self._scorer = None
 
@@ -412,7 +423,64 @@ class KonnektorWrap:
                 # Re-validate — should be clean now
                 validate_edge_alignment(sdf_path, result)
 
+        if self.imerge:
+            result = self._apply_imerge(result, outpath)
+
         return result
+
+    def _apply_imerge(self, result: dict, outpath: Path) -> dict:
+        """Bridge low-similarity edges via P5 IMERGE-FEP and write intermediates.smi."""
+        smiles_by_name = {
+            name: node["smiles"]
+            for name, node in result.get("nodes", {}).items()
+            if "smiles" in node
+        }
+        updated, intermediates = bridge_low_similarity_edges(
+            result,
+            smiles_by_name,
+            threshold=self.imerge_threshold,
+            max_intermediates_per_edge=self.imerge_max_intermediates,
+        )
+        if not intermediates:
+            logger.info(
+                f"--imerge: no edges below threshold {self.imerge_threshold:.2f} needed bridging."
+            )
+            return result
+
+        smi_path = Path(self.out) / "intermediates.smi"
+        write_intermediates_smi(intermediates, smi_path)
+        logger.info(
+            f"--imerge: generated {len(intermediates)} intermediate(s) in {smi_path}; "
+            f"updated {len(updated['edges'])} edges."
+        )
+
+        # Generate parent-constrained 3D SDF conformers if parent SDF files are present
+        sdf_dir = Path(self._sdf_dir) if hasattr(self, "_sdf_dir") and self._sdf_dir else Path(self.out)
+        parent_sdfs = sorted(p for p in sdf_dir.glob("*.sdf") if p.stem in result.get("nodes", {}))
+        if parent_sdfs:
+            try:
+                gen = BiasedConformerGenerator([str(p) for p in parent_sdfs])
+                for rec in intermediates:
+                    gen.add(
+                        rec["name"],
+                        rec["smiles"],
+                        parents=f"{rec['parent_a']},{rec['parent_b']}",
+                    )
+                mols = gen.generate()
+                for rec in intermediates:
+                    mol = mols.get(rec["name"])
+                    if mol is not None:
+                        w = Chem.SDWriter(str(Path(self.out) / f"{rec['name']}.sdf"))
+                        w.write(mol)
+                        w.close()
+            except Exception as exc:
+                logger.warning(f"--imerge: 3D conformer generation skipped ({exc})")
+
+        self.nodes = updated["nodes"]
+        with outpath.open("w") as f:
+            json.dump(updated, f, indent=4)
+        logger.info(f"Updated bridged network written to {outpath}")
+        return updated
 
     def _resolve_sdf_path(self) -> Optional[Path]:
         """Find the SDF file used as input."""
@@ -884,6 +952,24 @@ def parse_arguments() -> argparse.Namespace:
         help="Automatically fix misaligned ligand pairs by re-embedding the outlier "
         "constrained to its partner's MCS coordinates. Rewrites ligands.sdf in place.",
     )
+    parser.add_argument(
+        "--imerge",
+        action="store_true",
+        default=False,
+        help="Enable P5 IMERGE-FEP intermediate design to bridge low-similarity edges.",
+    )
+    parser.add_argument(
+        "--imerge-threshold",
+        type=float,
+        default=0.4,
+        help="Edge similarity threshold below which --imerge proposes intermediate bridges (default: 0.4).",
+    )
+    parser.add_argument(
+        "--imerge-max-intermediates",
+        type=int,
+        default=1,
+        help="Maximum intermediates inserted per low-similarity edge when --imerge is active (default: 1).",
+    )
     return parser.parse_args()
 
 
@@ -904,6 +990,9 @@ def main(args):
         charge_change_multiplier=args.charge_change_multiplier,
         exp_key=args.exp_key,
         self_solve=args.self_solve,
+        imerge=args.imerge,
+        imerge_threshold=args.imerge_threshold,
+        imerge_max_intermediates=args.imerge_max_intermediates,
     )
     kw.run()
 
