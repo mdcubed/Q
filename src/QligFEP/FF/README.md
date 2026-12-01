@@ -2,6 +2,30 @@
 
 The forcefields provided in this repo are provided as `.lib` and `.prm` files. These files are used by Q to define the force field parameters. The `.lib` file contains the atom types and the `.prm` file contains the parameters for the force field.
 
+For the complete supported force-field matrix, SMIRNOFF → Q unit/formula conventions, water models, `qparams` v2 usage, and Rosemary rebuild/parity instructions, see [`docs/forcefields.md`](../../../docs/forcefields.md).
+
+## Built-in Force Fields
+
+All built-in force fields are registered in [`src/QligFEP/forcefields/registry.py`](../forcefields/registry.py):
+
+| Force Field | Water Model | Combining Rule | `scale_14` | `coulomb_constant` | Status & Defaults |
+|---|---|---|---:|---:|---|
+| **`AMBER14sb`** | `TIP3P_JC` | `arithmetic` | `0.8333` | `332.0` | `production` (default for QligFEP, QABFE, `qprep_prot`, `qparams`, membrane, DNA) |
+| **`OFF230_ff14SB`** | `TIP3P` (`TIP3P_JC`) | `arithmetic` | `0.833333` | `332.0637` | `candidate` opt-in via `-FF` / `--forcefield` / `--ff` (Sage 2.3.0 + ff14SB) |
+| **`OFF300rc1`** | `OPC3` | `arithmetic` | `0.833333` | `332.0637` | `candidate` opt-in via `-FF` / `--forcefield` / `--ff` (Rosemary 3.0.0-rc1 + OPC3; POPC `experimental`) |
+| **`OPLSAAM`** | `TIP3P_OPLS` | `geometric` | `0.5` | `332.0716` | `production` (default for QresFEP) |
+| **`OPLS2015`** | `TIP3P_OPLS` | `geometric` | `0.5` | `332.0716` | `production` (default for QLIE) |
+| **`OPLS2005`** | `TIP3P_OPLS_OW` | `geometric` | `0.5` | `332.0716` | `production` |
+| **`CHARMM36`** | `TIP3P_CHARMM` | `arithmetic` | `1.0` | `332.0716` | `production` |
+
+- **Current defaults:** `AMBER14sb` remains the default for QligFEP/QABFE (`OPLSAAM` for QresFEP). `OFF230_ff14SB` and `OFF300rc1` are `candidate` force fields selected explicitly via `-FF` / `--forcefield` / `--ff` until cluster validation and the default switch complete.
+- **Do not edit `AMBER14sb.{lib,prm}`, `OPLS*`, or `CHARMM36` in place.**
+- **Generated OpenFF companion files:**
+  - `OFF230_ff14SB.{lib,prm}` is generated from `AMBER14sb.{lib,prm}` by `scripts/build_off230_ff14sb.py` (with `scale_14 0.833333`, `coulomb_constant 332.0637`, and ff14SB improper parity fixes).
+  - `fragments/opc3.{lib,prm}` is extracted from `openff-3.0.0-rc1.offxml` by `scripts/build_opc3_fragments.py`.
+  - `OFF300rc1.{lib,prm}` is generated deterministically from `openff_unconstrained-3.0.0-rc1.offxml` + `fragments/opc3.{lib,prm}` by `scripts/build_rosemary_library.py`.
+- **Ligands & cofactors (`qparams` v2):** Parameterize ligands with `qparams -i ligands.sdf` (defaults to `openff-2.3.0.offxml`, or pass `-ff openff_unconstrained-3.0.0-rc1.offxml` for Rosemary) inside the `openff_q` environment (`envs/openff.yml`). Pass `-pcof -pff <FF>` to merge cofactors into a protein force field.
+
 ## Charmm & OPLS ForceFields
 
 To add extra parameters to the forcefield, you will need to make some conversion. For the `OPLS2015` and the `CHARMM36` forcefields, you can obtain the values required by the `.prm` file by using the function:

@@ -38,7 +38,7 @@ All Python workflows and the optional GUI are distributed together in the `QligF
 | --- | --- | --- | --- | --- |
 | **QligFEP (Windowed RBFE)** | `qligfep_setup` / `setupFEP` / `qligfep` | Dual-topology λ-ladder; BAR / CCC | `ILF` (8-rank MPI, `2fs`) or `ILF_SERIAL` (`3fs` HMR, `hmr_mass=2.5`) | [`tutorials/README.md`](tutorials/README.md) |
 | **QligFEP (NEQ² RBFE)** | `qligfep_setup --neq` / `setupFEP --neq` | End-state Eq + fast λ-switches; Crooks/BAR | `ILF` / `ILF_SERIAL` + serial `qdyn` switches | [`tutorials/soluble/qligfep_neq/README.md`](tutorials/soluble/qligfep_neq/README.md) |
-| **QresFEP (Mutation FEP)** | `qresfep_setup` / `setup_resFEP` / `qresfep` | 2-stage hybrid residue (`FEP1`/`FEP2`, `OPLSAAM` or `AMBER14sb`) | `ILF` (`2fs`) or `ILF_SERIAL` (`--timestep 3fs --hmr-mass 2.5`) | [`tutorials/soluble/qresfep/README.md`](tutorials/soluble/qresfep/README.md) |
+| **QresFEP (Mutation FEP)** | `qresfep_setup` / `setup_resFEP` / `qresfep` | 2-stage hybrid residue (`FEP1`/`FEP2`, `OPLSAAM` default; also `AMBER14sb`, `OFF230_ff14SB`, `OFF300rc1`) | `ILF` (`2fs`) or `ILF_SERIAL` (`--timestep 3fs --hmr-mass 2.5`) | [`tutorials/soluble/qresfep/README.md`](tutorials/soluble/qresfep/README.md) |
 | **QABFE (Equilibrium)** | `qabfe --protocol eq` + `qabfe_analyze` | Staged double-decoupling + Boresch restraints; MBAR/BAR | `ILF_SERIAL` (`--timestep 3fs --hmr-mass 2.5 --fast-nonbond on --nb-precision double`) | [`tutorials/qabfe/README.md`](tutorials/qabfe/README.md) |
 | **QABFE (NEQ-TI)** | `qabfe --protocol neq` + `qabfe_analyze --protocol neq` | End-state Eq + `[neq_abfe]` switches; Crooks/BAR | `ILF_SERIAL` (`3fs` HMR) | [`tutorials/qabfe/README.md`](tutorials/qabfe/README.md) |
 | **Q-FEP GUI** | `qfep-gui` (`pip install -e ".[gui]"`) | Interactive Mode A Setup/Export + Mode B Triage & Resubmit | Local browser (`127.0.0.1:8050`) or HPC SSH tunnel + Tier 2 `ControlMaster` | [`tutorials/gui/README.md`](tutorials/gui/README.md) |
@@ -250,7 +250,17 @@ The package provides these shared preparation tools:
   to remove them. The command also records the sphere charge and the
   input-PDB-to-Q residue mapping in `prep.json` for downstream workflows such as
   QresFEP.
-- `qparams` generates ligand parameters.
+- `qparams` generates ligand and cofactor parameters (v2 SMIRNOFF → Q converter via `Interchange`; defaults to `openff-2.3.0.offxml`, or pass `-ff openff_unconstrained-3.0.0-rc1.offxml` for Rosemary and `-pcof -pff <FF>` for cofactors).
+
+### Force Fields
+
+Built-in force fields are managed by the central registry ([`src/QligFEP/forcefields/registry.py`](src/QligFEP/forcefields/registry.py)):
+
+- **Current defaults:** `AMBER14sb` (`TIP3P_JC`) for **QligFEP**, **QABFE**, `qprep_prot`, membrane, and DNA workflows; `OPLSAAM` (`TIP3P_OPLS`) for **QresFEP**; `OPLS2015` for **QLIE**.
+- **Candidate OpenFF force fields (opt-in):** **`OFF230_ff14SB`** (Sage 2.3.0 + ff14SB + TIP3P) and **`OFF300rc1`** (Rosemary 3.0.0-rc1 + OPC3; POPC `experimental`) are registered with `status="candidate"` and can be selected explicitly via `-FF` / `--forcefield` / `--ff` until cluster validation and the default switch complete.
+- **Setup-time OpenFF environment:** [`envs/openff.yml`](envs/openff.yml) (`openff_q` conda-forge environment) or `pip install -e ".[openff]"` provides the setup-time OpenFF stack (`qparams`); compute nodes running `qprep`/`qdyn`/`qfep` never import `openff`.
+
+See [`docs/forcefields.md`](docs/forcefields.md) and [`src/QligFEP/FF/README.md`](src/QligFEP/FF/README.md) for the full force-field matrix, conversion conventions, water models, and parity verification workflow.
 
 ### QligFEP
 
@@ -412,6 +422,7 @@ workflow.
 
 # 📚 Technical Documentation
 
+- [Force-Field Reference (`docs/forcefields.md`)](docs/forcefields.md)
 - [Physics, Implementation, Parity & Caveats (`docs/physics_and_implementation.md`)](docs/physics_and_implementation.md)
 - [Q6 CPU Optimization & Cross-HPC Build Guide (`docs/q6_cpu_optimization.md`)](docs/q6_cpu_optimization.md)
 - [Q6 / FEP Roadmap RFC (`docs/q6_roadmap_rfc.md`)](docs/q6_roadmap_rfc.md)
