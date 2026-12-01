@@ -63,6 +63,16 @@ def parse_arguments(program: str, argv: list[str] | None = None) -> argparse.Nam
         help="Size of the simulation sphere. Defaults to 25.",
     )
     parser.add_argument(
+        "--water-radius",
+        dest="water_radius",
+        required=False,
+        default=None,
+        help=(
+            "Simulation sphere radius in A for the water leg (neutral edges only; "
+            "defaults to --sphereradius). Must match --sphereradius on charge-changing edges."
+        ),
+    )
+    parser.add_argument(
         "-b",
         "--cysbond",
         dest="cysbond",

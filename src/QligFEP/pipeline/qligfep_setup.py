@@ -78,6 +78,8 @@ def parser():
     g.add_argument('--ff', default='AMBER14sb', choices=FORCE_FIELDS,
                    help='protein/lipid/water force field (default: AMBER14sb = ff14SB + Lipid21 all-atom POPC + TIP3P)')
     g.add_argument('--radius', type=float, default=25.0, help='simulation sphere radius in Å (default: 25)')
+    g.add_argument('--water-radius', type=float, default=None,
+                   help='simulation sphere radius in Å for the water leg (neutral edges only; defaults to --radius)')
     g.add_argument('--center', type=float, nargs=3, metavar=('X', 'Y', 'Z'),
                    help='sphere centre (default: centre of geometry of all ligand poses)')
     g.add_argument('--ligand-resname', action='append', default=[],
@@ -1090,17 +1092,110 @@ def stage_network(args, out, ligands):
     return {'source': source, 'edges': edges, 'pose_overlap': overlap}
 
 
+def _sphere_center_for_fep(args, out, stage, ligands):
+    """Determine the sphere COG for shell-clearance validation in stage_fep."""
+    import numpy as np
+    if getattr(args, 'center', None) is not None:
+        return list(args.center)
+    manifest_path = out / 'manifest.json'
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text())
+        if manifest.get('center') is not None:
+            return list(manifest['center'])
+    water_pdb = stage / 'water.pdb'
+    if water_pdb.is_file():
+        cog_regex = re.compile(r'([-]?\d+\.\d+)\s+([-]?\d+\.\d+)\s+([-]?\d+\.\d+)')
+        for line in water_pdb.read_text().splitlines()[:5]:
+            if line.startswith('TITLE'):
+                m = cog_regex.search(line)
+                if m:
+                    return [float(x) for x in m.groups()]
+    coords = []
+    for ligand in ligands:
+        mol = ligand.get('mol')
+        if mol is not None and mol.GetNumConformers():
+            coords.append(np.asarray(mol.GetConformer().GetPositions(), dtype=float))
+    if coords:
+        return np.vstack(coords).mean(axis=0).tolist()
+    raise ValueError('Could not determine sphere center for ligand shell clearance check')
+
+
+def _ligand_heavy_coords_map(stage, ligands):
+    """Collect (N, 3) heavy-atom coordinates per ligand from PDBs or RDKit conformers."""
+    import numpy as np
+    from ..qligfep import extract_ligand_heavy_coords
+    coords_map = {}
+    for ligand in ligands:
+        name = ligand['name']
+        pdb_path = stage / (name + '.pdb')
+        if pdb_path.is_file():
+            coords_map[name] = extract_ligand_heavy_coords(pdb_path, residue_names=None)
+        elif ligand.get('mol') is not None and ligand['mol'].GetNumConformers():
+            mol = ligand['mol']
+            heavy = [a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() > 1]
+            coords_map[name] = np.asarray(mol.GetConformer().GetPositions(), dtype=float)[heavy]
+    return coords_map
+
+
 # ----------------------------------------------------------------------------- stage 5: setupFEP
 def stage_fep(args, out, ligands):
+    from ..qligfep import normalize_sphere_radius, validate_ligand_shell_clearance, validate_per_leg_radii
     stage = out / '4_fep'
     for name in ('protein.pdb', 'water.pdb'):
         shutil.copy(out / '2_sphere' / name, stage / name)
     for ligand in ligands:
         for suffix in ('.pdb', '.lib', '.prm', '.sdf'):
             shutil.copy(out / '3_ligands' / (ligand['name'] + suffix), stage / (ligand['name'] + suffix))
+    mapping = json.loads((stage / 'mapping.json').read_text())
+    by_name = {l['name']: l for l in ligands}
+    extra = shlex.split(args.setupfep_args)
+    if args.neq and '--neq' not in extra:
+        extra = NEQ_ARGS + extra
+    water_only = '-wo' in extra or '--water_only' in extra
+    protein_only = '-po' in extra or '--protein_only' in extra
+    water_radius = getattr(args, 'water_radius', None)
+    water_radius_str = normalize_sphere_radius(water_radius) if water_radius is not None else None
+    if water_radius_str is not None:
+        for edge in mapping['edges']:
+            same_charge = edge.get('same_charge')
+            if same_charge is None and edge['from'] in by_name and edge['to'] in by_name:
+                same_charge = by_name[edge['from']]['charge'] == by_name[edge['to']]['charge']
+            validate_per_leg_radii(
+                args.radius,
+                water_radius_str,
+                same_charge,
+                edge_label=f"{edge['from']}->{edge['to']}",
+            )
+    coords_map = _ligand_heavy_coords_map(stage, ligands)
+    center = _sphere_center_for_fep(args, out, stage, ligands)
+    for edge in mapping['edges']:
+        pair_coords = [coords_map[n] for n in (edge['from'], edge['to']) if n in coords_map]
+        if not pair_coords:
+            continue
+        if not water_only:
+            validate_ligand_shell_clearance(
+                pair_coords,
+                center,
+                float(args.radius),
+                cutoff=10.0,
+                margin=2.0,
+                label=f"{edge['from']}->{edge['to']} (protein)",
+            )
+        if not protein_only:
+            effective_water_r = float(water_radius_str) if water_radius_str is not None else float(args.radius)
+            validate_ligand_shell_clearance(
+                pair_coords,
+                center,
+                effective_water_r,
+                cutoff=10.0,
+                margin=2.0,
+                label=f"{edge['from']}->{edge['to']} (water)",
+            )
     command = ['setupFEP', '-FF', args.ff, '-c', args.cluster, '-r', radius_text(args.radius), '-R', args.replicates,
                '-w', args.windows, '-S', args.sampling, '-ts', args.timestep, '-T', args.temperature,
                '-rs', args.seed, '-rest', args.restraint, '-j', 'mapping.json']
+    if water_radius_str is not None:
+        command += ['--water-radius', radius_text(float(water_radius_str))]
     if getattr(args, 'lambda_file', None) is not None:
         command += ['--lambda-file', str(args.lambda_file)]
     if getattr(args, 'parallel_chains', False):
@@ -1123,17 +1218,13 @@ def stage_fep(args, out, ligands):
         command += ['--scratch-dir', str(args.scratch_dir)]
     if args.clean:
         command += ['-clean'] + args.clean
-    extra = shlex.split(args.setupfep_args)
-    if args.neq and '--neq' not in extra:
-        extra = NEQ_ARGS + extra
     command += extra
     text = run(command, stage, stage / 'setupFEP.log')
     # setupFEP runs one qligfep process per leg and exits 0 even when they fail: check every leg.
-    mapping = json.loads((stage / 'mapping.json').read_text())
     legs_dirs = ['1.water', '2.protein']
-    if '-po' in command or '--protein_only' in command:
+    if protein_only:
         legs_dirs = ['2.protein']
-    elif '-wo' in command or '--water_only' in command:
+    elif water_only:
         legs_dirs = ['1.water']
     problems = ['setupFEP log contains a Python traceback'] if 'Traceback' in text else []
     for edge in mapping['edges']:

@@ -32,6 +32,7 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
             "system": args.system,
             "cluster": args.cluster,
             "sphereradius": args.sphereradius,
+            "water_radius": getattr(args, "water_radius", None),
             "cysbond": args.cysbond,
             "start": args.start,
             "temperature": args.temperature,
@@ -132,6 +133,9 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
         elif k == "lambda_file":
             if v is not None:
                 command_str += f" --lambda-file {shlex.quote(str(v))}"
+        elif k == "water_radius":
+            if v is not None:
+                command_str += f" --water-radius {v}"
         else:
             command_str += f" --{k} {v}"
     command_str += f" --restraint_method {args.restraint_method}"

@@ -144,6 +144,116 @@ def lrf_required_for_edge(same_charge: "bool | None") -> bool:
     return same_charge is False
 
 
+def normalize_sphere_radius(radius: Union[str, float, int]) -> str:
+    """Validate and normalize a simulation sphere radius in Ångström to string."""
+    val = float(radius)
+    if not math.isfinite(val) or val <= 0.0:
+        raise ValueError(f"Simulation sphere radius must be positive and finite, got {radius!r}")
+    return str(int(val)) if val.is_integer() else f"{val:g}"
+
+
+def validate_per_leg_radii(
+    protein_radius: Union[str, float, int],
+    water_radius: Optional[Union[str, float, int]],
+    same_charge: Optional[bool],
+    edge_label: str = "",
+) -> str:
+    """Validate and return the water-leg radius against the protein-leg radius.
+
+    Neutral edges (``same_charge`` True or unknown at CLI time) may use a smaller
+    water-leg radius (e.g. 20 Å vs 25 Å). Charge-changing edges (``same_charge is False``)
+    must use the same sphere radius in both legs; mismatched radii raise ``ValueError``.
+    """
+    prot_str = normalize_sphere_radius(protein_radius)
+    if water_radius is None:
+        return prot_str
+    water_str = normalize_sphere_radius(water_radius)
+    if same_charge is False and abs(float(water_str) - float(prot_str)) > 1e-6:
+        edge_info = f" ({edge_label})" if edge_label else ""
+        raise ValueError(
+            f"Mismatched water_radius ({water_str} A) and protein sphereradius ({prot_str} A) "
+            f"are not allowed for charge-changing edge{edge_info}: use the same radius in both legs."
+        )
+    return water_str
+
+
+def _is_hydrogen_atom(atom_name: str, element_symbol: str) -> bool:
+    elem = str(element_symbol).strip().upper()
+    if elem:
+        return elem in {"H", "D"}
+    name = str(atom_name).strip().lstrip("0123456789").upper()
+    return name.startswith("H")
+
+
+def extract_ligand_heavy_coords(
+    pdb_path: Union[str, Path],
+    residue_names: Optional[tuple[str, ...]] = ("LIG", "LID"),
+) -> np.ndarray:
+    """Return ``(N, 3)`` heavy-atom coordinates for ligand residues in a PDB file."""
+    df = read_pdb_to_dataframe(pdb_path)
+    if df.empty:
+        return np.empty((0, 3), dtype=float)
+    if residue_names is not None:
+        df = df[df["residue_name"].isin(residue_names)]
+    else:
+        df = df[~df["residue_name"].isin(["HOH", "SOD", "CLA", "NA", "CL", "CWT"])]
+    if df.empty:
+        return np.empty((0, 3), dtype=float)
+    heavy_mask = [
+        not _is_hydrogen_atom(atom_name, elem)
+        for atom_name, elem in zip(df["atom_name"], df["element_symbol"])
+    ]
+    heavy_df = df.loc[heavy_mask]
+    if heavy_df.empty:
+        return np.empty((0, 3), dtype=float)
+    return heavy_df[["x", "y", "z"]].to_numpy(dtype=float)
+
+
+def validate_ligand_shell_clearance(
+    ligand_coords,
+    cog,
+    shell_radius: Union[str, float, int],
+    cutoff: float = 10.0,
+    margin: float = 2.0,
+    label: str = "",
+) -> float:
+    """Assert min distance from any ligand heavy atom to the restrained water shell >= cutoff + margin.
+
+    Args:
+        ligand_coords: ``(N, 3)`` coordinate array or sequence of coordinate arrays.
+        cog: 3D coordinates of the simulation sphere center.
+        shell_radius: Inner radius of the restrained boundary shell (Å).
+        cutoff: Non-bonded solute-solvent cutoff (Å; default 10.0).
+        margin: Minimum clearance buffer beyond ``cutoff`` (Å; default 2.0).
+        label: Optional context label included in error messages.
+
+    Returns:
+        Minimum clearance in Å (``shell_radius - max_heavy_distance_from_cog``).
+    """
+    arrays = (
+        [np.asarray(ligand_coords, dtype=float)]
+        if isinstance(ligand_coords, np.ndarray)
+        else [np.asarray(arr, dtype=float) for arr in ligand_coords]
+    )
+    non_empty = [arr.reshape(-1, 3) for arr in arrays if arr.size > 0]
+    if not non_empty:
+        raise ValueError("No ligand heavy atoms found to validate shell clearance.")
+    coords = np.vstack(non_empty)
+    center = np.asarray(cog, dtype=float).reshape(3)
+    max_dist = float(np.linalg.norm(coords - center, axis=1).max())
+    shell_r = float(shell_radius)
+    min_clearance = shell_r - max_dist
+    required = float(cutoff) + float(margin)
+    if min_clearance < required - 1e-9:
+        ctx = f" for {label}" if label else ""
+        raise ValueError(
+            f"Minimum distance from ligand heavy atoms to the restrained water shell{ctx} is "
+            f"{min_clearance:.2f} A (shell_radius={shell_r:g} A, max_ligand_radius={max_dist:.2f} A), "
+            f"which is less than cutoff + {float(margin):g} A ({required:.2f} A)."
+        )
+    return min_clearance
+
+
 
 def cleanup_command(suffixes) -> str:
     """Shell line deleting ``*<suffix>`` files, skipping patterns with no match.
@@ -170,7 +280,8 @@ class QligFEP:
         FF: str,
         system: str,
         cluster: str = "TETRA",
-        sphereradius: str = "25",
+        sphereradius: Union[str, float, int] = "25",
+        water_radius: Optional[Union[str, float, int]] = None,
         cysbond: str = "none",
         start: Literal["0.0", "0.5"] = "0.0",
         temperature: str = "298",
@@ -247,7 +358,11 @@ class QligFEP:
         self.system = system
         self.rootdir = os.getcwd()
         self.cluster = cluster
-        self.sphereradius = sphereradius
+        self.protein_radius = normalize_sphere_radius(sphereradius)
+        self.water_radius = normalize_sphere_radius(water_radius) if water_radius is not None else None
+        self.sphereradius = (
+            self.water_radius if (self.system == "water" and self.water_radius is not None) else self.protein_radius
+        )
         self.cysbond = cysbond
         self.start = "1" if start == "0.0" else start
         if parallel_chains and self.start != "0.5" and not neq:
@@ -421,6 +536,13 @@ class QligFEP:
         self.charge_lig1 = round(sum(float(c[1]) for c in charges[:molsize_lig1]))
         self.charge_lig2 = round(sum(float(c[2]) for c in charges[molsize_lig1:]))
         self.same_charge = self.charge_lig1 == self.charge_lig2
+        if self.water_radius is not None:
+            validate_per_leg_radii(
+                self.protein_radius,
+                self.water_radius,
+                self.same_charge,
+                edge_label=f"{self.lig1}->{self.lig2}",
+            )
 
         return ([changes_1, changes_2], [charges, atomtypes], [molsize_lig1, molsize_lig2])
 
@@ -2242,6 +2364,26 @@ class QligFEP:
 
         qprep_out = writedir + "/qprep.inp"
 
+        # We reindex the residues prior to defining the cysbonds because Q considers
+        # the first residue to be always 1, regardless of the numbering in the PDB file.
+        merged_pdb_path = Path(writedir) / self.pdb_fname
+        if self.system in ("water", "protein") and merged_pdb_path.exists():
+            lig_heavy = extract_ligand_heavy_coords(merged_pdb_path, residue_names=("LIG", "LID"))
+            if lig_heavy.size > 0:
+                prod_cfg = get_production_config(
+                    self.timestep,
+                    int(round(float(self.sphereradius))),
+                    self.dr_force,
+                )
+                validate_ligand_shell_clearance(
+                    lig_heavy,
+                    self.cog,
+                    float(self.sphereradius),
+                    cutoff=float(prod_cfg.params.cutoff_solute_solvent),
+                    margin=2.0,
+                    label=f"{self.lig1}->{self.lig2} ({self.system})",
+                )
+
         # Determine solvent specification
         if self.system == "vacuum":
             solvent = ""
@@ -2253,9 +2395,6 @@ class QligFEP:
             solvent = "4 water.pdb"
             solvate = True
 
-        # We reindex the residues prior to defining the cysbonds because Q considers
-        # the first residue to be always 1, regardless of the numbering in the PDB file.
-        merged_pdb_path = Path(writedir) / self.pdb_fname
         reindex_pdb_residues(merged_pdb_path, merged_pdb_path)
         pdb_df = read_pdb_to_dataframe(merged_pdb_path)
         density = self.get_sphere_density(pdb_df) if self.system == "protein" else 0.05794

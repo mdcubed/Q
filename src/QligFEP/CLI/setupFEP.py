@@ -12,6 +12,7 @@ from typing import Optional
 
 from ..IO import parse_qprep_total_charge
 from ..logger import logger, setup_logger
+from ..qligfep import normalize_sphere_radius, validate_per_leg_radii
 from .parser_base import parse_arguments
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -77,6 +78,8 @@ def create_call(**kwargs):
         template += " --no-compact-outputs"
     if kwargs.get("scratch_dir") is not None:
         template += " --scratch-dir " + shlex.quote(str(kwargs["scratch_dir"]))
+    if kwargs.get("water_radius") is not None:
+        template += " --water-radius {water_radius}"
     if kwargs.get("lambda_file") is not None:
         template += " --lambda-file " + shlex.quote(str(kwargs["lambda_file"]))
     if kwargs.get("parallel_chains"):
@@ -137,6 +140,16 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
                 raise FileNotFoundError("No mapping json file found in the current directory")
 
     lig_pairs = ligpairs_from_json(args.json_map)
+    water_radius = getattr(args, "water_radius", None)
+    if water_radius is not None:
+        water_radius = normalize_sphere_radius(water_radius)
+        for lig1, lig2, same_charge in lig_pairs:
+            validate_per_leg_radii(
+                args.sphereradius,
+                water_radius,
+                same_charge,
+                edge_label=f"{lig1}->{lig2}",
+            )
     protein_dir = cwd / "2.protein"
     for system, sys_dir in zip(systems, sys_directories):
         for lig1, lig2, same_charge in lig_pairs:
@@ -167,6 +180,7 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
                 system=system,
                 cluster=args.cluster,
                 sphereradius=args.sphereradius,
+                water_radius=(water_radius if system == "water" else None),
                 cysbond=(args.cysbond if system == "protein" else None),
                 start=args.start,
                 temperature=args.temperature,
