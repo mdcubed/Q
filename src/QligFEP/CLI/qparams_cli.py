@@ -66,10 +66,20 @@ def parse_arguments() -> argparse.Namespace:
         "-nagl-model",
         "--nagl-model",
         dest="nagl_model",
-        default="openff-gnn-am1bcc-1.0.0.pt",
+        default=None,
         help=(
-            "NAGL model to use for partial charge assignment. Defaults to openff-gnn-am1bcc-1.0.0.pt. "
+            "Explicit NAGL model override (e.g. openff-gnn-am1bcc-1.0.0.pt). By default, uses "
+            "the force field .offxml's own charge handler. "
             "See https://github.com/openforcefield/openff-nagl-models for available models."
+        ),
+    )
+    parser.add_argument(
+        "--legacy-writer",
+        dest="legacy_writer",
+        action="store_true",
+        help=(
+            "Use the legacy v1 writer (3-decimal charges, truncated eps, single SMIRKS improper) "
+            "for campaign comparisons."
         ),
     )
     parser.add_argument(
@@ -113,6 +123,7 @@ def main(args: argparse.Namespace) -> None:
             n_jobs=args.parallel,
             forcefield=args.forcefield,
             nagl_model=args.nagl_model,
+            legacy_writer=args.legacy_writer,
         )
         openff2q.process_ligands()
         if args.pcof:
