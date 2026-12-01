@@ -153,7 +153,11 @@ def cleanup_command(suffixes) -> str:
 
 class QligFEP:
     """
-    Create dual topology FEP files based on two ligands
+    Create dual topology FEP files based on two ligands.
+
+    Note on ``parallel_chains`` (``--start 0.5``): running the ``lambda -> 1`` and
+    ``lambda -> 0`` branches concurrently is statistically equivalent to sequential
+    execution, and bitwise identical only if each chain keeps the same MPI rank count.
     """
 
     def __init__(
@@ -193,6 +197,7 @@ class QligFEP:
         nb_precision: Optional[Literal["double", "mixed"]] = None,
         compact_outputs: Optional[bool] = None,
         scratch_dir: Optional[str] = None,
+        parallel_chains: bool = False,
     ):
         if timestep not in {"1fs", "2fs", "3fs", "4fs"}:
             raise ValueError(f"Unsupported timestep: {timestep!r}")
@@ -229,6 +234,9 @@ class QligFEP:
         self.sphereradius = sphereradius
         self.cysbond = cysbond
         self.start = "1" if start == "0.0" else start
+        if parallel_chains and self.start != "0.5" and not neq:
+            raise ValueError("parallel_chains=True requires start='0.5'")
+        self.parallel_chains = bool(parallel_chains)
         self.include = ["ATOM", "HETATM"]
         self.temperature = temperature
         self.replicates = replicates
@@ -1767,6 +1775,126 @@ class QligFEP:
         except Exception:
             logger.warning(f"Could not change permission for {tgt}")
 
+    @staticmethod
+    def _format_parallel_05_block(
+        md_1: list[str],
+        md_2: list[str],
+        mpirun: str,
+        use_mpi: bool,
+        default_ntasks: int,
+    ) -> str:
+        """Render concurrent lambda->1 and lambda->0 chains after md_0500_0500.
+
+        Statistically equivalent to sequential chains; bitwise identical only if
+        each chain retains the original per-chain MPI rank count.
+        """
+        lines: list[str] = [
+            f"{mpirun} md_0500_0500.inp > md_0500_0500.log",
+            "",
+            "# Concurrent lambda->1 and lambda->0 chains (statistically equivalent;",
+            "# bitwise identical only when per-chain rank count is unchanged).",
+        ]
+        if use_mpi:
+            lines.extend(
+                [
+                    f'_total_tasks="${{SLURM_NTASKS:-{default_ntasks}}}"',
+                    "_chain_tasks=$(( _total_tasks / 2 ))",
+                    'if [ "$_chain_tasks" -lt 1 ]; then _chain_tasks=1; fi',
+                    '_cpuset_1=""',
+                    '_cpuset_2=""',
+                    'if [ -n "${cpu_list:-}" ]; then',
+                    "    _all_cpus=()",
+                    "    while IFS= read -r _c; do",
+                    '        [ -n "$_c" ] && _all_cpus+=("$_c")',
+                    '    done < <(_expand_cpulist "$cpu_list")',
+                    '    if [ "${#_all_cpus[@]}" -ge $(( 2 * _chain_tasks )) ]; then',
+                    '        _cpuset_1="$(IFS=,; echo "${_all_cpus[*]:0:_chain_tasks}")"',
+                    '        _cpuset_2="$(IFS=,; echo "${_all_cpus[*]:_chain_tasks:_chain_tasks}")"',
+                    "    fi",
+                    "fi",
+                    "_run_chain1() {",
+                    '    if [ -n "${SLURM_JOB_ID:-}" ] && command -v srun >/dev/null 2>&1; then',
+                    '        srun --exact -n "$_chain_tasks" --cpu-bind=cores "$qdyn" "$1" > "$2"',
+                    '    elif [ -n "$_cpuset_1" ]; then',
+                    '        mpirun -n "$_chain_tasks" --cpu-set "$_cpuset_1" --bind-to core "$qdyn" "$1" > "$2"',
+                    "    else",
+                    '        mpirun -n "$_chain_tasks" "$qdyn" "$1" > "$2"',
+                    "    fi",
+                    "}",
+                    "_run_chain2() {",
+                    '    if [ -n "${SLURM_JOB_ID:-}" ] && command -v srun >/dev/null 2>&1; then',
+                    '        srun --exact -n "$_chain_tasks" --cpu-bind=cores "$qdyn" "$1" > "$2"',
+                    '    elif [ -n "$_cpuset_2" ]; then',
+                    '        mpirun -n "$_chain_tasks" --cpu-set "$_cpuset_2" --bind-to core "$qdyn" "$1" > "$2"',
+                    "    else",
+                    '        mpirun -n "$_chain_tasks" "$qdyn" "$1" > "$2"',
+                    "    fi",
+                    "}",
+                ]
+            )
+        else:
+            lines.extend(
+                [
+                    '_cpu_1=""',
+                    '_cpu_2=""',
+                    'if [ -n "${cpu_list:-}" ]; then',
+                    "    _all_cpus=()",
+                    "    while IFS= read -r _c; do",
+                    '        [ -n "$_c" ] && _all_cpus+=("$_c")',
+                    '    done < <(_expand_cpulist "$cpu_list")',
+                    '    if [ "${#_all_cpus[@]}" -ge 2 ]; then',
+                    '        _cpu_1="${_all_cpus[0]}"',
+                    '        _cpu_2="${_all_cpus[1]}"',
+                    "    fi",
+                    "fi",
+                    "_run_chain1() {",
+                    '    if [ -n "$_cpu_1" ] && command -v taskset >/dev/null 2>&1; then',
+                    '        taskset -c "$_cpu_1" "$qdyn" "$1" > "$2"',
+                    "    else",
+                    '        "$qdyn" "$1" > "$2"',
+                    "    fi",
+                    "}",
+                    "_run_chain2() {",
+                    '    if [ -n "$_cpu_2" ] && command -v taskset >/dev/null 2>&1; then',
+                    '        taskset -c "$_cpu_2" "$qdyn" "$1" > "$2"',
+                    "    else",
+                    '        "$qdyn" "$1" > "$2"',
+                    "    fi",
+                    "}",
+                ]
+            )
+
+        lines.append("(")
+        for md1 in md_1:
+            stem = md1[:-4]
+            lines.append(f"    time _run_chain1 {stem}.inp {stem}.log")
+        lines.append(") > chain_to_1.stdout.log 2>&1 &")
+        lines.append("_pid_chain_1=$!")
+
+        lines.append("(")
+        for md2 in md_2:
+            stem = md2[:-4]
+            lines.append(f"    time _run_chain2 {stem}.inp {stem}.log")
+        lines.append(") > chain_to_0.stdout.log 2>&1 &")
+        lines.append("_pid_chain_2=$!")
+
+        lines.extend(
+            [
+                "_rc_chain_1=0",
+                'wait "$_pid_chain_1" || _rc_chain_1=$?',
+                "_rc_chain_2=0",
+                'wait "$_pid_chain_2" || _rc_chain_2=$?',
+                "cat chain_to_1.stdout.log chain_to_0.stdout.log 2>/dev/null || true",
+                "rm -f -- chain_to_1.stdout.log chain_to_0.stdout.log",
+                'if [ "$_rc_chain_1" -ne 0 ] || [ "$_rc_chain_2" -ne 0 ]; then',
+                '    echo "ERROR: parallel lambda chains failed (chain_to_1 rc=$_rc_chain_1, chain_to_0 rc=$_rc_chain_2)"',
+                "    exit 1",
+                "fi",
+                "",
+            ]
+        )
+        return "\n".join(lines)
+
     def write_runfile(self, writedir, file_list):
         if self.cluster in ("LOCAL", "LOCALP"):
             self._write_local_runfile(writedir, file_list)
@@ -1867,6 +1995,14 @@ class QligFEP:
                 if outline.strip().startswith("#SBATCH --mem-per-cpu=512") and self.cluster == "CSB":
                     continue
                 outfile.write(outline)
+                if (
+                    line.strip() == "#SBATCH --ntasks-per-node=NTASKS"
+                    and getattr(self, "parallel_chains", False)
+                    and self.start == "0.5"
+                    and not use_mpi
+                    and "--cpus-per-task" not in replacements.get("TIME", "")
+                ):
+                    outfile.write("#SBATCH --cpus-per-task=2\n")
                 if line.strip() == "#EQ_FILES":
                     for line in EQ_files:
                         file_base = Path(line).stem
@@ -1879,13 +2015,21 @@ class QligFEP:
                             outfile.write(f"{mpirun} {file_base}.inp > {file_base}.log\n")
 
                     elif self.start == "0.5":
-                        outfile.write(f"{mpirun} md_0500_0500.inp > md_0500_0500.log\n\n")
-                        for md1, md2 in zip_longest(md_1, md_2):
-                            if md1 is not None:
-                                outfile.write(f"{mpirun} {md1[:-4]}.inp > {md1[:-4]}.log\n")
-                            if md2 is not None:
-                                outfile.write(f"{mpirun} {md2[:-4]}.inp > {md2[:-4]}.log\n")
-                            outfile.write("\n")
+                        if getattr(self, "parallel_chains", False):
+                            default_ntasks = int(replacements.get("NTASKS", "1") or 1)
+                            outfile.write(
+                                self._format_parallel_05_block(
+                                    md_1, md_2, mpirun, use_mpi, default_ntasks
+                                )
+                            )
+                        else:
+                            outfile.write(f"{mpirun} md_0500_0500.inp > md_0500_0500.log\n\n")
+                            for md1, md2 in zip_longest(md_1, md_2):
+                                if md1 is not None:
+                                    outfile.write(f"{mpirun} {md1[:-4]}.inp > {md1[:-4]}.log\n")
+                                if md2 is not None:
+                                    outfile.write(f"{mpirun} {md2[:-4]}.inp > {md2[:-4]}.log\n")
+                                outfile.write("\n")
                 if line.strip() == "#CLEANUP" and self.to_clean is not None:
                     replacements["CLEANUP"] = "#Cleaned {} files\n".format(" ".join(self.to_clean))
                     outline = replace(line, replacements)

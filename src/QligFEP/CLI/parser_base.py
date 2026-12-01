@@ -84,6 +84,17 @@ def parse_arguments(program: str, argv: list[str] | None = None) -> argparse.Nam
         help="Starting FEP in the middle or endpoint. Defaults to 0.5.",
     )
     parser.add_argument(
+        "--parallel-chains",
+        dest="parallel_chains",
+        action="store_true",
+        default=False,
+        help=(
+            "When --start 0.5, run the lambda->1 and lambda->0 chains concurrently after "
+            "md_0500_0500 (default: off). Statistically equivalent to sequential chains; "
+            "bitwise identical only when per-chain rank count is unchanged."
+        ),
+    )
+    parser.add_argument(
         "-T",
         "--temperature",
         dest="temperature",
