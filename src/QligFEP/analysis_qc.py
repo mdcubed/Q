@@ -1041,3 +1041,349 @@ def solve_cycle_closure_mle(
         "total_chi2": float(sum(c["chi2"] for c in components)),
         "total_dof": int(sum(c["dof"] for c in components)),
     }
+
+
+def _sfc_spanning_tree_init(
+    n_v: int,
+    comp_edges: Sequence[Mapping[str, Any]],
+    node_idx: Mapping[str, int],
+    y: np.ndarray,
+    sigmas: np.ndarray,
+    root: int = 0,
+) -> np.ndarray:
+    """Initialize node free energies along a minimum-variance spanning tree."""
+    parent = list(range(n_v))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    tree_adj: list[list[tuple[int, float]]] = [[] for _ in range(n_v)]
+    for e_idx in np.argsort(sigmas):
+        e = comp_edges[int(e_idx)]
+        u = node_idx[e["from"]]
+        v = node_idx[e["to"]]
+        ru, rv = find(u), find(v)
+        if ru != rv:
+            parent[ru] = rv
+            dy = float(y[int(e_idx)])
+            tree_adj[u].append((v, dy))
+            tree_adj[v].append((u, -dy))
+
+    g0 = np.zeros(n_v, dtype=float)
+    seen = {root}
+    queue = deque([root])
+    while queue:
+        u = queue.popleft()
+        for v, dy in tree_adj[u]:
+            if v not in seen:
+                seen.add(v)
+                g0[v] = g0[u] + dy
+                queue.append(v)
+    return g0
+
+
+def _sfc_sequential_solve(
+    n_v: int,
+    incident: Sequence[Sequence[tuple[int, float, int, float]]],
+    sum_w: np.ndarray,
+    Y: np.ndarray,
+    g_init: np.ndarray,
+    pin_node: int,
+    rng: np.random.Generator,
+    *,
+    max_sweeps: int = 2000,
+    tol: float = 1e-10,
+    omega: float = 1.25,
+) -> np.ndarray:
+    """Solve weighted cycle-closure via stochastic-order sequential relaxation (SFC)."""
+    n_batch = Y.shape[0]
+    G = np.broadcast_to(g_init[None, :], (n_batch, n_v)).copy()
+    G[:, pin_node] = 0.0
+    free_nodes = [u for u in range(n_v) if u != pin_node]
+    if not free_nodes:
+        return G
+
+    for sweep in range(max_sweeps):
+        max_delta = 0.0
+        # Sequential random-order coordinate updates across free nodes
+        perm = free_nodes if len(free_nodes) == 1 else list(rng.permutation(free_nodes))
+        # Decay SOR relaxation gently if close, otherwise fast sweep
+        w_rel = omega if sweep < max_sweeps // 2 else 1.0
+        for u in perm:
+            acc = np.zeros(n_batch, dtype=float)
+            for nbr, sign, e_idx, w_e in incident[u]:
+                acc += w_e * (G[:, nbr] - sign * Y[:, e_idx])
+            target = acc / sum_w[u]
+            new_val = (1.0 - w_rel) * G[:, u] + w_rel * target
+            diff = float(np.max(np.abs(new_val - G[:, u])))
+            if diff > max_delta:
+                max_delta = diff
+            G[:, u] = new_val
+        if max_delta < tol:
+            break
+    return G
+
+
+def solve_cycle_closure_sfc(
+    edges_or_data: Sequence[Mapping[str, Any]] | Mapping[str, Any],
+    *,
+    anchors: Mapping[str, float] | None = None,
+    active_edges: Iterable[str] | None = None,
+    active_nodes: Iterable[str] | None = None,
+    method: str = "ddGbar",
+    default_sem: float = 0.5,
+    min_sem: float = 1e-3,
+    n_samples: int = 1000,
+    seed: int = 42,
+    max_sweeps: int = 2000,
+    tol: float = 1e-10,
+) -> dict[str, Any]:
+    """Solve Sequential/Stochastic Free-energy Cycle-closure (SFC; Liu 2025).
+
+    Uses minimum-variance spanning-tree initialization followed by randomized-order
+    sequential edge/node relaxation to enforce exact cycle closure, and stochastic
+    edge-perturbation sampling (when ``n_samples > 0``) to propagate node and edge
+    uncertainties without inverting dense Laplacian matrices.
+
+    Returns the exact same schema as :func:`solve_cycle_closure_mle`, plus
+    ``"method": "sfc"``.
+    """
+    edge_records = _normalize_ccc_edges(
+        edges_or_data,
+        method=method,
+        active_edges=active_edges,
+        active_nodes=active_nodes,
+    )
+    anchor_map: dict[str, float] = (
+        {str(k): float(v) for k, v in anchors.items() if v is not None and np.isfinite(v)}
+        if anchors
+        else {}
+    )
+
+    active_records = [e for e in edge_records if e["active"]]
+    adj: dict[str, list[dict[str, Any]]] = {}
+    for e in active_records:
+        adj.setdefault(e["from"], []).append(e)
+        adj.setdefault(e["to"], []).append(e)
+
+    all_nodes: set[str] = set(anchor_map)
+    for e in edge_records:
+        if active_nodes is None or e["from"] in active_nodes:
+            all_nodes.add(e["from"])
+        if active_nodes is None or e["to"] in active_nodes:
+            all_nodes.add(e["to"])
+
+    rng = np.random.default_rng(seed)
+    visited: set[str] = set()
+    components: list[dict[str, Any]] = []
+    node_results: dict[str, dict[str, Any]] = {}
+    node_covariance: dict[str, dict[str, float]] = {}
+    corrected_edge_map: dict[int, tuple[float | None, float | None, float | None]] = {}
+    active_index_by_id = {id(e): i for i, e in enumerate(edge_records)}
+
+    for seed_node in sorted(all_nodes):
+        if seed_node in visited:
+            continue
+        comp_nodes: list[str] = []
+        queue = deque([seed_node])
+        visited.add(seed_node)
+        while queue:
+            u = queue.popleft()
+            comp_nodes.append(u)
+            for e in adj.get(u, []):
+                nbr = e["to"] if e["from"] == u else e["from"]
+                if nbr not in visited:
+                    visited.add(nbr)
+                    queue.append(nbr)
+        comp_nodes.sort()
+        node_idx = {n: i for i, n in enumerate(comp_nodes)}
+        comp_edges = [e for e in active_records if e["from"] in node_idx and e["to"] in node_idx]
+        comp_anchors = [n for n in comp_nodes if n in anchor_map]
+        comp_id = len(components)
+
+        if not comp_edges:
+            n0 = comp_nodes[0]
+            is_anc = n0 in anchor_map
+            dg0 = anchor_map[n0] if is_anc else 0.0
+            node_results[n0] = {
+                "dg": float(dg0),
+                "sem": 0.0 if is_anc else None,
+                "component": comp_id,
+                "anchored": is_anc,
+                "n_edges": 0,
+            }
+            if is_anc:
+                node_covariance[n0] = {n0: 0.0}
+            components.append(
+                {
+                    "component": comp_id,
+                    "nodes": comp_nodes,
+                    "n_edges": 0,
+                    "anchors": comp_anchors,
+                    "anchored": is_anc,
+                    "chi2": 0.0,
+                    "dof": 0,
+                    "cov_nodes": [[0.0]] if is_anc else None,
+                    "trace_cov": 0.0 if is_anc else None,
+                }
+            )
+            continue
+
+        m = len(comp_edges)
+        n_v = len(comp_nodes)
+        y = np.zeros(m, dtype=float)
+        sigmas = np.zeros(m, dtype=float)
+        incident: list[list[tuple[int, float, int, float]]] = [[] for _ in range(n_v)]
+        sum_w = np.zeros(n_v, dtype=float)
+
+        for row, e in enumerate(comp_edges):
+            u = node_idx[e["from"]]
+            v = node_idx[e["to"]]
+            y[row] = float(e["ddg"])
+            sigma = e["sem"] if e["sem"] is not None else default_sem
+            sigmas[row] = max(float(sigma), float(min_sem))
+            w_e = 1.0 / (sigmas[row] ** 2)
+            # Edge u -> v enforces g[v] - g[u] = y_e
+            incident[u].append((v, +1.0, row, w_e))
+            incident[v].append((u, -1.0, row, w_e))
+            sum_w[u] += w_e
+            sum_w[v] += w_e
+
+        weights = 1.0 / (sigmas**2)
+        pin_node = node_idx[comp_anchors[0]] if comp_anchors else 0
+        g_init = _sfc_spanning_tree_init(n_v, comp_edges, node_idx, y, sigmas, root=pin_node)
+        g_raw = _sfc_sequential_solve(
+            n_v,
+            incident,
+            sum_w,
+            y[None, :],
+            g_init,
+            pin_node,
+            rng,
+            max_sweeps=max_sweeps,
+            tol=tol,
+        )[0]
+
+        if comp_anchors:
+            anchor_target = float(np.mean([anchor_map[a] for a in comp_anchors]))
+            gauge_vec = np.zeros(n_v, dtype=float)
+            for a in comp_anchors:
+                gauge_vec[node_idx[a]] = 1.0 / float(len(comp_anchors))
+            shift = anchor_target - float(gauge_vec @ g_raw)
+            anchored = True
+        else:
+            anchor_target = 0.0
+            gauge_vec = np.full(n_v, 1.0 / float(n_v), dtype=float)
+            shift = -float(gauge_vec @ g_raw)
+            anchored = False
+
+        g_hat = g_raw + shift
+
+        if int(n_samples) >= 2:
+            Y_mc = y[None, :] + rng.normal(0.0, 1.0, size=(int(n_samples), m)) * sigmas[None, :]
+            G_mc_raw = _sfc_sequential_solve(
+                n_v,
+                incident,
+                sum_w,
+                Y_mc,
+                g_raw,
+                pin_node,
+                rng,
+                max_sweeps=max_sweeps,
+                tol=tol,
+            )
+            mc_shifts = anchor_target - (G_mc_raw @ gauge_vec)
+            G_mc = G_mc_raw + mc_shifts[:, None]
+            cov_nodes = np.cov(G_mc, rowvar=False, ddof=1)
+            cov_nodes = np.atleast_2d(np.asarray(cov_nodes, dtype=float))
+            cov_nodes = 0.5 * (cov_nodes + cov_nodes.T)
+        else:
+            # Deterministic Laplacian-pseudoinverse covariance fallback when n_samples == 0
+            A = np.zeros((m, n_v), dtype=float)
+            for row, e in enumerate(comp_edges):
+                A[row, node_idx[e["from"]]] = -1.0
+                A[row, node_idx[e["to"]]] = +1.0
+            lap_pinv = np.linalg.pinv(A.T @ (weights[:, None] * A), rcond=1e-12)
+            proj = np.eye(n_v, dtype=float) - np.outer(np.ones(n_v, dtype=float), gauge_vec)
+            cov_nodes = 0.5 * ((proj @ lap_pinv @ proj.T) + (proj @ lap_pinv @ proj.T).T)
+
+        if len(comp_anchors) == 1:
+            a_i = node_idx[comp_anchors[0]]
+            cov_nodes[a_i, :] = 0.0
+            cov_nodes[:, a_i] = 0.0
+
+        trace_cov = float(np.trace(cov_nodes))
+        for i_u, u_name in enumerate(comp_nodes):
+            node_covariance[u_name] = {
+                v_name: float(cov_nodes[i_u, i_v])
+                for i_v, v_name in enumerate(comp_nodes)
+            }
+
+        pred_edges = np.array(
+            [g_hat[node_idx[e["to"]]] - g_hat[node_idx[e["from"]]] for e in comp_edges],
+            dtype=float,
+        )
+        residuals = pred_edges - y
+        chi2 = float(np.sum(weights * (residuals**2)))
+        dof = max(0, m - (n_v - 1))
+
+        for n in comp_nodes:
+            i = node_idx[n]
+            var_i = max(0.0, float(cov_nodes[i, i]))
+            node_results[n] = {
+                "dg": float(g_hat[i]),
+                "sem": float(np.sqrt(var_i)),
+                "component": comp_id,
+                "anchored": anchored,
+                "n_edges": len(adj.get(n, [])),
+            }
+
+        for row, e in enumerate(comp_edges):
+            i_u = node_idx[e["from"]]
+            i_v = node_idx[e["to"]]
+            ddg_ccc = float(g_hat[i_v] - g_hat[i_u])
+            var_e = max(0.0, float(cov_nodes[i_v, i_v] + cov_nodes[i_u, i_u] - 2.0 * cov_nodes[i_u, i_v]))
+            sem_ccc = float(np.sqrt(var_e))
+            residual = ddg_ccc - float(e["ddg"])
+            corrected_edge_map[active_index_by_id[id(e)]] = (ddg_ccc, sem_ccc, residual)
+
+        components.append(
+            {
+                "component": comp_id,
+                "nodes": comp_nodes,
+                "n_edges": m,
+                "anchors": comp_anchors,
+                "anchored": anchored,
+                "chi2": chi2,
+                "dof": dof,
+                "cov_nodes": cov_nodes.tolist(),
+                "trace_cov": trace_cov,
+            }
+        )
+
+    out_edges: list[dict[str, Any]] = []
+    for idx, e in enumerate(edge_records):
+        ddg_ccc, sem_ccc, residual = corrected_edge_map.get(idx, (None, None, None))
+        out_edges.append(
+            {
+                **e,
+                "ddg_ccc": ddg_ccc,
+                "sem_ccc": sem_ccc,
+                "residual": residual,
+            }
+        )
+
+    trace_vals = [c["trace_cov"] for c in components if c["trace_cov"] is not None]
+    return {
+        "method": "sfc",
+        "nodes": node_results,
+        "edges": out_edges,
+        "components": components,
+        "node_covariance": node_covariance,
+        "trace_cov": float(sum(trace_vals)) if trace_vals else None,
+        "total_chi2": float(sum(c["chi2"] for c in components)),
+        "total_dof": int(sum(c["dof"] for c in components)),
+    }
