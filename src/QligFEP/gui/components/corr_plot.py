@@ -32,11 +32,35 @@ ESTIMATOR_FIELD_MAP = {
 }
 
 
-def _stat_metric(name: str, y_true: np.ndarray, y_pred: np.ndarray) -> float:
+def _mcc_metric(y_true: np.ndarray, y_pred: np.ndarray, cutoff: float = 0.0) -> float:
+    """Matthews correlation coefficient using ``val <= cutoff`` as positive class."""
+    if len(y_true) < 2:
+        return float("nan")
+    t_pos = y_true <= cutoff
+    p_pos = y_pred <= cutoff
+    tp = int(np.sum(t_pos & p_pos))
+    tn = int(np.sum((~t_pos) & (~p_pos)))
+    fp = int(np.sum((~t_pos) & p_pos))
+    fn = int(np.sum(t_pos & (~p_pos)))
+    denom = math.sqrt(float((tp + fp) * (tp + fn) * (tn + fp) * (tn + fn)))
+    if denom <= 0.0:
+        return float("nan")
+    return float((tp * tn - fp * fn) / denom)
+
+
+def _stat_metric(name: str, y_true: np.ndarray, y_pred: np.ndarray, *, mcc_cutoff: float = 0.0) -> float:
     if name == "RMSE":
         return float(np.sqrt(np.mean((y_true - y_pred) ** 2)))
     if name == "MUE":
         return float(np.mean(np.abs(y_true - y_pred)))
+    if name == "MUE_CENTERED":
+        offset = float(np.mean(y_pred - y_true))
+        return float(np.mean(np.abs((y_pred - offset) - y_true)))
+    if name == "PEARSON_R":
+        if len(y_true) < 2 or np.std(y_true) < 1e-12 or np.std(y_pred) < 1e-12:
+            return float("nan")
+        res = pearsonr(y_true, y_pred)[0]
+        return float(res) if np.isfinite(res) else float("nan")
     if name == "KTAU":
         res = kendalltau(y_true, y_pred)[0]
         return float(res) if np.isfinite(res) else float("nan")
@@ -48,18 +72,107 @@ def _stat_metric(name: str, y_true: np.ndarray, y_pred: np.ndarray) -> float:
             return float("nan")
         r = pearsonr(y_true, y_pred)[0]
         return float(r * r) if np.isfinite(r) else float("nan")
+    if name == "MCC":
+        return _mcc_metric(y_true, y_pred, cutoff=mcc_cutoff)
+    if name == "WITHIN_1KCAL":
+        return float(100.0 * np.mean(np.abs(y_true - y_pred) <= 1.0))
+    if name == "WITHIN_2KCAL":
+        return float(100.0 * np.mean(np.abs(y_true - y_pred) <= 2.0))
     raise ValueError("Unsupported correlation statistic: " + repr(name))
+
+
+def _try_upstream_benchmark_metrics(
+    yt: np.ndarray,
+    yp: np.ndarray,
+    *,
+    nbootstrap: int,
+    ci: float,
+    rng_seed: int,
+    mcc_cutoff: float,
+) -> Optional[Dict[str, Any]]:
+    """Delegate to ``QligFEP.benchmark_metrics`` (Track F2) when available."""
+    try:
+        import importlib
+
+        bm = importlib.import_module("QligFEP.benchmark_metrics")
+    except ImportError:
+        return None
+
+    fn = (
+        getattr(bm, "compute_benchmark_metrics", None)
+        or getattr(bm, "benchmark_metrics", None)
+        or getattr(bm, "evaluate_metrics", None)
+    )
+    if fn is None:
+        return None
+    try:
+        raw = fn(yt, yp, n_bootstrap=int(nbootstrap), seed=int(rng_seed), ci=float(ci), mcc_cutoff=float(mcc_cutoff))
+    except TypeError:
+        try:
+            raw = fn(yt, yp, n_bootstrap=int(nbootstrap), seed=int(rng_seed))
+        except Exception:
+            return None
+    except Exception:
+        return None
+    if not isinstance(raw, dict):
+        return None
+
+    alias_map = {
+        "RMSE": ("rmse", "RMSE"),
+        "MUE": ("mue", "MUE"),
+        "MUE_CENTERED": ("mue_centered", "MUE_CENTERED"),
+        "R2": ("r2", "R2"),
+        "PEARSON_R": ("pearson_r", "r", "PEARSON_R"),
+        "KTAU": ("kendall_tau", "tau", "KTAU"),
+        "SPEARMAN": ("spearman_rho", "rho", "SPEARMAN"),
+        "MCC": ("mcc", "MCC"),
+        "WITHIN_1KCAL": ("within_1kcal", "pct_within_1kcal", "WITHIN_1KCAL"),
+        "WITHIN_2KCAL": ("within_2kcal", "pct_within_2kcal", "WITHIN_2KCAL"),
+    }
+    metrics_dict = raw.get("metrics") if isinstance(raw.get("metrics"), dict) else raw
+    out: Dict[str, Any] = {"n": int(len(yt)), "source": "QligFEP.benchmark_metrics"}
+    for dest_key, candidates in alias_map.items():
+        matched_key = None
+        val = None
+        for ckey in candidates:
+            if ckey in metrics_dict:
+                matched_key = ckey
+                val = metrics_dict[ckey]
+                break
+        if isinstance(val, dict):
+            est = val.get("value", val.get("mle", val.get("point")))
+            lo = val.get("ci_low", val.get("low", val.get("ci_lower")))
+            hi = val.get("ci_high", val.get("high", val.get("ci_upper")))
+            if (
+                dest_key in ("WITHIN_1KCAL", "WITHIN_2KCAL")
+                and est is not None
+                and float(est) <= 1.0
+                and (matched_key in ("within_1kcal", "within_2kcal") or (hi is not None and float(hi) <= 1.0))
+            ):
+                # Normalize fraction [0, 1] -> percentage [0, 100] when F2 emits fractional proportions
+                est = float(est) * 100.0
+                lo = float(lo) * 100.0 if lo is not None else None
+                hi = float(hi) * 100.0 if hi is not None else None
+            out[dest_key] = {
+                "mle": float(est) if est is not None and math.isfinite(float(est)) else None,
+                "low": float(lo) if lo is not None and math.isfinite(float(lo)) else None,
+                "high": float(hi) if hi is not None and math.isfinite(float(hi)) else None,
+            }
+    if all(k in out for k in ("RMSE", "MUE", "KTAU", "SPEARMAN", "R2")):
+        return out
+    return None
 
 
 def compute_correlation_kpis(
     y_true: Sequence[float],
     y_pred: Sequence[float],
     *,
-    nbootstrap: int = 500,
+    nbootstrap: int = 1000,
     ci: float = 0.95,
-    rng_seed: int = 12345,
+    rng_seed: int = 42,
+    mcc_cutoff: float = 0.0,
 ) -> Dict[str, Any]:
-    """Compute RMSE, MUE, Kendall τ, Spearman ρ, and R² with bootstrap 95% CIs."""
+    """Compute RMSE, MUE, R², r, Kendall τ, Spearman ρ, MCC, and %<=1/2 kcal/mol with bootstrap 95% CIs."""
     yt = np.asarray(y_true, dtype=float)
     yp = np.asarray(y_pred, dtype=float)
     mask = np.isfinite(yt) & np.isfinite(yp)
@@ -67,22 +180,46 @@ def compute_correlation_kpis(
     yp = yp[mask]
     n = len(yt)
 
-    metric_names = ("RMSE", "MUE", "KTAU", "SPEARMAN", "R2")
+    metric_names = (
+        "RMSE",
+        "MUE",
+        "MUE_CENTERED",
+        "R2",
+        "PEARSON_R",
+        "KTAU",
+        "SPEARMAN",
+        "MCC",
+        "WITHIN_1KCAL",
+        "WITHIN_2KCAL",
+    )
     if n < 2:
         return {
             "n": n,
             **{m: {"mle": None, "low": None, "high": None} for m in metric_names},
         }
 
+    upstream = _try_upstream_benchmark_metrics(
+        yt, yp, nbootstrap=nbootstrap, ci=ci, rng_seed=rng_seed, mcc_cutoff=mcc_cutoff
+    )
+    if upstream is not None:
+        for m in metric_names:
+            if m not in upstream:
+                mle = _stat_metric(m, yt, yp, mcc_cutoff=mcc_cutoff)
+                upstream[m] = {"mle": float(mle) if math.isfinite(mle) else None, "low": None, "high": None}
+        return upstream
+
     rng = np.random.default_rng(rng_seed)
     low_q = (1.0 - ci) / 2.0
     high_q = 1.0 - low_q
-    out = {"n": int(n)}  # type: Dict[str, Any]
+    out = {"n": int(n), "source": "fallback"}  # type: Dict[str, Any]
 
     indices = rng.integers(0, n, size=(int(nbootstrap), n))
     for m in metric_names:
-        mle = _stat_metric(m, yt, yp)
-        samples = np.array([_stat_metric(m, yt[row], yp[row]) for row in indices], dtype=float)
+        mle = _stat_metric(m, yt, yp, mcc_cutoff=mcc_cutoff)
+        samples = np.array(
+            [_stat_metric(m, yt[row], yp[row], mcc_cutoff=mcc_cutoff) for row in indices],
+            dtype=float,
+        )
         finite = samples[np.isfinite(samples)]
         if finite.size == 0 or not math.isfinite(mle):
             out[m] = {"mle": None, "low": None, "high": None}
@@ -681,6 +818,15 @@ def format_kpi_cards(kpis: Dict[str, Any], *, html: Any = None) -> List[Any]:
         ("SPEARMAN", "Spearman \u03c1", ""),
         ("R2", "R\u00b2", ""),
     ]
+    extended_specs = [
+        ("PEARSON_R", "Pearson r", ""),
+        ("MCC", "MCC", ""),
+        ("WITHIN_1KCAL", "\u2264 1 kcal/mol", "%"),
+        ("WITHIN_2KCAL", "\u2264 2 kcal/mol", "%"),
+    ]
+    for ext in extended_specs:
+        if ext[0] in kpis:
+            specs.append(ext)
     n_txt = "N = {0}".format(kpis.get("n", 0))
     cards = []
     for key, label, unit in specs:

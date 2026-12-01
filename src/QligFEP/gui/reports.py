@@ -7,7 +7,9 @@ Generates:
    palette ``#202B3E #0167A8 #028E99 #C13536 #EA6302 #9D4489 #8F9816 #8C97A9`` — never navy/gold).
 """
 
+import csv
 import html as _html
+import io
 import json
 import math
 from copy import deepcopy
@@ -247,6 +249,190 @@ def _write_optional(output_path: Optional[Union[str, Path]], text: str) -> None:
         out.write_text(text, encoding="utf-8")
 
 
+_BENCHMARK_METRIC_ROWS = (
+    ("MUE", "MUE (kcal/mol)", 2),
+    ("RMSE", "RMSE (kcal/mol)", 2),
+    ("MUE_CENTERED", "MUE centered (kcal/mol)", 2),
+    ("R2", "R\u00b2", 3),
+    ("PEARSON_R", "Pearson r", 3),
+    ("KTAU", "Kendall \u03c4", 3),
+    ("SPEARMAN", "Spearman \u03c1", 3),
+    ("MCC", "MCC", 3),
+    ("WITHIN_1KCAL", "\u2264 1 kcal/mol (%)", 1),
+    ("WITHIN_2KCAL", "\u2264 2 kcal/mol (%)", 1),
+)
+
+
+def compute_benchmark_metrics_summary(
+    y_true: Sequence[float],
+    y_pred: Sequence[float],
+    *,
+    n_bootstrap: int = 1000,
+    seed: int = 42,
+    mcc_cutoff: float = 0.0,
+) -> Dict[str, Any]:
+    """Compute 1,000-bootstrap 95% CIs via ``QligFEP.benchmark_metrics`` or fallback."""
+    from .components.corr_plot import compute_correlation_kpis
+
+    return compute_correlation_kpis(
+        y_true,
+        y_pred,
+        nbootstrap=n_bootstrap,
+        ci=0.95,
+        rng_seed=seed,
+        mcc_cutoff=mcc_cutoff,
+    )
+
+
+def _render_benchmark_metrics_card(
+    y_true: Sequence[float],
+    y_pred: Sequence[float],
+    *,
+    heading: str = "Benchmark Statistics (1,000-Bootstrap 95% CI)",
+) -> str:
+    """Return an HTML card summarizing benchmark metrics with 95% CIs, or ``""`` if N < 2."""
+    kpis = compute_benchmark_metrics_summary(y_true, y_pred)
+    n = int(kpis.get("n") or 0)
+    if n < 2:
+        return ""
+    rows_html: List[str] = []
+    for key, label, dec in _BENCHMARK_METRIC_ROWS:
+        entry = kpis.get(key) or {}
+        mle = entry.get("mle")
+        lo = entry.get("low")
+        hi = entry.get("high")
+        if mle is None:
+            val_str = "\u2014"
+            ci_str = "\u2014"
+        else:
+            val_str = _fmt_num(mle, dec)
+            ci_str = f"[{_fmt_num(lo, dec)}, {_fmt_num(hi, dec)}]" if lo is not None and hi is not None else "\u2014"
+        rows_html.append(
+            "<tr>"
+            f"<td>{_html.escape(label)}</td>"
+            f'<td class="num">{_html.escape(val_str)}</td>'
+            f'<td class="num">{_html.escape(ci_str)}</td>'
+            "</tr>"
+        )
+    return (
+        f'<div class="md3-card"><h3>{_html.escape(heading)} (N = {n})</h3>'
+        '<table class="md3-report-table"><thead><tr>'
+        '<th>Metric</th><th class="num">Point Estimate</th><th class="num">95% CI</th>'
+        "</tr></thead><tbody>"
+        + "".join(rows_html)
+        + "</tbody></table></div>"
+    )
+
+
+def _extract_workflow_pairs(
+    workflow: str,
+    project_data: Mapping[str, Any],
+) -> Tuple[List[Dict[str, Any]], List[float], List[float]]:
+    """Extract standardized ``(rows, y_true, y_pred)`` pairs for CSV/HTML benchmark reporting."""
+    wf = str(workflow).strip().lower()
+    rows: List[Dict[str, Any]] = []
+    yt: List[float] = []
+    yp: List[float] = []
+    if wf == "qligfep":
+        for e in project_data.get("edges") or []:
+            if e.get("active") is False:
+                continue
+            pred = e.get("ddg_ccc") if e.get("ddg_ccc") is not None else e.get("ddg_bar")
+            exp = e.get("ddg_exp")
+            sem = e.get("ddg_ccc_sem") if e.get("ddg_ccc") is not None else e.get("ddg_bar_sem")
+            rows.append(
+                {
+                    "id": str(e.get("edge_id") or f"{e.get('from', '')}->{e.get('to', '')}"),
+                    "calc_kcal": pred,
+                    "sem_kcal": sem,
+                    "exp_kcal": exp,
+                    "grade": e.get("grade", ""),
+                }
+            )
+            if pred is not None and exp is not None and math.isfinite(float(pred)) and math.isfinite(float(exp)):
+                yt.append(float(exp))
+                yp.append(float(pred))
+    elif wf == "qresfep":
+        for r in project_data.get("triage_rows") or project_data.get("triage") or project_data.get("mutations") or []:
+            pred = r.get("ddg")
+            exp = r.get("exp_ddg")
+            rows.append(
+                {
+                    "id": str(r.get("mutation", "")),
+                    "calc_kcal": pred,
+                    "sem_kcal": r.get("ddg_sem"),
+                    "exp_kcal": exp,
+                    "grade": r.get("status") or r.get("grade") or "",
+                }
+            )
+            if pred is not None and exp is not None and math.isfinite(float(pred)) and math.isfinite(float(exp)):
+                yt.append(float(exp))
+                yp.append(float(pred))
+    elif wf in ("qabfe", "qabfe_batch"):
+        for t in project_data.get("targets") or []:
+            pred = t.get("dg_calc_kcal")
+            exp = t.get("dg_exp_kcal")
+            rows.append(
+                {
+                    "id": str(t.get("name", "")),
+                    "calc_kcal": pred,
+                    "sem_kcal": t.get("sem_kcal"),
+                    "exp_kcal": exp,
+                    "grade": t.get("grade", ""),
+                }
+            )
+            if pred is not None and exp is not None and math.isfinite(float(pred)) and math.isfinite(float(exp)):
+                yt.append(float(exp))
+                yp.append(float(pred))
+    return rows, yt, yp
+
+
+def export_benchmark_csv(
+    workflow: str,
+    project_data: Mapping[str, Any],
+    *,
+    output_path: Optional[Union[str, Path]] = None,
+    n_bootstrap: int = 1000,
+    seed: int = 42,
+) -> str:
+    """Export per-entry predictions + 1,000-bootstrap benchmark summary CSV across all 3 workflows."""
+    rows, yt, yp = _extract_workflow_pairs(workflow, project_data)
+    kpis = compute_benchmark_metrics_summary(yt, yp, n_bootstrap=n_bootstrap, seed=seed)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["section", "id_or_metric", "calc_or_mle", "sem_or_ci_low", "exp_or_ci_high", "grade_or_n"])
+    for r in rows:
+        writer.writerow(
+            [
+                "item",
+                r["id"],
+                "" if r["calc_kcal"] is None else f"{float(r['calc_kcal']):.4f}",
+                "" if r["sem_kcal"] is None else f"{float(r['sem_kcal']):.4f}",
+                "" if r["exp_kcal"] is None else f"{float(r['exp_kcal']):.4f}",
+                r["grade"],
+            ]
+        )
+    for key, label, dec in _BENCHMARK_METRIC_ROWS:
+        entry = kpis.get(key) or {}
+        mle = entry.get("mle")
+        lo = entry.get("low")
+        hi = entry.get("high")
+        writer.writerow(
+            [
+                "metric",
+                key,
+                "" if mle is None else f"{float(mle):.{dec}f}",
+                "" if lo is None else f"{float(lo):.{dec}f}",
+                "" if hi is None else f"{float(hi):.{dec}f}",
+                str(kpis.get("n", 0)),
+            ]
+        )
+    csv_text = buf.getvalue()
+    _write_optional(output_path, csv_text)
+    return csv_text
+
+
 def generate_qligfep_report(
     project_data: Mapping[str, Any],
     *,
@@ -317,6 +503,8 @@ def generate_qligfep_report(
         + "</tbody></table></div>"
     )
     chart_card = f'<div class="md3-card"><h3>Calculated \u0394\u0394G Overview</h3>{svg_chart}</div>'
+    _, yt_pairs, yp_pairs = _extract_workflow_pairs("qligfep", project_data)
+    bench_card = _render_benchmark_metrics_card(yt_pairs, yp_pairs)
 
     html_doc = _render_report_shell(
         title=title,
@@ -325,7 +513,7 @@ def generate_qligfep_report(
         theme=theme,
         project_root=str(project_data.get("project_root", "")),
         kpis_html=kpis,
-        body_html=chart_card + table_html,
+        body_html=bench_card + chart_card + table_html,
     )
     _write_optional(output_path, html_doc)
     return html_doc
@@ -398,6 +586,8 @@ def generate_qresfep_report(
         + "</tbody></table></div>"
     )
     chart_card = f'<div class="md3-card"><h3>Mutation \u0394\u0394G Profile</h3>{svg_chart}</div>'
+    _, yt_pairs, yp_pairs = _extract_workflow_pairs("qresfep", project_data)
+    bench_card = _render_benchmark_metrics_card(yt_pairs, yp_pairs)
 
     html_doc = _render_report_shell(
         title=title,
@@ -406,7 +596,7 @@ def generate_qresfep_report(
         theme=theme,
         project_root=str(project_data.get("project_root", "")),
         kpis_html=kpis,
-        body_html=chart_card + table_html,
+        body_html=bench_card + chart_card + table_html,
     )
     _write_optional(output_path, html_doc)
     return html_doc
@@ -455,9 +645,12 @@ def generate_qabfe_report(
                 f"<td>{badge}</td>"
                 "</tr>"
             )
+        _, yt_pairs, yp_pairs = _extract_workflow_pairs("qabfe_batch", project_data)
+        bench_card = _render_benchmark_metrics_card(yt_pairs, yp_pairs)
         body_html = (
-            f'<div class="md3-card"><h3>Batch \u0394G Summary</h3>{svg_chart}</div>'
-            '<div class="md3-card"><h3>Batch Ligand Table</h3>'
+            bench_card
+            + f'<div class="md3-card"><h3>Batch \u0394G Summary</h3>{svg_chart}</div>'
+            + '<div class="md3-card"><h3>Batch Ligand Table</h3>'
             '<table class="md3-report-table"><thead><tr>'
             '<th>Ligand</th><th>Protocol</th><th class="num md3-greek">\u0394G_calc</th>'
             '<th class="num">SEM</th><th class="num md3-greek">\u0394G_exp</th>'
@@ -887,6 +1080,8 @@ __all__ = [
     "MD3_PUB_BG",
     "MD3_PUB_FONT",
     "MD3_PUB_INK",
+    "compute_benchmark_metrics_summary",
+    "export_benchmark_csv",
     "export_publication_figure_bundle",
     "export_workflow_publication_bundle",
     "generate_convergence_report",

@@ -29,6 +29,8 @@ from ..tabs.cluster_tab import get_all_profiles
 LOW_OVERLAP_THRESHOLD = 0.03
 COLLINEAR_MIN_ANGLE_DEG = 20.0
 _DEFAULT_APBS_BIN = "/projects/ilfgrid/apps/pymol/bin/apbs"
+QABFE_FORCE_FIELDS: Tuple[str, ...] = ("AMBER14sb", "OPLS2015", "OPLS2005", "OPLSAAM", "CHARMM36")
+QABFE_FORCE_FIELD: str = QABFE_FORCE_FIELDS[0]
 
 
 def _default_windows(n: int) -> List[float]:
@@ -282,6 +284,15 @@ def build_qabfe_config(
     thermostat = params.get("thermostat") or None
     tau_t_raw = params.get("tau_t")
     tau_t = float(tau_t_raw) if tau_t_raw not in (None, "") else None
+    if timestep == "4fs":
+        if hmr_mass <= 0.0:
+            hmr_mass = 3.024
+        if thermostat is None:
+            thermostat = "csvr"
+        if thermostat == "csvr" and tau_t is None:
+            tau_t = 100.0
+    elif thermostat == "csvr" and tau_t is None:
+        tau_t = 100.0
     interval_non_bond_raw = params.get("interval_non_bond")
     interval_non_bond = int(interval_non_bond_raw) if interval_non_bond_raw not in (None, "") else None
     q_bin_raw = params.get("q_bin")
@@ -308,7 +319,7 @@ def build_qabfe_config(
         "trajectory_path": Path(traj_raw) if traj_raw else None,
         "out_dir": out_dir,
         "mode": mode,
-        "forcefield": str(params.get("forcefield") or "AMBER14sb"),
+        "forcefield": str(params.get("forcefield") or QABFE_FORCE_FIELD),
         "charge_mode": str(params.get("charge_mode") or "auto"),
         "softcore_method": str(params.get("softcore_method") or "beutler"),
         "sphere_radius": float(params.get("sphere_radius", 25.0) or 25.0),
@@ -1111,6 +1122,8 @@ def load_qabfe_batch(
         "spearman_rho": None,
     }
     if paired:
+        from QligFEP.gui.reports import compute_benchmark_metrics_summary
+
         calc_arr = np.asarray([float(r["dg_calc_kcal"]) for r in paired], dtype=float)
         exp_arr = np.asarray([float(r["dg_exp_kcal"]) for r in paired], dtype=float)
         diff = calc_arr - exp_arr
@@ -1124,6 +1137,8 @@ def load_qabfe_batch(
             metrics["r2"] = float(pr * pr)
             metrics["kendall_tau"] = float(kt)
             metrics["spearman_rho"] = float(sr)
+        if len(paired) >= 2:
+            metrics["bootstrap"] = compute_benchmark_metrics_summary(exp_arr, calc_arr)
 
     _emit_progress(progress_cb, total_steps, total_steps, "QABFE batch ready")
     return {
@@ -2213,9 +2228,414 @@ def build_qabfe_resubmit_plan(
 load_qabfe_project = load_qabfe_run
 
 
+def _parse_batch_sdf_ligands(sdf_path: Path, exp_key: str = "r_exp_dg") -> List[Dict[str, Any]]:
+    """Extract ligand names and optional experimental dG values from a multi-ligand SDF."""
+    if not sdf_path.is_file():
+        return []
+    ligs: List[Dict[str, Any]] = []
+    try:
+        from rdkit import Chem
+
+        suppl = Chem.SDMolSupplier(str(sdf_path), removeHs=False)
+        for idx, mol in enumerate(suppl, start=1):
+            if mol is None:
+                continue
+            name = (mol.GetProp("_Name") if mol.HasProp("_Name") else "").strip() or f"lig_{idx}"
+            exp_val = None
+            if exp_key and mol.HasProp(exp_key):
+                try:
+                    exp_val = float(mol.GetProp(exp_key))
+                except (TypeError, ValueError):
+                    exp_val = None
+            ligs.append({"name": name, "dg_exp_kcal": exp_val})
+        if ligs:
+            return ligs
+    except Exception:
+        pass
+
+    # Lightweight SDF block parser fallback
+    raw_blocks = sdf_path.read_text(encoding="utf-8", errors="ignore").split("$$$$")
+    for idx, blk in enumerate(raw_blocks, start=1):
+        lines = blk.lstrip("\r\n").splitlines()
+        if not lines:
+            continue
+        name = lines[0].strip() or f"lig_{idx}"
+        exp_val = None
+        if exp_key:
+            tag = f"> <{exp_key}>"
+            for i, ln in enumerate(lines):
+                if ln.strip() == tag and i + 1 < len(lines):
+                    try:
+                        exp_val = float(lines[i + 1].strip())
+                    except (TypeError, ValueError):
+                        exp_val = None
+                    break
+        ligs.append({"name": name, "dg_exp_kcal": exp_val})
+    return ligs
+
+
+def export_qabfe_batch_bundle(
+    params: Mapping[str, Any],
+    *,
+    user_clusters_path: Optional[Union[Path, str]] = None,
+) -> Dict[str, Any]:
+    """Export or execute a multi-ligand QABFE batch campaign via ``qabfe_batch`` (Track F4) or fallback."""
+    import importlib
+    import inspect
+    import os
+    import shlex
+    import stat
+
+    out_dir = Path(str(params.get("out_dir") or "qabfe_batch_run"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    sdf_raw = str(params.get("batch_sdf") or params.get("ligand_path") or "").strip()
+    if not sdf_raw:
+        raise ValueError("Specify a multi-ligand SDF path for Batch ABFE setup.")
+    sdf_path = Path(sdf_raw)
+    prot_raw = str(params.get("protein_pdb") or "").strip()
+    exp_key = str(params.get("exp_key") or "r_exp_dg").strip() or "r_exp_dg"
+    workers = max(1, int(params.get("workers") or 4))
+    forcefield = str(params.get("forcefield") or QABFE_FORCE_FIELD)
+    protocol = str(params.get("protocol") or "eq").strip().lower()
+    mode = str(params.get("mode") or "abfe").strip().lower()
+    cluster = str(params.get("cluster") or "ILF")
+    replicates = int(params.get("replicates") or 5)
+    sphere_radius = float(params.get("sphere_radius") or 25.0)
+    charge_mode = str(params.get("charge_mode") or "auto")
+    timestep = str(params.get("timestep") or "2fs")
+    hmr_mass = float(params.get("hmr_mass") or (3.024 if timestep == "4fs" else (2.5 if timestep == "3fs" else 0.0)))
+    thermostat = params.get("thermostat") or ("csvr" if timestep == "4fs" else None)
+    tau_t = params.get("tau_t")
+    if tau_t in (None, "") and thermostat == "csvr":
+        tau_t = 100.0
+    dry_run = bool(params.get("dry_run", True))
+
+    cli_tokens = [
+        "qabfe_batch",
+        "--sdf-batch",
+        str(sdf_path),
+        "--out",
+        str(out_dir),
+        "--exp-key",
+        exp_key,
+        "--workers",
+        str(workers),
+        "--ff",
+        forcefield,
+        "--protocol",
+        protocol,
+        "--mode",
+        mode,
+        "--cluster",
+        cluster,
+        "--replicates",
+        str(replicates),
+        "--sphere-radius",
+        f"{sphere_radius:g}",
+        "--charge-mode",
+        charge_mode,
+        "--timestep",
+        timestep,
+    ]
+    if prot_raw:
+        cli_tokens += ["--protein", prot_raw]
+    if hmr_mass > 0.0:
+        cli_tokens += ["--hmr-mass", f"{hmr_mass:g}"]
+    if thermostat:
+        cli_tokens += ["--thermostat", str(thermostat)]
+    if tau_t not in (None, ""):
+        cli_tokens += ["--tau-t", f"{float(tau_t):g}"]
+    if dry_run:
+        cli_tokens.append("--dry-run")
+
+    cli_cmd = " ".join(shlex.quote(tok) for tok in cli_tokens)
+
+    # Attempt Track F4 delegation when not strictly dry-run-only or when qabfe_batch is installed
+    batch_mod = None
+    try:
+        batch_mod = importlib.import_module("QligFEP.pipeline.qabfe_batch")
+    except ImportError:
+        batch_mod = None
+
+    if batch_mod is not None and not dry_run:
+        fn = getattr(batch_mod, "run_qabfe_batch", None)
+        if fn is not None:
+            sig = inspect.signature(fn)
+            candidate_kwargs: Dict[str, Any] = {
+                "ligands": sdf_path,
+                "protein_pdb": Path(prot_raw) if prot_raw else None,
+                "sdf_path": sdf_path,
+                "ligands_sdf": sdf_path,
+                "out_dir": out_dir,
+                "exp_key": exp_key,
+                "workers": workers,
+                "forcefield": forcefield,
+                "protocol": protocol,
+                "mode": mode,
+                "cluster": cluster,
+                "replicates": replicates,
+                "sphere_radius": sphere_radius,
+                "charge_mode": charge_mode,
+                "timestep": timestep,
+                "hmr_mass": hmr_mass,
+                "thermostat": thermostat,
+                "tau_t": float(tau_t) if tau_t not in (None, "") else None,
+                "dry_run": dry_run,
+            }
+            filtered = {k: v for k, v in candidate_kwargs.items() if k in sig.parameters and v is not None}
+            res = fn(**filtered)
+            if isinstance(res, Mapping):
+                return {
+                    **dict(res),
+                    "out_dir": str(out_dir),
+                    "cli_command": cli_cmd,
+                    "source": "qabfe_batch",
+                }
+
+    ligands = _parse_batch_sdf_ligands(sdf_path, exp_key=exp_key)
+    for lig in ligands:
+        (out_dir / lig["name"]).mkdir(parents=True, exist_ok=True)
+
+    manifest_path = out_dir / "batch_manifest.json"
+    manifest_payload = {
+        "workflow": "qabfe_batch",
+        "batch_dir": str(out_dir),
+        "sdf_path": str(sdf_path),
+        "protein_pdb": prot_raw or None,
+        "exp_key": exp_key,
+        "workers": workers,
+        "forcefield": forcefield,
+        "protocol": protocol,
+        "mode": mode,
+        "cluster": cluster,
+        "timestep": timestep,
+        "hmr_mass": hmr_mass,
+        "thermostat": thermostat,
+        "tau_t": float(tau_t) if tau_t not in (None, "") else None,
+        "targets": [
+            {
+                "name": lig["name"],
+                "project_dir": str(out_dir / lig["name"]),
+                "dg_exp_kcal": lig.get("dg_exp_kcal"),
+            }
+            for lig in ligands
+        ],
+    }
+    manifest_path.write_text(json.dumps(manifest_payload, indent=2) + "\n", encoding="utf-8")
+
+    submit_batch = out_dir / "submit_batch.sh"
+    submit_lines = [
+        "#!/bin/bash",
+        "set -euo pipefail",
+        "# Generated by Q-FEP GUI (Q-ABFE multi-ligand batch)",
+        cli_cmd,
+    ]
+    for lig in ligands:
+        submit_lines.append(f'(cd "{lig["name"]}" && [ -f submit_all.sh ] && bash submit_all.sh || true)')
+    submit_batch.write_text("\n".join(submit_lines) + "\n", encoding="utf-8")
+    os.chmod(submit_batch, os.stat(submit_batch).st_mode | stat.S_IEXEC)
+
+    from QligFEP.project import save_project_manifest
+
+    proj_manifest = save_project_manifest(
+        out_dir,
+        {
+            "workflow": "qabfe_batch",
+            "protocol": protocol,
+            "mode": mode,
+            "cluster": cluster,
+            "timestep": timestep,
+            "hmr_mass": hmr_mass,
+            "thermostat": thermostat,
+            "tau_t": float(tau_t) if tau_t not in (None, "") else None,
+            "batch_manifest": str(manifest_path),
+        },
+    )
+
+    return {
+        "out_dir": str(out_dir),
+        "batch_manifest": str(manifest_path),
+        "submit_batch": str(submit_batch),
+        "project_manifest_path": str(proj_manifest),
+        "cli_command": cli_cmd,
+        "n_ligands": len(ligands),
+        "ligands": ligands,
+        "timestep": timestep,
+        "hmr_mass": hmr_mass,
+        "thermostat": thermostat,
+        "tau_t": float(tau_t) if tau_t not in (None, "") else None,
+        "source": "qabfe_batch_cli" if batch_mod is not None else "fallback",
+    }
+
+
+def compare_qabfe_vs_qligfep(
+    abfe_batch: Mapping[str, Any],
+    qligfep_source: Union[Mapping[str, Any], Path, str],
+) -> Dict[str, Any]:
+    """Compare implied ``ddG_ABFE(A->B) = dG_B - dG_A`` against companion QligFEP RBFE edges."""
+    import importlib
+
+    if isinstance(qligfep_source, (str, Path)):
+        from QligFEP.gui.services.qligfep_service import load_qligfep_project
+
+        rbfe_payload = load_qligfep_project(qligfep_source)
+    else:
+        rbfe_payload = dict(qligfep_source)
+
+    abfe_map: Dict[str, float] = {}
+    abfe_sem_map: Dict[str, float] = {}
+    for t in abfe_batch.get("targets") or []:
+        name = str(t.get("name") or "")
+        dg = t.get("dg_calc_kcal")
+        if name and dg is not None and math.isfinite(float(dg)):
+            abfe_map[name] = float(dg)
+            if t.get("sem_kcal") is not None and math.isfinite(float(t["sem_kcal"])):
+                abfe_sem_map[name] = float(t["sem_kcal"])
+
+    # Try Track F2 compare_abfe_vs_rbfe if importable
+    upstream_res = None
+    try:
+        import pandas as pd
+
+        bm = importlib.import_module("QligFEP.benchmark_metrics")
+        cmp_fn = getattr(bm, "compare_abfe_vs_rbfe", None)
+        if cmp_fn is not None and abfe_map and rbfe_payload.get("edges"):
+            abfe_df = pd.DataFrame(
+                [{"ligand": k, "dg_calc": v, "dg_sem": abfe_sem_map.get(k, 0.0)} for k, v in abfe_map.items()]
+            )
+            rbfe_df = pd.DataFrame(
+                [
+                    {
+                        "from": e.get("from"),
+                        "to": e.get("to"),
+                        "ddg_rbfe": e.get("ddg_ccc") if e.get("ddg_ccc") is not None else e.get("ddg_bar"),
+                    }
+                    for e in (rbfe_payload.get("edges") or [])
+                    if e.get("active", True)
+                ]
+            )
+            upstream_res = cmp_fn(abfe_df, rbfe_df)
+    except Exception:
+        upstream_res = None
+
+    pairs: List[Dict[str, Any]] = []
+    for e in rbfe_payload.get("edges") or []:
+        if e.get("active") is False:
+            continue
+        src = str(e.get("from") or "")
+        dst = str(e.get("to") or "")
+        rbfe_val = e.get("ddg_ccc") if e.get("ddg_ccc") is not None else e.get("ddg_bar")
+        if src in abfe_map and dst in abfe_map and rbfe_val is not None and math.isfinite(float(rbfe_val)):
+            abfe_ddg = abfe_map[dst] - abfe_map[src]
+            sem_a = abfe_sem_map.get(src, 0.0)
+            sem_b = abfe_sem_map.get(dst, 0.0)
+            pairs.append(
+                {
+                    "edge": f"{src} \u2192 {dst}",
+                    "from": src,
+                    "to": dst,
+                    "ddg_rbfe_kcal": float(rbfe_val),
+                    "ddg_abfe_implied_kcal": float(abfe_ddg),
+                    "abfe_sem_kcal": float(math.sqrt(sem_a**2 + sem_b**2)),
+                    "residual_kcal": float(abfe_ddg - float(rbfe_val)),
+                }
+            )
+
+    from QligFEP.gui.reports import compute_benchmark_metrics_summary
+
+    rbfe_arr = [p["ddg_rbfe_kcal"] for p in pairs]
+    abfe_arr = [p["ddg_abfe_implied_kcal"] for p in pairs]
+    kpis = compute_benchmark_metrics_summary(rbfe_arr, abfe_arr)
+    return {
+        "n_edges": len(pairs),
+        "pairs": pairs,
+        "kpis": kpis,
+        "source": "benchmark_metrics" if upstream_res is not None else "fallback",
+    }
+
+
+def build_abfe_vs_rbfe_figure(
+    comparison: Optional[Mapping[str, Any]],
+    *,
+    theme: str = "light",
+) -> go.Figure:
+    """Build Plotly scatter comparing implied ``ddG_ABFE`` vs companion QligFEP RBFE ``ddG``."""
+    tok = _theme_tokens(theme)
+    pairs = list((comparison or {}).get("pairs") or [])
+    fig = go.Figure()
+    if not pairs:
+        fig.add_annotation(
+            x=0.5,
+            y=0.5,
+            xref="paper",
+            yref="paper",
+            text="Load a batch + companion QligFEP project and click Compare vs QligFEP.",
+            showarrow=False,
+            font={"color": tok["muted_color"], "size": 12},
+        )
+        return _apply_md3_layout(
+            fig,
+            theme=theme,
+            title="Implied \u0394\u0394G (Q-ABFE) vs RBFE (QligFEP)",
+            xaxis_title="QligFEP RBFE \u0394\u0394G (kcal/mol)",
+            yaxis_title="Implied Q-ABFE \u0394\u0394G (kcal/mol)",
+            height=360,
+        )
+
+    xs = [float(p["ddg_rbfe_kcal"]) for p in pairs]
+    ys = [float(p["ddg_abfe_implied_kcal"]) for p in pairs]
+    errs = [float(p.get("abfe_sem_kcal") or 0.0) for p in pairs]
+    lo = min(xs + ys) - 0.8
+    hi = max(xs + ys) + 0.8
+
+    fig.add_trace(
+        go.Scatter(
+            x=[lo, hi, hi, lo, lo],
+            y=[lo - 1.0, hi - 1.0, hi + 1.0, lo + 1.0, lo - 1.0],
+            fill="toself",
+            fillcolor="rgba(140, 151, 169, 0.16)",
+            line={"width": 0},
+            name="\u00b11 kcal/mol",
+            hoverinfo="skip",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=[lo, hi],
+            y=[lo, hi],
+            mode="lines",
+            line={"color": tok["muted_color"], "dash": "dash", "width": 1.2},
+            name="y = x",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=xs,
+            y=ys,
+            mode="markers",
+            name="Edges",
+            error_y={"type": "data", "array": errs, "visible": True, "thickness": 1},
+            marker={"size": 10, "color": tok["accent_color"]},
+            text=[p["edge"] for p in pairs],
+            hovertemplate="%{text}<br>RBFE: %{x:+.2f}<br>ABFE implied: %{y:+.2f} kcal/mol<extra></extra>",
+        )
+    )
+    return _apply_md3_layout(
+        fig,
+        theme=theme,
+        title="Implied \u0394\u0394G (Q-ABFE) vs RBFE (QligFEP)",
+        xaxis_title="QligFEP RBFE \u0394\u0394G (kcal/mol)",
+        yaxis_title="Implied Q-ABFE \u0394\u0394G (kcal/mol)",
+        height=360,
+    )
+
+
 __all__ = [
     "GRADE_COLORS",
     "GRADE_SYMBOLS",
+    "QABFE_FORCE_FIELD",
+    "QABFE_FORCE_FIELDS",
+    "build_abfe_vs_rbfe_figure",
     "build_batch_correlation_figure",
     "build_boresch_diagnostics_figure",
     "build_cycle_component_table",
@@ -2224,6 +2644,8 @@ __all__ = [
     "build_qabfe_config",
     "build_qabfe_resubmit_plan",
     "build_stage_convergence_figure",
+    "compare_qabfe_vs_qligfep",
+    "export_qabfe_batch_bundle",
     "export_qabfe_cluster_bundle",
     "find_low_adjacent_overlaps",
     "load_qabfe_batch",

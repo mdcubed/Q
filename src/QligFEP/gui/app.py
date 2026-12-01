@@ -62,6 +62,8 @@ from .components.home_views import (
     HOME_OPEN_BTN_ID,
     HOME_VIEW_ID,
     LOCKUP_HOME_BTN_ID,
+    MEMBRANE_MODAL_ID,
+    MEMBRANE_OPEN_TYPE,
     MENU_BROWSE_FOLDER_ID,
     MENU_EXPORT_FIG_ID,
     MENU_HOME_ID,
@@ -88,6 +90,7 @@ from .components.home_views import (
     WORKSPACE_VIEW_ID,
     build_export_fig_modal,
     build_home_view,
+    build_membrane_prep_modal,
     build_menubar,
     build_method_select_view,
     build_settings_modal,
@@ -447,6 +450,8 @@ def create_app(
         children=[
             dcc.Store(id="md3-theme-store", data=theme, storage_type="local"),
             dcc.Store(id="md3-export-fig-store", data={"open": False, "target": None}),
+            dcc.Store(id="md3-membrane-state-store", data={"open": False, "target_tab": None}),
+            dcc.Store(id="md3-membrane-result-store", data=None),
             dcc.Store(
                 id="md3-export-fig-prefs",
                 storage_type="local",
@@ -525,6 +530,7 @@ def create_app(
                 hpc_tier=hpc_tier,
             ),
             build_export_fig_modal(),
+            build_membrane_prep_modal(),
             build_activity_dock(
                 logs=runner.get_logs(limit=200),
                 jobs=[j.to_dict() for j in runner.list_jobs()],
@@ -1366,6 +1372,111 @@ def _register_shell_callbacks(
             [Input("md3-export-fig-export", "n_clicks")],
             [State("md3-export-fig-target", "value")],
         )
+
+    @app.callback(
+        [
+            Output("md3-membrane-state-store", "data"),
+            Output(MEMBRANE_MODAL_ID, "style"),
+        ],
+        [
+            Input({"type": MEMBRANE_OPEN_TYPE, "index": ALL}, "n_clicks"),
+            Input("md3-mem-cancel-btn", "n_clicks"),
+        ],
+        [
+            State("md3-membrane-state-store", "data"),
+            State("md3-active-tab-store", "data"),
+        ],
+    )
+    def _toggle_membrane_modal(
+        open_clicks: Optional[List[Any]],
+        _cancel_clicks: Optional[int],
+        mem_state: Optional[Dict[str, Any]],
+        active_tab: Optional[str],
+    ) -> Tuple[Any, Any]:
+        trig = _triggered_ids(callback_context)
+        state = dict(mem_state or {"open": False, "target_tab": None})
+        if "md3-mem-cancel-btn" in trig:
+            state["open"] = False
+            return state, settings_modal_style(False)
+        for tid in trig:
+            if tid.startswith("{"):
+                try:
+                    parsed = json.loads(tid)
+                    if parsed.get("type") == MEMBRANE_OPEN_TYPE and any(bool(c) for c in (open_clicks or [])):
+                        target_tab = str(parsed.get("index") or active_tab or "qligfep")
+                        state = {"open": True, "target_tab": target_tab}
+                        return state, settings_modal_style(True)
+                except Exception:
+                    pass
+        state["open"] = False
+        return state, settings_modal_style(False)
+
+    @app.callback(
+        [
+            Output("md3-mem-cli-preview", "children"),
+            Output("md3-mem-status", "children"),
+            Output("md3-membrane-result-store", "data"),
+        ],
+        [
+            Input("md3-mem-dryrun-btn", "n_clicks"),
+            Input("md3-mem-run-btn", "n_clicks"),
+        ],
+        [
+            State("md3-mem-backend", "value"),
+            State("md3-mem-input-path", "value"),
+            State("md3-mem-out-dir", "value"),
+            State("md3-mem-water-model", "value"),
+            State("md3-mem-ionic-strength", "value"),
+            State("md3-mem-equil-ns", "value"),
+            State("md3-mem-write-slurm", "value"),
+            State("md3-membrane-state-store", "data"),
+            State("md3-active-tab-store", "data"),
+        ],
+    )
+    def _handle_membrane_prep(
+        dry_clicks: Optional[int],
+        run_clicks: Optional[int],
+        backend_val: Optional[str],
+        input_path: Optional[str],
+        out_dir: Optional[str],
+        water_model: Optional[str],
+        ionic_strength: Optional[float],
+        equil_ns: Optional[float],
+        write_slurm: Optional[List[str]],
+        mem_state: Optional[Dict[str, Any]],
+        active_tab: Optional[str],
+    ) -> Tuple[Any, Any, Any]:
+        from .services.membrane_service import run_membrane_prep_service
+
+        trig = _triggered_ids(callback_context)
+        if not trig or not (dry_clicks or run_clicks):
+            return no_update, no_update, no_update
+        is_dry = "md3-mem-dryrun-btn" in trig
+        res = run_membrane_prep_service(
+            {
+                "backend": backend_val or "openmm",
+                "input_path": input_path or "",
+                "out_dir": out_dir or "./membrane_prep",
+                "water_model": water_model,
+                "ionic_strength": ionic_strength,
+                "equil_ns": equil_ns,
+                "write_slurm": "on" in (write_slurm or []),
+            },
+            dry_run=is_dry,
+            runner=None if is_dry else runner,
+        )
+        target_tab = (mem_state or {}).get("target_tab") or active_tab or "qligfep"
+        payload = (
+            {
+                "pdb_path": res.get("ready_pdb"),
+                "metadata_json": res.get("metadata_json"),
+                "target_tab": target_tab,
+                "nonce": int((dry_clicks or 0) + (run_clicks or 0)),
+            }
+            if res.get("ok") and res.get("ready_pdb")
+            else no_update
+        )
+        return res.get("cli_command", ""), res.get("message", ""), payload
 
 
 def _run_dash_server(app: Any, *, host: str, port: int, debug: bool) -> None:

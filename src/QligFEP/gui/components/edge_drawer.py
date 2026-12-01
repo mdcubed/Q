@@ -659,6 +659,93 @@ def _edge_summary_section(edge_bundle: Dict[str, Any], *, html: Any) -> Any:
     )
 
 
+def _buried_water_qc_section(
+    buried_water_qc: Optional[Dict[str, Any]],
+    *,
+    html: Any,
+) -> Any:
+    """Render a flat ``.md3-card-section`` for WP-13 Buried-Water QC."""
+    qc = buried_water_qc or {}
+    summary = qc.get("summary") or {}
+    reps = list(qc.get("replicates") or [])
+    if not qc.get("available"):
+        note = str(qc.get("note") or "No kept md_*.dcd trajectories or buried_water CSV found for this edge.")
+        return html.Div(
+            className="md3-card-section",
+            id="qlig-buried-water-qc-section",
+            children=[
+                html.Div(
+                    className="md3-section-header",
+                    children=[html.H4("Buried-Water QC", className="md3-section-title")],
+                ),
+                html.P(note, className="md3-caption"),
+            ],
+        )
+
+    mean_w = summary.get("mean_waters")
+    max_w = summary.get("max_waters")
+    exch = summary.get("total_exchange_events")
+    chips = html.Div(
+        className="md3-summary-row",
+        children=[
+            html.Div(
+                className="md3-summary-item",
+                children=[
+                    html.Span("Mean Waters ", className="md3-caption"),
+                    html.Span(f"{float(mean_w):.2f}" if mean_w is not None else "\u2014", className="md3-num"),
+                ],
+            ),
+            html.Div(
+                className="md3-summary-item",
+                children=[
+                    html.Span("Max Waters ", className="md3-caption"),
+                    html.Span(f"{float(max_w):.1f}" if max_w is not None else "\u2014", className="md3-num"),
+                ],
+            ),
+            html.Div(
+                className="md3-summary-item",
+                children=[
+                    html.Span("Exchange Events ", className="md3-caption"),
+                    html.Span(str(exch if exch is not None else "\u2014"), className="md3-num"),
+                ],
+            ),
+        ],
+    )
+    rows_html = [
+        html.Tr(
+            [
+                html.Td(str(r.get("leg", ""))),
+                html.Td(str(r.get("replicate", "")), className="md3-num"),
+                html.Td(f"{float(r['mean_waters']):.2f}" if r.get("mean_waters") not in (None, "") else "\u2014", className="md3-num"),
+                html.Td(str(r.get("total_exchange_events", "\u2014")), className="md3-num"),
+            ]
+        )
+        for r in reps[:12]
+    ]
+    table = html.Table(
+        className="md3-report-table",
+        children=[
+            html.Thead(
+                html.Tr([html.Th("Leg"), html.Th("Rep"), html.Th("Mean Waters"), html.Th("Exchanges")])
+            ),
+            html.Tbody(rows_html),
+        ],
+    )
+    return html.Div(
+        className="md3-card-section",
+        id="qlig-buried-water-qc-section",
+        children=[
+            html.Div(
+                className="md3-section-header",
+                children=[html.H4("Buried-Water QC", className="md3-section-title")],
+            ),
+            html.P(str(qc.get("note") or ""), className="md3-caption"),
+            chips,
+            table,
+        ],
+    )
+
+
 def build_edge_drawer_component(
     edge_bundle: Optional[Dict[str, Any]] = None,
     nodes_lookup: Optional[Dict[str, Dict[str, Any]]] = None,
@@ -666,6 +753,8 @@ def build_edge_drawer_component(
     show_replicates: bool = True,
     theme: str = "light",
     drawer_id: str = "qlig-edge-drawer",
+    buried_water_qc: Optional[Dict[str, Any]] = None,
+    project_root: Optional[str] = None,
 ) -> Any:
     """Build Dash Edge Deep-Dive drawer: exactly one ``.md3-card`` root with flat ``.md3-card-section`` groups."""
     dash_mods = get_dash_modules()
@@ -714,6 +803,14 @@ def build_edge_drawer_component(
         children.append(
             _plot_section("NEQ Switching Work Distributions", drawer_id + "-neq-kde", fig_neq, html=html, dcc=dcc)
         )
+
+    bw_qc = buried_water_qc
+    if bw_qc is None and project_root:
+        from ..services.qligfep_service import compute_edge_buried_water_qc
+
+        bw_qc = compute_edge_buried_water_qc(project_root, edge_bundle)
+    if bw_qc is not None:
+        children.append(_buried_water_qc_section(bw_qc, html=html))
 
     if nodes_lookup is not None:
         scene = build_edge_3d_payload(edge_bundle, nodes_lookup, theme=theme)

@@ -31,6 +31,32 @@ from QligFEP.resfep_protocols import DEFAULT_PRODUCTION_STEPS
 
 QRESFEP_FORCE_FIELDS = ("OPLSAAM", "AMBER14sb")
 QRESFEP_FORCE_FIELD = QRESFEP_FORCE_FIELDS[0]
+QRESFEP_PROTOCOLS: Dict[str, Dict[str, Any]] = {
+    "qresfep2": {
+        "windows": 50,
+        "sampling": "sigmoidal",
+        "tripeptide_flanks": "Z",
+        "production_steps": DEFAULT_PRODUCTION_STEPS,
+        "label": "QresFEP-2 (-w 50 -s sigmoidal -t Z)",
+    },
+    "manuscript": {
+        "windows": 50,
+        "sampling": "exponential",
+        "tripeptide_flanks": "A",
+        "production_steps": DEFAULT_PRODUCTION_STEPS,
+        "label": "Manuscript (-w 50 -s exponential -t A)",
+    },
+    "custom": {
+        "label": "Custom",
+    },
+}
+_CHARGED_RESIDUES = frozenset({"ARG", "ASP", "GLU", "LYS", "HIP"})
+
+
+def get_qresfep_protocol_defaults(protocol: str) -> Dict[str, Any]:
+    """Return default parameters for a named QresFEP protocol preset."""
+    key = str(protocol or "custom").strip().lower()
+    return dict(QRESFEP_PROTOCOLS.get(key, {}))
 CENTRE_ATOMS = ("CB", "HA3")
 SOLVENT_RESIDUES = frozenset({"HOH", "SOL", "WAT", "TIP3", "T3P"})
 PYMOL_RESIDUES = frozenset(
@@ -312,6 +338,100 @@ def _resolve_scan_anchor_coords(
     return ctr, f"Chain {chain} centroid"
 
 
+def _try_upstream_plan_alanine_scan(
+    pdb_path: Union[str, Path],
+    *,
+    chain: str,
+    distance_cutoff: float,
+    anchor_mode: str,
+    anchor_resname: Optional[str],
+    anchor_xyz: Optional[Sequence[float]],
+    anchor_position: Optional[int],
+    include_gly: bool,
+    include_pro: bool,
+    skip_ala: bool,
+) -> Optional[Dict[str, Any]]:
+    """Delegate to ``QligFEP.CLI.alascan_cli.plan_alanine_scan`` (Track F3) when available."""
+    if anchor_mode not in ("ligand", "coords", "residue"):
+        return None
+    try:
+        import importlib
+        import inspect
+
+        mod = importlib.import_module("QligFEP.CLI.alascan_cli")
+    except ImportError:
+        return None
+    fn = getattr(mod, "plan_alanine_scan", None)
+    if fn is None:
+        return None
+    try:
+        sig = inspect.signature(fn)
+        skip_res = ["ALA", "CYX"]
+        if not include_gly:
+            skip_res.append("GLY")
+        if not include_pro:
+            skip_res.append("PRO")
+        candidate_kwargs: Dict[str, Any] = {
+            "pdb_path": str(pdb_path),
+            "pdb": str(pdb_path),
+            "chain": chain,
+            "chains": [chain],
+            "cutoff": float(distance_cutoff),
+            "distance_cutoff": float(distance_cutoff),
+            "ligand_resname": anchor_resname,
+            "selection_center": list(anchor_xyz) if anchor_xyz is not None else None,
+            "selection_positions": [int(anchor_position)] if anchor_position is not None else None,
+            "skip_residues": tuple(skip_res),
+            "include_gly": bool(include_gly),
+            "include_pro": bool(include_pro),
+            "skip_ala": bool(skip_ala),
+        }
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        if has_var_kw:
+            res = fn(**candidate_kwargs)
+        else:
+            filtered = {k: v for k, v in candidate_kwargs.items() if k in sig.parameters and v is not None}
+            if "pdb_path" not in filtered and "pdb" not in filtered and sig.parameters:
+                first_param = next(iter(sig.parameters))
+                filtered[first_param] = str(pdb_path)
+            res = fn(**filtered)
+    except Exception:
+        return None
+
+    if isinstance(res, Mapping) and "mutations" in res:
+        cands = list(res.get("candidates") or [])
+        muts = [str(m) for m in (res.get("mutations") or [])]
+        if not cands and muts:
+            for m in muts:
+                try:
+                    pm = _ParsedMutation.from_string(m, chain)
+                    cands.append(
+                        {
+                            "mutation": pm.name,
+                            "wild_type": pm.wild_type,
+                            "position": pm.position,
+                            "mutant": pm.mutant,
+                            "chain": pm.chain,
+                            "min_distance_A": None,
+                            "max_reach_A": None,
+                            "center_xyz": None,
+                        }
+                    )
+                except Exception:
+                    continue
+        return {
+            "chain": str(res.get("chain") or chain),
+            "distance_cutoff_A": float(res.get("distance_cutoff_A") or distance_cutoff),
+            "anchor_label": str(res.get("anchor_label") or f"{anchor_mode} ({anchor_resname or 'auto'})"),
+            "anchor_centroid": list(res.get("anchor_centroid") or [0.0, 0.0, 0.0]),
+            "candidates": cands,
+            "mutations": muts,
+            "warnings": list(res.get("warnings") or []),
+            "source": "alascan_cli",
+        }
+    return None
+
+
 def generate_alanine_scan(
     pdb_path: Union[str, Path],
     *,
@@ -326,6 +446,22 @@ def generate_alanine_scan(
     skip_ala: bool = True,
 ) -> Dict[str, Any]:
     """Identify mutatable protein residues within ``distance_cutoff`` Å of ligand/site for Alanine Scan."""
+    if anchor_mode == "ligand" and not include_gly and not include_pro and skip_ala:
+        upstream = _try_upstream_plan_alanine_scan(
+            pdb_path,
+            chain=chain,
+            distance_cutoff=distance_cutoff,
+            anchor_mode=anchor_mode,
+            anchor_resname=anchor_resname,
+            anchor_xyz=anchor_xyz,
+            anchor_position=anchor_position,
+            include_gly=include_gly,
+            include_pro=include_pro,
+            skip_ala=skip_ala,
+        )
+        if upstream is not None:
+            return upstream
+
     parsed = parse_pdb_residues(pdb_path)
     anchor_pts, anchor_label = _resolve_scan_anchor_coords(
         parsed,
@@ -406,6 +542,7 @@ def validate_qresfep_setup_plan(
     radius: float = 25.0,
     center: Optional[Sequence[float]] = None,
     neutralization_offset: float = 3.0,
+    protocol_preset: str = "custom",
     tripeptide_flanks: str = "A",
     windows: int = 25,
     sampling: str = "exponential",
@@ -430,6 +567,23 @@ def validate_qresfep_setup_plan(
     user_clusters_path: Optional[Union[str, Path]] = None,
 ) -> Dict[str, Any]:
     """Validate QresFEP Mode A inputs, `-cog` boundary reach, protocol options, and build CLI plan."""
+    preset = str(protocol_preset or "custom").strip().lower()
+    if preset in ("qresfep2", "manuscript"):
+        defaults = get_qresfep_protocol_defaults(preset)
+        windows = int(defaults.get("windows", windows))
+        sampling = str(defaults.get("sampling", sampling))
+        tripeptide_flanks = str(defaults.get("tripeptide_flanks", tripeptide_flanks))
+        production_steps = int(defaults.get("production_steps", production_steps))
+    else:
+        preset = "custom"
+
+    if timestep == "4fs" and thermostat is None:
+        thermostat = "csvr"
+        if tau_t is None:
+            tau_t = 100.0
+    elif thermostat == "csvr" and tau_t is None:
+        tau_t = 100.0
+
     errors = []  # type: List[str]
     warnings = []  # type: List[str]
     mut_tokens = _parse_mutation_text(mutations)
@@ -526,6 +680,13 @@ def validate_qresfep_setup_plan(
             check_row["status"] = "error"
             check_row["reason"] = msg
 
+        if softcore_method in ("beutler", "gapsys") and (
+            (mut.wild_type in _CHARGED_RESIDUES) != (mut.mutant in _CHARGED_RESIDUES)
+        ):
+            warnings.append(
+                f"{mut.name}: P1.1 charge-changing nonlinear softcore ({softcore_method}) enabled with perstate_born_correction."
+            )
+
         if parsed_struct is not None:
             rinfo = res_lookup.get((mut.chain, int(mut.position)))
             if rinfo is None:
@@ -608,6 +769,8 @@ def validate_qresfep_setup_plan(
         cli_tokens += ["-mp", str(mp_dir)]
     if cofactors:
         cli_tokens += ["-cof", *(str(c) for c in cofactors)]
+    if preset != "custom":
+        cli_tokens += ["--protocol", preset]
 
     cleaned_scratch = (
         str(scratch_dir).strip()
@@ -674,6 +837,7 @@ def validate_qresfep_setup_plan(
         "chain": chain,
         "force_field": force_field,
         "cluster": cluster,
+        "protocol_preset": preset,
         "radius": radius_val,
         "center": shared_center,
         "neutralization_offset": nbo_val,
@@ -689,6 +853,7 @@ def validate_qresfep_setup_plan(
         "ok": len(errors) == 0,
         "errors": errors,
         "warnings": warnings,
+        "protocol_preset": preset,
         "sphere_mode": sphere_mode,
         "radius_A": radius_val,
         "boundary_A": round(boundary, 2),
@@ -922,6 +1087,45 @@ def _emit_progress(
         pass
 
 
+def _compute_resfep_leg_mbar(fep_dir: Path, temperature: str) -> Optional[Tuple[float, float]]:
+    """Compute MBAR (mean, SEM) across replicates for one QresFEP leg (FEP1 + FEP2) from raw energies."""
+    try:
+        from QligFEP.estimators import load_replicate_windows, mbar_dg, orientation_sign
+    except ImportError:
+        return None
+
+    stage_totals: Dict[str, List[float]] = {}
+    for stage in ("FEP1", "FEP2"):
+        tdir = fep_dir / stage / str(temperature)
+        if not tdir.is_dir():
+            continue
+        rep_vals: Dict[str, float] = {}
+        for rdir in sorted((p for p in tdir.iterdir() if p.is_dir() and p.name.isdigit()), key=lambda p: int(p.name)):
+            if not ((rdir / "energies.npz").is_file() or (rdir / "qfep.inp").is_file()):
+                continue
+            try:
+                lams, e_raw, kt, skip = load_replicate_windows(rdir)
+                e_wins = [arr[int(skip) :] for arr in e_raw if arr.shape[0] > int(skip) + 2]
+                if len(e_wins) != len(e_raw):
+                    continue
+                sign = orientation_sign(lams)
+                dg, _ = mbar_dg(lams, e_wins, kt)
+                rep_vals[rdir.name] = float(sign * dg)
+            except Exception:
+                continue
+        if rep_vals:
+            for k, v in rep_vals.items():
+                stage_totals.setdefault(k, []).append(v)
+
+    per_rep = [sum(vals) for vals in stage_totals.values() if vals]
+    if not per_rep:
+        return None
+    arr = np.asarray(per_rep, dtype=float)
+    mean = float(np.mean(arr))
+    sem = float(np.std(arr, ddof=1) / math.sqrt(arr.size)) if arr.size > 1 else float("nan")
+    return mean, sem
+
+
 def _compute_qresfep_project_uncached(
     root: Path,
     *,
@@ -931,6 +1135,8 @@ def _compute_qresfep_project_uncached(
     thresholds: Any,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
 ) -> Dict[str, Any]:
+    import inspect
+
     from QligFEP.analysis_qc import grade_convergence
     from QligFEP.analyze_resfep import collect as collect_resfep, read_resfep_stage_profiles
 
@@ -939,7 +1145,20 @@ def _compute_qresfep_project_uncached(
     trip_dir = root / "tripeptide"
     effective_temp = _detect_temperature(root, temperature)
 
-    results = collect_resfep(prot_dir, trip_dir, effective_temp) if (prot_dir.is_dir() or trip_dir.is_dir()) else []
+    est_clean = str(estimator or "dG_bar").strip()
+    est_alias = "dG_bar" if est_clean.lower() == "bar" else est_clean
+
+    if prot_dir.is_dir() or trip_dir.is_dir():
+        try:
+            sig = inspect.signature(collect_resfep)
+            if "estimator" in sig.parameters:
+                results = collect_resfep(prot_dir, trip_dir, effective_temp, estimator=est_alias.lower())
+            else:
+                results = collect_resfep(prot_dir, trip_dir, effective_temp)
+        except Exception:
+            results = collect_resfep(prot_dir, trip_dir, effective_temp)
+    else:
+        results = []
     total_steps = max(3, len(results) + 2)
     _emit_progress(progress_cb, 1, total_steps, f"Found {len(results)} mutations...")
 
@@ -981,12 +1200,34 @@ def _compute_qresfep_project_uncached(
         n_prot_valid = p_leg.n_replicates if p_leg else 0
         n_trip_valid = t_leg.n_replicates if t_leg else 0
 
-        dg_prot = p_leg.mean(estimator) if p_leg else math.nan
-        dg_prot_sem = p_leg.sem(estimator) if p_leg else math.nan
-        dg_trip = t_leg.mean(estimator) if t_leg else math.nan
-        dg_trip_sem = t_leg.sem(estimator) if t_leg else math.nan
-        ddg_val = rec.ddG(estimator)
-        ddg_sem = rec.ddG_sem(estimator)
+        eff_est = est_alias
+        if est_clean.lower() == "mbar" and p_leg and "mbar" not in p_leg.replicates:
+            m_p = _compute_resfep_leg_mbar(p_fep, effective_temp) if p_exists else None
+            m_t = _compute_resfep_leg_mbar(t_fep, effective_temp) if t_exists else None
+            if m_p is not None and m_t is not None:
+                dg_prot, dg_prot_sem = m_p
+                dg_trip, dg_trip_sem = m_t
+                ddg_val = dg_prot - dg_trip
+                ddg_sem = (
+                    math.sqrt(dg_prot_sem**2 + dg_trip_sem**2)
+                    if math.isfinite(dg_prot_sem) and math.isfinite(dg_trip_sem)
+                    else math.nan
+                )
+            else:
+                eff_est = "dG_bar"
+                dg_prot = p_leg.mean(eff_est) if p_leg else math.nan
+                dg_prot_sem = p_leg.sem(eff_est) if p_leg else math.nan
+                dg_trip = t_leg.mean(eff_est) if t_leg else math.nan
+                dg_trip_sem = t_leg.sem(eff_est) if t_leg else math.nan
+                ddg_val = rec.ddG(eff_est)
+                ddg_sem = rec.ddG_sem(eff_est)
+        else:
+            dg_prot = p_leg.mean(eff_est) if p_leg else math.nan
+            dg_prot_sem = p_leg.sem(eff_est) if p_leg else math.nan
+            dg_trip = t_leg.mean(eff_est) if t_leg else math.nan
+            dg_trip_sem = t_leg.sem(eff_est) if t_leg else math.nan
+            ddg_val = rec.ddG(eff_est)
+            ddg_sem = rec.ddG_sem(eff_est)
 
         # Hysteresis across all 4 (leg, stage) curves
         stage_hyst_vals = []  # type: List[float]
@@ -1096,18 +1337,22 @@ def _compute_qresfep_project_uncached(
             "panels": serialized_panels,
         }
 
-    # Experimental summary metrics
+    # Experimental summary metrics + 1,000-bootstrap 95% CIs
     scored = [r for r in triage_rows if r["ddg"] is not None and r["exp_ddg"] is not None]
     if scored:
+        from QligFEP.gui.reports import compute_benchmark_metrics_summary
+
         calc_arr = np.asarray([r["ddg"] for r in scored], dtype=float)
         exp_arr = np.asarray([r["exp_ddg"] for r in scored], dtype=float)
         diff = calc_arr - exp_arr
         r_val = float(np.corrcoef(calc_arr, exp_arr)[0, 1]) if len(scored) >= 2 and np.std(calc_arr) > 0 and np.std(exp_arr) > 0 else None
+        bench = compute_benchmark_metrics_summary(exp_arr, calc_arr) if len(scored) >= 2 else {}
         exp_metrics = {
             "n_exp": len(scored),
             "rmse": float(np.sqrt(np.mean(diff**2))),
             "mue": float(np.mean(np.abs(diff))),
             "r": r_val,
+            "bootstrap": bench,
         }
 
     # Find candidate PDB in project root for optional 3D heatmap viewer

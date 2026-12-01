@@ -20,12 +20,14 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 from QligFEP.resfep_protocols import DEFAULT_PRODUCTION_STEPS
 
 from .. import get_dash_modules
+from ..components.corr_plot import format_kpi_cards
 from ..components.graph_view import QFEP_GRAPH_CONFIG
 from ..components.home_views import (
     build_advanced_details,
     build_analysis_shell,
     build_export_fig_button,
     build_inspector_rows,
+    build_membrane_prep_button,
     build_setting_row,
     build_submit_panel,
     build_toggle_switch,
@@ -36,9 +38,11 @@ from ..components.home_views import (
     toggle_is_on,
 )
 from ..components.mol_viewer import build_mol_viewer_component, build_mol_viewer_spec
+from ..reports import export_benchmark_csv, generate_qresfep_report
 from ..services.qresfep_service import (
     QRESFEP_FORCE_FIELD,
     QRESFEP_FORCE_FIELDS,
+    QRESFEP_PROTOCOLS,
     build_ddg_bar_figure,
     build_exp_scatter_figure,
     build_heatmap_strip_figure,
@@ -46,6 +50,7 @@ from ..services.qresfep_service import (
     build_stage_convergence_figure,
     compute_3d_heatmap_colors,
     export_or_run_qresfep_setup,
+    get_qresfep_protocol_defaults,
     generate_alanine_scan,
     load_qresfep_project,
     parse_pdb_residues,
@@ -180,28 +185,40 @@ def _render_kpis(html: Any, summary: Mapping[str, Any]) -> Any:
         ("\u25cb Missing", str(summary.get("n_missing", 0)), "var(--missing)"),
         ("RMSE / R (kcal/mol)", f"{rmse_txt} / {r_txt}", "var(--accent)"),
     ]
-    return html.Div(
-        style={
-            "display": "grid",
-            "gridTemplateColumns": "repeat(auto-fit, minmax(150px, 1fr))",
-            "gap": "8px",
-        },
-        children=[
+    children = [
+        html.Div(
+            style={
+                "display": "grid",
+                "gridTemplateColumns": "repeat(auto-fit, minmax(150px, 1fr))",
+                "gap": "8px",
+            },
+            children=[
+                html.Div(
+                    className="md3-stat-chip",
+                    style={"padding": "8px 12px"},
+                    children=[
+                        html.Div(label, className="md3-caption"),
+                        html.Div(
+                            val,
+                            className="md3-num",
+                            style={"fontSize": "var(--fs-title)", "fontWeight": "700", "color": color},
+                        ),
+                    ],
+                )
+                for label, val, color in items
+            ],
+        )
+    ]
+    boot = exp_metrics.get("bootstrap") or {}
+    if int(boot.get("n") or 0) >= 2:
+        children.append(
             html.Div(
-                className="md3-stat-chip",
-                style={"padding": "8px 12px"},
-                children=[
-                    html.Div(label, className="md3-caption"),
-                    html.Div(
-                        val,
-                        className="md3-num",
-                        style={"fontSize": "var(--fs-title)", "fontWeight": "700", "color": color},
-                    ),
-                ],
+                className="md3-kpi-strip",
+                style={"marginTop": "10px"},
+                children=format_kpi_cards(boot, html=html),
             )
-            for label, val, color in items
-        ],
-    )
+        )
+    return html.Div(children)
 
 
 def _render_setup_validation_box(html: Any, plan: Mapping[str, Any]) -> Any:
@@ -362,15 +379,13 @@ def _resolve_hmr_protocol(
     timestep_override: Optional[str],
     hmr_mass_override: Optional[float],
 ) -> Tuple[str, float]:
-    """Map the HMR toggle + Advanced Overrides onto ``(timestep, hmr_mass)``.
-
-    HMR ON → ``3fs`` / ``2.5 amu`` unless overridden; HMR OFF → ``2fs`` / ``0.0`` (no
-    repartitioning) unless a custom timestep is set in Advanced Overrides.
-    """
+    """Map the HMR toggle + Advanced Overrides onto ``(timestep, hmr_mass)``."""
     ts = str(timestep_override or "auto")
     if ts == "auto":
         ts = "3fs" if hmr_on else "2fs"
-    if hmr_on:
+    if ts == "4fs":
+        mass = float(hmr_mass_override) if hmr_mass_override not in (None, "") else 3.024
+    elif hmr_on or ts == "3fs":
         mass = float(hmr_mass_override) if hmr_mass_override not in (None, "") else 2.5
     else:
         mass = 0.0
@@ -435,6 +450,7 @@ def _build_qresfep_mode_a(
                     html.Button(
                         "Parse PDB", id="qresfep-parse-pdb-btn", n_clicks=0, className="md3-btn-secondary"
                     ),
+                    build_membrane_prep_button("qresfep"),
                 ],
             ),
             html.Div(
@@ -696,6 +712,64 @@ def _build_qresfep_mode_a(
                 wide=True,
             ),
             build_setting_row(
+                "Protocol Preset",
+                "QresFEP-2 (-w 50 -s sigmoidal -t Z), Manuscript, or Custom.",
+                dcc.Dropdown(
+                    id="qresfep-protocol-preset",
+                    options=[
+                        {"label": meta["label"], "value": key}
+                        for key, meta in QRESFEP_PROTOCOLS.items()
+                    ],
+                    value="custom",
+                    clearable=False,
+                ),
+                wide=True,
+            ),
+            build_setting_row(
+                "Timestep / HMR",
+                "4.0 fs HMR auto-defaults CSVR thermostat + 100 fs.",
+                dcc.Dropdown(
+                    id="qresfep-timestep",
+                    options=[
+                        {"label": "Auto (from HMR)", "value": "auto"},
+                        {"label": "1.0 fs", "value": "1fs"},
+                        {"label": "2.0 fs", "value": "2fs"},
+                        {"label": "3.0 fs HMR", "value": "3fs"},
+                        {"label": "4.0 fs HMR (CSVR + skin 1.5 A)", "value": "4fs"},
+                    ],
+                    value="auto",
+                    clearable=False,
+                ),
+                wide=True,
+            ),
+            build_setting_row(
+                "Thermostat",
+                "Temperature coupling algorithm (auto CSVR for 4.0 fs HMR).",
+                dcc.Dropdown(
+                    id="qresfep-thermostat",
+                    options=[
+                        {"label": "berendsen", "value": "berendsen"},
+                        {"label": "csvr", "value": "csvr"},
+                    ],
+                    value="berendsen",
+                    clearable=False,
+                ),
+                wide=True,
+            ),
+            build_setting_row(
+                "tau_t (fs)",
+                "Thermostat relaxation time (default 100 fs for CSVR).",
+                dcc.Input(
+                    id="qresfep-tau-t",
+                    type="number",
+                    value=None,
+                    min=1.0,
+                    placeholder="auto",
+                    className="md3-input",
+                    style={"width": "100px"},
+                ),
+            ),
+            build_setting_row(
                 "Cluster Profile",
                 "Slurm preset (Settings \u2192 Cluster Profiles to edit).",
                 dcc.Dropdown(
@@ -774,17 +848,6 @@ def _build_qresfep_mode_a(
                         className="md3-form-grid",
                         style={"gridTemplateColumns": "repeat(auto-fit, minmax(140px, 1fr))"},
                         children=[
-                            _qresfep_field(
-                                html,
-                                "Timestep",
-                                dcc.Dropdown(
-                                    id="qresfep-timestep",
-                                    options=[{"label": "Auto (from HMR)", "value": "auto"}]
-                                    + [{"label": t, "value": t} for t in ("1fs", "2fs", "3fs", "4fs")],
-                                    value="auto",
-                                    clearable=False,
-                                ),
-                            ),
                             _qresfep_field(
                                 html,
                                 "HMR Mass (amu)",
@@ -1003,6 +1066,7 @@ def _build_qresfep_mode_b(
                                 id="qresfep-estimator-select",
                                 options=[
                                     {"label": "dG_bar (BAR)", "value": "dG_bar"},
+                                    {"label": "MBAR", "value": "mbar"},
                                     {"label": "dG (Zwanzig Avg)", "value": "dG"},
                                     {"label": "dG_forward", "value": "dG_forward"},
                                     {"label": "dG_reverse", "value": "dG_reverse"},
@@ -1129,14 +1193,27 @@ def _build_qresfep_mode_b(
                     children=[
                         html.H3("\u0394\u0394G Comparison & Experimental Fit"),
                         html.Div(
-                            style={"display": "flex", "gap": "8px"},
+                            style={"display": "flex", "gap": "8px", "flexWrap": "wrap"},
                             children=[
                                 build_export_fig_button("qresfep-ddg-bar-graph", label="Export Bar"),
                                 build_export_fig_button("qresfep-exp-scatter-graph", label="Export Fit"),
+                                html.Button(
+                                    "Export HTML Report",
+                                    id="qresfep-export-html-btn",
+                                    n_clicks=0,
+                                    className="md3-btn-secondary",
+                                ),
+                                html.Button(
+                                    "Export Benchmark CSV",
+                                    id="qresfep-export-csv-btn",
+                                    n_clicks=0,
+                                    className="md3-btn-secondary",
+                                ),
                             ],
                         ),
                     ],
                 ),
+                html.Div(id="qresfep-report-status", className="md3-caption"),
                 html.Div(
                     style={
                         "display": "grid",
@@ -1436,6 +1513,13 @@ def register_qresfep_callbacks(
             Output("qresfep-setup-cli-preview", "children"),
             Output("qresfep-setup-mol-container", "children"),
             Output("qresfep-submit-guide", "children"),
+            Output("qresfep-setup-pdb-input", "value"),
+            Output("qresfep-windows", "value"),
+            Output("qresfep-sampling", "value"),
+            Output("qresfep-flanks", "value"),
+            Output("qresfep-prod-steps", "value"),
+            Output("qresfep-thermostat", "value"),
+            Output("qresfep-tau-t", "value"),
         ],
         [
             Input("qresfep-parse-pdb-btn", "n_clicks"),
@@ -1444,6 +1528,9 @@ def register_qresfep_callbacks(
             Input("qresfep-export-btn", "n_clicks"),
             Input("qresfep-write-only-btn", "n_clicks"),
             Input("qresfep-setup-mol-reset-btn", "n_clicks"),
+            Input("qresfep-protocol-preset", "value"),
+            Input("qresfep-timestep", "value"),
+            Input("md3-membrane-result-store", "data"),
         ],
         [
             State("qresfep-setup-pdb-input", "value"),
@@ -1468,7 +1555,6 @@ def register_qresfep_callbacks(
             State("qresfep-windows", "value"),
             State("qresfep-sampling", "value"),
             State("qresfep-start-lambda", "value"),
-            State("qresfep-timestep", "value"),
             State("qresfep-hmr-mass", "value"),
             State("qresfep-fast-nonbond-toggle", "value"),
             State("qresfep-nb-precision", "value"),
@@ -1482,6 +1568,8 @@ def register_qresfep_callbacks(
             State("qresfep-scratch-dir", "value"),
             State("qresfep-hmr-toggle", "value"),
             State("qresfep-setup-mol-viewer-spec", "data"),
+            State("qresfep-thermostat", "value"),
+            State("qresfep-tau-t", "value"),
         ],
     )
     def _handle_mode_a(
@@ -1491,42 +1579,46 @@ def register_qresfep_callbacks(
         exp_clicks: Optional[int],
         write_clicks: Optional[int],
         reset_clicks: Optional[int],
-        pdb_path: Optional[str],
-        chain_options: Optional[List[Dict[str, str]]],
-        chain_val: Optional[str],
-        parse_status: Any,
-        mutations_text: Optional[str],
-        alascan_status: Any,
-        anchor_mode: Optional[str],
-        anchor_target: Optional[str],
-        cutoff: Optional[float],
-        alascan_opts: Optional[List[str]],
-        sphere_mode: Optional[str],
-        cog_x: Optional[float],
-        cog_y: Optional[float],
-        cog_z: Optional[float],
-        radius: Optional[float],
-        nbo: Optional[float],
-        ff: Optional[str],
-        cluster: Optional[str],
-        flanks: Optional[str],
-        windows: Optional[int],
-        sampling: Optional[str],
-        start_lambda: Optional[str],
-        timestep: Optional[str],
-        hmr_mass: Optional[float],
-        fast_nonbond_toggle: Any,
-        nb_precision: Optional[str],
-        setup_temp: Optional[str],
-        replicates: Optional[int],
-        prod_steps: Optional[int],
-        softcore: Optional[str],
-        workdir: Optional[str],
-        theme: Optional[str],
+        protocol_preset: Optional[str] = None,
+        timestep: Optional[str] = None,
+        mem_result: Optional[Dict[str, Any]] = None,
+        pdb_path: Optional[str] = None,
+        chain_options: Optional[List[Dict[str, str]]] = None,
+        chain_val: Optional[str] = None,
+        parse_status: Any = None,
+        mutations_text: Optional[str] = None,
+        alascan_status: Any = None,
+        anchor_mode: Optional[str] = None,
+        anchor_target: Optional[str] = None,
+        cutoff: Optional[float] = None,
+        alascan_opts: Optional[List[str]] = None,
+        sphere_mode: Optional[str] = None,
+        cog_x: Optional[float] = None,
+        cog_y: Optional[float] = None,
+        cog_z: Optional[float] = None,
+        radius: Optional[float] = None,
+        nbo: Optional[float] = None,
+        ff: Optional[str] = None,
+        cluster: Optional[str] = None,
+        flanks: Optional[str] = None,
+        windows: Optional[int] = None,
+        sampling: Optional[str] = None,
+        start_lambda: Optional[str] = None,
+        hmr_mass: Optional[float] = None,
+        fast_nonbond_toggle: Any = None,
+        nb_precision: Optional[str] = None,
+        setup_temp: Optional[str] = None,
+        replicates: Optional[int] = None,
+        prod_steps: Optional[int] = None,
+        softcore: Optional[str] = None,
+        workdir: Optional[str] = None,
+        theme: Optional[str] = None,
         compact_toggle: Any = None,
         scratch_dir: Optional[str] = None,
         hmr_toggle: Any = None,
         viewer_spec: Optional[Dict[str, Any]] = None,
+        thermostat: Optional[str] = None,
+        tau_t: Optional[float] = None,
     ) -> Tuple[Any, ...]:
         no_update = dash_mods["no_update"]
         cur_theme = theme or "light"
@@ -1551,10 +1643,33 @@ def register_qresfep_callbacks(
                 )
             ]
 
+        if trigger_id == "qresfep-protocol-preset":
+            defaults = get_qresfep_protocol_defaults(protocol_preset or "custom")
+            if defaults and protocol_preset in ("qresfep2", "manuscript"):
+                return (no_update,) * 10 + (
+                    defaults.get("windows", no_update),
+                    defaults.get("sampling", no_update),
+                    defaults.get("tripeptide_flanks", no_update),
+                    defaults.get("production_steps", no_update),
+                    no_update,
+                    no_update,
+                )
+            return (no_update,) * 16
+
+        if trigger_id == "qresfep-timestep":
+            if timestep == "4fs":
+                return (no_update,) * 14 + ("csvr", 100.0)
+            return (no_update,) * 16
+
+        if trigger_id == "md3-membrane-result-store":
+            if isinstance(mem_result, dict) and mem_result.get("pdb_path") and mem_result.get("target_tab") == "qresfep":
+                return (no_update,) * 9 + (str(mem_result["pdb_path"]),) + (no_update,) * 6
+            return (no_update,) * 16
+
         if trigger_id == "qresfep-setup-mol-reset-btn":
             if not reset_clicks:
-                return (no_update,) * 9
-            return (no_update,) * 7 + (_viewer(viewer_spec, reset_clicks), no_update)
+                return (no_update,) * 16
+            return (no_update,) * 7 + (_viewer(viewer_spec, reset_clicks),) + (no_update,) * 8
 
         if trigger_id == "qresfep-parse-pdb-btn":
             try:
@@ -1579,7 +1694,7 @@ def register_qresfep_callbacks(
                 "# PDB parsed cleanly.",
                 _viewer(None),
                 no_update,
-            )
+            ) + (no_update,) * 7
 
         if trigger_id == "qresfep-alascan-btn":
             try:
@@ -1627,7 +1742,7 @@ def register_qresfep_callbacks(
                 "# Alanine scan complete \u2014 validate series next.",
                 _viewer(None),
                 no_update,
-            )
+            ) + (no_update,) * 7
 
         if trigger_id in {"qresfep-validate-btn", "qresfep-export-btn", "qresfep-write-only-btn"}:
             center_arg = (
@@ -1638,6 +1753,8 @@ def register_qresfep_callbacks(
             hmr_on = toggle_is_on(hmr_toggle)
             ts_val, mass_val = _resolve_hmr_protocol(hmr_on, timestep, hmr_mass)
             cleaned_scratch = (scratch_dir or "").strip() or None
+            eff_thermostat = "csvr" if (ts_val == "4fs" and not thermostat) else (thermostat or None)
+            eff_tau_t = float(tau_t) if tau_t not in (None, "") else (100.0 if eff_thermostat == "csvr" else None)
             plan = validate_qresfep_setup_plan(
                 structure_path=pdb_path or "",
                 mutations=cur_muts,
@@ -1648,6 +1765,7 @@ def register_qresfep_callbacks(
                 radius=float(radius or 25.0),
                 center=center_arg,
                 neutralization_offset=float(nbo if nbo is not None else 3.0),
+                protocol_preset=protocol_preset or "custom",
                 tripeptide_flanks=flanks or "A",
                 windows=int(windows or 25),
                 sampling=sampling or "exponential",
@@ -1656,6 +1774,8 @@ def register_qresfep_callbacks(
                 hmr_mass=mass_val,
                 fast_nonbond="on" if toggle_is_on(fast_nonbond_toggle) else None,
                 nb_precision=None if nb_precision in (None, "default") else nb_precision,
+                thermostat=eff_thermostat,
+                tau_t=eff_tau_t,
                 temperature=setup_temp or "298",
                 replicates=int(replicates or 10),
                 production_steps=int(prod_steps or DEFAULT_PRODUCTION_STEPS),
@@ -1704,7 +1824,7 @@ def register_qresfep_callbacks(
                 cli_txt,
                 _viewer(plan.get("mol_viewer_spec")),
                 guide,
-            )
+            ) + (no_update,) * 7
 
         return (
             cur_chain_opts,
@@ -1716,7 +1836,7 @@ def register_qresfep_callbacks(
             "# Ready.",
             _viewer(None),
             no_update,
-        )
+        ) + (no_update,) * 7
 
     @app.callback(
         [
@@ -1731,6 +1851,7 @@ def register_qresfep_callbacks(
             Output("qresfep-ddg-bar-graph", "figure"),
             Output("qresfep-exp-scatter-graph", "figure"),
             Output("qresfep-resubmit-targets-checklist", "options"),
+            Output("qresfep-report-status", "children"),
         ],
         [
             Input("md3-project-store", "data"),
@@ -1739,6 +1860,8 @@ def register_qresfep_callbacks(
             Input("qresfep-estimator-select", "value"),
             Input("qresfep-show-reps-check", "value"),
             Input("md3-theme-store", "data"),
+            Input("qresfep-export-html-btn", "n_clicks"),
+            Input("qresfep-export-csv-btn", "n_clicks"),
         ],
         [
             State("qresfep-temperature-input", "value"),
@@ -1754,10 +1877,12 @@ def register_qresfep_callbacks(
         estimator: Optional[str],
         show_reps_val: Optional[List[str]],
         theme: Optional[str],
-        temperature: Optional[str],
-        exp_csv: Optional[str],
-        vmax_val: Optional[float],
-        cached_summary: Optional[Mapping[str, Any]],
+        temperature: Optional[str] = None,
+        exp_csv: Optional[str] = None,
+        vmax_val: Optional[float] = None,
+        cached_summary: Optional[Mapping[str, Any]] = None,
+        export_html_clicks: Optional[int] = None,
+        export_csv_clicks: Optional[int] = None,
     ) -> Tuple[Any, ...]:
         cur_theme = theme or "light"
         triggered = getattr(callback_context, "triggered", None) or []
@@ -1781,6 +1906,18 @@ def register_qresfep_callbacks(
             )
         else:
             summary = dict(cached_summary)
+
+        report_status: Any = ""
+        if trigger_id in ("qresfep-export-html-btn", "qresfep-export-csv-btn") and (export_html_clicks or export_csv_clicks):
+            out_dir = Path(str(summary.get("project_dir") or Path.cwd())) / "reports"
+            if trigger_id == "qresfep-export-html-btn":
+                out_path = out_dir / "qresfep_benchmark_report.html"
+                generate_qresfep_report(summary, theme=cur_theme, output_path=out_path)
+                report_status = f"Exported offline HTML report to {out_path}"
+            else:
+                out_path = out_dir / "qresfep_benchmark_metrics.csv"
+                export_benchmark_csv("qresfep", summary, output_path=out_path)
+                report_status = f"Exported benchmark CSV to {out_path}"
 
         rows = list(summary.get("triage_rows") or [])
         mut_options = [{"label": r["mutation"], "value": r["mutation"]} for r in rows]
@@ -1809,6 +1946,7 @@ def register_qresfep_callbacks(
             build_ddg_bar_figure(rows, theme=cur_theme, selected_mutation=active_mut),
             build_exp_scatter_figure(rows, theme=cur_theme),
             resubmit_opts,
+            report_status,
         )
 
     @app.callback(
