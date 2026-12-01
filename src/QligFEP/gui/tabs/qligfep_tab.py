@@ -37,10 +37,14 @@ from ..components.mol_viewer import (
     reset_mol_viewer_spec,
 )
 from ..hpc import detect_execution_environment, dispatch_bundle_submission
+from ..reports import export_benchmark_csv, generate_qligfep_report
 from ..services.qligfep_service import (
+    QLIGFEP_FORCE_FIELD,
+    QLIGFEP_FORCE_FIELDS,
     build_perturbation_network,
     compute_ligand_overview,
     compute_pair_similarity,
+    compute_replicate_allocation_advisor,
     design_intermediate_compounds,
     export_qligfep_bundle,
     generate_qligfep_resubmit,
@@ -317,20 +321,59 @@ def resolve_md_settings(
     fire: Any = (),
     production: Any = (),
     timestep_override: Optional[str] = "auto",
+    thermostat: Optional[str] = None,
+    tau_t: Optional[float] = None,
+    water_radius: Optional[float] = None,
+    parallel_chains: Any = (),
+    lambda_file: Optional[str] = None,
+    hrex: Any = (),
+    softcore_method: Optional[str] = None,
+    include_intermediates: Any = (),
 ) -> Dict[str, Any]:
     """Map Simulation Settings toggles onto ``build_qligfep_setup_plan`` keyword arguments."""
     hmr_on = toggle_on(list(hmr) if isinstance(hmr, tuple) else hmr)
     timestep = "3fs" if hmr_on else "2fs"
     if timestep_override and timestep_override != "auto":
         timestep = str(timestep_override)
-    return {
+
+    if timestep == "4fs":
+        hmr_mass = 3.024
+        eff_thermostat = str(thermostat).strip().lower() if thermostat else "csvr"
+        eff_tau_t = float(tau_t) if tau_t not in (None, "") else (100.0 if eff_thermostat == "csvr" else None)
+    elif timestep == "3fs":
+        hmr_mass = 2.5 if hmr_on else 2.5
+        eff_thermostat = str(thermostat).strip().lower() if thermostat else None
+        eff_tau_t = float(tau_t) if tau_t not in (None, "") else None
+    else:
+        hmr_mass = 2.5 if (hmr_on and timestep == "auto") else 0.0
+        eff_thermostat = str(thermostat).strip().lower() if thermostat else None
+        eff_tau_t = float(tau_t) if tau_t not in (None, "") else None
+
+    out: Dict[str, Any] = {
         "timestep": timestep,
-        "hmr_mass": 2.5 if hmr_on else 0.0,
+        "hmr_mass": hmr_mass,
         "fast_nonbond": toggle_on(list(fast_nonbond) if isinstance(fast_nonbond, tuple) else fast_nonbond),
         "compact_outputs": toggle_on(list(compact) if isinstance(compact, tuple) else compact),
         "minimize": toggle_on(list(fire) if isinstance(fire, tuple) else fire),
         "production": toggle_on(list(production) if isinstance(production, tuple) else production),
     }
+    if eff_thermostat is not None:
+        out["thermostat"] = eff_thermostat
+    if eff_tau_t is not None:
+        out["tau_t"] = eff_tau_t
+    if water_radius not in (None, ""):
+        out["water_radius"] = float(water_radius)
+    if toggle_on(list(parallel_chains) if isinstance(parallel_chains, tuple) else parallel_chains):
+        out["parallel_chains"] = True
+    if lambda_file and str(lambda_file).strip():
+        out["lambda_file"] = str(lambda_file).strip()
+    if toggle_on(list(hrex) if isinstance(hrex, tuple) else hrex):
+        out["hrex"] = True
+    if softcore_method:
+        out["softcore_method"] = str(softcore_method)
+    if toggle_on(list(include_intermediates) if isinstance(include_intermediates, tuple) else include_intermediates):
+        out["include_intermediates"] = True
+    return out
 
 
 def parse_ligand_input(text: Optional[str], *, param_dir: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -564,6 +607,10 @@ def build_intermediate_cards(candidates: Sequence[Dict[str, Any]], *, html: Any 
             else html.Code(cand.get("smiles", ""))
         )
         gain = cand.get("sim_gain")
+        harmonic = cand.get("harmonic_score")
+        chiral_ok = cand.get("chiral_preserved", True)
+        harmonic_txt = " \u00b7 harmonic {0:.2f}".format(float(harmonic)) if harmonic is not None else ""
+        chiral_txt = "Stereo preserved" if chiral_ok else "Stereo check"
         cards.append(
             html.Div(
                 className="md3-intermediate-card",
@@ -571,15 +618,20 @@ def build_intermediate_cards(candidates: Sequence[Dict[str, Any]], *, html: Any 
                     img,
                     html.Div(cand.get("name", "int_{0}".format(idx + 1)), className="md3-setting-label"),
                     html.Div(
-                        "sim(A, Int) {0:.2f} \u00b7 sim(Int, B) {1:.2f}".format(cand.get("sim_to_a") or 0.0, cand.get("sim_to_b") or 0.0),
+                        "sim(A, Int) {0:.2f} \u00b7 sim(Int, B) {1:.2f}{2}".format(
+                            cand.get("sim_to_a") or 0.0,
+                            cand.get("sim_to_b") or 0.0,
+                            harmonic_txt,
+                        ),
                         className="md3-caption",
                     ),
                     html.Div(
-                        "direct {0:.2f} \u2192 weakest leg {1:.2f} ({2}{3:.2f})".format(
+                        "direct {0:.2f} \u2192 weakest leg {1:.2f} ({2}{3:.2f}) \u00b7 {4}".format(
                             cand.get("direct_sim") or 0.0,
                             cand.get("min_leg_sim") or 0.0,
                             "+" if (gain or 0.0) >= 0 else "\u2212",
                             abs(gain or 0.0),
+                            chiral_txt,
                         ),
                         className="md3-caption",
                     ),
@@ -808,11 +860,19 @@ def _render_mode_a(
                         "Keeps A \u2014 B so A \u2192 Int \u2192 B closes a 3-membered cycle.",
                         _toggle(dcc, "qlig-int-keep-direct", True),
                     ),
+                    _setting_row(
+                        html,
+                        "Include Intermediates in Setup (--intermediates-smi)",
+                        "Write intermediates.smi and pass --intermediates-smi to setup.",
+                        _toggle(dcc, "qlig-include-intermediates", True),
+                    ),
                     html.Button("Insert into Map", id="qlig-insert-int-btn", n_clicks=0, className="md3-btn"),
                 ],
             ),
         ],
     )
+
+    from ..components.home_views import build_membrane_prep_button
 
     protein_details = html.Details(
         className="md3-advanced",
@@ -822,6 +882,7 @@ def _render_mode_a(
                 style={"display": "flex", "gap": "8px", "flexWrap": "wrap", "margin": "10px 0"},
                 children=[
                     dcc.Input(id="qlig-receptor-pdb", type="text", placeholder="receptor.pdb", className="md3-input"),
+                    build_membrane_prep_button("qligfep"),
                     dcc.Input(id="qlig-sphere-center", type="text", placeholder="Center X,Y,Z or ref ligand", className="md3-input"),
                     dcc.Input(id="qlig-sphere-radius", type="number", value=25.0, className="md3-input", style={"width": "90px"}),
                     dcc.Input(id="qlig-cysbonds", type="text", placeholder="Cysbonds (-b)", className="md3-input", style={"width": "140px"}),
@@ -850,8 +911,8 @@ def _render_mode_a(
                 "Ligand + protein parameter set.",
                 dcc.Dropdown(
                     id="qlig-ff",
-                    options=[{"label": x, "value": x} for x in ("OPLS2015", "OPLS2005", "AMBER14sb")],
-                    value="OPLS2015",
+                    options=[{"label": x, "value": x} for x in QLIGFEP_FORCE_FIELDS],
+                    value=QLIGFEP_FORCE_FIELD,
                     clearable=False,
                     style={"width": "140px"},
                 ),
@@ -866,6 +927,53 @@ def _render_mode_a(
                     value="eq",
                     clearable=False,
                     style={"width": "140px"},
+                ),
+            ),
+            _setting_row(
+                html,
+                "Timestep / HMR",
+                "4.0 fs HMR auto-selects CSVR + 100 fs + skin 1.5 A.",
+                dcc.Dropdown(
+                    id="qlig-timestep",
+                    options=[
+                        {"label": "Auto (from HMR)", "value": "auto"},
+                        {"label": "1.0 fs", "value": "1fs"},
+                        {"label": "2.0 fs", "value": "2fs"},
+                        {"label": "3.0 fs HMR", "value": "3fs"},
+                        {"label": "4.0 fs HMR (CSVR + skin 1.5 A)", "value": "4fs"},
+                    ],
+                    value="auto",
+                    clearable=False,
+                    style={"width": "220px"},
+                ),
+            ),
+            _setting_row(
+                html,
+                "Thermostat",
+                "Temperature coupling algorithm (auto CSVR for 4.0 fs HMR).",
+                dcc.Dropdown(
+                    id="qlig-thermostat",
+                    options=[
+                        {"label": "berendsen", "value": "berendsen"},
+                        {"label": "csvr", "value": "csvr"},
+                    ],
+                    value="berendsen",
+                    clearable=False,
+                    style={"width": "140px"},
+                ),
+            ),
+            _setting_row(
+                html,
+                "tau_t (fs)",
+                "Thermostat relaxation time (default 100 fs for CSVR).",
+                dcc.Input(
+                    id="qlig-tau-t",
+                    type="number",
+                    value=None,
+                    min=1.0,
+                    placeholder="auto",
+                    className="md3-input",
+                    style={"width": "100px"},
                 ),
             ),
         ]
@@ -895,27 +1003,51 @@ def _render_mode_a(
                     ),
                     _setting_row(
                         html,
+                        "Water leg radius (\u00c5)",
+                        "Optional smaller sphere radius for water leg (--water-radius).",
+                        dcc.Input(id="qlig-water-radius", type="number", value=None, min=10.0, step=0.5, placeholder="same", className="md3-input", style={"width": "90px"}),
+                    ),
+                    _setting_row(
+                        html,
                         "\u03bb sampling",
                         "Window spacing schedule.",
                         dcc.Dropdown(
                             id="qlig-sampling",
-                            options=[{"label": x, "value": x} for x in ("sigmoidal", "linear", "exponential", "reverse_exponential")],
+                            options=[{"label": x, "value": x} for x in ("sigmoidal", "exponential", "linear", "reverse_exponential", "custom")],
                             value="sigmoidal",
                             clearable=False,
-                            style={"width": "150px"},
+                            style={"width": "160px"},
                         ),
                     ),
                     _setting_row(
                         html,
-                        "Timestep override",
-                        "Auto = 3 fs with HMR, 2 fs without.",
+                        "Custom \u03bb-file",
+                        "Path to custom lambda schedule (--lambda-file).",
+                        dcc.Input(id="qlig-lambda-file", type="text", value="", placeholder="path/to/lambdas.txt", className="md3-input", style={"width": "160px"}),
+                    ),
+                    _setting_row(
+                        html,
+                        "NEQ\u00b2 / Softcore",
+                        "Softcore potential for equilibrium or NEQ\u00b2 switching.",
                         dcc.Dropdown(
-                            id="qlig-timestep",
-                            options=[{"label": "Auto", "value": "auto"}] + [{"label": x, "value": x} for x in ("1fs", "2fs", "3fs", "4fs")],
-                            value="auto",
+                            id="qlig-softcore",
+                            options=[{"label": x, "value": x} for x in ("standard", "beutler", "gapsys")],
+                            value="standard",
                             clearable=False,
-                            style={"width": "110px"},
+                            style={"width": "140px"},
                         ),
+                    ),
+                    _setting_row(
+                        html,
+                        "Parallel Chains",
+                        "Run forward & reverse chains concurrently after mid-lambda (--parallel-chains).",
+                        _toggle(dcc, "qlig-parallel-chains", False),
+                    ),
+                    _setting_row(
+                        html,
+                        "HREX (--hrex)",
+                        "Enable Hamiltonian replica exchange driver across lambda windows.",
+                        _toggle(dcc, "qlig-hrex", False),
                     ),
                     _setting_row(
                         html,
@@ -1065,6 +1197,77 @@ def build_edge_inspector_body(
     return children
 
 
+def _render_allocation_advisor(project_payload: Dict[str, Any], *, html: Any, budget: int = 8) -> Any:
+    """Render the WP-08 Replicate Allocation Advisor table as a flat ``.md3-card-section``."""
+    try:
+        advice = compute_replicate_allocation_advisor(project_payload, budget=budget)
+    except Exception as exc:
+        return html.Div(
+            id="qlig-allocation-advisor-wrap",
+            className="md3-card-section",
+            children=[
+                html.H4("Replicate Allocation Advisor", className="md3-section-title"),
+                html.P(f"Allocation advisor unavailable: {exc}", className="md3-caption"),
+            ],
+        )
+
+    ranked = list(advice.get("ranked") or [])
+    if not ranked:
+        return html.Div(
+            id="qlig-allocation-advisor-wrap",
+            className="md3-card-section",
+            children=[
+                html.H4("Replicate Allocation Advisor", className="md3-section-title"),
+                html.P("Load active perturbation edges to rank next replicates.", className="md3-caption"),
+            ],
+        )
+
+    rows_html = [
+        html.Tr(
+            [
+                html.Td(str(idx + 1), className="md3-num"),
+                html.Td(f"{r['from']} \u2192 {r['to']}"),
+                html.Td(str(r["count"]), className="md3-num"),
+                html.Td(f"{float(r['sem_before']):.3f} \u2192 {float(r['sem_after']):.3f}", className="md3-num"),
+                html.Td(f"{float(r['delta_trace']):.4f}", className="md3-num"),
+            ]
+        )
+        for idx, r in enumerate(ranked[:8])
+    ]
+    init_tr = advice.get("initial_trace_cov")
+    fin_tr = advice.get("final_trace_cov")
+    trace_note = (
+        f"Trace(Cov) with +{budget} replicates: {float(init_tr):.3f} \u2192 {float(fin_tr):.3f}"
+        if init_tr is not None and fin_tr is not None
+        else "Greedy Sherman-Morrison ranking of next replicate per edge."
+    )
+    return html.Div(
+        id="qlig-allocation-advisor-wrap",
+        className="md3-card-section",
+        children=[
+            html.H4("Replicate Allocation Advisor", className="md3-section-title"),
+            html.P(trace_note, className="md3-caption"),
+            html.Table(
+                className="md3-report-table",
+                children=[
+                    html.Thead(
+                        html.Tr(
+                            [
+                                html.Th("Rank"),
+                                html.Th("Edge"),
+                                html.Th("Current Reps"),
+                                html.Th("SEM (Before \u2192 After)"),
+                                html.Th("\u0394Trace(Cov)"),
+                            ]
+                        )
+                    ),
+                    html.Tbody(rows_html),
+                ],
+            ),
+        ],
+    )
+
+
 def _render_mode_b(
     project_payload: Dict[str, Any],
     *,
@@ -1170,6 +1373,39 @@ def _render_mode_b(
         className="md3-card",
         children=[
             _eyebrow(html, "Convergence Triage"),
+            html.Div(
+                className="md3-control-row",
+                children=[
+                    html.Label("Estimator", htmlFor="qlig-modeb-estimator", className="md3-setting-label"),
+                    dcc.Dropdown(
+                        id="qlig-modeb-estimator",
+                        options=[
+                            {"label": "BAR (qfep)", "value": "bar_qfep"},
+                            {"label": "MBAR", "value": "mbar"},
+                            {"label": "BAR (Python)", "value": "bar_python"},
+                        ],
+                        value="bar_qfep",
+                        clearable=False,
+                        style={"width": "170px"},
+                    ),
+                    _setting_row(
+                        html,
+                        "Auto-equil (WP-06)",
+                        "Chodera statistical inefficiency equilibration trimming.",
+                        _toggle(dcc, "qlig-auto-equil", False),
+                    ),
+                    html.Label("Cycle Closure", htmlFor="qlig-cycle-closure", className="md3-setting-label"),
+                    dcc.RadioItems(
+                        id="qlig-cycle-closure",
+                        className="md3-segmented",
+                        options=[
+                            {"label": "MLE", "value": "mle"},
+                            {"label": "SFC", "value": "sfc"},
+                        ],
+                        value="mle",
+                    ),
+                ],
+            ),
             dcc.RadioItems(
                 id="qlig-triage-filter",
                 className="md3-filter-chips",
@@ -1191,6 +1427,7 @@ def _render_mode_b(
                 ],
             ),
             html.Div(id="qlig-triage-table-wrap", children=[_render_triage_table(triage_rows, html=html, dcc=dcc, selected_edge=default_edge_id)]),
+            _render_allocation_advisor(project_payload, html=html),
             html.Div(
                 className="md3-card-section md3-control-row",
                 children=[
@@ -1245,7 +1482,14 @@ def _render_mode_b(
     deepdive = html.Section(
         id="qlig-sec-deepdive",
         className="md3-section-anchor",
-        children=[build_edge_drawer_component(default_edge_bundle, nodes_lookup=nodes_lookup, theme=theme)],
+        children=[
+            build_edge_drawer_component(
+                default_edge_bundle,
+                nodes_lookup=nodes_lookup,
+                theme=theme,
+                project_root=project_payload.get("project_root"),
+            )
+        ],
     )
 
     corr_card = html.Section(
@@ -1277,6 +1521,18 @@ def _render_mode_b(
                         n_clicks=0,
                         className="md3-btn-secondary",
                         title="Restyle the \u0394\u0394G plot with the MD\u00b3 publication figure guide",
+                    ),
+                    html.Button(
+                        "Export HTML Report",
+                        id="qlig-export-html-btn",
+                        n_clicks=0,
+                        className="md3-btn-secondary",
+                    ),
+                    html.Button(
+                        "Export Benchmark CSV",
+                        id="qlig-export-csv-btn",
+                        n_clicks=0,
+                        className="md3-btn-secondary",
                     ),
                 ],
             ),
@@ -1485,11 +1741,26 @@ def _register_reset_view_callback(app: Any, *, prefix: str, graph_id: str, Input
     _reset_plotly_view.__name__ = "_reset_view_" + prefix.replace("-", "_")
 
 
-def _recompute(payload: Optional[Dict[str, Any]], excl_edges: Any, excl_nodes: Any) -> Dict[str, Any]:
+def _recompute(
+    payload: Optional[Dict[str, Any]],
+    excl_edges: Any,
+    excl_nodes: Any,
+    *,
+    estimator: Optional[str] = None,
+    auto_equil: Any = None,
+    cycle_closure: Optional[str] = None,
+) -> Dict[str, Any]:
     base = payload or _empty_project_payload()
     if not base.get("edges") and not base.get("nodes"):
         return dict(base)
-    return recompute_with_exclusions(base, excluded_edges=excl_edges or (), excluded_nodes=excl_nodes or ())
+    return recompute_with_exclusions(
+        base,
+        excluded_edges=excl_edges or (),
+        excluded_nodes=excl_nodes or (),
+        estimator=str(estimator or "bar_qfep"),
+        auto_equil=toggle_on(auto_equil),
+        cycle_closure=str(cycle_closure or "mle"),
+    )
 
 
 _CORR_SUPPORTS_SELECTION = None  # type: Optional[bool]
@@ -1608,6 +1879,9 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
         Input("qlig-exclude-edges", "value"),
         Input("qlig-exclude-nodes", "value"),
         Input("qlig-project-data-store", "data"),
+        Input("qlig-modeb-estimator", "value"),
+        Input("qlig-auto-equil", "value"),
+        Input("qlig-cycle-closure", "value"),
     ]
     map_states = [State("md3-theme-store", "data"), State(ANALYZE_GRAPH_PREFIX + "-layout-select", "value")]
     if cyto is None:
@@ -1626,13 +1900,23 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
         excl_edges: Optional[List[str]],
         excl_nodes: Optional[List[str]],
         project_payload: Optional[Dict[str, Any]],
+        modeb_estimator: Optional[str],
+        auto_equil: Any,
+        cycle_closure: Optional[str],
         *rest: Any
     ) -> Tuple[Any, Any]:
         if cyto is None:
             selected, theme, layout_name = rest[0], rest[1], rest[2]
         else:
             theme, layout_name, selected = rest[0], rest[1], rest[2]
-        recomputed = _recompute(project_payload, excl_edges, excl_nodes)
+        recomputed = _recompute(
+            project_payload,
+            excl_edges,
+            excl_nodes,
+            estimator=modeb_estimator,
+            auto_equil=auto_equil,
+            cycle_closure=cycle_closure,
+        )
         cycles = recomputed.get("cycles", [])
         highlighted_cycle = (
             cycles[int(cycle_idx)]["cycle"] if cycle_idx is not None and 0 <= int(cycle_idx) < len(cycles) else None
@@ -1664,15 +1948,22 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
 
     _register_reset_view_callback(app, prefix=ANALYZE_GRAPH_PREFIX, graph_id=ANALYZE_GRAPH_ID, Input=Input, Output=Output, State=State)
 
-    # --- Triage table + filter chip counts
+    # --- Triage table + filter chip counts + Replicate Allocation Advisor
     @app.callback(
-        [Output("qlig-triage-table-wrap", "children"), Output("qlig-triage-filter", "options")],
+        [
+            Output("qlig-triage-table-wrap", "children"),
+            Output("qlig-triage-filter", "options"),
+            Output("qlig-allocation-advisor-wrap", "children"),
+        ],
         [
             Input("qlig-triage-filter", "value"),
             Input("qlig-exclude-edges", "value"),
             Input("qlig-exclude-nodes", "value"),
             Input("qlig-project-data-store", "data"),
             Input(SELECTED_EDGE_STORE, "data"),
+            Input("qlig-modeb-estimator", "value"),
+            Input("qlig-auto-equil", "value"),
+            Input("qlig-cycle-closure", "value"),
         ],
     )
     def _update_triage_table(
@@ -1681,12 +1972,23 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
         excl_nodes: Optional[List[str]],
         project_payload: Optional[Dict[str, Any]],
         selected: Optional[str],
-    ) -> Tuple[Any, Any]:
-        recomputed = _recompute(project_payload, excl_edges, excl_nodes)
+        modeb_estimator: Optional[str] = None,
+        auto_equil: Any = None,
+        cycle_closure: Optional[str] = None,
+    ) -> Tuple[Any, Any, Any]:
+        recomputed = _recompute(
+            project_payload,
+            excl_edges,
+            excl_nodes,
+            estimator=modeb_estimator,
+            auto_equil=auto_equil,
+            cycle_closure=cycle_closure,
+        )
         edges = recomputed.get("edges", [])
         filtered = filter_edge_triage_rows(edges, triage_filter or "all")
         table = _render_triage_table(format_edge_triage_rows(filtered, selected_edge=selected), html=html, dcc=dcc, selected_edge=selected)
-        return table, triage_filter_options(edges)
+        advisor = _render_allocation_advisor(recomputed, html=html)
+        return table, triage_filter_options(edges), getattr(advisor, "children", advisor)
 
     # --- Correlation plots, KPIs and footer readout
     @app.callback(
@@ -1703,6 +2005,9 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
             Input("qlig-exclude-nodes", "value"),
             Input("qlig-project-data-store", "data"),
             Input(SELECTED_EDGE_STORE, "data"),
+            Input("qlig-modeb-estimator", "value"),
+            Input("qlig-auto-equil", "value"),
+            Input("qlig-cycle-closure", "value"),
         ],
         [State("md3-theme-store", "data")],
     )
@@ -1713,9 +2018,19 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
         excl_nodes: Optional[List[str]],
         project_payload: Optional[Dict[str, Any]],
         selected: Optional[str],
+        modeb_estimator: Optional[str],
+        auto_equil: Any,
+        cycle_closure: Optional[str],
         theme: Optional[str],
     ) -> Tuple[Any, Any, Any, Any]:
-        recomputed = _recompute(project_payload, excl_edges, excl_nodes)
+        recomputed = _recompute(
+            project_payload,
+            excl_edges,
+            excl_nodes,
+            estimator=modeb_estimator,
+            auto_equil=auto_equil,
+            cycle_closure=cycle_closure,
+        )
         excluded = [e["edge_id"] for e in recomputed.get("edges", []) if e.get("active") is False]
         opts = set(corr_options or ())
         common = dict(
@@ -1869,7 +2184,12 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
         payload = project_payload or {}
         edge_bundle = payload.get("raw_edges", {}).get(edge_id) if edge_id else None
         nodes_lookup = {n["node_id"]: n for n in payload.get("nodes", [])}
-        comp = build_edge_drawer_component(edge_bundle, nodes_lookup=nodes_lookup, theme=theme or "light")
+        comp = build_edge_drawer_component(
+            edge_bundle,
+            nodes_lookup=nodes_lookup,
+            theme=theme or "light",
+            project_root=payload.get("project_root"),
+        )
         return getattr(comp, "children", comp)
 
     @app.callback(
@@ -1916,10 +2236,54 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
 
     @app.callback(
         Output("qlig-pub-export-status", "children"),
-        [Input("qlig-pub-export-btn", "n_clicks")],
-        [State("qlig-corr-ddg-plot", "figure")],
+        [
+            Input("qlig-pub-export-btn", "n_clicks"),
+            Input("qlig-export-html-btn", "n_clicks"),
+            Input("qlig-export-csv-btn", "n_clicks"),
+        ],
+        [
+            State("qlig-corr-ddg-plot", "figure"),
+            State("qlig-project-data-store", "data"),
+            State("qlig-exclude-edges", "value"),
+            State("qlig-exclude-nodes", "value"),
+            State("qlig-modeb-estimator", "value"),
+            State("qlig-auto-equil", "value"),
+            State("qlig-cycle-closure", "value"),
+            State("md3-theme-store", "data"),
+        ],
     )
-    def _export_pub_figure(n_clicks: Optional[int], fig_dict: Optional[Dict[str, Any]]) -> str:
+    def _export_pub_figure(
+        n_clicks: Optional[int],
+        n_html: Optional[int],
+        n_csv: Optional[int],
+        fig_dict: Optional[Dict[str, Any]],
+        project_payload: Optional[Dict[str, Any]] = None,
+        excl_edges: Optional[List[str]] = None,
+        excl_nodes: Optional[List[str]] = None,
+        modeb_estimator: Optional[str] = None,
+        auto_equil: Any = None,
+        cycle_closure: Optional[str] = None,
+        theme: Optional[str] = None,
+    ) -> str:
+        trig_id = _triggered_id(dash_mods["callback_context"])
+        if trig_id in ("qlig-export-html-btn", "qlig-export-csv-btn") and (n_html or n_csv):
+            recomputed = _recompute(
+                project_payload,
+                excl_edges,
+                excl_nodes,
+                estimator=modeb_estimator,
+                auto_equil=auto_equil,
+                cycle_closure=cycle_closure,
+            )
+            root = Path(str(recomputed.get("project_root") or Path.cwd()))
+            out_dir = root / "reports"
+            if trig_id == "qlig-export-html-btn":
+                out_path = out_dir / "qligfep_benchmark_report.html"
+                generate_qligfep_report(recomputed, theme=theme or "light", output_path=out_path)
+                return f"Exported offline HTML report to {out_path}"
+            out_path = out_dir / "qligfep_benchmark_metrics.csv"
+            export_benchmark_csv("qligfep", recomputed, output_path=out_path)
+            return f"Exported benchmark CSV to {out_path}"
         if not n_clicks or not fig_dict:
             return ""
         import plotly.graph_objects as go
@@ -2148,6 +2512,24 @@ def register_qligfep_callbacks(app: Any) -> None:
     job_runner = getattr(app, "qfep_job_runner", None)
 
     @app.callback(
+        [Output("qlig-thermostat", "value"), Output("qlig-tau-t", "value")],
+        [Input("qlig-timestep", "value")],
+    )
+    def _sync_qligfep_4fs_thermostat(ts_val: Optional[str]) -> Tuple[Any, Any]:
+        if ts_val == "4fs":
+            return "csvr", 100.0
+        return no_update, no_update
+
+    @app.callback(
+        Output("qlig-receptor-pdb", "value"),
+        [Input("md3-membrane-result-store", "data")],
+    )
+    def _apply_membrane_to_qligfep(mem_res: Optional[Dict[str, Any]]) -> Any:
+        if isinstance(mem_res, dict) and mem_res.get("pdb_path") and mem_res.get("target_tab") == "qligfep":
+            return str(mem_res["pdb_path"])
+        return no_update
+
+    @app.callback(
         [Output("qlig-export-status", "children"), Output("qlig-submit-instructions", "children")],
         [Input("qlig-submit-primary-btn", "n_clicks"), Input("qlig-export-bundle-btn", "n_clicks")],
         [
@@ -2166,6 +2548,14 @@ def register_qligfep_callbacks(app: Any) -> None:
             State("qlig-compact-outputs", "value"),
             State("qlig-fire-min", "value"),
             State("qlig-production", "value"),
+            State("qlig-thermostat", "value"),
+            State("qlig-tau-t", "value"),
+            State("qlig-water-radius", "value"),
+            State("qlig-parallel-chains", "value"),
+            State("qlig-lambda-file", "value"),
+            State("qlig-hrex", "value"),
+            State("qlig-softcore", "value"),
+            State("qlig-include-intermediates", "value"),
         ],
     )
     def _export_bundle_callback(
@@ -2186,6 +2576,14 @@ def register_qligfep_callbacks(app: Any) -> None:
         compact: Any,
         fire: Any,
         production: Any,
+        thermostat: Optional[str] = None,
+        tau_t: Optional[float] = None,
+        water_radius: Optional[float] = None,
+        parallel_chains: Any = (),
+        lambda_file: Optional[str] = None,
+        hrex: Any = (),
+        softcore: Optional[str] = None,
+        include_intermediates: Any = (),
     ) -> Tuple[Any, Any]:
         trig_id = _triggered_id(dash_mods["callback_context"])
         if trig_id not in ("qlig-submit-primary-btn", "qlig-export-bundle-btn") or not (n_primary or n_secondary):
@@ -2196,7 +2594,7 @@ def register_qligfep_callbacks(app: Any) -> None:
         if not net.get("edges"):
             return [html.P("The perturbation map has no edges yet \u2014 build or edit the map first.")], ""
         params = {
-            "force_field": ff or "OPLS2015",
+            "force_field": ff or QLIGFEP_FORCE_FIELD,
             "protocol": protocol or "eq",
             "replicates": int(replicates or 5),
             "windows": int(windows or 11),
@@ -2212,6 +2610,14 @@ def register_qligfep_callbacks(app: Any) -> None:
                 fire=fire,
                 production=production,
                 timestep_override=timestep,
+                thermostat=thermostat,
+                tau_t=tau_t,
+                water_radius=water_radius,
+                parallel_chains=parallel_chains,
+                lambda_file=lambda_file,
+                hrex=hrex,
+                softcore_method=softcore,
+                include_intermediates=include_intermediates,
             )
         )
         try:

@@ -1276,6 +1276,186 @@ def export_figure_file(
     return target
 
 
+# ------------------------------------------------------ Membrane Prep Modal
+MEMBRANE_OPEN_TYPE = "md3-membrane-open"
+MEMBRANE_MODAL_ID = "md3-membrane-modal"
+
+
+def build_membrane_prep_button(tab_id: str, *, label: str = "Prepare Membrane") -> Any:
+    """Button opening the shared Membrane / GPCR Prep dialog for ``tab_id``."""
+    html = get_dash_modules()["html"]
+    return html.Button(
+        label,
+        id={"type": MEMBRANE_OPEN_TYPE, "index": tab_id},
+        n_clicks=0,
+        className="md3-btn-secondary",
+        title="Embed receptor in POPC membrane (OpenMM + Lipid21) or import PyMemDyn MDoutput.tgz",
+        **{"aria-label": f"Prepare membrane for {tab_id}"},
+    )
+
+
+def build_membrane_prep_modal() -> Any:
+    """Build the shared Membrane / GPCR Prep modal (OpenMM Lipid21 or PyMemDyn importer)."""
+    from ..services.membrane_service import (
+        MEMBRANE_DEFAULT_EQUIL_NS,
+        MEMBRANE_DEFAULT_IONIC_STRENGTH,
+        get_membrane_water_models,
+    )
+
+    mods = get_dash_modules()
+    html = mods["html"]
+    dcc = mods["dcc"]
+    water_models = list(get_membrane_water_models())
+    default_water = water_models[0] if water_models else "TIP3P"
+
+    def _row(label: str, control: Any) -> List[Any]:
+        return [html.Div(label, className="md3-field-label"), control]
+
+    grid = html.Div(
+        className="md3-export-grid",
+        children=_row(
+            "Backend",
+            dcc.RadioItems(
+                id="md3-mem-backend",
+                className="md3-segmented",
+                options=[
+                    {"label": "OpenMM + Lipid21", "value": "openmm"},
+                    {"label": "PyMemDyn MDoutput.tgz", "value": "pymemdyn"},
+                ],
+                value="openmm",
+            ),
+        )
+        + _row(
+            "Input PDB / MDoutput",
+            dcc.Input(
+                id="md3-mem-input-path",
+                type="text",
+                value="",
+                placeholder="/path/to/receptor.pdb or MDoutput.tgz",
+                className="md3-input",
+                style={"width": "100%"},
+            ),
+        )
+        + _row(
+            "Output Directory",
+            dcc.Input(
+                id="md3-mem-out-dir",
+                type="text",
+                value="./membrane_prep",
+                placeholder="./membrane_prep",
+                className="md3-input",
+                style={"width": "100%"},
+            ),
+        )
+        + _row(
+            "Water Model",
+            dcc.Dropdown(
+                id="md3-mem-water-model",
+                options=[{"label": w, "value": w} for w in water_models],
+                value=default_water,
+                clearable=False,
+            ),
+        )
+        + _row(
+            "NaCl Molarity (M)",
+            dcc.Input(
+                id="md3-mem-ionic-strength",
+                type="number",
+                value=MEMBRANE_DEFAULT_IONIC_STRENGTH,
+                min=0.0,
+                max=2.0,
+                step=0.05,
+                className="md3-input",
+                style={"width": "120px"},
+            ),
+        )
+        + _row(
+            "Equilibration (ns)",
+            dcc.Input(
+                id="md3-mem-equil-ns",
+                type="number",
+                value=MEMBRANE_DEFAULT_EQUIL_NS,
+                min=0.0,
+                step=0.5,
+                className="md3-input",
+                style={"width": "120px"},
+            ),
+        )
+        + _row(
+            "SLURM Export",
+            dcc.Checklist(
+                id="md3-mem-write-slurm",
+                options=[{"label": " Write qmem_prep.slurm script", "value": "on"}],
+                value=[],
+                labelStyle={"fontSize": "0.86rem"},
+            ),
+        ),
+    )
+
+    return html.Div(
+        id=MEMBRANE_MODAL_ID,
+        className="md3-modal-backdrop",
+        style={"display": "none"},
+        children=[
+            html.Div(
+                className="md3-modal is-narrow",
+                role="dialog",
+                children=[
+                    html.Div(
+                        className="md3-modal-header",
+                        children=[
+                            html.H3("Membrane & GPCR Preparation"),
+                            html.Span(
+                                "Embed in POPC bilayer via OpenMM + Lipid21 or import PyMemDyn MDoutput.tgz",
+                                className="md3-caption",
+                            ),
+                        ],
+                    ),
+                    html.Div(
+                        className="md3-modal-body",
+                        children=[
+                            grid,
+                            html.Pre(
+                                id="md3-mem-cli-preview",
+                                className="md3-log-pre",
+                                style={"marginTop": "10px"},
+                                children="Configure inputs and click Dry-Run Plan or Run Membrane Prep.",
+                            ),
+                            html.Div(id="md3-mem-status", className="md3-caption", style={"marginTop": "8px"}),
+                        ],
+                    ),
+                    html.Div(
+                        className="md3-modal-footer",
+                        children=[
+                            html.Button(
+                                "Close",
+                                id="md3-mem-cancel-btn",
+                                n_clicks=0,
+                                className="md3-btn-secondary",
+                                title="Close without applying (Esc)",
+                                **{"data-md3-close": "true"},
+                            ),
+                            html.Button(
+                                "Dry-Run Plan",
+                                id="md3-mem-dryrun-btn",
+                                n_clicks=0,
+                                className="md3-btn-secondary",
+                            ),
+                            html.Button(
+                                "Run & Apply PDB",
+                                id="md3-mem-run-btn",
+                                n_clicks=0,
+                                className="md3-btn",
+                            ),
+                        ],
+                    ),
+                ],
+                **{"aria-label": "Membrane preparation"},
+            )
+        ],
+    )
+
+
 __all__ = [
     "EXPORT_FIG_MODAL_ID",
     "EXPORT_FIG_OPEN_TYPE",
@@ -1286,6 +1466,10 @@ __all__ = [
     "build_analysis_shell",
     "build_export_fig_button",
     "build_export_fig_modal",
+    "build_membrane_prep_button",
+    "build_membrane_prep_modal",
+    "MEMBRANE_MODAL_ID",
+    "MEMBRANE_OPEN_TYPE",
     "build_inspector_rows",
     "export_dpi_options",
     "export_figure_file",

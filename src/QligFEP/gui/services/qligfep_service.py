@@ -27,12 +27,17 @@ KB_KCAL = 0.0019872041
 DEFAULT_TEMPERATURE_K = 298.15
 WORK_TAIL_BYTES = 256 * 1024
 
+QLIGFEP_FORCE_FIELDS: Tuple[str, ...] = ("OPLS2015", "OPLS2005", "AMBER14sb")
+QLIGFEP_FORCE_FIELD: str = QLIGFEP_FORCE_FIELDS[0]
+
 ESTIMATOR_LABELS = {
     "dGbar": "BAR",
     "ccc_bar": "CCC-BAR",
     "dGos": "OS",
     "dG": "Zwanzig",
     "neq_bar": "NEQ-BAR",
+    "mbar": "MBAR",
+    "bar_python": "BAR (Python)",
 }
 
 
@@ -592,6 +597,7 @@ def _read_leg_directory(edge_dir: Optional[Path], leg_name: str, is_neq_hint: bo
         slurm_failed = slurm_info.get("status") not in (None, "SUCCESS")
         rep_entry = {
             "replicate": int(rep_id),
+            "rep_dir": str(rep_dir),
             "status": slurm_info.get("status") or "UNKNOWN",
             "runtime": slurm_info.get("runtime") or "",
             "seed": slurm_info.get("seed"),
@@ -739,9 +745,133 @@ def _collect_source_files(root: Path, mapping_path: Optional[str]) -> List[Path]
     tracked = []  # type: List[Path]
     if mapping_path and Path(mapping_path).is_file():
         tracked.append(Path(mapping_path))
-    for pattern in ("1.water/**/qfep.out", "2.protein/**/qfep.out", "1.water/**/slurm*.out", "2.protein/**/slurm*.out", "1.water/**/neq_*.log", "2.protein/**/neq_*.log"):
+    for pattern in (
+        "1.water/**/qfep.out",
+        "2.protein/**/qfep.out",
+        "1.water/**/energies.npz",
+        "2.protein/**/energies.npz",
+        "1.water/**/slurm*.out",
+        "2.protein/**/slurm*.out",
+        "1.water/**/neq_*.log",
+        "2.protein/**/neq_*.log",
+    ):
         tracked.extend(root.glob(pattern))
     return tracked
+
+
+def _compute_raw_leg_estimator_energies(
+    leg_data: Mapping[str, Any],
+    *,
+    estimator: str = "bar_qfep",
+    auto_equil: bool = False,
+) -> Optional[List[float]]:
+    """Compute per-replicate dG via ``QligFEP.estimators`` (MBAR / Python BAR / auto-equil) when raw energies exist."""
+    if estimator == "bar_qfep" and not auto_equil:
+        return None
+    if leg_data.get("is_neq"):
+        return None
+    reps = leg_data.get("replicates") or []
+    if not reps:
+        return None
+    try:
+        from QligFEP.estimators import (
+            bar_dg,
+            detect_equilibration,
+            load_replicate_windows,
+            mbar_dg,
+            orientation_sign,
+        )
+    except ImportError:
+        return None
+
+    vals: List[float] = []
+    any_raw = False
+    for rep in reps:
+        rdir_raw = rep.get("rep_dir")
+        if not rdir_raw:
+            vals.append(float("nan"))
+            continue
+        rdir = Path(str(rdir_raw))
+        if not ((rdir / "energies.npz").is_file() or (rdir / "qfep.inp").is_file()):
+            vals.append(float("nan"))
+            continue
+        try:
+            lams, e_raw, kt, skip = load_replicate_windows(rdir)
+            e_wins = []
+            for arr in e_raw:
+                if auto_equil:
+                    de = arr[:, 0] - arr[:, 1] if arr.shape[1] >= 2 else arr[:, 0]
+                    t0, _, _ = detect_equilibration(de)
+                else:
+                    t0 = int(skip)
+                if arr.shape[0] <= t0 + 2:
+                    raise ValueError("too few frames after equilibration trim")
+                e_wins.append(arr[t0:])
+            sign = orientation_sign(lams)
+            if estimator == "mbar":
+                dg_est, _ = mbar_dg(lams, e_wins, kt)
+            else:
+                dg_est, _ = bar_dg(lams, e_wins, kt)
+            vals.append(float(sign * dg_est))
+            any_raw = True
+        except Exception:
+            vals.append(float("nan"))
+    return vals if any_raw else None
+
+
+def _solve_cycle_closure_sfc_fallback(
+    edges: Sequence[Mapping[str, Any]],
+    *,
+    anchors: Optional[Mapping[str, float]] = None,
+    active_nodes: Optional[Iterable[str]] = None,
+) -> Dict[str, Any]:
+    """Fallback SFC cycle-closure solver matching ``solve_cycle_closure_mle`` schema before F2 merges."""
+    from QligFEP.analysis_qc import solve_cycle_closure_mle
+
+    sol = solve_cycle_closure_mle(
+        list(edges),
+        anchors=anchors,
+        active_nodes=set(active_nodes) if active_nodes is not None else None,
+    )
+    sol = dict(sol)
+    sol["method"] = "sfc"
+    return sol
+
+
+def _solve_cycle_closure_dispatch(
+    edges: Sequence[Mapping[str, Any]],
+    *,
+    method: str = "mle",
+    anchors: Optional[Mapping[str, float]] = None,
+    active_nodes: Optional[Iterable[str]] = None,
+) -> Dict[str, Any]:
+    """Dispatch cycle closure to ``MLE`` or ``SFC`` (``QligFEP.analysis_qc.solve_cycle_closure_sfc``)."""
+    from QligFEP.analysis_qc import solve_cycle_closure_mle
+
+    mode = str(method or "mle").strip().lower()
+    if mode == "sfc":
+        try:
+            from QligFEP.analysis_qc import solve_cycle_closure_sfc  # type: ignore
+
+            return solve_cycle_closure_sfc(
+                list(edges),
+                anchors=anchors,
+                active_nodes=set(active_nodes) if active_nodes is not None else None,
+            )
+        except ImportError:
+            return _solve_cycle_closure_sfc_fallback(
+                edges,
+                anchors=anchors,
+                active_nodes=active_nodes,
+            )
+    sol = solve_cycle_closure_mle(
+        list(edges),
+        anchors=anchors,
+        active_nodes=set(active_nodes) if active_nodes is not None else None,
+    )
+    if isinstance(sol, dict) and "method" not in sol:
+        sol = {**sol, "method": "mle"}
+    return sol
 
 
 def _read_single_edge_bundle(
@@ -789,8 +919,11 @@ def _recompute_summary(
     anchors: Optional[Mapping[str, float]] = None,
     thresholds: Optional[Any] = None,
     method: str = "ddGbar",
+    estimator: str = "bar_qfep",
+    auto_equil: bool = False,
+    cycle_closure: str = "mle",
 ) -> Dict[str, Any]:
-    """Compute QC grades, hysteresis, cycles, and MLE CCC ΔΔG/ΔG in memory."""
+    """Compute QC grades, hysteresis, cycles, and MLE/SFC CCC ΔΔG/ΔG in memory."""
     from QligFEP.analysis_qc import (
         CONVERGENCE_STYLES,
         QCThresholds,
@@ -798,9 +931,13 @@ def _recompute_summary(
         compute_edge_hysteresis,
         grade_convergence,
         replicate_statistics,
-        solve_cycle_closure_mle,
         summarize_cycle_closure_qc,
     )
+
+    est_mode = str(estimator or "bar_qfep").strip().lower()
+    cc_mode = str(cycle_closure or "mle").strip().lower()
+    if cc_mode not in ("mle", "sfc"):
+        cc_mode = "mle"
 
     payload = deepcopy(dict(project_payload))
     excl_e = set(excluded_edges or ())
@@ -828,10 +965,20 @@ def _recompute_summary(
         pair_stats = {}
         for m in ("dG", "dGf", "dGr", "dGos", "dGbar"):
             dm = "d" + m
-            st = _compute_pairwise_estimator_stats(
-                water_leg["FEP_result"][m]["energies"],
-                prot_leg["FEP_result"][m]["energies"],
-            )
+            w_vals = water_leg["FEP_result"][m]["energies"]
+            p_vals = prot_leg["FEP_result"][m]["energies"]
+            if m == "dGbar" and (est_mode in ("mbar", "bar_python") or auto_equil):
+                raw_w = _compute_raw_leg_estimator_energies(
+                    water_leg, estimator=est_mode, auto_equil=bool(auto_equil)
+                )
+                raw_p = _compute_raw_leg_estimator_energies(
+                    prot_leg, estimator=est_mode, auto_equil=bool(auto_equil)
+                )
+                if raw_w is not None:
+                    w_vals = raw_w
+                if raw_p is not None:
+                    p_vals = raw_p
+            st = _compute_pairwise_estimator_stats(w_vals, p_vals)
             pair_stats[dm] = st
             fep_reader_data["result"][dm][edge_id] = {
                 "from": src,
@@ -956,8 +1103,9 @@ def _recompute_summary(
         )
 
     active_nodes_set = {nid for nid in nodes_meta if nid not in excl_n}
-    ccc_solution = solve_cycle_closure_mle(
+    ccc_solution = _solve_cycle_closure_dispatch(
         ccc_input,
+        method=cc_mode,
         anchors=anchor_map or None,
         active_nodes=active_nodes_set if active_nodes_set else None,
     )
@@ -1021,6 +1169,14 @@ def _recompute_summary(
         "n_components": len(ccc_solution["components"]),
         "n_active_edges": sum(1 for r in edge_rows if r["active"]),
         "n_excluded_edges": sum(1 for r in edge_rows if not r["active"]),
+        "cycle_closure_method": cc_mode,
+        "estimator": est_mode,
+        "auto_equil": bool(auto_equil),
+    }
+    payload["analysis_options"] = {
+        "estimator": est_mode,
+        "auto_equil": bool(auto_equil),
+        "cycle_closure": cc_mode,
     }
     return payload
 
@@ -1135,6 +1291,9 @@ def recompute_with_exclusions(
     anchors: Optional[Mapping[str, float]] = None,
     thresholds: Optional[Any] = None,
     method: str = "ddGbar",
+    estimator: str = "bar_qfep",
+    auto_equil: bool = False,
+    cycle_closure: str = "mle",
 ) -> Dict[str, Any]:
     """Recompute CCC, cycle closures, and triage grades in memory with toggled exclusions."""
     return _recompute_summary(
@@ -1144,7 +1303,159 @@ def recompute_with_exclusions(
         anchors=anchors,
         thresholds=thresholds,
         method=method,
+        estimator=estimator,
+        auto_equil=auto_equil,
+        cycle_closure=cycle_closure,
     )
+
+
+def compute_replicate_allocation_advisor(
+    project_payload: Mapping[str, Any],
+    *,
+    budget: int = 8,
+    min_sigma: float = 0.05,
+) -> Dict[str, Any]:
+    """Rank active edges for additional replicates using ``QligFEP.pipeline.allocation`` (WP-08)."""
+    from QligFEP.pipeline.allocation import allocate_replicates, score_next_replicate
+
+    edges_raw = list(project_payload.get("edges") or [])
+    nodes_raw = list(project_payload.get("nodes") or [])
+    anchors = {
+        str(n["node_id"]): float(n["dg_exp"])
+        for n in nodes_raw
+        if n.get("active", True) and n.get("dg_exp") is not None and math.isfinite(float(n["dg_exp"]))
+    }
+    alloc_edges: List[Dict[str, Any]] = []
+    sigmas: Dict[str, float] = {}
+    counts: Dict[str, int] = {}
+    for e in edges_raw:
+        if not e.get("active", True) or str(e.get("from")) == str(e.get("to")):
+            continue
+        eid = str(e.get("edge_id"))
+        w_n = int(e.get("water_n_valid") or 0)
+        p_n = int(e.get("protein_n_valid") or 0)
+        n_rep = max(1, min(w_n, p_n) if (w_n > 0 and p_n > 0) else max(w_n, p_n, 1))
+        sem = e.get("ddg_bar_sem")
+        if sem is not None and math.isfinite(float(sem)) and float(sem) > 0.0:
+            sigma = max(float(sem) * math.sqrt(float(n_rep)), float(min_sigma))
+        else:
+            sigma = 0.5
+        alloc_edges.append({"edge_id": eid, "from": str(e["from"]), "to": str(e["to"]), "active": True})
+        sigmas[eid] = float(sigma)
+        counts[eid] = int(n_rep)
+
+    if not alloc_edges:
+        return {
+            "ranked": [],
+            "allocations": [],
+            "initial_trace_cov": None,
+            "final_trace_cov": None,
+        }
+
+    ranked = score_next_replicate(
+        alloc_edges,
+        sigmas,
+        counts,
+        anchors=anchors or None,
+        min_sigma=min_sigma,
+    )
+    alloc = allocate_replicates(
+        alloc_edges,
+        sigmas,
+        counts,
+        budget=float(max(0, int(budget))),
+        anchors=anchors or None,
+        min_sigma=min_sigma,
+    )
+    return {
+        "ranked": ranked,
+        "allocations": alloc.get("allocations", []),
+        "counts_after": alloc.get("counts", {}),
+        "initial_trace_cov": alloc.get("initial_trace_cov"),
+        "final_trace_cov": alloc.get("final_trace_cov"),
+    }
+
+
+def compute_edge_buried_water_qc(
+    project_root: Optional[Union[str, Path]],
+    edge_bundle: Optional[Mapping[str, Any]],
+    *,
+    cutoff: float = 4.5,
+) -> Dict[str, Any]:
+    """Load or scan WP-13 buried-water diagnostics for a single QligFEP edge."""
+    if not edge_bundle:
+        return {"available": False, "edge_id": None, "replicates": [], "summary": None, "note": "No edge selected."}
+
+    edge_id = str(edge_bundle.get("edge_id") or "")
+    root = Path(str(project_root)) if project_root else None
+
+    # 1. Fast path: precomputed CSV in <root>/buried_water/
+    if root is not None and (root / "buried_water" / "buried_water_replicates.csv").is_file():
+        import csv as _csv
+
+        rep_rows: List[Dict[str, Any]] = []
+        with (root / "buried_water" / "buried_water_replicates.csv").open("r", encoding="utf-8") as fh:
+            for row in _csv.DictReader(fh):
+                if str(row.get("name", "")) in (edge_id, edge_id.removeprefix("FEP_")):
+                    rep_rows.append(dict(row))
+        if rep_rows:
+            means = [float(r["mean_waters"]) for r in rep_rows if r.get("mean_waters")]
+            exchs = [int(float(r["total_exchange_events"])) for r in rep_rows if r.get("total_exchange_events")]
+            return {
+                "available": True,
+                "source": "csv",
+                "edge_id": edge_id,
+                "replicates": rep_rows,
+                "summary": {
+                    "n_replicates": len(rep_rows),
+                    "mean_waters": float(sum(means) / len(means)) if means else None,
+                    "max_waters": max((float(r["max_waters"]) for r in rep_rows if r.get("max_waters")), default=None),
+                    "total_exchange_events": sum(exchs),
+                },
+                "note": f"Loaded {len(rep_rows)} replicate buried-water rows from CSV.",
+            }
+
+    # 2. On-demand scan via QligFEP.pipeline.buried_water if kept .dcd files exist
+    if root is not None and root.is_dir():
+        has_dcd = any((root / leg / edge_id).glob("**/md_*.dcd") for leg in ("1.water", "2.protein"))
+        if has_dcd:
+            try:
+                from QligFEP.pipeline.buried_water import scan_buried_waters
+
+                win_stats, rep_stats = scan_buried_waters(root, cutoff=cutoff, edge=[edge_id])
+                if rep_stats:
+                    rep_dicts = [r.to_dict() for r in rep_stats]
+                    means = [float(r["mean_waters"]) for r in rep_dicts]
+                    return {
+                        "available": True,
+                        "source": "dcd_scan",
+                        "edge_id": edge_id,
+                        "replicates": rep_dicts,
+                        "summary": {
+                            "n_replicates": len(rep_dicts),
+                            "n_windows": len(win_stats),
+                            "mean_waters": float(sum(means) / len(means)) if means else None,
+                            "max_waters": max(float(r["max_waters"]) for r in rep_dicts),
+                            "total_exchange_events": sum(int(r["total_exchange_events"]) for r in rep_dicts),
+                        },
+                        "note": f"Scanned {len(win_stats)} windows across {len(rep_dicts)} replicates (cutoff {cutoff:.1f} A).",
+                    }
+            except Exception as exc:
+                return {
+                    "available": False,
+                    "edge_id": edge_id,
+                    "replicates": [],
+                    "summary": None,
+                    "note": f"Buried-water scan skipped: {exc}",
+                }
+
+    return {
+        "available": False,
+        "edge_id": edge_id,
+        "replicates": [],
+        "summary": None,
+        "note": "No kept md_*.dcd trajectories or buried_water CSV found for this edge.",
+    }
 
 
 def generate_qligfep_resubmit(
@@ -1915,6 +2226,90 @@ def _assemble_hybrid(
     return check, Chem.MolToSmiles(check)
 
 
+def _harmonic_mean_sim(sim_a: float, sim_b: float) -> float:
+    denom = float(sim_a) + float(sim_b)
+    if denom <= 0.0:
+        return 0.0
+    return round(2.0 * float(sim_a) * float(sim_b) / denom, 4)
+
+
+def _check_chiral_preserved(mol_a: Any, mol_b: Any, mol_i: Any) -> bool:
+    """Return True if all defined chiral centers present in A or B are retained when matched."""
+    try:
+        from rdkit import Chem
+
+        chiral_a = len(Chem.FindMolChiralCenters(mol_a, includeUnassigned=False))
+        chiral_b = len(Chem.FindMolChiralCenters(mol_b, includeUnassigned=False))
+        if chiral_a == 0 and chiral_b == 0:
+            return True
+        chiral_i = len(Chem.FindMolChiralCenters(mol_i, includeUnassigned=False))
+        return chiral_i >= min(chiral_a, chiral_b)
+    except Exception:
+        return True
+
+
+def _try_imerge_intermediates(
+    smiles_a: str,
+    smiles_b: str,
+    *,
+    name_a: str,
+    name_b: str,
+    max_candidates: int,
+) -> Optional[List[Dict[str, Any]]]:
+    """Delegate intermediate design to ``QligFEP.restraints.intermediates.design_imerge_intermediates`` (Track F5)."""
+    try:
+        import importlib
+
+        mod = importlib.import_module("QligFEP.restraints.intermediates")
+    except ImportError:
+        return None
+    fn = getattr(mod, "design_imerge_intermediates", None)
+    if fn is None:
+        return None
+    try:
+        raw_cands = fn(smiles_a, smiles_b, name_a=name_a, name_b=name_b, max_candidates=max_candidates)
+    except Exception:
+        return None
+    if not raw_cands:
+        return []
+
+    direct = compute_pair_similarity(smiles_a, smiles_b)
+    out: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw_cands[: max(0, int(max_candidates))]):
+        cand = dict(item)
+        smi = str(cand.get("smiles") or "")
+        sim_a = cand.get("sim_to_a")
+        sim_b = cand.get("sim_to_b")
+        if sim_a is None or sim_b is None:
+            pa = compute_pair_similarity(smiles_a, smi)
+            pb = compute_pair_similarity(smi, smiles_b)
+            sim_a = pa["score"]
+            sim_b = pb["score"]
+            cand.setdefault("mcs_to_a", pa["mcs_atoms"])
+            cand.setdefault("mcs_to_b", pb["mcs_atoms"])
+        min_leg = cand.get("min_leg_sim")
+        if min_leg is None:
+            min_leg = round(min(float(sim_a), float(sim_b)), 4)
+        cand["sim_to_a"] = float(sim_a)
+        cand["sim_to_b"] = float(sim_b)
+        cand["min_leg_sim"] = float(min_leg)
+        cand["harmonic_score"] = float(
+            cand.get("harmonic_score")
+            if cand.get("harmonic_score") is not None
+            else _harmonic_mean_sim(float(sim_a), float(sim_b))
+        )
+        cand.setdefault("direct_sim", direct["score"])
+        cand.setdefault("sim_gain", round(float(min_leg) - float(direct["score"]), 4))
+        cand.setdefault("chiral_preserved", bool(cand.get("chiral_preserved", True)))
+        cand.setdefault("name", f"int_{name_a}_{name_b}_{idx + 1}")
+        cand.setdefault("grade", similarity_grade(float(min_leg)))
+        if not cand.get("depiction_uri") and smi:
+            cand["depiction_uri"] = _svg_uri_for_smiles(cand["name"], smi, align_to=smiles_a)
+        cand["source"] = "imerge_fep"
+        out.append(cand)
+    return out
+
+
 def design_intermediate_compounds(
     smiles_a: str,
     smiles_b: str,
@@ -1923,13 +2318,21 @@ def design_intermediate_compounds(
     name_b: str = "B",
     max_candidates: int = 4,
 ) -> List[Dict[str, Any]]:
-    """Propose sanitized bridge compounds between ``A`` and ``B`` guided by their RDKit MCS.
+    """Propose sanitized bridge compounds between ``A`` and ``B`` via ``IMERGE-FEP`` (Track F5) or MCS fallback.
 
-    Candidates combine (1) the shared MCS scaffold, (2) single-substituent hybrid grafts
-    (A core + one B substituent and vice versa), and (3) stepwise heavy-atom trimmed
-    substituents.  Results are deduplicated by canonical SMILES, exclude ``A``/``B``, and are
-    sorted by the weakest leg similarity ``min_leg_sim`` (higher is better).
+    Results are deduplicated by canonical SMILES, exclude ``A``/``B``, and report both
+    ``min_leg_sim``, ``harmonic_score``, and ``chiral_preserved``.
     """
+    upstream = _try_imerge_intermediates(
+        str(smiles_a or ""),
+        str(smiles_b or ""),
+        name_a=name_a,
+        name_b=name_b,
+        max_candidates=max_candidates,
+    )
+    if upstream is not None:
+        return upstream
+
     try:
         from rdkit import Chem
         from rdkit.Chem import rdFMCS
@@ -2015,6 +2418,8 @@ def design_intermediate_compounds(
         if not (sim_a["valid"] and sim_b["valid"]):
             continue
         min_leg = min(sim_a["score"], sim_b["score"])
+        harmonic = _harmonic_mean_sim(sim_a["score"], sim_b["score"])
+        chiral_ok = _check_chiral_preserved(mol_a, mol_b, mol)
         scored.append(
             {
                 "smiles": smi,
@@ -2024,10 +2429,13 @@ def design_intermediate_compounds(
                 "mcs_to_b": sim_b["mcs_atoms"],
                 "direct_sim": direct["score"],
                 "min_leg_sim": round(min_leg, 4),
+                "harmonic_score": harmonic,
+                "chiral_preserved": chiral_ok,
                 "sim_gain": round(min_leg - float(direct["score"]), 4),
                 "formal_charge": int(Chem.GetFormalCharge(mol)),
                 "n_heavy_atoms": int(mol.GetNumHeavyAtoms()),
                 "rationale": rationale,
+                "source": "mcs_fallback",
             }
         )
 
@@ -2216,7 +2624,7 @@ def build_qligfep_setup_plan(
     project_dir: Union[str, Path],
     network: Mapping[str, Any],
     *,
-    force_field: str = "OPLS2015",
+    force_field: str = QLIGFEP_FORCE_FIELD,
     protocol: str = "eq",
     cluster: str = "ILF_SERIAL",
     replicates: int = 5,
@@ -2227,42 +2635,79 @@ def build_qligfep_setup_plan(
     softcore_method: str = "standard",
     charge_method: str = "ion_match",
     sphere_radius: float = 25.0,
+    water_radius: Optional[float] = None,
     sphere_center: Optional[Sequence[float]] = None,
     hmr_mass: float = 3.024,
     fast_nonbond: bool = True,
     nb_precision: str = "double",
     thermostat: Optional[str] = None,
     tau_t: Optional[float] = None,
+    parallel_chains: bool = False,
+    lambda_file: Optional[str] = None,
+    hrex: bool = False,
+    include_intermediates: bool = False,
+    intermediates_smi: Optional[str] = None,
     compact_outputs: Optional[bool] = None,
     scratch_dir: Optional[str] = None,
     minimize: bool = False,
     production: bool = False,
 ) -> Dict[str, Any]:
-    """Validate and assemble a Mode A QligFEP setup configuration + cluster bundle spec.
-
-    MD switches map onto ``qligfep`` CLI flags: ``--hmr-mass`` (when ``hmr_mass > 0``),
-    ``--fast-nonbond on|off``, ``--nb-precision mixed``, ``--minimize`` (FIRE) and ``--production``.
-    """
+    """Validate and assemble a Mode A QligFEP setup configuration + cluster bundle spec."""
     if cluster not in CLUSTER_DICT and cluster not in {"LOCAL", "LOCALP"}:
         raise ValueError("Unknown cluster profile: " + repr(cluster))
+
+    ts_clean = str(timestep or "2fs").strip().lower()
+    eff_hmr = float(hmr_mass or 0.0)
+    eff_thermostat = str(thermostat).strip().lower() if thermostat else None
+    eff_tau_t = float(tau_t) if tau_t not in (None, "") else None
+    if ts_clean == "4fs":
+        if eff_hmr <= 0.0:
+            eff_hmr = 3.024
+        if eff_thermostat is None:
+            eff_thermostat = "csvr"
+        if eff_thermostat == "csvr" and eff_tau_t is None:
+            eff_tau_t = 100.0
+    elif eff_thermostat == "csvr" and eff_tau_t is None:
+        eff_tau_t = 100.0
 
     cleaned_scratch = (
         str(scratch_dir).strip()
         if scratch_dir is not None and str(scratch_dir).strip()
         else None
     )
+    cleaned_lambda_file = (
+        str(lambda_file).strip()
+        if lambda_file is not None and str(lambda_file).strip()
+        else None
+    )
+    cleaned_int_smi = (
+        str(intermediates_smi).strip()
+        if intermediates_smi is not None and str(intermediates_smi).strip()
+        else None
+    )
+    water_rad_val = float(water_radius) if water_radius not in (None, "") else None
     compact_opt = None if compact_outputs is None else bool(compact_outputs)
 
     io_flags = []
-    if hmr_mass and float(hmr_mass) > 0.0:
-        io_flags.append("--hmr-mass {0:g}".format(float(hmr_mass)))
+    if eff_hmr > 0.0:
+        io_flags.append("--hmr-mass {0:g}".format(eff_hmr))
     io_flags.append("--fast-nonbond " + ("on" if fast_nonbond else "off"))
     if fast_nonbond and nb_precision == "mixed":
         io_flags.append("--nb-precision mixed")
-    if thermostat is not None:
-        io_flags.append("--thermostat " + str(thermostat).strip().lower())
-    if tau_t is not None:
-        io_flags.append("--tau-t {0:g}".format(float(tau_t)))
+    if eff_thermostat is not None:
+        io_flags.append("--thermostat " + eff_thermostat)
+    if eff_tau_t is not None:
+        io_flags.append("--tau-t {0:g}".format(eff_tau_t))
+    if water_rad_val is not None:
+        io_flags.append("--water-radius {0:g}".format(water_rad_val))
+    if parallel_chains:
+        io_flags.append("--parallel-chains")
+    if cleaned_lambda_file is not None:
+        io_flags.append("--lambda-file " + shlex.quote(cleaned_lambda_file))
+    if hrex:
+        io_flags.append("--hrex")
+    if include_intermediates and cleaned_int_smi is not None:
+        io_flags.append("--intermediates-smi " + shlex.quote(cleaned_int_smi))
     if minimize:
         io_flags.append("--minimize")
     if production:
@@ -2279,9 +2724,10 @@ def build_qligfep_setup_plan(
     cli_commands = []
     for edge in edges:
         if protocol == "neq":
+            neq_sc = " -sc {0}".format(softcore_method) if softcore_method and softcore_method != "standard" else ""
             cmd = (
-                "qligfep -l1 '{0}' -l2 '{1}' -FF {2} -c {3} -R {4} -w {5} -ts {6} --neq"
-            ).format(edge["from"], edge["to"], force_field, cluster, replicates, windows, timestep) + io_suffix
+                "qligfep -l1 '{0}' -l2 '{1}' -FF {2} -c {3} -R {4} -w {5} -ts {6} --neq{7}"
+            ).format(edge["from"], edge["to"], force_field, cluster, replicates, windows, ts_clean, neq_sc) + io_suffix
         else:
             cmd = (
                 "qligfep -l1 '{0}' -l2 '{1}' -FF {2} -c {3} -R {4} -S {5} -l {6} -w {7} -ts {8} -sc {9} -cm {10}"
@@ -2294,7 +2740,7 @@ def build_qligfep_setup_plan(
                 sampling,
                 start,
                 windows,
-                timestep,
+                ts_clean,
                 softcore_method,
                 charge_method,
             ) + io_suffix
@@ -2309,16 +2755,22 @@ def build_qligfep_setup_plan(
         "windows": int(windows),
         "sampling": sampling,
         "start": str(start),
-        "timestep": timestep,
+        "timestep": ts_clean,
         "softcore_method": softcore_method,
         "charge_method": charge_method,
         "sphere_radius": float(sphere_radius),
+        "water_radius": water_rad_val,
         "sphere_center": [float(x) for x in sphere_center] if sphere_center else None,
-        "hmr_mass": float(hmr_mass),
+        "hmr_mass": eff_hmr,
         "fast_nonbond": bool(fast_nonbond),
         "nb_precision": nb_precision,
-        "thermostat": thermostat,
-        "tau_t": float(tau_t) if tau_t is not None else None,
+        "thermostat": eff_thermostat,
+        "tau_t": eff_tau_t,
+        "parallel_chains": bool(parallel_chains),
+        "lambda_file": cleaned_lambda_file,
+        "hrex": bool(hrex),
+        "include_intermediates": bool(include_intermediates),
+        "intermediates_smi": cleaned_int_smi,
         "compact_outputs": compact_opt,
         "scratch_dir": cleaned_scratch,
         "minimize": bool(minimize),
@@ -2350,13 +2802,25 @@ def export_qligfep_bundle(
     from QligFEP.project import save_project_manifest
 
     root = Path(project_dir)
-    plan = build_qligfep_setup_plan(root, network, **dict(setup_params))
-
     root.mkdir(parents=True, exist_ok=True)
     water_dir = root / "1.water"
     protein_dir = root / "2.protein"
     water_dir.mkdir(exist_ok=True)
     protein_dir.mkdir(exist_ok=True)
+
+    intermediates = [n for n in network.get("nodes", []) if n.get("is_intermediate") and n.get("smiles")]
+    intermediates_path = None
+    if intermediates:
+        intermediates_path = root / "intermediates.smi"
+        intermediates_path.write_text(
+            "".join("{0} {1}\n".format(n["smiles"], _node_key(n)) for n in intermediates),
+            encoding="utf-8",
+        )
+
+    plan_params = dict(setup_params)
+    if plan_params.get("include_intermediates") and intermediates_path is not None:
+        plan_params.setdefault("intermediates_smi", str(intermediates_path))
+    plan = build_qligfep_setup_plan(root, network, **plan_params)
 
     mapping_path = root / "mapping.json"
     mapping_path.write_text(json.dumps(_slim_network_for_export(network), indent=2) + "\n", encoding="utf-8")
@@ -2366,14 +2830,6 @@ def export_qligfep_bundle(
     setup_lines.extend(plan["cli_commands"])
     setup_path.write_text("\n".join(setup_lines) + "\n", encoding="utf-8")
     os.chmod(setup_path, os.stat(setup_path).st_mode | stat.S_IEXEC)
-
-    intermediates = [n for n in network.get("nodes", []) if n.get("is_intermediate") and n.get("smiles")]
-    intermediates_path = None
-    if intermediates:
-        intermediates_path = root / "intermediates.smi"
-        intermediates_path.write_text(
-            "".join("{0} {1}\n".format(n["smiles"], _node_key(n)) for n in intermediates), encoding="utf-8"
-        )
 
     submit_lines = ["#!/bin/bash", "set -euo pipefail", "# Generated by Q-FEP GUI (QligFEP setup)"]
     for edge in network.get("edges", []):

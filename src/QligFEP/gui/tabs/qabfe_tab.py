@@ -11,12 +11,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from .. import get_dash_modules
+from ..components.corr_plot import format_kpi_cards
 from ..components.graph_view import QFEP_GRAPH_CONFIG
 from ..components.home_views import (
     build_advanced_details,
     build_analysis_shell,
     build_export_fig_button,
     build_inspector_rows,
+    build_membrane_prep_button,
     build_setting_row,
     build_submit_panel,
     build_toggle_switch,
@@ -27,9 +29,13 @@ from ..components.home_views import (
     toggle_is_on,
 )
 from ..components.mol_viewer import build_mol_viewer_component, build_mol_viewer_spec
+from ..reports import export_benchmark_csv, generate_qabfe_report
 from ..services.qabfe_service import (
     GRADE_COLORS,
     GRADE_SYMBOLS,
+    QABFE_FORCE_FIELD,
+    QABFE_FORCE_FIELDS,
+    build_abfe_vs_rbfe_figure,
     build_batch_correlation_figure,
     build_boresch_diagnostics_figure,
     build_cycle_component_table,
@@ -37,6 +43,8 @@ from ..services.qabfe_service import (
     build_mbar_overlap_figure,
     build_qabfe_resubmit_plan,
     build_stage_convergence_figure,
+    compare_qabfe_vs_qligfep,
+    export_qabfe_batch_bundle,
     export_qabfe_cluster_bundle,
     load_qabfe_batch,
     load_qabfe_run,
@@ -266,11 +274,17 @@ def _labeled_dropdown(
 def _resolve_qabfe_hmr(
     hmr_on: bool, timestep_override: Optional[str], hmr_mass_override: Any
 ) -> Tuple[str, float]:
-    """HMR ON → ``3fs`` / ``2.5 amu`` (overridable); HMR OFF → ``2fs`` / ``0.0`` unless overridden."""
+    """HMR ON → ``3fs`` / ``2.5 amu`` (overridable); ``4fs`` → ``3.024 amu``; HMR OFF → ``2fs`` / ``0.0``."""
     ts = str(timestep_override or "auto")
     if ts == "auto":
         ts = "3fs" if hmr_on else "2fs"
-    if not hmr_on:
+    if ts == "4fs":
+        try:
+            mass = float(hmr_mass_override) if hmr_mass_override not in (None, "") else 3.024
+        except (TypeError, ValueError):
+            mass = 3.024
+        return ts, mass
+    if not hmr_on and ts != "3fs":
         return ts, 0.0
     try:
         mass = float(hmr_mass_override) if hmr_mass_override not in (None, "") else 2.5
@@ -311,7 +325,61 @@ def _build_qabfe_setup_children(
     inputs_card = html.Div(
         className="md3-card",
         children=[
-            html.H3("1 \u00b7 Ligand, Protein & Sphere"),
+            html.Div(
+                className="md3-card-title-row",
+                children=[
+                    html.H3("1 \u00b7 Ligand, Protein & Sphere"),
+                    build_membrane_prep_button("qabfe"),
+                ],
+            ),
+            html.Div(
+                style={"marginBottom": "10px"},
+                children=[
+                    dcc.RadioItems(
+                        id="md3-qabfe-setup-mode",
+                        className="md3-segmented",
+                        options=[
+                            {"label": "Single Ligand", "value": "single"},
+                            {"label": "Multi-Ligand Batch (SDF)", "value": "batch"},
+                        ],
+                        value="single",
+                    ),
+                ],
+            ),
+            html.Div(
+                id="md3-qabfe-batch-panel",
+                className="md3-card-section",
+                style={"display": "none", "marginBottom": "12px"},
+                children=[
+                    html.Div(
+                        className="md3-form-grid",
+                        children=[
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "Multi-Ligand SDF / Directory",
+                                "md3-qabfe-batch-sdf",
+                                placeholder="/path/to/ligands.sdf",
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "Experimental dG Property Key",
+                                "md3-qabfe-exp-key",
+                                value="r_exp_dg",
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "Parallel qparams Workers",
+                                "md3-qabfe-batch-workers",
+                                value=4,
+                                input_type="number",
+                            ),
+                        ],
+                    ),
+                ],
+            ),
             html.Div(
                 className="md3-form-grid",
                 children=[
@@ -477,14 +545,55 @@ def _build_qabfe_setup_children(
                 "Protein/ligand force field family.",
                 dcc.Dropdown(
                     id="md3-qabfe-ff",
-                    options=[
-                        {"label": ff, "value": ff}
-                        for ff in ("AMBER14sb", "OPLS2015", "OPLS2005", "OPLSAAM", "CHARMM36")
-                    ],
-                    value="AMBER14sb",
+                    options=[{"label": ff, "value": ff} for ff in QABFE_FORCE_FIELDS],
+                    value=QABFE_FORCE_FIELD,
                     clearable=False,
                 ),
                 wide=True,
+            ),
+            build_setting_row(
+                "Timestep / HMR",
+                "4.0 fs HMR auto-defaults CSVR thermostat + 100 fs.",
+                dcc.Dropdown(
+                    id="md3-qabfe-timestep",
+                    options=[
+                        {"label": "Auto (from HMR)", "value": "auto"},
+                        {"label": "1.0 fs", "value": "1fs"},
+                        {"label": "2.0 fs", "value": "2fs"},
+                        {"label": "3.0 fs HMR", "value": "3fs"},
+                        {"label": "4.0 fs HMR (CSVR + skin 1.5 A)", "value": "4fs"},
+                    ],
+                    value="auto",
+                    clearable=False,
+                ),
+                wide=True,
+            ),
+            build_setting_row(
+                "Thermostat",
+                "Temperature coupling algorithm (auto CSVR for 4.0 fs HMR).",
+                dcc.Dropdown(
+                    id="md3-qabfe-thermostat",
+                    options=[
+                        {"label": "berendsen", "value": "berendsen"},
+                        {"label": "csvr", "value": "csvr"},
+                    ],
+                    value="berendsen",
+                    clearable=False,
+                ),
+                wide=True,
+            ),
+            build_setting_row(
+                "tau_t (fs)",
+                "Thermostat relaxation time (default 100 fs for CSVR).",
+                dcc.Input(
+                    id="md3-qabfe-tau-t",
+                    type="number",
+                    value=None,
+                    min=1.0,
+                    placeholder="auto",
+                    className="md3-input",
+                    style={"width": "100px"},
+                ),
             ),
             build_setting_row(
                 "Cluster Profile",
@@ -544,15 +653,6 @@ def _build_qabfe_setup_children(
                         className="md3-form-grid",
                         style={"gridTemplateColumns": "repeat(auto-fit, minmax(140px, 1fr))"},
                         children=[
-                            _labeled_dropdown(
-                                html,
-                                dcc,
-                                "Timestep",
-                                "md3-qabfe-timestep",
-                                [{"label": "Auto (from HMR)", "value": "auto"}]
-                                + [{"label": t, "value": t} for t in ("1fs", "2fs", "3fs", "4fs")],
-                                value="auto",
-                            ),
                             _labeled_input(
                                 html,
                                 dcc,
@@ -974,8 +1074,31 @@ def _build_qabfe_analyze_children(
                     className="md3-card-title-row",
                     children=[
                         html.H3("Multi-Ligand Batch Summary & Correlation"),
-                        build_export_fig_button("md3-qabfe-batch-corr-graph"),
+                        html.Div(
+                            style={"display": "flex", "gap": "8px", "flexWrap": "wrap"},
+                            children=[
+                                build_export_fig_button("md3-qabfe-batch-corr-graph"),
+                                html.Button(
+                                    "Export HTML Report",
+                                    id="md3-qabfe-export-html-btn",
+                                    n_clicks=0,
+                                    className="md3-btn-secondary",
+                                ),
+                                html.Button(
+                                    "Export Benchmark CSV",
+                                    id="md3-qabfe-export-csv-btn",
+                                    n_clicks=0,
+                                    className="md3-btn-secondary",
+                                ),
+                            ],
+                        ),
                     ],
+                ),
+                html.Div(id="md3-qabfe-report-status", className="md3-caption"),
+                html.Div(
+                    id="md3-qabfe-batch-kpis",
+                    className="md3-kpi-strip",
+                    children=format_kpi_cards((initial_batch.get("metrics") or {}).get("bootstrap") or {"n": 0}, html=html),
                 ),
                 html.Div(
                     style=two_up,
@@ -1000,6 +1123,44 @@ def _build_qabfe_analyze_children(
                             ],
                         ),
                     ],
+                ),
+            ],
+        ),
+        html.Section(
+            id="md3-qabfe-sec-compare",
+            className="md3-card",
+            children=[
+                html.Div(
+                    className="md3-card-title-row",
+                    children=[
+                        html.H3("Compare vs QligFEP"),
+                        build_export_fig_button("md3-qabfe-compare-graph"),
+                    ],
+                ),
+                html.Div(
+                    className="md3-form-grid",
+                    style={"alignItems": "end", "marginBottom": "10px"},
+                    children=[
+                        _labeled_input(
+                            html,
+                            dcc,
+                            "Companion QligFEP Project Directory",
+                            "md3-qabfe-compare-qligfep-dir",
+                            placeholder="/path/to/qligfep_run",
+                        ),
+                        html.Button(
+                            "Compare vs QligFEP",
+                            id="md3-qabfe-compare-btn",
+                            n_clicks=0,
+                            className="md3-btn",
+                        ),
+                    ],
+                ),
+                html.Div(id="md3-qabfe-compare-metrics", className="md3-kpi-strip"),
+                dcc.Graph(
+                    id="md3-qabfe-compare-graph",
+                    figure=build_abfe_vs_rbfe_figure(None, theme=theme),
+                    config=QFEP_GRAPH_CONFIG,
                 ),
             ],
         ),
@@ -1092,6 +1253,7 @@ def _build_qabfe_analyze_children(
         {"id": "md3-qabfe-sec-diagnostics", "label": "Overlap & Convergence"},
         {"id": "md3-qabfe-sec-boresch", "label": "Boresch Anchors"},
         {"id": "md3-qabfe-sec-batch", "label": "Batch Summary", "count": len(batch_opts)},
+        {"id": "md3-qabfe-sec-compare", "label": "Compare vs QligFEP"},
         {"id": "md3-qabfe-sec-resubmit", "label": "Resubmission"},
     ]
     return [
@@ -1301,8 +1463,21 @@ def register_qabfe_callbacks(
             )
 
     @app.callback(
-        [Output("md3-qabfe-setup-status", "children"), Output("md3-qabfe-submit-guide", "children")],
-        [Input("md3-qabfe-export-btn", "n_clicks"), Input("md3-qabfe-write-only-btn", "n_clicks")],
+        [
+            Output("md3-qabfe-setup-status", "children"),
+            Output("md3-qabfe-submit-guide", "children"),
+            Output("md3-qabfe-thermostat", "value"),
+            Output("md3-qabfe-tau-t", "value"),
+            Output("md3-qabfe-protein-pdb", "value"),
+            Output("md3-qabfe-batch-panel", "style"),
+        ],
+        [
+            Input("md3-qabfe-export-btn", "n_clicks"),
+            Input("md3-qabfe-write-only-btn", "n_clicks"),
+            Input("md3-qabfe-timestep", "value"),
+            Input("md3-membrane-result-store", "data"),
+            Input("md3-qabfe-setup-mode", "value"),
+        ],
         [
             State("md3-qabfe-ligand-path", "value"),
             State("md3-qabfe-ligand-pdb", "value"),
@@ -1321,7 +1496,6 @@ def register_qabfe_callbacks(
             State("md3-qabfe-charge-mode", "value"),
             State("md3-qabfe-softcore", "value"),
             State("md3-qabfe-ff", "value"),
-            State("md3-qabfe-timestep", "value"),
             State("md3-qabfe-hmr-mass", "value"),
             State("md3-qabfe-fast-nonbond-toggle", "value"),
             State("md3-qabfe-nb-precision", "value"),
@@ -1339,57 +1513,86 @@ def register_qabfe_callbacks(
             State("md3-qabfe-hmr-toggle", "value"),
             State("md3-qabfe-hmr-qatoms-toggle", "value"),
             State("md3-qabfe-compact-toggle", "value"),
+            State("md3-qabfe-thermostat", "value"),
+            State("md3-qabfe-tau-t", "value"),
+            State("md3-qabfe-batch-sdf", "value"),
+            State("md3-qabfe-exp-key", "value"),
+            State("md3-qabfe-batch-workers", "value"),
         ],
     )
     def _export_setup(
         n_clicks: Optional[int],
         write_clicks: Optional[int],
-        ligand_path,
-        ligand_pdb,
-        ligand_lib,
-        ligand_prm,
-        protein_pdb,
-        water_pdb,
-        trajectory_path,
-        out_dir,
-        lig_resname,
-        cysbond,
-        center_str,
-        sphere_radius,
-        mode_val,
-        protocol_val,
-        charge_mode,
-        softcore,
-        ff_val,
-        timestep,
-        hmr_mass,
-        fast_nonbond_toggle,
-        nb_precision,
-        cluster_val,
-        replicates,
-        temperature,
-        n_restr,
-        n_elec,
-        n_vdw,
-        prod_steps,
-        n_switches,
-        switch_steps,
-        setup_flags,
-        scratch_dir=None,
-        hmr_toggle=None,
-        hmr_qatoms_toggle=None,
-        compact_toggle=None,
+        timestep: Optional[str] = None,
+        mem_result: Optional[Dict[str, Any]] = None,
+        setup_mode: Optional[str] = None,
+        ligand_path: Optional[str] = None,
+        ligand_pdb: Optional[str] = None,
+        ligand_lib: Optional[str] = None,
+        ligand_prm: Optional[str] = None,
+        protein_pdb: Optional[str] = None,
+        water_pdb: Optional[str] = None,
+        trajectory_path: Optional[str] = None,
+        out_dir: Optional[str] = None,
+        lig_resname: Optional[str] = None,
+        cysbond: Optional[str] = None,
+        center_str: Optional[str] = None,
+        sphere_radius: Optional[float] = None,
+        mode_val: Optional[str] = None,
+        protocol_val: Optional[str] = None,
+        charge_mode: Optional[str] = None,
+        softcore: Optional[str] = None,
+        ff_val: Optional[str] = None,
+        hmr_mass: Any = None,
+        fast_nonbond_toggle: Any = None,
+        nb_precision: Optional[str] = None,
+        cluster_val: Optional[str] = None,
+        replicates: Optional[int] = None,
+        temperature: Optional[float] = None,
+        n_restr: Optional[int] = None,
+        n_elec: Optional[int] = None,
+        n_vdw: Optional[int] = None,
+        prod_steps: Optional[int] = None,
+        n_switches: Optional[int] = None,
+        switch_steps: Optional[int] = None,
+        setup_flags: Optional[List[str]] = None,
+        scratch_dir: Optional[str] = None,
+        hmr_toggle: Any = None,
+        hmr_qatoms_toggle: Any = None,
+        compact_toggle: Any = None,
+        thermostat: Optional[str] = None,
+        tau_t: Optional[float] = None,
+        batch_sdf: Optional[str] = None,
+        exp_key: Optional[str] = None,
+        batch_workers: Optional[int] = None,
     ):
         triggered = getattr(callback_context, "triggered", None) or []
         trig_id = triggered[0].get("prop_id", "").split(".", 1)[0] if triggered else ""
+        if trig_id == "md3-qabfe-timestep":
+            if timestep == "4fs":
+                return no_update, no_update, "csvr", 100.0, no_update, no_update
+            return no_update, no_update, no_update, no_update, no_update, no_update
+        if trig_id == "md3-membrane-result-store":
+            if isinstance(mem_result, dict) and mem_result.get("pdb_path") and mem_result.get("target_tab") == "qabfe":
+                return no_update, no_update, no_update, no_update, str(mem_result["pdb_path"]), no_update
+            return no_update, no_update, no_update, no_update, no_update, no_update
+        if trig_id == "md3-qabfe-setup-mode":
+            panel_style = (
+                {"display": "block", "marginBottom": "12px"}
+                if setup_mode == "batch"
+                else {"display": "none", "marginBottom": "12px"}
+            )
+            return no_update, no_update, no_update, no_update, no_update, panel_style
         if not (n_clicks or write_clicks) or trig_id not in (
             "md3-qabfe-export-btn",
             "md3-qabfe-write-only-btn",
         ):
-            return html.Span("Ready to configure Q-ABFE."), no_update
+            return html.Span("Ready to configure Q-ABFE."), no_update, no_update, no_update, no_update, no_update
         flags = set(setup_flags or [])
         hmr_on = toggle_is_on(hmr_toggle)
         ts_val, mass_val = _resolve_qabfe_hmr(hmr_on, timestep, hmr_mass)
+        eff_thermostat = "csvr" if (ts_val == "4fs" and not thermostat) else (thermostat or None)
+        eff_tau_t = float(tau_t) if tau_t not in (None, "") else (100.0 if eff_thermostat == "csvr" else None)
         cleaned_scratch = str(scratch_dir or "").strip() or None
         params = {
             "ligand_path": ligand_path,
@@ -1408,10 +1611,12 @@ def register_qabfe_callbacks(
             "protocol": protocol_val,
             "charge_mode": charge_mode,
             "softcore_method": softcore,
-            "forcefield": ff_val,
+            "forcefield": ff_val or QABFE_FORCE_FIELD,
             "timestep": ts_val,
             "hmr_mass": mass_val,
-            "hmr_qatoms": bool(hmr_on and toggle_is_on(hmr_qatoms_toggle)),
+            "hmr_qatoms": bool((hmr_on or ts_val == "4fs") and toggle_is_on(hmr_qatoms_toggle)),
+            "thermostat": eff_thermostat,
+            "tau_t": eff_tau_t,
             "compact_outputs": toggle_is_on(compact_toggle),
             "scratch_dir": cleaned_scratch,
             "fast_nonbond": "on" if toggle_is_on(fast_nonbond_toggle) else "off",
@@ -1428,7 +1633,31 @@ def register_qabfe_callbacks(
             "dry_run": ("dry_run" in flags),
             "run_pb": ("skip_pb" not in flags),
             "smoke": ("smoke" in flags),
+            "batch_sdf": batch_sdf or ligand_path,
+            "exp_key": exp_key or "r_exp_dg",
+            "workers": int(batch_workers or 4),
         }
+        if setup_mode == "batch":
+            try:
+                bres = export_qabfe_batch_bundle(params, user_clusters_path=user_path)
+            except Exception as exc:
+                return (
+                    html.Span(f"Batch setup failed: {exc}", style={"color": GRADE_COLORS["bad"]}),
+                    no_update,
+                    no_update,
+                    no_update,
+                    no_update,
+                    no_update,
+                )
+            status = html.Span(
+                f"Wrote Q-ABFE Batch ({bres['n_ligands']} ligands) to {bres['out_dir']} | "
+                f"timestep={bres['timestep']}, thermostat={bres.get('thermostat') or 'default'}"
+            )
+            guide = html.Pre(
+                f"# Batch manifest: {bres['batch_manifest']}\n# Submit script: {bres['submit_batch']}\n{bres['cli_command']}",
+                className="md3-log-pre",
+            )
+            return status, guide, no_update, no_update, no_update, no_update
         try:
             res = export_qabfe_cluster_bundle(
                 params,
@@ -1438,6 +1667,10 @@ def register_qabfe_callbacks(
         except Exception as exc:
             return (
                 html.Span(f"Setup export failed: {exc}", style={"color": GRADE_COLORS["bad"]}),
+                no_update,
+                no_update,
+                no_update,
+                no_update,
                 no_update,
             )
         env = get_execution_environment(hpc_backend)
@@ -1450,7 +1683,7 @@ def register_qabfe_callbacks(
             f"timestep={res['timestep']}, hmr_mass={res['hmr_mass']}, non_bond={res['interval_non_bond']}, "
             f"charge_mode={res['charge_mode']}"
         )
-        return status, render_dispatch_result(result, bundle_dir=str(res["out_dir"]))
+        return status, render_dispatch_result(result, bundle_dir=str(res["out_dir"])), no_update, no_update, no_update, no_update
 
     @app.callback(
         [
@@ -1588,18 +1821,42 @@ def register_qabfe_callbacks(
             Output("md3-qabfe-overlap-graph", "figure"),
             Output("md3-qabfe-convergence-graph", "figure"),
             Output("md3-qabfe-boresch-graph", "figure"),
+            Output("md3-qabfe-batch-kpis", "children"),
+            Output("md3-qabfe-compare-metrics", "children"),
+            Output("md3-qabfe-compare-graph", "figure"),
+            Output("md3-qabfe-report-status", "children"),
         ],
         [
             Input("md3-qabfe-run-store", "data"),
             Input("md3-qabfe-stage-select", "value"),
             Input("md3-qabfe-rep-select", "value"),
+            Input("md3-qabfe-batch-store", "data"),
+            Input("md3-qabfe-compare-btn", "n_clicks"),
+            Input("md3-qabfe-export-html-btn", "n_clicks"),
+            Input("md3-qabfe-export-csv-btn", "n_clicks"),
+        ],
+        [
+            State("md3-qabfe-compare-qligfep-dir", "value"),
+            State("md3-theme-store", "data"),
+            State("md3-qabfe-project-dir", "value"),
         ],
     )
     def _refresh_run_visuals(
         run_data: Optional[Dict[str, Any]],
         stage_key: Optional[str],
         rep_idx: Optional[int],
+        batch_data: Optional[Dict[str, Any]] = None,
+        compare_clicks: Optional[int] = None,
+        export_html_clicks: Optional[int] = None,
+        export_csv_clicks: Optional[int] = None,
+        qligfep_dir: Optional[str] = None,
+        theme_val: Optional[str] = None,
+        proj_dir: Optional[str] = None,
     ):
+        cur_theme = theme_val or "light"
+        triggered = getattr(callback_context, "triggered", None) or []
+        trig_id = triggered[0].get("prop_id", "").split(".", 1)[0] if triggered else ""
+
         data = run_data or {"mode": "abfe", "protocol": "eq", "status": "empty"}
         grade = str(data.get("grade", "missing"))
         flags_txt = ", ".join(data.get("qc_flags") or []) or "PASS"
@@ -1618,6 +1875,41 @@ def register_qabfe_callbacks(
             ),
         ]
         rep_i = int(rep_idx or 0)
+        batch_boot = ((batch_data or {}).get("metrics") or {}).get("bootstrap") or {"n": 0}
+        batch_kpis = format_kpi_cards(batch_boot, html=html)
+
+        cmp_metrics: Any = no_update
+        cmp_fig: Any = no_update
+        if trig_id == "md3-qabfe-compare-btn" and compare_clicks:
+            if batch_data and qligfep_dir and str(qligfep_dir).strip():
+                try:
+                    cmp_res = compare_qabfe_vs_qligfep(batch_data, str(qligfep_dir).strip())
+                    cmp_metrics = format_kpi_cards(cmp_res.get("kpis") or {"n": 0}, html=html)
+                    cmp_fig = build_abfe_vs_rbfe_figure(cmp_res, theme=cur_theme)
+                except Exception as exc:
+                    cmp_metrics = html.Span(f"Comparison error: {exc}", className="md3-caption")
+                    cmp_fig = build_abfe_vs_rbfe_figure(None, theme=cur_theme)
+            else:
+                cmp_metrics = html.Span("Load a Q-ABFE batch and specify a companion QligFEP directory.", className="md3-caption")
+                cmp_fig = build_abfe_vs_rbfe_figure(None, theme=cur_theme)
+        elif trig_id in ("", "md3-qabfe-batch-store"):
+            cmp_metrics = []
+            cmp_fig = build_abfe_vs_rbfe_figure(None, theme=cur_theme)
+
+        report_status: Any = no_update
+        if trig_id in ("md3-qabfe-export-html-btn", "md3-qabfe-export-csv-btn") and (export_html_clicks or export_csv_clicks):
+            payload = dict(batch_data) if (batch_data and batch_data.get("targets")) else dict(data)
+            root = Path(str(payload.get("batch_dir") or payload.get("project_dir") or proj_dir or Path.cwd()))
+            out_dir = root / "reports"
+            if trig_id == "md3-qabfe-export-html-btn":
+                out_path = out_dir / "qabfe_benchmark_report.html"
+                generate_qabfe_report(payload, theme=cur_theme, output_path=out_path)
+                report_status = f"Exported offline HTML report to {out_path}"
+            else:
+                out_path = out_dir / "qabfe_benchmark_metrics.csv"
+                export_benchmark_csv("qabfe", payload, output_path=out_path)
+                report_status = f"Exported benchmark CSV to {out_path}"
+
         return (
             summary,
             build_cycle_waterfall_figure(data),
@@ -1627,6 +1919,10 @@ def register_qabfe_callbacks(
             build_boresch_diagnostics_figure(
                 data.get("boresch_logs", {}), boresch_params=data.get("boresch_params")
             ),
+            batch_kpis,
+            cmp_metrics,
+            cmp_fig,
+            report_status,
         )
 
     @app.callback(
