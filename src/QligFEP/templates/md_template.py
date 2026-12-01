@@ -81,6 +81,7 @@ class MDParameters:
     interval_trajectory: int = 100
     interval_non_bond: int = 25
     interval_energy: int | None = None  # Only for production MD
+    energy_final: bool = False  # Also emit final restart-step record into .en
 
     # Files
     topology: str = "dualtop.top"
@@ -206,6 +207,7 @@ def render_md_input(
     energy_interval = (
         f"energy                    {params.interval_energy}\n" if params.interval_energy is not None else ""
     )
+    energy_final_setting = "energy_final              on\n" if params.energy_final else ""
 
     restart_file_name = f"restart                   {restart_file}\n" if restart_file else ""
     energy_file_name = f"energy                    {energy_file}\n" if energy_file else ""
@@ -293,6 +295,7 @@ polarization_force        {params.polarization_force}
 [intervals]
 output                    {params.interval_output}
 {energy_interval}\
+{energy_final_setting}\
 trajectory                {trajectory_interval}
 non_bond                  {params.interval_non_bond}
 
