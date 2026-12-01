@@ -306,8 +306,8 @@ end subroutine nb_calc_lists
 subroutine nb_make_list(mask1, mask2, nb_list)
         integer                                         ::      j, k, l, m, nat1, nat2, LJ_code, nl, qq_pair, atomj, atomk, b
         integer                                         ::  size_groupm
-        integer, allocatable    ::      group1(:), group2(:)
-        integer                                         ::  ljcod(255,255), groupm(nat_pro)
+        integer, allocatable    ::      group1(:), group2(:), ljcod(:,:)
+        integer                                         ::  groupm(nat_pro)
         logical                                         ::      NB
         type(MASK_TYPE), intent(in) :: mask1, mask2
         type(NB_LIST_TYPE)                      :: nb_list
@@ -349,6 +349,7 @@ subroutine nb_make_list(mask1, mask2, nb_list)
         end do
         size_groupm = b
 
+        allocate(ljcod(max(1, natyps), max(1, natyps)))
         ljcod(:,:) = 1
         do m=1,nlj2
                 ljcod(lj2(m)%i, lj2(m)%j) = 2
@@ -453,6 +454,7 @@ subroutine nb_make_list(mask1, mask2, nb_list)
         end do
 
         nb_list%number_of_NB = m-1
+        deallocate(ljcod)
 end subroutine nb_make_list
 
 !*******************************************************************

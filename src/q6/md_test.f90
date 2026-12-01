@@ -99,8 +99,7 @@ module md_test
   logical                   :: use_LRF
   integer                   :: NBcycle
   real(8)                   :: Rcpp, Rcww, Rcpw, Rcq, RcLRF
-  integer, parameter        :: max_atyp = 255
-  integer                   :: ljcod(max_atyp,max_atyp)
+  integer, allocatable      :: ljcod(:,:)
 
 
   ! --- Output control parameters
@@ -592,6 +591,7 @@ subroutine md_deallocate
   deallocate(rstdis, stat=alloc_status)
   deallocate(rstang, stat=alloc_status)
   deallocate(rstwal, stat=alloc_status)
+  if (allocated(ljcod)) deallocate(ljcod, stat=alloc_status)
 
 #if defined (USE_MPI)
   !MPI arrays
@@ -2122,6 +2122,11 @@ subroutine init_nodes
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast iqatom')
 
   !Broadcast ljcod
+  if (nodeid .ne. 0) then
+    if (allocated(ljcod)) deallocate(ljcod)
+    allocate(ljcod(max(1, natyps), max(1, natyps)), stat=alloc_status)
+    call check_alloc('ljcod')
+  end if
   call MPI_Bcast(ljcod, size(ljcod), MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast ljcod')
 
@@ -14860,6 +14865,9 @@ subroutine topology
   torlib(1:ntorcod)%deltor = deg2rad*torlib(1:ntorcod)%deltor
   implib(1:nimpcod)%imp0 = deg2rad*implib(1:nimpcod)%imp0
 
+  if (allocated(ljcod)) deallocate(ljcod)
+  allocate(ljcod(max(1, natyps), max(1, natyps)), stat=alloc_status)
+  call check_alloc('ljcod')
   ljcod(:,:) = 1
   do i=1,nlj2
     ljcod(lj2(i)%i, lj2(i)%j) = 2
