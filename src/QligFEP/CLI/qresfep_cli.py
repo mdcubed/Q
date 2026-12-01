@@ -154,6 +154,20 @@ def parse_arguments() -> argparse.Namespace:
         help="Q6 [MD] nb_precision setting (double/mixed; defaults to double when --fast-nonbond on).",
     )
     optional.add_argument(
+        "--thermostat",
+        dest="thermostat",
+        choices=["berendsen", "csvr"],
+        default=None,
+        help="Q6 [MD] thermostat (berendsen or csvr; omitted uses engine default berendsen).",
+    )
+    optional.add_argument(
+        "--tau-t",
+        dest="tau_t",
+        type=float,
+        default=None,
+        help="Thermostat relaxation time tau_T in fs for eq5/production (defaults to 100.0 for csvr).",
+    )
+    optional.add_argument(
         "--compact-outputs",
         dest="compact_outputs",
         action=argparse.BooleanOptionalAction,
@@ -328,6 +342,8 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> Path:
             "hmr_mass": getattr(args, "hmr_mass", 0.0),
             "fast_nonbond": getattr(args, "fast_nonbond", None),
             "nb_precision": getattr(args, "nb_precision", None),
+            "thermostat": getattr(args, "thermostat", None),
+            "tau_t": getattr(args, "tau_t", None),
             "compact_outputs": getattr(args, "compact_outputs", None),
             "scratch_dir": getattr(args, "scratch_dir", None),
         }
@@ -366,6 +382,8 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> Path:
                 "hmr_mass": run.hmr_mass,
                 "fast_nonbond": run.fast_nonbond,
                 "nb_precision": run.nb_precision,
+                "thermostat": run.thermostat,
+                "tau_t": run.tau_t,
                 "compact_outputs": run.compact_outputs,
                 "scratch_dir": run.scratch_dir,
                 "seeds": run.seeds,

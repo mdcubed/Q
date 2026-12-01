@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import stat
@@ -18,6 +19,7 @@ from ..IO import get_force_field_paths
 from ..logger import logger
 from ..pdb_utils import pdb_parse_in, pdb_parse_out
 from ..settings.settings import CLUSTER_DICT, resolve_io_options
+from ..templates.md_template import derive_window_seed
 from .anchors import select_boresch_anchors
 from .charge_correction import (
     APBS_BIN,
@@ -83,16 +85,38 @@ def validate_timestep_and_perf(
     return resolved_precision, resolved_nonbond
 
 
-def resolve_eq_stage_md_params(timestep: str, idx_eq: int) -> tuple[float, float, int | None]:
+def validate_thermostat_options(
+    thermostat: str | None,
+    tau_t: float | None,
+) -> tuple[str | None, float | None]:
+    """Validate and normalize thermostat and tau_t (fs) options."""
+    if thermostat is not None:
+        thermostat = thermostat.strip().lower()
+        if thermostat not in {"berendsen", "csvr"}:
+            raise ValueError(f"Unsupported thermostat: {thermostat!r}")
+    if tau_t is not None:
+        tau_t = float(tau_t)
+        if not math.isfinite(tau_t) or tau_t <= 0.0:
+            raise ValueError(f"tau_t must be positive and finite, got {tau_t!r}")
+    return thermostat, tau_t
+
+
+def resolve_eq_stage_md_params(
+    timestep: str,
+    idx_eq: int,
+    thermostat: str | None = None,
+    tau_t: float | None = None,
+) -> tuple[float, float, int | None]:
     """Return (stepsize_fs, bath_coupling_fs, interval_non_bond) for eq1..eq5."""
     stepsize = TIMESTEP_FS[timestep]
+    eq5_bc = tau_t if tau_t is not None else (100.0 if thermostat == "csvr" else 10.0)
     if timestep in HMR_TIMESTEPS:
         eq_dt = {1: 0.1, 2: 1.0, 3: 2.0, 4: 2.0, 5: stepsize}[idx_eq]
-        eq_bc = {1: 0.2, 2: 2.0, 3: 2.0, 4: 2.0, 5: 10.0}[idx_eq]
+        eq_bc = {1: 0.2, 2: 2.0, 3: 2.0, 4: 2.0, 5: eq5_bc}[idx_eq]
         eq_nb = 25 if idx_eq <= 4 else None
         return eq_dt, eq_bc, eq_nb
     eq_dt = 0.2 if idx_eq == 1 else stepsize
-    eq_bc = 0.2 if idx_eq == 1 else (max(2.0, stepsize) if idx_eq <= 4 else 10.0)
+    eq_bc = 0.2 if idx_eq == 1 else (max(2.0, stepsize) if idx_eq <= 4 else eq5_bc)
     return eq_dt, eq_bc, None
 
 
@@ -241,6 +265,8 @@ class QABFEConfig:
     hmr_mass: float = 0.0
     fast_nonbond: Literal["on", "off"] | None = None
     nb_precision: Literal["double", "mixed"] | None = None
+    thermostat: Literal["berendsen", "csvr"] | None = None
+    tau_t: float | None = None
     compact_outputs: bool | None = None
     scratch_dir: str | None = None
     random_seed: int = 42
@@ -305,6 +331,7 @@ class QABFEConfig:
             self.nb_precision,
             self.interval_non_bond,
         )
+        self.thermostat, self.tau_t = validate_thermostat_options(self.thermostat, self.tau_t)
         if self.cluster not in CLUSTER_DICT:
             raise ValueError(f"Unknown cluster {self.cluster!r}; expected one of {sorted(CLUSTER_DICT)}")
         if self.smoke:
@@ -630,10 +657,23 @@ class QABFESetup:
         foreign_lambdas: list[str] | None = None,
         charge_changing_solvent: bool = True,
         interval_non_bond: int | None = None,
+        thermostat: str | None = None,
+        random_seed: int | str | None = None,
     ) -> str:
         constrain_h = "on" if self.cfg.timestep != "1fs" and not is_eq1 else "off"
-        eq_start = "random_seed               SEED_VAR\ninitial_temperature       1\n" if is_eq1 else ""
-        excl_thermo_line = "excluded_thermostat       none\n" if float(stepsize) > 2.0 else ""
+        if is_eq1:
+            seed_tok = random_seed if random_seed is not None else "SEED_VAR"
+            eq_start = f"random_seed               {seed_tok}\ninitial_temperature       1\n"
+        elif random_seed is not None:
+            eq_start = f"random_seed               {random_seed}\n"
+        else:
+            eq_start = ""
+        thermo_line = f"thermostat                {thermostat}\n" if thermostat is not None else ""
+        if float(stepsize) > 2.0:
+            excl_mode = "separate" if thermostat == "csvr" else "none"
+            excl_thermo_line = f"excluded_thermostat       {excl_mode}\n"
+        else:
+            excl_thermo_line = ""
         hmr_line = (
             f"hmr_mass                  {self.cfg.hmr_mass}\n"
             f"hmr_qatoms                on\n"
@@ -687,7 +727,7 @@ class QABFESetup:
             f"constraint_algorithm      lincs settle\n"
             f"lrf                       on\n"
             f"separate_scaling          on\n"
-            f"{excl_thermo_line}{hmr_line}{fast_nb_line}{nb_prec_line}\n"
+            f"{thermo_line}{excl_thermo_line}{hmr_line}{fast_nb_line}{nb_prec_line}\n"
             f"[cut-offs]\n"
             f"solute_solvent            10\n"
             f"solute_solute             10\n"
@@ -886,7 +926,22 @@ class QABFESetup:
                 eq_seq = f"{lig_serials[0]:<6d} {lig_serials[-1]:<6d} 10.0 0  0"
                 if prod_seq:
                     eq_seq = f"{eq_seq}\n{prod_seq}"
-            eq_dt, eq_bc, eq_nb = resolve_eq_stage_md_params(self.cfg.timestep, idx_eq)
+            eq_dt, eq_bc, eq_nb = resolve_eq_stage_md_params(
+                self.cfg.timestep,
+                idx_eq,
+                thermostat=self.cfg.thermostat if idx_eq == 5 else None,
+                tau_t=self.cfg.tau_t if idx_eq == 5 else None,
+            )
+            eq_thermo = (
+                self.cfg.thermostat
+                if idx_eq == 5
+                else ("berendsen" if self.cfg.thermostat is not None else None)
+            )
+            eq_seed = (
+                derive_window_seed(1, 0, self.cfg.random_seed)
+                if (idx_eq == 5 and self.cfg.thermostat == "csvr")
+                else None
+            )
             inp_txt = self._render_inp(
                 steps=s_eq,
                 stepsize=eq_dt,
@@ -902,6 +957,8 @@ class QABFESetup:
                 boresch_line=b_eq,
                 seq_restraints=eq_seq,
                 foreign_lambdas=None,
+                thermostat=eq_thermo,
+                random_seed=eq_seed,
             )
             (inputdir / f"eq{idx_eq}.inp").write_text(inp_txt)
             eq_files.append(f"eq{idx_eq}")
@@ -938,11 +995,21 @@ class QABFESetup:
                 md_l1, md_l2 = l1_s, l2_s
                 foreign = window_foreign
 
+            prod_bc = (
+                self.cfg.tau_t
+                if self.cfg.tau_t is not None
+                else (100.0 if self.cfg.thermostat == "csvr" else 10.0)
+            )
+            win_seed = (
+                derive_window_seed(1, idx_w + 1, self.cfg.random_seed)
+                if self.cfg.thermostat == "csvr"
+                else None
+            )
             inp_txt = self._render_inp(
                 steps=self.cfg.prod_steps,
                 stepsize=stepsize,
                 temperature="T_VAR",
-                bath_coupling=10.0,
+                bath_coupling=prod_bc,
                 lambda1=md_l1,
                 lambda2=md_l2,
                 final_file=f"{stem}.re",
@@ -953,6 +1020,8 @@ class QABFESetup:
                 boresch_line=b_line,
                 seq_restraints=prod_seq,
                 foreign_lambdas=foreign,
+                thermostat=self.cfg.thermostat,
+                random_seed=win_seed,
             )
             (inputdir / f"{stem}.inp").write_text(inp_txt)
             md_files.append(stem)
@@ -1045,6 +1114,12 @@ class QABFESetup:
                 'sed -i "s/T_VAR/$temperature/g" *.inp',
                 'sed -i "s/FEP_VAR/FEP1.fep/g" *.inp',
                 'sed -i "s/SEED_VAR/$seed/g" eq1.inp',
+                'for inp_f in *.inp; do',
+                '    [ "$inp_f" = "eq1.inp" ] && continue',
+                '    if grep -q \'^random_seed[[:space:]]\' "$inp_f" 2>/dev/null; then',
+                '        awk -v rep="$run_num" -v rseed="$seed" \'/^random_seed[[:space:]]+/ { if (rep > 1) { val = (($2 + (rep - 1) * 1000003 + rseed * 7919) % 2147483646) + 1; printf "random_seed               %d\\n", val; next } } {print}\' "$inp_f" > "$inp_f.tmp" && mv "$inp_f.tmp" "$inp_f"',
+                '    fi',
+                'done',
                 "",
             ]
         )

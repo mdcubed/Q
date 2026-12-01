@@ -70,6 +70,18 @@ def build_setup_parser() -> argparse.ArgumentParser:
         help="Q6 [MD] nb_precision setting (double/mixed; omitted to use engine default)",
     )
     parser.add_argument(
+        "--thermostat",
+        choices=["berendsen", "csvr"],
+        default=None,
+        help="Q6 [MD] thermostat (berendsen or csvr; omitted uses engine default berendsen)",
+    )
+    parser.add_argument(
+        "--tau-t",
+        type=float,
+        default=None,
+        help="Thermostat relaxation time tau_T in fs for eq5/production (defaults to 100.0 for csvr, 10.0 for berendsen)",
+    )
+    parser.add_argument(
         "--compact-outputs",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -145,6 +157,8 @@ def main_setup(argv: list[str] | None = None) -> None:
             hmr_mass=args.hmr_mass,
             fast_nonbond=args.fast_nonbond,
             nb_precision=args.nb_precision,
+            thermostat=getattr(args, "thermostat", None),
+            tau_t=getattr(args, "tau_t", None),
             compact_outputs=getattr(args, "compact_outputs", None),
             scratch_dir=getattr(args, "scratch_dir", None),
             n_switches=args.n_switches,
@@ -196,6 +210,8 @@ def main_setup(argv: list[str] | None = None) -> None:
         hmr_mass=args.hmr_mass,
         fast_nonbond=args.fast_nonbond,
         nb_precision=args.nb_precision,
+        thermostat=getattr(args, "thermostat", None),
+        tau_t=getattr(args, "tau_t", None),
         compact_outputs=getattr(args, "compact_outputs", None),
         scratch_dir=getattr(args, "scratch_dir", None),
         symmetry_correction=args.symmetry_correction,

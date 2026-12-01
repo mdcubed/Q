@@ -414,6 +414,8 @@ def validate_qresfep_setup_plan(
     hmr_mass: float = 0.0,
     fast_nonbond: Optional[str] = None,
     nb_precision: Optional[str] = None,
+    thermostat: Optional[str] = None,
+    tau_t: Optional[float] = None,
     temperature: str = "298",
     replicates: int = 10,
     eq5_steps: Optional[int] = None,
@@ -598,6 +600,10 @@ def validate_qresfep_setup_plan(
         cli_tokens += ["--fast-nonbond", fast_nonbond]
     if nb_precision in {"double", "mixed"}:
         cli_tokens += ["--nb-precision", nb_precision]
+    if thermostat in {"berendsen", "csvr"}:
+        cli_tokens += ["--thermostat", thermostat]
+    if tau_t is not None:
+        cli_tokens += ["--tau-t", f"{float(tau_t):g}"]
     if mp_dir is not None:
         cli_tokens += ["-mp", str(mp_dir)]
     if cofactors:
@@ -637,6 +643,10 @@ def validate_qresfep_setup_plan(
         qresfep_options += ["--fast-nonbond", fast_nonbond]
     if nb_precision in {"double", "mixed"}:
         qresfep_options += ["--nb-precision", nb_precision]
+    if thermostat in {"berendsen", "csvr"}:
+        qresfep_options += ["--thermostat", thermostat]
+    if tau_t is not None:
+        qresfep_options += ["--tau-t", f"{float(tau_t):g}"]
     if compact_opt is True:
         qresfep_options.append("--compact-outputs")
     elif compact_opt is False:

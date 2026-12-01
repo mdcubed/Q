@@ -168,6 +168,11 @@ cp $inputfiles/$fepfile .
 sed -i "s/SEED_VAR/$seed/" eq1.inp
 sed -i "s/T_VAR/$temperature/" *.inp
 sed -i "s/FEP_VAR/$fepfile/" *.inp
+for inp_f in eq5.inp; do
+    if [ -f "$inp_f" ] && grep -q '^random_seed[[:space:]]' "$inp_f" 2>/dev/null; then
+        awk -v rep="$run_num" -v rseed="$seed" '/^random_seed[[:space:]]+/ { if (rep > 1) { val = (($2 + (rep - 1) * 1000003 + rseed * 7919) % 2147483646) + 1; printf "random_seed               %d\n", val; next } } {print}' "$inp_f" > "$inp_f.tmp" && mv "$inp_f.tmp" "$inp_f"
+    fi
+done
 
 # 1) Equilibration eq1 -> eq5 with the MPI engine across all cores (fixed lambda)
 for i in 1 2 3 4 5; do
@@ -186,6 +191,9 @@ for rep in $(seq 0 $((neq_reps - 1))); do
         if [ "$rep" -eq 0 ]; then eqsrc=relax_${s}.inp; else eqsrc=eq6_${s}.inp; fi
         sed "s|RESTARTFILE|eq6_${s}_prev.re|; s|FINALFILE|eq6_${s}_${rep}.re|" \
             "$eqsrc" > eq6_${s}_run${rep}.inp
+        if grep -q '^random_seed[[:space:]]' eq6_${s}_run${rep}.inp 2>/dev/null; then
+            awk -v rep="$run_num" -v nrep="$rep" -v rseed="$seed" '/^random_seed[[:space:]]+/ { val = (($2 + (rep - 1) * 1000003 + nrep * 104729 + rseed * 7919) % 2147483646) + 1; printf "random_seed               %d\n", val; next } {print}' eq6_${s}_run${rep}.inp > eq6_${s}_run${rep}.inp.tmp && mv eq6_${s}_run${rep}.inp.tmp eq6_${s}_run${rep}.inp
+        fi
         time mpirun -np $ncores $mpi_map $qdynp eq6_${s}_run${rep}.inp > eq6_${s}_${rep}.log
         cp eq6_${s}_${rep}.re eq6_${s}_prev.re
     done
@@ -201,6 +209,9 @@ for rep in $(seq 0 $((neq_reps - 1))); do
     for s in 0 1; do
         sed "s|RESTARTFILE|eq6_${s}_${rep}.re|; s|FINALFILE|neq_${s}_${rep}.re|" \
             neq_${s}.inp > neq_${s}_run${rep}.inp
+        if grep -q '^random_seed[[:space:]]' neq_${s}_run${rep}.inp 2>/dev/null; then
+            awk -v rep="$run_num" -v nrep="$rep" -v rseed="$seed" '/^random_seed[[:space:]]+/ { val = (($2 + (rep - 1) * 1000003 + nrep * 104729 + rseed * 7919) % 2147483646) + 1; printf "random_seed               %d\n", val; next } {print}' neq_${s}_run${rep}.inp > neq_${s}_run${rep}.inp.tmp && mv neq_${s}_run${rep}.inp.tmp neq_${s}_run${rep}.inp
+        fi
         echo "neq_${s}_run${rep}.inp neq_${s}_${rep}.log" >> switch_list.txt
     done
 done

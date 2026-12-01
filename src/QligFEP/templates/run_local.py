@@ -160,6 +160,9 @@ def render_local_run(config: LocalRunConfig) -> str:
     fi
     for inp in *.inp; do
         sed -e "s/T_VAR/$temperature/" -e "s/FEP_VAR/$fepfile/" "$inp" > "$inp.tmp" && mv "$inp.tmp" "$inp"
+        if [ "$inp" != "eq1.inp" ] && grep -q '^random_seed[[:space:]]' "$inp" 2>/dev/null; then
+            awk -v rep="$run_num" -v rseed="$seed" '/^random_seed[[:space:]]+/ {{ if (rep > 1) {{ val = (($2 + (rep - 1) * 1000003 + rseed * 7919) % 2147483646) + 1; printf "random_seed               %d\\n", val; next }} }} {{print}}' "$inp" > "$inp.tmp" && mv "$inp.tmp" "$inp"
+        fi
     done
 
     failed=0

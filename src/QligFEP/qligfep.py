@@ -1,8 +1,10 @@
 import contextlib
 import glob
+import math
 import os
 import re
 import stat
+from dataclasses import replace as dc_replace
 from pathlib import Path
 from typing import Literal, Optional, Union
 
@@ -29,6 +31,7 @@ from .provenance import copy_with_provenance, is_comment, provenance_header
 from .settings.settings import CLUSTER_DICT, CONFIGS, resolve_io_options
 from .templates import (
     QprepFEPParameters,
+    derive_window_seed,
     format_energy_files,
     get_equilibration_configs,
     get_neq_endpoint_config,
@@ -189,6 +192,8 @@ class QligFEP:
         hmr_mass: float = 0.0,
         fast_nonbond: Optional[Literal["on", "off"]] = None,
         nb_precision: Optional[Literal["double", "mixed"]] = None,
+        thermostat: Optional[Literal["berendsen", "csvr"]] = None,
+        tau_t: Optional[float] = None,
         compact_outputs: Optional[bool] = None,
         scratch_dir: Optional[str] = None,
     ):
@@ -202,12 +207,23 @@ class QligFEP:
             raise ValueError(f"Unsupported fast_nonbond: {fast_nonbond!r}")
         if nb_precision is not None and nb_precision not in {"double", "mixed"}:
             raise ValueError(f"Unsupported nb_precision: {nb_precision!r}")
+        if thermostat is not None:
+            thermostat = thermostat.strip().lower()
+            if thermostat not in {"berendsen", "csvr"}:
+                raise ValueError(f"Unsupported thermostat: {thermostat!r}")
+        if tau_t is not None:
+            tau_t = float(tau_t)
+            if not math.isfinite(tau_t) or tau_t <= 0.0:
+                raise ValueError(f"tau_t must be positive and finite, got {tau_t!r}")
         if fast_nonbond == "on" and nb_precision is None:
             nb_precision = "double"
         self.timestep = timestep
         self.hmr_mass = float(hmr_mass)
         self.fast_nonbond = fast_nonbond
         self.nb_precision = nb_precision
+        self.thermostat = thermostat
+        self.tau_t = tau_t
+        self.random_state = random_state
         self.compact_outputs = compact_outputs
         self.scratch_dir = scratch_dir
         self.minimize = minimize
@@ -260,6 +276,7 @@ class QligFEP:
         self.write_dir = None
         self.pdb_fname = f"{self.lig1}_{self.lig2}.pdb"
         self.seeds = self.set_seeds(random_state)
+        self._window_seed_base = int(random_state) if random_state is not None else int(self.seeds[0])
         self.n_counter_ions = 0
         # counter ion type to neutralized charge-changing perturbations (e.g., SOD or CLA)
         self.ion_type = None
@@ -1215,8 +1232,12 @@ class QligFEP:
                 hmr_mass=self.hmr_mass,
                 fast_nonbond=self.fast_nonbond,
                 nb_precision=self.nb_precision,
+                thermostat=self.thermostat,
+                tau_t=self.tau_t,
             )
         ):
+            if self.thermostat == "csvr" and eq_config.name == "eq5":
+                eq_config.params.random_seed = derive_window_seed(1, 0, self._window_seed_base)
             dr_str, seq_str = self._format_restraints_for_eq(
                 overlapping_atoms, lig_size1, lig_size2, eq_config, self.dr_force
             )
@@ -1337,6 +1358,8 @@ class QligFEP:
             hmr_mass=self.hmr_mass,
             fast_nonbond=self.fast_nonbond,
             nb_precision=self.nb_precision,
+            thermostat=self.thermostat,
+            tau_t=self.tau_t,
         )
 
         # eq files + initial md file
@@ -1408,9 +1431,19 @@ class QligFEP:
         lambda_1 = lambda_1[::-1]
         lambda_2 = lambda_2[1:]
 
+        win_idx = 1
+        init_params = (
+            dc_replace(
+                prod_config.params,
+                random_seed=derive_window_seed(1, win_idx, self._window_seed_base),
+            )
+            if self.thermostat == "csvr"
+            else prod_config.params
+        )
+
         # Write initial md_0500_0500.inp
         content = render_md_input(
-            params=prod_config.params,
+            params=init_params,
             lambda1="0.500",
             lambda2="0.500",
             trajectory_file=self._trajectory_output(prod_config.params, "md_0500_0500.dcd"),
@@ -1431,6 +1464,7 @@ class QligFEP:
             filename_N = "md_0500_0500"
 
             for filenr, _ in enumerate(lambda_list):
+                win_idx += 1
                 if index == 1:
                     l1 = lambda_1[filenr]
                     l2 = lambda_2[filenr]
@@ -1439,9 +1473,17 @@ class QligFEP:
                     l2 = lambda_1[filenr]
 
                 filename = f"md_{l1.replace('.', '')}_{l2.replace('.', '')}"
+                win_params = (
+                    dc_replace(
+                        prod_config.params,
+                        random_seed=derive_window_seed(1, win_idx, self._window_seed_base),
+                    )
+                    if self.thermostat == "csvr"
+                    else prod_config.params
+                )
 
                 content = render_md_input(
-                    params=prod_config.params,
+                    params=win_params,
                     lambda1=l1,
                     lambda2=l2,
                     trajectory_file=self._trajectory_output(prod_config.params, f"{filename}.dcd"),
@@ -1483,9 +1525,19 @@ class QligFEP:
         file_list3 = []
         total_lambda = len(lambdas)
 
+        win_idx = 1
+        init_params = (
+            dc_replace(
+                prod_config.params,
+                random_seed=derive_window_seed(1, win_idx, self._window_seed_base),
+            )
+            if self.thermostat == "csvr"
+            else prod_config.params
+        )
+
         # Write initial md_1000_0000.inp
         content = render_md_input(
-            params=prod_config.params,
+            params=init_params,
             lambda1="1.000",
             lambda2="0.000",
             trajectory_file=self._trajectory_output(prod_config.params, "md_1000_0000.dcd"),
@@ -1508,14 +1560,23 @@ class QligFEP:
             if lmbda == "1.000":
                 continue
 
+            win_idx += 1
             step_n = total_lambda - filenr - 2
             l1 = lmbda
             l2 = lambdas[step_n]
 
             filename = f"md_{l1.replace('.', '')}_{l2.replace('.', '')}"
+            win_params = (
+                dc_replace(
+                    prod_config.params,
+                    random_seed=derive_window_seed(1, win_idx, self._window_seed_base),
+                )
+                if self.thermostat == "csvr"
+                else prod_config.params
+            )
 
             content = render_md_input(
-                params=prod_config.params,
+                params=win_params,
                 lambda1=l1,
                 lambda2=l2,
                 trajectory_file=self._trajectory_output(prod_config.params, f"{filename}.dcd"),
@@ -1546,6 +1607,7 @@ class QligFEP:
         sequence_restraints,
         lambda_scaling=None,
         wall_restraints="",
+        segment_index: Optional[int] = None,
     ):
         """Write a single non-equilibrium endpoint MD input file via render_md_input.
 
@@ -1563,7 +1625,11 @@ class QligFEP:
             hmr_mass=self.hmr_mass,
             fast_nonbond=self.fast_nonbond,
             nb_precision=self.nb_precision,
+            thermostat=self.thermostat,
+            tau_t=self.tau_t,
         )
+        if self.thermostat == "csvr" and segment_index is not None:
+            params.random_seed = derive_window_seed(1, segment_index, self._window_seed_base)
         content = render_md_input(
             params=params,
             lambda1=lambda1,
@@ -1609,7 +1675,9 @@ class QligFEP:
 
         lambda_scaling = f"scaling_parameter          {self.neq_schedule}\nL_sigmoid        {self.neq_L}"
         endpoint_lambdas = {"0": ("0.000", "1.000"), "1": ("1.000", "0.000")}
+        seg_idx = 0
         for state, (lambda1, lambda2) in endpoint_lambdas.items():
+            seg_idx += 1
             self._write_endpoint_file(
                 writedir + f"/relax_{state}.inp",
                 lambda1,
@@ -1618,7 +1686,9 @@ class QligFEP:
                 dr_str,
                 seq_str,
                 wall_restraints=wall_restraints,
+                segment_index=seg_idx,
             )
+            seg_idx += 1
             self._write_endpoint_file(
                 writedir + f"/eq6_{state}.inp",
                 lambda1,
@@ -1627,7 +1697,9 @@ class QligFEP:
                 dr_str,
                 seq_str,
                 wall_restraints=wall_restraints,
+                segment_index=seg_idx,
             )
+            seg_idx += 1
             self._write_endpoint_file(
                 writedir + f"/neq_{state}.inp",
                 lambda1,
@@ -1637,6 +1709,7 @@ class QligFEP:
                 seq_str,
                 lambda_scaling,
                 wall_restraints=wall_restraints,
+                segment_index=seg_idx,
             )
             file_list += [f"relax_{state}.inp", f"eq6_{state}.inp", f"neq_{state}.inp"]
         return file_list

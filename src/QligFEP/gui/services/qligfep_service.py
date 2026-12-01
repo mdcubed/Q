@@ -2231,6 +2231,8 @@ def build_qligfep_setup_plan(
     hmr_mass: float = 3.024,
     fast_nonbond: bool = True,
     nb_precision: str = "double",
+    thermostat: Optional[str] = None,
+    tau_t: Optional[float] = None,
     compact_outputs: Optional[bool] = None,
     scratch_dir: Optional[str] = None,
     minimize: bool = False,
@@ -2257,6 +2259,10 @@ def build_qligfep_setup_plan(
     io_flags.append("--fast-nonbond " + ("on" if fast_nonbond else "off"))
     if fast_nonbond and nb_precision == "mixed":
         io_flags.append("--nb-precision mixed")
+    if thermostat is not None:
+        io_flags.append("--thermostat " + str(thermostat).strip().lower())
+    if tau_t is not None:
+        io_flags.append("--tau-t {0:g}".format(float(tau_t)))
     if minimize:
         io_flags.append("--minimize")
     if production:
@@ -2311,6 +2317,8 @@ def build_qligfep_setup_plan(
         "hmr_mass": float(hmr_mass),
         "fast_nonbond": bool(fast_nonbond),
         "nb_precision": nb_precision,
+        "thermostat": thermostat,
+        "tau_t": float(tau_t) if tau_t is not None else None,
         "compact_outputs": compact_opt,
         "scratch_dir": cleaned_scratch,
         "minimize": bool(minimize),

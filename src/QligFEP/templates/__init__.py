@@ -62,7 +62,7 @@ from QligFEP.templates.equilibration import (
     get_equilibration_configs,
     get_resfep_equilibration_configs,
 )
-from QligFEP.templates.md_template import MDParameters, render_md_input
+from QligFEP.templates.md_template import MDParameters, derive_window_seed, render_md_input
 from QligFEP.templates.neq import (
     NEQ_ENDPOINT_1FS_PARAMS,
     NEQ_ENDPOINT_2FS_PARAMS,
@@ -97,6 +97,7 @@ from QligFEP.templates.sections import (
 __all__ = [
     # Core
     "MDParameters",
+    "derive_window_seed",
     "render_md_input",
     # Equilibration
     "EquilibrationConfig",

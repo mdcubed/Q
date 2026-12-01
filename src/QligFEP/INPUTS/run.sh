@@ -200,6 +200,12 @@ else
 fi
 sed -i "s/T_VAR/$temperature/" *.inp
 sed -i "s/FEP_VAR/$fepfile/" *.inp
+for inp_f in *.inp; do
+    [ "$inp_f" = "eq1.inp" ] && continue
+    if grep -q '^random_seed[[:space:]]' "$inp_f" 2>/dev/null; then
+        awk -v rep="$run_num" -v rseed="$seed" '/^random_seed[[:space:]]+/ { if (rep > 1) { val = (($2 + (rep - 1) * 1000003 + rseed * 7919) % 2147483646) + 1; printf "random_seed               %d\n", val; next } } {print}' "$inp_f" > "$inp_f.tmp" && mv "$inp_f.tmp" "$inp_f"
+    fi
+done
 if [ $index -lt 1 ]; then
 #EQ_FILES
 fi

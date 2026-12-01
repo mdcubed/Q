@@ -67,6 +67,10 @@ def create_call(**kwargs):
         template += " --fast-nonbond {fast_nonbond}"
     if kwargs.get("nb_precision") is not None:
         template += " --nb-precision {nb_precision}"
+    if kwargs.get("thermostat") is not None:
+        template += " --thermostat {thermostat}"
+    if kwargs.get("tau_t") is not None:
+        template += " --tau-t {tau_t}"
     if kwargs.get("compact_outputs") is True:
         template += " --compact-outputs"
     elif kwargs.get("compact_outputs") is False:
@@ -188,6 +192,8 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
                 hmr_mass=getattr(args, "hmr_mass", 0.0),
                 fast_nonbond=getattr(args, "fast_nonbond", None),
                 nb_precision=getattr(args, "nb_precision", None),
+                thermostat=getattr(args, "thermostat", None),
+                tau_t=getattr(args, "tau_t", None),
                 compact_outputs=getattr(args, "compact_outputs", None),
                 scratch_dir=getattr(args, "scratch_dir", None),
             )

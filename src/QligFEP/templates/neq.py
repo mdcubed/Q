@@ -5,6 +5,7 @@ lambda, with the neq_* switching runs additionally carrying a [lambda_scaling]
 section (added by the caller).
 """
 
+import math
 from typing import Literal
 
 from .md_template import MDParameters
@@ -59,6 +60,8 @@ def get_neq_endpoint_config(
     hmr_mass: float = 0.0,
     fast_nonbond: Literal["on", "off"] | None = None,
     nb_precision: Literal["double", "mixed"] | None = None,
+    thermostat: Literal["berendsen", "csvr"] | None = None,
+    tau_t: float | None = None,
 ) -> MDParameters:
     """Return the MD parameters for a non-equilibrium endpoint input file.
 
@@ -67,12 +70,15 @@ def get_neq_endpoint_config(
     caller). Temperature stays as the "T_VAR" placeholder the run script fills.
 
     Args:
-        timestep: Simulation timestep ("1fs", "2fs", or "4fs")
+        timestep: Simulation timestep ("1fs", "2fs", "3fs", or "4fs")
         shell_radius: Spherical boundary radius
         steps: Number of MD steps for this endpoint file
         hmr_mass: Target hydrogen mass (amu) for HMR (0.0 disables)
         fast_nonbond: Q6 [MD] fast_nonbond ("on"/"off", or None to omit)
         nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None)
+        thermostat: Q6 [MD] thermostat ("berendsen"/"csvr", or None to omit)
+        tau_t: Thermostat relaxation time tau_T in fs (defaults to 100.0 for csvr,
+            10.0 for berendsen/None)
 
     Returns:
         MDParameters for a relax/eq6/neq .inp file
@@ -81,6 +87,14 @@ def get_neq_endpoint_config(
         raise ValueError(f"Unsupported timestep: {timestep!r}")
     if timestep in {"3fs", "4fs"} and hmr_mass <= 0.0:
         raise ValueError(f"timestep={timestep!r} requires hmr_mass > 0.0 (e.g. 2.5 for 3fs, 3.024 for 4fs)")
+    if thermostat is not None:
+        thermostat = thermostat.strip().lower()
+        if thermostat not in {"berendsen", "csvr"}:
+            raise ValueError(f"Unsupported thermostat: {thermostat!r}")
+    if tau_t is not None:
+        tau_t = float(tau_t)
+        if not math.isfinite(tau_t) or tau_t <= 0.0:
+            raise ValueError(f"tau_t must be positive and finite, got {tau_t!r}")
     if fast_nonbond == "on" and nb_precision is None:
         nb_precision = "double"
     base_map = {
@@ -89,7 +103,11 @@ def get_neq_endpoint_config(
         "3fs": NEQ_ENDPOINT_3FS_PARAMS,
         "4fs": NEQ_ENDPOINT_4FS_PARAMS,
     }
-    base_params = base_map[timestep]
+    base_params = dict(base_map[timestep])
+    if tau_t is not None:
+        base_params["bath_coupling"] = tau_t
+    elif thermostat == "csvr":
+        base_params["bath_coupling"] = 100.0
     return MDParameters(
         **base_params,
         steps=steps,
@@ -98,4 +116,5 @@ def get_neq_endpoint_config(
         hmr_qatoms=hmr_mass > 0.0,
         fast_nonbond=fast_nonbond,
         nb_precision=nb_precision,
+        thermostat=thermostat,
     )

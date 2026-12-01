@@ -279,6 +279,9 @@ def build_qabfe_config(
     hmr_qatoms = bool(params.get("hmr_qatoms", True))
     fast_nonbond = params.get("fast_nonbond") or None
     nb_precision = params.get("nb_precision") or None
+    thermostat = params.get("thermostat") or None
+    tau_t_raw = params.get("tau_t")
+    tau_t = float(tau_t_raw) if tau_t_raw not in (None, "") else None
     interval_non_bond_raw = params.get("interval_non_bond")
     interval_non_bond = int(interval_non_bond_raw) if interval_non_bond_raw not in (None, "") else None
     q_bin_raw = params.get("q_bin")
@@ -319,6 +322,8 @@ def build_qabfe_config(
         "hmr_mass": hmr_mass,
         "fast_nonbond": fast_nonbond,
         "nb_precision": nb_precision,
+        "thermostat": thermostat,
+        "tau_t": tau_t,
         "interval_non_bond": interval_non_bond,
         "kr": float(params.get("kr", 10.0) or 10.0),
         "kangle": float(params.get("kangle", 10.0) or 10.0),
@@ -588,6 +593,8 @@ def export_qabfe_cluster_bundle(
             "hmr_qatoms": extra["hmr_qatoms"],
             "fast_nonbond": cfg.fast_nonbond,
             "nb_precision": cfg.nb_precision,
+            "thermostat": cfg.thermostat,
+            "tau_t": cfg.tau_t,
             "interval_non_bond": cfg.interval_non_bond,
             "compact_outputs": extra.get("compact_outputs"),
             "scratch_dir": extra.get("scratch_dir"),
