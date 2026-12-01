@@ -498,10 +498,8 @@ def _merge_prm_files(
     for line in lig_sec["atom_types"]:
         parts = line.split()
         if len(parts) >= 7:
-            fep_vdw_lines.append(
-                f"{parts[0]:<10}{parts[1]:<10}{parts[3]:<10}{'0':<10}{'0':<10}"
-                f"{parts[4]:<10}{parts[5]:<10}{parts[6]:<10}"
-            )
+            cols = [parts[0], parts[1], parts[3], "0", "0", parts[4], parts[5], parts[6]]
+            fep_vdw_lines.append("".join(f"{v:<10}" if len(v) < 10 else f"{v} " for v in cols))
     return fep_vdw_lines
 
 

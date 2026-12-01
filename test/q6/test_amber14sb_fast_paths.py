@@ -26,15 +26,33 @@ from _qio import read_en_records
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 Q6_SRC = PROJECT_ROOT / "src" / "q6"
-QDYN = Path(os.environ.get("QDYN", str(Q6_SRC / "qdyn")))
-QDYNP = Path(os.environ.get("QDYNP", str(Q6_SRC / "qdynp")))
-QPREP = Path(os.environ.get("QPREP", str(Q6_SRC / "qprep")))
+
+
+def _resolve_q6_bin(name: str, env_var: str) -> Path:
+    if env_var in os.environ:
+        return Path(os.environ[env_var])
+    for cand in (
+        Q6_SRC / name,
+        Q6_SRC / "bin" / "q6" / name,
+        PROJECT_ROOT.parent / "Q" / "src" / "q6" / "bin" / "q6" / name,
+    ):
+        if cand.is_file():
+            return cand
+    found = shutil.which(name)
+    return Path(found) if found else (Q6_SRC / name)
+
+
+QDYN = _resolve_q6_bin("qdyn", "QDYN")
+QDYNP = _resolve_q6_bin("qdynp", "QDYNP")
+QPREP = _resolve_q6_bin("qprep", "QPREP")
 
 T4L_PRECOMP = PROJECT_ROOT / "tutorials" / "soluble" / "qligfep" / "precomputed" / "4_fep"
 T4L_WATER_INP = T4L_PRECOMP / "1.water" / "FEP_benzene_toluene" / "inputfiles"
 T4L_PROT_INP = T4L_PRECOMP / "2.protein" / "FEP_benzene_toluene" / "inputfiles"
 T4L_SYSTEM_PDB = PROJECT_ROOT / "tutorials" / "soluble" / "inputs" / "system.pdb"
 AMBER_LIB = PROJECT_ROOT / "src" / "QligFEP" / "FF" / "AMBER14sb.lib"
+FF_DATA_DIR = PROJECT_ROOT / "test" / "ff" / "data"
+T4L_181L_PDB = FF_DATA_DIR / "t4l_181l_amber.pdb"
 
 pytestmark = [
     pytest.mark.integration,
@@ -116,6 +134,7 @@ def t4l_legs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, Pa
     """Build T4L water and protein topologies using qprep from repo files."""
     from QligFEP.CLI import pdb_to_amber, qprep_cli
     from QligFEP.pdb_utils import append_pdb_to_another
+    from QligFEP.settings import settings as q_settings
 
     base = tmp_path_factory.mktemp("t4l_amber14sb")
 
@@ -164,9 +183,13 @@ def t4l_legs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, Pa
     old_cwd = Path.cwd()
     old_argv = sys.argv
     old_path = os.environ.get("PATH", "")
+    old_qprep = q_settings.CONFIGS.get("QPREP")
+    old_bin = q_settings.CONFIGS.get("BIN")
     try:
         os.chdir(prot_dir)
         os.environ["PATH"] = f"{QPREP.parent}:{old_path}"
+        q_settings.CONFIGS["QPREP"] = str(QPREP)
+        q_settings.CONFIGS["BIN"] = str(QPREP.parent)
         sys.argv = [
             "qprep_prot",
             "-i",
@@ -187,6 +210,10 @@ def t4l_legs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, Pa
         os.chdir(old_cwd)
         sys.argv = old_argv
         os.environ["PATH"] = old_path
+        if old_qprep is not None:
+            q_settings.CONFIGS["QPREP"] = old_qprep
+        if old_bin is not None:
+            q_settings.CONFIGS["BIN"] = old_bin
 
     append_pdb_to_another(
         prot_dir / "protein_processed.pdb",
@@ -674,3 +701,256 @@ def test_wp10_verlet_cutoff_mask_arithmetic_and_mpi(
         for k in ("total", "qw_el", "qw_vdw", "qp_el", "qp_vdw"):
             assert float(np.max(np.abs(en_mpi[k][0] - en_ser[k][0]))) <= 1.0e-9
             assert float(np.max(np.abs(en_mpi[k][9] - en_ser[k][9]))) <= 1.0e-6
+
+
+@pytest.fixture(scope="module")
+def opc3_t4l_leg(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path | str]:
+    """Build T4L benzene->toluene protein leg with OFF300rc1 + OPC3 (SOLVENT_SPC)."""
+    from QligFEP.CLI import qligfep_cli, qprep_cli
+    from QligFEP.CLI.parser_base import parse_arguments
+    from QligFEP.forcefields import get_water_model
+    from QligFEP.forcefields.parity import read_q_topology
+    from QligFEP.qligfep import check_qprep_missing_parameters
+    from QligFEP.settings import settings as q_settings
+
+    work = tmp_path_factory.mktemp("t4l_off300rc1_opc3")
+    shutil.copy(T4L_181L_PDB, work / "t4l_amber.pdb")
+    for lig in ("benzene", "toluene"):
+        for ext in (".pdb", ".lib", ".prm"):
+            shutil.copy(FF_DATA_DIR / f"{lig}{ext}", work / f"{lig}{ext}")
+
+    old_cwd = Path.cwd()
+    old_argv = list(sys.argv)
+    old_path = os.environ.get("PATH", "")
+    old_qprep = q_settings.CONFIGS.get("QPREP")
+    old_bin = q_settings.CONFIGS.get("BIN")
+    old_local_qprep = q_settings.LOCAL.get("QPREP")
+    old_cdict_local = dict(q_settings.CLUSTER_DICT["LOCAL"])
+    try:
+        os.chdir(work)
+        os.environ["PATH"] = f"{QPREP.parent}:{old_path}"
+        q_settings.CONFIGS["QPREP"] = str(QPREP)
+        q_settings.CONFIGS["BIN"] = str(QPREP.parent)
+        q_settings.LOCAL["QPREP"] = str(QPREP)
+        q_settings.CLUSTER_DICT["LOCAL"] = {**old_cdict_local, "QPREP": str(QPREP)}
+
+        sys.argv = [
+            "qprep_prot",
+            "-i",
+            "t4l_amber.pdb",
+            "-FF",
+            "OFF300rc1",
+            "-r",
+            "25",
+            "-cog",
+            "27.002",
+            "5.996",
+            "4.245",
+        ]
+        qprep_cli.main_exe()
+        check_qprep_missing_parameters(work / "qprep.out", "OFF300rc1")
+        shutil.copy(work / "protein_processed.pdb", work / "protein.pdb")
+
+        args = parse_arguments(
+            "QligFEP",
+            [
+                "-l1", "benzene",
+                "-l2", "toluene",
+                "-FF", "OFF300rc1",
+                "-s", "protein",
+                "-c", "LOCAL",
+                "-r", "25",
+                "-w", "3",
+                "-R", "1",
+                "-rs", "42",
+                "-cm", "ion_match",
+                "-l", "0.5",
+                "-S", "sigmoidal",
+                "-rest", "overlap",
+            ],
+        )
+        qligfep_cli.main(args)
+    finally:
+        os.chdir(old_cwd)
+        sys.argv = old_argv
+        os.environ["PATH"] = old_path
+        if old_qprep is not None:
+            q_settings.CONFIGS["QPREP"] = old_qprep
+        if old_bin is not None:
+            q_settings.CONFIGS["BIN"] = old_bin
+        if old_local_qprep is not None:
+            q_settings.LOCAL["QPREP"] = old_local_qprep
+        q_settings.CLUSTER_DICT["LOCAL"] = old_cdict_local
+
+    leg_dir = work / "FEP_benzene_toluene" / "inputfiles"
+    check_qprep_missing_parameters(leg_dir / "qprep.out", "OFF300rc1")
+    top_path = leg_dir / "dualtop.top"
+    assert top_path.is_file()
+    top_text = top_path.read_text(encoding="utf-8", errors="replace")
+    assert "0 = solvent type (0=SPC,1=3-atom,2=general)" in top_text
+
+    wm_opc3 = get_water_model("OPC3")
+    top = read_q_topology(top_path)
+    assert top.natoms > top.natoms_solute
+    assert float(top.charges[top.natoms_solute]) == pytest.approx(wm_opc3.q_O, abs=1e-4)
+    assert float(top.charges[top.natoms_solute + 1]) == pytest.approx(wm_opc3.q_H, abs=1e-4)
+
+    # Extract [distance_restraints] emitted by QligFEP
+    eq1_text = (leg_dir / "eq1.inp").read_text(encoding="utf-8")
+    dr = eq1_text.split("[distance_restraints]")[1].split("[wall_restraints]")[0].strip()
+
+    # Relax briefly so 2 fs LINCS MD is stable
+    eq_inp = _make_t4l_inp(
+        steps=200,
+        stepsize=0.5,
+        extra_md=(
+            "minimize                  on\n"
+            "max_minimize_steps        200\n"
+            "minimize_tolerance        0.5\n"
+            "minimize_step_size        0.001\n"
+            "fast_nonbond              off"
+        ),
+        distance_restraints=dr,
+        energy_interval=0,
+        constrain_hydrogens="off",
+        initial_temp="50.0",
+    )
+    (leg_dir / "eq.inp").write_text(eq_inp)
+    res_eq = subprocess.run(
+        [str(QDYN), "eq.inp"], cwd=str(leg_dir), capture_output=True, text=True, timeout=180
+    )
+    assert res_eq.returncode == 0 and "terminated normally" in res_eq.stdout + res_eq.stderr, (
+        f"OPC3 equilibration failed:\n{(res_eq.stdout + res_eq.stderr)[-2000:]}"
+    )
+    shutil.copy(leg_dir / "md.re", leg_dir / "eq.re")
+    return {"dir": leg_dir, "dr": dr}
+
+
+def test_opc3_solvent_spc_fast_path_parity(
+    tmp_path: Path,
+    opc3_t4l_leg: dict[str, Path | str],
+    qdyn_debug_forces: Path,
+):
+    """Section 4: OPC3 (SOLVENT_SPC) with OFF300rc1 gives fast_nonbond on == off parity."""
+    leg_dir = Path(opc3_t4l_leg["dir"])
+    dr = str(opc3_t4l_leg["dr"])
+
+    _, en0_off = _run_case(
+        tmp_path / "step0_off",
+        leg_dir,
+        _make_t4l_inp(
+            steps=2,
+            stepsize=0.0,
+            extra_md="fast_nonbond              off",
+            distance_restraints=dr,
+            restart_file="eq.re",
+        ),
+    )
+    log0_on, en0_on = _run_case(
+        tmp_path / "step0_on",
+        leg_dir,
+        _make_t4l_inp(
+            steps=2,
+            stepsize=0.0,
+            extra_md="fast_nonbond              on\nnb_precision              double",
+            distance_restraints=dr,
+            restart_file="eq.re",
+        ),
+    )
+    assert "vdW  rule [ 1=G / 2=A ] =          2" in log0_on
+
+    _, en_off = _run_case(
+        tmp_path / "dyn_off",
+        leg_dir,
+        _make_t4l_inp(
+            steps=11,
+            stepsize=2.0,
+            extra_md="fast_nonbond              off",
+            distance_restraints=dr,
+            restart_file="eq.re",
+        ),
+    )
+    _, en_on = _run_case(
+        tmp_path / "dyn_on",
+        leg_dir,
+        _make_t4l_inp(
+            steps=11,
+            stepsize=2.0,
+            extra_md="fast_nonbond              on\nnb_precision              double",
+            distance_restraints=dr,
+            restart_file="eq.re",
+        ),
+    )
+
+    assert float(np.max(np.abs(en_on["qw_vdw"]))) > 0.1
+    assert float(np.max(np.abs(en_on["qw_el"]))) > 0.01
+    assert float(np.max(np.abs(en_on["qp_vdw"]))) > 0.1
+
+    check_keys = (
+        "total",
+        "qw_el",
+        "qw_vdw",
+        "qp_el",
+        "qp_vdw",
+        "qq_el",
+        "qq_vdw",
+        "qx_el",
+        "qx_vdw",
+        "restraint",
+    )
+    for k in check_keys:
+        assert float(np.max(np.abs(en0_on[k][0] - en0_off[k][0]))) <= 1.0e-9
+        for idx in (0, 1):
+            assert float(np.max(np.abs(en_on[k][idx] - en_off[k][idx]))) <= 1.0e-9
+        for idx in range(2, 10):
+            assert float(np.max(np.abs(en_on[k][idx] - en_off[k][idx]))) <= 1.0e-6
+
+    d_f_off = tmp_path / "f_off"
+    d_f_on = tmp_path / "f_on"
+    _run_case(
+        d_f_off,
+        leg_dir,
+        _make_t4l_inp(
+            steps=2,
+            stepsize=0.0,
+            extra_md="fast_nonbond              off",
+            distance_restraints=dr,
+            restart_file="eq.re",
+        ),
+        binary=qdyn_debug_forces,
+    )
+    _run_case(
+        d_f_on,
+        leg_dir,
+        _make_t4l_inp(
+            steps=2,
+            stepsize=0.0,
+            extra_md="fast_nonbond              on\nnb_precision              double",
+            distance_restraints=dr,
+            restart_file="eq.re",
+        ),
+        binary=qdyn_debug_forces,
+    )
+    f_off = np.fromfile(d_f_off / "forces_step0.bin", dtype="<f8")
+    f_on = np.fromfile(d_f_on / "forces_step0.bin", dtype="<f8")
+    assert f_off.size > 0 and f_off.shape == f_on.shape
+    assert float(np.max(np.abs(f_on - f_off))) < 1.0e-10
+
+    if os.environ.get("Q_TEST_MPI") == "1" and QDYNP.is_file() and shutil.which("mpirun"):
+        _, en_mpi = _run_case(
+            tmp_path / "mpi_on",
+            leg_dir,
+            _make_t4l_inp(
+                steps=11,
+                stepsize=2.0,
+                extra_md="fast_nonbond              on\nnb_precision              double",
+                distance_restraints=dr,
+                restart_file="eq.re",
+            ),
+            binary=QDYNP,
+            mpi_ranks=2,
+        )
+        for k in ("total", "qw_el", "qw_vdw", "qp_el", "qp_vdw", "qq_el", "qq_vdw"):
+            for idx in (0, 1):
+                assert float(np.max(np.abs(en_mpi[k][idx] - en_off[k][idx]))) <= 1.0e-9
+            assert float(np.max(np.abs(en_mpi[k][9] - en_off[k][9]))) <= 1.0e-6

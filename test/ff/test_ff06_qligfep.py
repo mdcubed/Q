@@ -19,6 +19,7 @@ from QligFEP.CLI import qligfep_cli, qprep_cli
 from QligFEP.CLI.parser_base import parse_arguments
 from QligFEP.IO import QprepError
 from QligFEP.forcefields import ForceFieldSpec, get_forcefield, get_water_model
+from QligFEP.forcefields.parity import read_q_topology
 from QligFEP.forcefields.water_models import OPC3, TIP3P_JC
 from QligFEP.gui.services import qligfep_service
 from QligFEP.gui.tabs import qligfep_tab
@@ -29,6 +30,7 @@ from QligFEP.qligfep import (
     _format_fep_atom_type,
     check_qprep_missing_parameters,
 )
+from QligFEP.settings import settings as q_settings
 from QligFEP.settings.settings import BIN
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,13 +38,22 @@ SRC_PKG = ROOT / "src" / "QligFEP"
 DATA_DIR = Path(__file__).resolve().parent / "data"
 T4L_PDB = DATA_DIR / "t4l_181l_amber.pdb"
 
-QPREP = Path(os.environ.get("QPREP", str(BIN / "qprep")))
-QDYN = Path(os.environ.get("QDYN", str(BIN / "qdyn")))
-if not (QPREP.is_file() and QDYN.is_file()):
-    _fallback_bin = ROOT.parent / "Q" / "src" / "q6" / "bin" / "q6"
-    if (_fallback_bin / "qprep").is_file() and (_fallback_bin / "qdyn").is_file():
-        QPREP = _fallback_bin / "qprep"
-        QDYN = _fallback_bin / "qdyn"
+
+def _resolve_q_bin(name: str) -> Path:
+    if name.upper() in os.environ:
+        return Path(os.environ[name.upper()])
+    cand_bin = BIN / name
+    if cand_bin.is_file():
+        return cand_bin
+    which = shutil.which(name)
+    if which:
+        return Path(which)
+    fallback = ROOT.parent / "Q" / "src" / "q6" / "bin" / "q6" / name
+    return fallback if fallback.is_file() else cand_bin
+
+
+QPREP = _resolve_q_bin("qprep")
+QDYN = _resolve_q_bin("qdyn")
 
 OPENFF_PYTHON = Path(
     os.environ.get(
@@ -409,17 +420,28 @@ def test_gui_qligfep_dropdown_registry_status_and_clean_imports():
 
 
 # ---------------------------------------------------------------------------
-# 4. End-to-end T4L OFF230_ff14SB integration: qprep (0 missing) + qdyn (10 steps/leg)
+# 4. End-to-end T4L OpenFF integration: qprep (0 missing) + qdyn (10 steps/leg)
 # ---------------------------------------------------------------------------
 
 
-@q6_required
-@openff_required
-def test_t4l_off230_ff14sb_edges_10steps_per_leg(tmp_path: Path):
-    """T4L benzene->toluene and +1 benzene->benzylammonium (CWT) run 10 steps/leg on OFF230_ff14SB."""
-    work = tmp_path / "t4l_ff06"
+def _run_t4l_openff_edges_10steps_per_leg(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ff_id: str
+) -> None:
+    """Shared E2E helper: T4L benzene->toluene and +1 benzene->benzylammonium (CWT)."""
+    spec = get_forcefield(ff_id)
+    wm = get_water_model(spec.water_model)
+    assert spec.ligand_offxml is not None
+
+    monkeypatch.setitem(q_settings.CONFIGS, "QPREP", str(QPREP))
+    monkeypatch.setitem(q_settings.CONFIGS, "BIN", str(QPREP.parent))
+    monkeypatch.setitem(q_settings.LOCAL, "QPREP", str(QPREP))
+    local_cfg = dict(q_settings.CLUSTER_DICT["LOCAL"])
+    local_cfg["QPREP"] = str(QPREP)
+    monkeypatch.setitem(q_settings.CLUSTER_DICT, "LOCAL", local_cfg)
+
+    work = tmp_path / f"t4l_ff06_{ff_id}"
     work.mkdir()
-    _prepare_openff_ligands(work, offxml=get_forcefield("OFF230_ff14SB").ligand_offxml)
+    _prepare_openff_ligands(work, offxml=spec.ligand_offxml)
 
     shutil.copy(T4L_PDB, work / "t4l_amber.pdb")
     orig_cwd = os.getcwd()
@@ -431,7 +453,7 @@ def test_t4l_off230_ff14sb_edges_10steps_per_leg(tmp_path: Path):
             "-i",
             "t4l_amber.pdb",
             "-FF",
-            "OFF230_ff14SB",
+            ff_id,
             "-r",
             "25",
             "-cog",
@@ -440,8 +462,14 @@ def test_t4l_off230_ff14sb_edges_10steps_per_leg(tmp_path: Path):
             "4.245",
         ]
         qprep_cli.main_exe()
-        check_qprep_missing_parameters(work / "qprep.out", "OFF230_ff14SB")
+        check_qprep_missing_parameters(work / "qprep.out", ff_id)
         shutil.copy(work / "protein_processed.pdb", work / "protein.pdb")
+
+        # Verify solvent HOH uses expected WaterModel charges in qprep_prot topology
+        prot_top = read_q_topology(work / "dualtop.top")
+        assert prot_top.natoms > prot_top.natoms_solute
+        assert float(prot_top.charges[prot_top.natoms_solute]) == pytest.approx(wm.q_O, abs=1e-4)
+        assert float(prot_top.charges[prot_top.natoms_solute + 1]) == pytest.approx(wm.q_H, abs=1e-4)
 
         for lig1, lig2, cm in [
             ("benzene", "toluene", "ion_match"),
@@ -465,7 +493,7 @@ def test_t4l_off230_ff14sb_edges_10steps_per_leg(tmp_path: Path):
                         "-l2",
                         lig2,
                         "-FF",
-                        "OFF230_ff14SB",
+                        ff_id,
                         "-s",
                         system,
                         "-c",
@@ -492,17 +520,40 @@ def test_t4l_off230_ff14sb_edges_10steps_per_leg(tmp_path: Path):
 
                 inputfiles = sub / f"FEP_{lig1}_{lig2}" / "inputfiles"
                 assert (inputfiles / "dualtop.top").is_file()
-                check_qprep_missing_parameters(inputfiles / "qprep.out", "OFF230_ff14SB")
+                check_qprep_missing_parameters(inputfiles / "qprep.out", ff_id)
+
+                leg_top = read_q_topology(inputfiles / "dualtop.top")
+                assert leg_top.natoms > leg_top.natoms_solute
+                assert float(leg_top.charges[leg_top.natoms_solute]) == pytest.approx(wm.q_O, abs=1e-4)
 
                 if cm == "coalchemical_water":
                     top_pdb = (inputfiles / "top_p.pdb").read_text(encoding="utf-8")
                     assert COUNTER_WATER_RESNAME in top_pdb
                     fep_txt = (inputfiles / "FEP1.fep").read_text(encoding="utf-8")
+                    assert spec.ion_names["Cl-"] in fep_txt
                     chg_block = fep_txt.split("[change_charges]")[1].split("[atom_types]")[0].strip().splitlines()
                     assert sum(float(l.split()[1]) for l in chg_block) == pytest.approx(0.0, abs=1e-4)
                     assert sum(float(l.split()[2]) for l in chg_block) == pytest.approx(0.0, abs=1e-4)
+                    # CWT atoms carry the WaterModel O/H charges in state 1
+                    assert float(chg_block[-3].split()[1]) == pytest.approx(wm.q_O, abs=1e-4)
+                    assert float(chg_block[-2].split()[1]) == pytest.approx(wm.q_H, abs=1e-4)
+                    assert float(chg_block[-1].split()[1]) == pytest.approx(wm.q_H, abs=1e-4)
 
                 _run_10step_qdyn(inputfiles)
     finally:
         sys.argv = orig_argv
         os.chdir(orig_cwd)
+
+
+@q6_required
+@openff_required
+def test_t4l_off230_ff14sb_edges_10steps_per_leg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """T4L benzene->toluene and +1 benzene->benzylammonium (CWT) run 10 steps/leg on OFF230_ff14SB."""
+    _run_t4l_openff_edges_10steps_per_leg(tmp_path, monkeypatch, "OFF230_ff14SB")
+
+
+@q6_required
+@openff_required
+def test_t4l_off300rc1_edges_10steps_per_leg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """T4L benzene->toluene and +1 benzene->benzylammonium (OPC3 CWT/CHL) run 10 steps/leg on OFF300rc1."""
+    _run_t4l_openff_edges_10steps_per_leg(tmp_path, monkeypatch, "OFF300rc1")
