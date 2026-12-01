@@ -171,8 +171,8 @@ module md
   ! --- Non-bonded strategy
   logical                   :: use_LRF
   logical                   :: fast_nonbond = .true.
-  character(len=16)         :: nb_precision = 'mixed'
-  logical                   :: nb_mixed_precision = .true.
+  character(len=16)         :: nb_precision = 'double'
+  logical                   :: nb_mixed_precision = .false.
   integer                   :: NBcycle
   real(8)                   :: Rcpp, Rcww, Rcpw, Rcq, RcLRF
   real(8)                   :: verlet_skin = 0.0_8
@@ -3926,7 +3926,7 @@ logical function initialize()
     end if
 
     yes = prm_get_logical_by_key('fast_nonbond', fast_nonbond, .true.)
-    yes = prm_get_string_by_key('nb_precision', nb_precision, 'mixed')
+    yes = prm_get_string_by_key('nb_precision', nb_precision, 'double')
     call locase(nb_precision)
     select case (trim(nb_precision))
     case ('mixed')

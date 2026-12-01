@@ -72,16 +72,14 @@ def get_neq_endpoint_config(
         steps: Number of MD steps for this endpoint file
         hmr_mass: Target hydrogen mass (amu) for HMR (0.0 disables)
         fast_nonbond: Q6 [MD] fast_nonbond ("on"/"off", or None to omit)
-        nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None)
-
-    Returns:
-        MDParameters for a relax/eq6/neq .inp file
+        nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None; defaults to
+            "double" unless fast_nonbond="off")
     """
     if timestep not in {"1fs", "2fs", "3fs", "4fs"}:
         raise ValueError(f"Unsupported timestep: {timestep!r}")
     if timestep in {"3fs", "4fs"} and hmr_mass <= 0.0:
         raise ValueError(f"timestep={timestep!r} requires hmr_mass > 0.0 (e.g. 2.5 for 3fs, 3.024 for 4fs)")
-    if fast_nonbond == "on" and nb_precision is None:
+    if fast_nonbond != "off" and nb_precision is None:
         nb_precision = "double"
     base_map = {
         "1fs": NEQ_ENDPOINT_1FS_PARAMS,

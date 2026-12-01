@@ -20,10 +20,15 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Dict, List
 
+import numpy as np
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qio import read_en_records
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 Q6_SRC = PROJECT_ROOT / "src" / "q6"
@@ -162,11 +167,14 @@ def _make_md_inp(
     rclrf: float = 99.0,
     extra_md: str = "",
     fep_file: str = None,
+    stepsize: float = 1.0,
+    energy: int = 0,
+    energy_file: str = None,
 ) -> str:
     lines = [
         "[MD]",
         f"steps                     {steps}",
-        "stepsize                  1.0",
+        f"stepsize                  {stepsize}",
         "temperature               298.0",
         "bath_coupling             100",
         "random_seed               971",
@@ -192,13 +200,15 @@ def _make_md_inp(
         "non_bond                  25",
         f"output                    {output}",
         "temperature               0",
-        "energy                    0",
+        f"energy                    {energy}",
         "trajectory                0",
         "",
         "[files]",
         f"topology                  {top_name}",
         "final                     final.re",
     ]
+    if energy_file is not None:
+        lines.append(f"energy                    {energy_file}")
     if fep_file is not None:
         lines.append(f"fep                       {fep_file}")
         lines += ["", "[lambdas]", "0.5 0.5"]
@@ -603,4 +613,136 @@ def test_vdw_arithmetic_fep_qatom_parity(tmp_path: Path):
         )
         assert abs(b_dbl[-1][k] - b_leg[-1][k]) <= 0.01, (
             f"VDW_ARITHMETIC FEP step-50 mismatch on {k}: {b_dbl[-1][k]} vs {b_leg[-1][k]}"
+        )
+
+
+@pytest.mark.parametrize("rule", ["geometric", "arithmetic"])
+def test_wp01_default_nb_precision_is_double(tmp_path: Path, rule: str):
+    """WP-01: OPLS (geometric) and AMBER14sb (arithmetic) default to nb_precision=double."""
+    if rule == "geometric":
+        top_text = BENZENE_WAT_TOP.read_text()
+        top_name = "benz_geom.top"
+        fep_text = "\n".join(
+            [
+                "[FEP]",
+                "states 2",
+                "",
+                "[atoms]",
+                *[f"{i} {i}" for i in range(1, 13)],
+                "",
+                "[atom_types]",
+                "C   1200.0  24.0  0 0  600.0  12.0  12.011",
+                "H     10.0   2.0  0 0    5.0   1.0   1.008",
+                "DUM    0.0   0.0  0 0    0.0   0.0   1.008",
+                "",
+                "[change_atoms]",
+                *[f"{i} C DUM" if i <= 6 else f"{i} H DUM" for i in range(1, 13)],
+                "",
+                "[change_charges]",
+                *[f"{i} -0.1150 0.0000" if i <= 6 else f"{i} 0.1150 0.0000" for i in range(1, 13)],
+                "",
+                "[softcore]",
+                *[f"{i} 1 0" for i in range(1, 13)],
+                "",
+            ]
+        )
+    else:
+        top_text = _to_arithmetic_topology(BENZENE_WAT_TOP, switch_atoms=1)
+        top_name = "benz_arith.top"
+        fep_text = "\n".join(
+            [
+                "[FEP]",
+                "states 2",
+                "",
+                "[atoms]",
+                *[f"{i} {i}" for i in range(1, 13)],
+                "",
+                "[atom_types]",
+                "C   1.9080  0.0860  0 0  1.9080  0.0430  12.011",
+                "H   1.4590  0.0150  0 0  1.4590  0.0075   1.008",
+                "DUM 0.0000  0.0000  0 0  0.0000  0.0000   1.008",
+                "",
+                "[change_atoms]",
+                *[f"{i} C DUM" if i <= 6 else f"{i} H DUM" for i in range(1, 13)],
+                "",
+                "[change_charges]",
+                *[f"{i} -0.1150 0.0000" if i <= 6 else f"{i} 0.1150 0.0000" for i in range(1, 13)],
+                "",
+                "[softcore]",
+                *[f"{i} 1 0" for i in range(1, 13)],
+                "",
+            ]
+        )
+
+    def make_inp(extra_md: str) -> str:
+        return _make_md_inp(
+            top_name,
+            steps=2,
+            output=1,
+            lrf="on",
+            extra_md=extra_md,
+            fep_file="benz.fep",
+            stepsize=0.0,
+            energy=1,
+            energy_file="md.en",
+        )
+
+    log_omit = _run_qdyn(
+        tmp_path / "omit", top_text, top_name, make_inp(""), {"benz.fep": fep_text}
+    )
+    log_on_omit = _run_qdyn(
+        tmp_path / "on_omit",
+        top_text,
+        top_name,
+        make_inp("fast_nonbond              on"),
+        {"benz.fep": fep_text},
+    )
+    log_mixed = _run_qdyn(
+        tmp_path / "mixed",
+        top_text,
+        top_name,
+        make_inp("fast_nonbond              on\nnb_precision              mixed"),
+        {"benz.fep": fep_text},
+    )
+    log_off = _run_qdyn(
+        tmp_path / "off",
+        top_text,
+        top_name,
+        make_inp("fast_nonbond              off"),
+        {"benz.fep": fep_text},
+    )
+
+    assert "Fast nonbonded kernels enabled, precision: double" in log_omit
+    assert "Fast nonbonded kernels enabled, precision: double" in log_on_omit
+    assert "Fast nonbonded kernels enabled, precision: mixed" in log_mixed
+    assert "Fast nonbonded kernels disabled" in log_off
+
+    b_omit = _parse_energy_blocks(log_omit)
+    b_off = _parse_energy_blocks(log_off)
+    for k in ("pp_el", "pp_vdw", "ww_el", "ww_vdw", "pw_el", "pw_vdw", "lrf", "potential", "total"):
+        assert abs(b_omit[0][k] - b_off[0][k]) < 1e-9, (
+            f"WP-01 default step-0 log mismatch ({rule}) on {k}: {b_omit[0][k]} vs {b_off[0][k]}"
+        )
+
+    en_omit = read_en_records(tmp_path / "omit" / "md.en", nstates=2)
+    en_off = read_en_records(tmp_path / "off" / "md.en", nstates=2)
+    for k in (
+        "total",
+        "q_bond",
+        "q_angle",
+        "q_torsion",
+        "q_improper",
+        "qx_el",
+        "qx_vdw",
+        "qq_el",
+        "qq_vdw",
+        "qp_el",
+        "qp_vdw",
+        "qw_el",
+        "qw_vdw",
+        "restraint",
+    ):
+        diff = float(np.max(np.abs(en_omit[k][0] - en_off[k][0])))
+        assert diff < 1e-9, (
+            f"WP-01 full-precision .en step-0 mismatch ({rule}) on {k}: max |dE|={diff}"
         )

@@ -93,7 +93,7 @@ def get_production_config(
         hmr_mass: Target hydrogen mass (amu) for HMR (0.0 disables)
         fast_nonbond: Q6 [MD] fast_nonbond ("on"/"off", or None to omit)
         nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None; defaults to
-            "double" when fast_nonbond="on")
+            "double" unless fast_nonbond="off")
         **overrides: Override any base parameter by name (e.g., steps=10000,
             bath_coupling=5.0, interval_energy=5)
 
@@ -104,7 +104,7 @@ def get_production_config(
         raise ValueError(f"Unsupported timestep: {timestep!r}")
     if timestep in {"3fs", "4fs"} and hmr_mass <= 0.0:
         raise ValueError(f"timestep={timestep!r} requires hmr_mass > 0.0 (e.g. 2.5 for 3fs, 3.024 for 4fs)")
-    if fast_nonbond == "on" and nb_precision is None:
+    if fast_nonbond != "off" and nb_precision is None:
         nb_precision = "double"
 
     base_map = {

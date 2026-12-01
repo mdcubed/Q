@@ -12,10 +12,14 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qio import read_en_records as _read_en_records
 
 from QligFEP.analyze_fhe import read_fhe
 from QligFEP.CLI.qabfe_cli import build_setup_parser
@@ -137,37 +141,6 @@ def _read_restart_re(path: Path) -> tuple[np.ndarray, np.ndarray]:
     x_arr = np.frombuffer(records[0][4:], dtype="<f8").copy()
     v_arr = np.frombuffer(records[1][4:], dtype="<f8").copy()
     return x_arr, v_arr
-
-
-def _read_en_records(en_path: Path, nstates: int = 2) -> dict[str, np.ndarray]:
-    """Read Q6 binary .en records (int32 state + 15 float64 fields per state)."""
-    raw = en_path.read_bytes()
-    fields = (
-        "lambda", "total", "q_bond", "q_angle", "q_torsion", "q_improper",
-        "qx_el", "qx_vdw", "qq_el", "qq_vdw", "qp_el", "qp_vdw",
-        "qw_el", "qw_vdw", "restraint",
-    )
-    per_frame: list[dict[str, float] | None] = [None] * nstates
-    frames: list[list[dict[str, float]]] = []
-    offset = 0
-    while offset + 4 <= len(raw):
-        reclen = struct.unpack_from("<i", raw, offset)[0]
-        if offset + 8 + reclen > len(raw):
-            break
-        if reclen >= 124:
-            state = struct.unpack_from("<i", raw, offset + 4)[0]
-            vals = struct.unpack_from("<15d", raw, offset + 8)
-            if 1 <= state <= nstates:
-                per_frame[state - 1] = dict(zip(fields, vals))
-                if state == nstates and all(r is not None for r in per_frame):
-                    frames.append(per_frame)  # type: ignore[arg-type]
-                    per_frame = [None] * nstates
-        offset += 8 + reclen
-    assert frames, f"No EQ records found in {en_path}"
-    return {
-        k: np.asarray([[frame[s][k] for s in range(nstates)] for frame in frames], dtype=float)
-        for k in fields
-    }
 
 
 def _parse_work_file(path: Path) -> tuple[float, np.ndarray]:

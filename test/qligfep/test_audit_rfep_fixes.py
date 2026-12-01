@@ -52,7 +52,7 @@ def test_templates_preserve_2fs_defaults_and_support_4fs_hmr_cpu_opt():
     assert "hmr_mass" not in rendered
     assert "hmr_qatoms" not in rendered
     assert "fast_nonbond" not in rendered
-    assert "nb_precision" not in rendered
+    assert "nb_precision              double" in rendered
     assert "excluded_thermostat" not in rendered
     assert eq_default[1].params.stepsize == 2.0
 

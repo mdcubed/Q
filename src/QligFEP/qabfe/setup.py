@@ -73,7 +73,7 @@ def validate_timestep_and_perf(
         raise ValueError(f"Unsupported fast_nonbond: {fast_nonbond!r}")
     if nb_precision is not None and nb_precision not in {"double", "mixed"}:
         raise ValueError(f"Unsupported nb_precision: {nb_precision!r}")
-    resolved_precision = "double" if (fast_nonbond == "on" and nb_precision is None) else nb_precision
+    resolved_precision = "double" if (fast_nonbond != "off" and nb_precision is None) else nb_precision
     if interval_non_bond is None:
         resolved_nonbond = DEFAULT_NONBOND_INTERVAL[timestep]
     elif interval_non_bond < 1:

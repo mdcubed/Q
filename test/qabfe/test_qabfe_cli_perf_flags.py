@@ -60,7 +60,7 @@ def test_qabfe_cli_preserves_existing_defaults(tmp_path: Path, cli_mod):
     assert "excluded_thermostat" not in kv
     assert "hmr_mass" not in kv
     assert "fast_nonbond" not in kv
-    assert "nb_precision" not in kv
+    assert kv["nb_precision"] == "double"
 
     eq2 = _kv_map((out / "water" / "1.elec" / "inputfiles" / "eq2.inp").read_text())
     assert eq2["stepsize"] == "2.0"

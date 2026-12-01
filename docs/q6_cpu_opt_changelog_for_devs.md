@@ -46,7 +46,7 @@
 - Supports both `double` (full FP64) and `mixed` (FP32 pair forces + FP64 accumulation) precision, selective energy-reduction skip when `do_calc_energy = .false.`, and optional OpenMP (`#ifdef _OPENMP`) with thread-local force accumulation.
 
 ### `src/q6/md.f90` (1859 lines changed across 1859+/-)
-- Parses `[MD]` keywords: `fast_nonbond` (default `.true.`), `nb_precision` (default `'mixed'`; accepts `'mixed'` | `'double'`), `hmr_mass` (default `0.0_8`), `verlet_skin` (default `0.0_8`), `lrf_mts` (default `1`), and broadcasts all five in `init_nodes` for MPI (`qdynp`).
+- Parses `[MD]` keywords: `fast_nonbond` (default `.true.`), `nb_precision` (default `'double'` as of WP-01; accepts `'mixed'` | `'double'`), `hmr_mass` (default `0.0_8`), `verlet_skin` (default `0.0_8`), `lrf_mts` (default `1`), and broadcasts all five in `init_nodes` for MPI (`qdynp`).
 - Hooks `apply_hmr` in `prep_sim` before `init_constraints` and uses exact FP64 HMR masses in `maxwell`, solute temperature, and `stop_cm_translation`.
 - Dispatches classical spherical geometric-VdW PP/PW/WW/LRF loops to `nb_fast` when `fast_nonbond = .true.`; **all Q-atom routines (`nonbond_qq*`, `nonbond_qp*`, `nonbond_qw_*`) remain untouched and strictly FP64**.
 - Preserves bonded forces on excluded atoms (consistent with commit `344d17cc`, where excluded atoms remain actively integrated under positional restraints).
@@ -153,3 +153,12 @@ Read-only `git merge-tree --write-tree perf/q6-cpu-opt feat/qabfe` confirms zero
    - Gate A1 NEQ: `step50_abs_dw=8.34e-12`, `final_abs_dw=6.35e-09`.
    - Gate A4 (5-HT2A/POPC membrane LRF `fast_off` vs `fast_on_double`): `LRF=57.82 vs 57.82`, `ΔSUM=0.00`, `|dE_LRF|=0.00`.
    - Cluster `srun` smoke verified across heterogeneous AVX2/AVX-512 `<hpc-node>` targets (`zmm_count=0`).
+
+---
+
+## 9. Plan 2 Engine Updates (WP-01+)
+
+### WP-01: Restore FP64 (`nb_precision double`) Default Across All Force Fields
+- **Engine (`src/q6/md.f90`):** Changed module defaults `nb_precision = 'double'`, `nb_mixed_precision = .false.` and parser default `prm_get_string_by_key('nb_precision', nb_precision, 'double')`. `MPI_Bcast(nb_mixed_precision, ...)` broadcasts the precision flag to all ranks.
+- **Python templates (`templates/production.py`, `templates/equilibration.py`, `templates/neq.py`, `qabfe/setup.py`):** Emit `nb_precision double` explicitly even when `fast_nonbond` is `None` (only omitting `nb_precision` when `fast_nonbond == "off"`).
+- **Backward-compatibility note for `OPLS` (`VDW_GEOMETRIC`) users:** `OPLS` inputs without an explicit `nb_precision` key previously defaulted to `nb_precision mixed` (FP32 pair math for `PP`/`PW`/`WW`). As of WP-01, inputs lacking `nb_precision` now default to `double` (`nb_precision mixed` is opt-in only). Reproducing older `mixed` `OPLS` runs requires adding `nb_precision mixed` explicitly in `[MD]`. Also note that `Gate A3-short` in `docs/physics_and_implementation.md` predates `PERF-2` (`39092251`), which wired `VDW_ARITHMETIC` into `nb_fast`.

@@ -290,7 +290,7 @@ def _validate_perf_options(
         raise ValueError(f"Unsupported timestep: {timestep!r}")
     if timestep in {"3fs", "4fs"} and hmr_mass <= 0.0:
         raise ValueError(f"timestep={timestep!r} requires hmr_mass > 0.0 (e.g. 2.5 for 3fs, 3.024 for 4fs)")
-    if fast_nonbond == "on" and nb_precision is None:
+    if fast_nonbond != "off" and nb_precision is None:
         return "double"
     return nb_precision
 
@@ -314,7 +314,7 @@ def get_resfep_equilibration_configs(
         hmr_mass: Target hydrogen mass (amu) for HMR (0.0 disables).
         fast_nonbond: Q6 [MD] fast_nonbond ("on"/"off", or None to omit).
         nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None; defaults to
-            "double" when fast_nonbond="on").
+            "double" unless fast_nonbond="off").
 
     Returns:
         List of EquilibrationConfig for eq1 through eq5.
@@ -392,7 +392,7 @@ def get_equilibration_configs(
         hmr_mass: Target hydrogen mass (amu) for HMR (0.0 disables).
         fast_nonbond: Q6 [MD] fast_nonbond ("on"/"off", or None to omit).
         nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None; defaults to
-            "double" when fast_nonbond="on").
+            "double" unless fast_nonbond="off").
 
     Returns:
         List of EquilibrationConfig for eq1 through eq5
