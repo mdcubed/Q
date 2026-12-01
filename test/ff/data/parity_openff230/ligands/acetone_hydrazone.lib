@@ -1,0 +1,51 @@
+*---- QligFEP provenance -------------------------------------------------------
+* Generated : by QligFEP 2.1.0, git 70c11830e28d
+* Generator : QligFEP.forcefields.smirnoff_q.write_lib
+* Date      : 2026-12-01, 15:16:50 UTC
+* Ligand    : acetone_hydrazone
+* Force field: custom.offxml
+* OFFXML sha256: 5b86db685ac42658ef3cb1d4830d42cb9dff2f39100c5f742d1c693ad6e7f36e
+* Charges   : offxml (openff-gnn-am1bcc-1.0.0.pt)
+* OpenFF    : toolkit=0.19.0, interchange=0.5.5, nagl=0.6.1
+* Residue   : LIG
+{LIG}    ! atoms no 13   total charge 0.000000 
+
+[info] 
+ SYBYLtype RESIDUE 
+
+[atoms] 
+   1   C1        c1            -0.135953
+   2   C2        c2             0.301691
+   3   N3        n3            -0.462554
+   4   N4        n4            -0.608491
+   5   C5        c5            -0.135953
+   6   H6        h6             0.045668
+   7   H7        h7             0.045668
+   8   H8        h8             0.045668
+   9   H9        h9             0.383626
+  10   H10       h10            0.383626
+  11   H11       h11            0.045668
+  12   H12       h12            0.045668
+  13   H13       h13            0.045668
+
+[bonds]
+C1        C2
+C1        H6
+C1        H7
+C1        H8
+C2        N3
+C2        C5
+N3        N4
+N4        H9
+N4        H10
+C5        H11
+C5        H12
+C5        H13
+
+[impropers]
+C2        C1        N3        C5
+C2        N3        C5        C1
+C2        C5        C1        N3
+N4        N3        H9        H10
+N4        H9        H10       N3
+N4        H10       N3        H9

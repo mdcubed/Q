@@ -1,0 +1,89 @@
+*---- QligFEP provenance -------------------------------------------------------
+* Generated : by QligFEP 2.1.0, git 70c11830e28d
+* Generator : QligFEP.forcefields.smirnoff_q.write_prm
+* Date      : 2026-12-01, 15:16:44 UTC
+* Ligand    : imidazole
+* Force field: custom.offxml
+* OFFXML sha256: 5b86db685ac42658ef3cb1d4830d42cb9dff2f39100c5f742d1c693ad6e7f36e
+* Charges   : offxml (openff-gnn-am1bcc-1.0.0.pt)
+* OpenFF    : toolkit=0.19.0, interchange=0.5.5, nagl=0.6.1
+[options]
+name                           Q-OpenFF
+type                           AMBER
+vdw_rule                       arithmetic
+scale_14                       0.833333
+switch_atoms                   off
+improper_potential             periodic
+improper_definition            explicit
+coulomb_constant               332.0637
+
+[atom_types]
+! Ligand vdW parameters
+c1              1.9582     0.0     0.10331857      1.9582    0.051659287    12.0108
+c2              1.9582     0.0     0.10331857      1.9582    0.051659287    12.0108
+n3              1.8454     0.0     0.10259547      1.8454    0.051297735    14.0067
+c4              1.9582     0.0     0.10331857      1.9582    0.051659287    12.0108
+n5              1.8454     0.0     0.10259547      1.8454    0.051297735    14.0067
+h6              1.3708     0.0    0.017613797      1.3708   0.0088068987     1.0079
+h7              1.3708     0.0    0.017613797      1.3708   0.0088068987     1.0079
+h8              0.6506     0.0    0.013868094      0.6506   0.0069340472     1.0079
+h9              1.3722     0.0    0.013596011      1.3722   0.0067980055     1.0079
+! End ligand vdW parameters
+
+[bonds]
+! Ligand bond parameters
+c1           c2                 911.7505     1.3660
+c1           n5                 444.2561     1.3512
+c1           h6                 799.4454     1.0866
+c2           n3                 624.0344     1.3891
+c2           h7                 799.4454     1.0866
+n3           c4                 624.0344     1.3891
+n3           h8                 985.9821     1.0142
+c4           n5                1136.6312     1.3199
+c4           h9                 799.4454     1.0866
+! End ligand bond parameters
+
+[angles]
+! Ligand angle parameters
+c1           c2           n3                 185.7322    110.131
+c1           c2           h7                  53.0962    126.561
+c1           n5           c4                 185.7322    110.131
+c2           c1           n5                 185.7322    110.131
+c2           c1           h6                  53.0962    126.561
+c2           n3           c4                 111.4942    115.672
+c2           n3           h8                 128.6230    117.151
+n3           c2           h7                  53.0962    126.561
+n3           c4           n5                 185.7322    110.131
+n3           c4           h9                  53.0962    126.561
+c4           n3           h8                 128.6230    117.151
+n5           c1           h6                  53.0962    126.561
+n5           c4           h9                  53.0962    126.561
+! End ligand angle parameters
+
+[torsions]
+! Ligand torsion parameters
+c1           c2           n3           c4                1.649633    2.0    180.000   1.0
+c1           c2           n3           h8                1.649633    2.0    180.000   1.0
+c1           n5           c4           n3                7.389997    2.0    180.000   1.0
+c1           n5           c4           h9                7.389997    2.0    180.000   1.0
+c2           c1           n5           c4                1.732444    2.0    180.000   1.0
+c2           n3           c4           n5                1.649633    2.0    180.000   1.0
+c2           n3           c4           h9                1.649633    2.0    180.000   1.0
+n3           c2           c1           n5                4.294734    2.0    180.000   1.0
+n3           c2           c1           h6                4.294734    2.0    180.000   1.0
+c4           n3           c2           h7                1.649633    2.0    180.000   1.0
+c4           n5           c1           h6                0.746782    2.0    180.000   1.0
+n5           c1           c2           h7                4.294734    2.0    180.000   1.0
+n5           c4           n3           h8                1.649633    2.0    180.000   1.0
+h6           c1           c2           h7                4.294734    2.0    180.000   1.0
+h7           c2           n3           h8                1.649633    2.0    180.000   1.0
+h8           n3           c4           h9                1.649633    2.0    180.000   1.0
+! End Ligand torsion parameters
+
+[impropers]
+! Ligand improper parameters
+c2           c1           n3           h7                3.380556    180.000
+c1           c2           n5           h6                3.380556    180.000
+n3           c2           c4           h8                4.091067    180.000
+c4           n3           n5           h9                2.578384    180.000
+! End ligand improper parameters

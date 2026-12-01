@@ -1,0 +1,50 @@
+*---- QligFEP provenance -------------------------------------------------------
+* Generated : by QligFEP 2.1.0, git 70c11830e28d
+* Generator : QligFEP.forcefields.smirnoff_q.write_lib
+* Date      : 2026-12-01, 15:16:42 UTC
+* Ligand    : cyclopentane
+* Force field: custom.offxml
+* OFFXML sha256: 5b86db685ac42658ef3cb1d4830d42cb9dff2f39100c5f742d1c693ad6e7f36e
+* Charges   : offxml (openff-gnn-am1bcc-1.0.0.pt)
+* OpenFF    : toolkit=0.19.0, interchange=0.5.5, nagl=0.6.1
+* Residue   : LIG
+{LIG}    ! atoms no 15   total charge 0.000000 
+
+[info] 
+ SYBYLtype RESIDUE 
+
+[atoms] 
+   1   C1        c1            -0.083251
+   2   C2        c2            -0.083251
+   3   C3        c3            -0.083251
+   4   C4        c4            -0.083251
+   5   C5        c5            -0.083251
+   6   H6        h6             0.041626
+   7   H7        h7             0.041626
+   8   H8        h8             0.041626
+   9   H9        h9             0.041626
+  10   H10       h10            0.041626
+  11   H11       h11            0.041625
+  12   H12       h12            0.041625
+  13   H13       h13            0.041625
+  14   H14       h14            0.041625
+  15   H15       h15            0.041625
+
+[bonds]
+C1        C2
+C1        C5
+C1        H6
+C1        H7
+C2        C3
+C2        H8
+C2        H9
+C3        C4
+C3        H10
+C3        H11
+C4        C5
+C4        H12
+C4        H13
+C5        H14
+C5        H15
+
+[impropers]

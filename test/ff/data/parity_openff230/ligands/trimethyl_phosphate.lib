@@ -1,0 +1,53 @@
+*---- QligFEP provenance -------------------------------------------------------
+* Generated : by QligFEP 2.1.0, git 70c11830e28d
+* Generator : QligFEP.forcefields.smirnoff_q.write_lib
+* Date      : 2026-12-01, 15:16:55 UTC
+* Ligand    : trimethyl_phosphate
+* Force field: custom.offxml
+* OFFXML sha256: 5b86db685ac42658ef3cb1d4830d42cb9dff2f39100c5f742d1c693ad6e7f36e
+* Charges   : offxml (openff-gnn-am1bcc-1.0.0.pt)
+* OpenFF    : toolkit=0.19.0, interchange=0.5.5, nagl=0.6.1
+* Residue   : LIG
+{LIG}    ! atoms no 17   total charge 0.000000 
+
+[info] 
+ SYBYLtype RESIDUE 
+
+[atoms] 
+   1   C1        c1             0.158366
+   2   O2        o2            -0.561490
+   3   P3        p3             1.586131
+   4   O4        o4            -0.797140
+   5   O5        o5            -0.561490
+   6   C6        c6             0.158366
+   7   O7        o7            -0.561490
+   8   C8        c8             0.158366
+   9   H9        h9             0.046709
+  10   H10       h10            0.046709
+  11   H11       h11            0.046709
+  12   H12       h12            0.046709
+  13   H13       h13            0.046709
+  14   H14       h14            0.046709
+  15   H15       h15            0.046709
+  16   H16       h16            0.046709
+  17   H17       h17            0.046709
+
+[bonds]
+C1        O2
+C1        H9
+C1        H10
+C1        H11
+O2        P3
+P3        O4
+P3        O5
+P3        O7
+O5        C6
+C6        H12
+C6        H13
+C6        H14
+O7        C8
+C8        H15
+C8        H16
+C8        H17
+
+[impropers]

@@ -1,0 +1,42 @@
+*---- QligFEP provenance -------------------------------------------------------
+* Generated : by QligFEP 2.1.0, git 70c11830e28d
+* Generator : QligFEP.forcefields.smirnoff_q.write_lib
+* Date      : 2026-12-01, 15:16:51 UTC
+* Ligand    : methanesulfonamide
+* Force field: custom.offxml
+* OFFXML sha256: 5b86db685ac42658ef3cb1d4830d42cb9dff2f39100c5f742d1c693ad6e7f36e
+* Charges   : offxml (openff-gnn-am1bcc-1.0.0.pt)
+* OpenFF    : toolkit=0.19.0, interchange=0.5.5, nagl=0.6.1
+* Residue   : LIG
+{LIG}    ! atoms no 10   total charge 0.000000 
+
+[info] 
+ SYBYLtype RESIDUE 
+
+[atoms] 
+   1   C1        c1            -0.362026
+   2   S2        s2             1.475171
+   3   O3        o3            -0.652867
+   4   O4        o4            -0.652867
+   5   N5        n5            -1.026989
+   6   H6        h6             0.108142
+   7   H7        h7             0.108142
+   8   H8        h8             0.108142
+   9   H9        h9             0.447576
+  10   H10       h10            0.447576
+
+[bonds]
+C1        S2
+C1        H6
+C1        H7
+C1        H8
+S2        O3
+S2        O4
+S2        N5
+N5        H9
+N5        H10
+
+[impropers]
+N5        S2        H9        H10
+N5        H9        H10       S2
+N5        H10       S2        H9

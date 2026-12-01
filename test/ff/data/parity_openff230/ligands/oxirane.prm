@@ -1,0 +1,77 @@
+*---- QligFEP provenance -------------------------------------------------------
+* Generated : by QligFEP 2.1.0, git 70c11830e28d
+* Generator : QligFEP.forcefields.smirnoff_q.write_prm
+* Date      : 2026-12-01, 15:16:40 UTC
+* Ligand    : oxirane
+* Force field: custom.offxml
+* OFFXML sha256: 5b86db685ac42658ef3cb1d4830d42cb9dff2f39100c5f742d1c693ad6e7f36e
+* Charges   : offxml (openff-gnn-am1bcc-1.0.0.pt)
+* OpenFF    : toolkit=0.19.0, interchange=0.5.5, nagl=0.6.1
+[options]
+name                           Q-OpenFF
+type                           AMBER
+vdw_rule                       arithmetic
+scale_14                       0.833333
+switch_atoms                   off
+improper_potential             periodic
+improper_definition            explicit
+coulomb_constant               332.0637
+
+[atom_types]
+! Ligand vdW parameters
+c1              1.9014     0.0     0.12056989      1.9014    0.060284946    12.0108
+c2              1.9014     0.0     0.12056989      1.9014    0.060284946    12.0108
+o3              1.7024     0.0     0.08532552      1.7024     0.04266276    15.9994
+h4              1.4360     0.0    0.018919974      1.4360   0.0094599871     1.0079
+h5              1.4360     0.0    0.018919974      1.4360   0.0094599871     1.0079
+h6              1.4360     0.0    0.018919974      1.4360   0.0094599871     1.0079
+h7              1.4360     0.0    0.018919974      1.4360   0.0094599871     1.0079
+! End ligand vdW parameters
+
+[bonds]
+! Ligand bond parameters
+c1           c2                 457.9258     1.5260
+c1           o3                 528.8754     1.4297
+c1           h4                 680.7664     1.0924
+c1           h5                 680.7664     1.0924
+c2           o3                 528.8754     1.4297
+c2           h6                 680.7664     1.0924
+c2           h7                 680.7664     1.0924
+! End ligand bond parameters
+
+[angles]
+! Ligand angle parameters
+c1           c2           o3                  21.5107     63.101
+c1           c2           h6                  81.0959    117.135
+c1           c2           h7                  81.0959    117.135
+c1           o3           c2                  21.5107     63.101
+c2           c1           o3                  21.5107     63.101
+c2           c1           h4                  81.0959    117.135
+c2           c1           h5                  81.0959    117.135
+o3           c1           h4                  81.0959    117.135
+o3           c1           h5                  81.0959    117.135
+o3           c2           h6                  81.0959    117.135
+o3           c2           h7                  81.0959    117.135
+h4           c1           h5                  33.9767    115.805
+h6           c2           h7                  33.9767    115.805
+! End ligand angle parameters
+
+[torsions]
+! Ligand torsion parameters
+c1           o3           c2           h6                0.964855    3.0      0.000   3.0
+c1           o3           c2           h7                0.964855    3.0      0.000   3.0
+c2           o3           c1           h4                0.964855    3.0      0.000   3.0
+c2           o3           c1           h5                0.964855    3.0      0.000   3.0
+o3           c1           c2           h6               -2.159988    2.0      0.000   1.0
+o3           c1           c2           h7               -2.159988    2.0      0.000   1.0
+o3           c2           c1           h4               -2.159988    2.0      0.000   1.0
+o3           c2           c1           h5               -2.159988    2.0      0.000   1.0
+h4           c1           c2           h6               -2.159988    2.0      0.000   1.0
+h4           c1           c2           h7               -2.159988    2.0      0.000   1.0
+h5           c1           c2           h6               -2.159988    2.0      0.000   1.0
+h5           c1           c2           h7               -2.159988    2.0      0.000   1.0
+! End Ligand torsion parameters
+
+[impropers]
+! Ligand improper parameters
+! End ligand improper parameters

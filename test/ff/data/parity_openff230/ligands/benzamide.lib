@@ -1,0 +1,76 @@
+*---- QligFEP provenance -------------------------------------------------------
+* Generated : by QligFEP 2.1.0, git 70c11830e28d
+* Generator : QligFEP.forcefields.smirnoff_q.write_lib
+* Date      : 2026-12-01, 15:16:50 UTC
+* Ligand    : benzamide
+* Force field: custom.offxml
+* OFFXML sha256: 5b86db685ac42658ef3cb1d4830d42cb9dff2f39100c5f742d1c693ad6e7f36e
+* Charges   : offxml (openff-gnn-am1bcc-1.0.0.pt)
+* OpenFF    : toolkit=0.19.0, interchange=0.5.5, nagl=0.6.1
+* Residue   : LIG
+{LIG}    ! atoms no 16   total charge 0.000000 
+
+[info] 
+ SYBYLtype RESIDUE 
+
+[atoms] 
+   1   N1        n1            -0.674710
+   2   C2        c2             0.669229
+   3   O3        o3            -0.608966
+   4   C4        c4            -0.136031
+   5   C5        c5            -0.093244
+   6   C6        c6            -0.134574
+   7   C7        c7            -0.110904
+   8   C8        c8            -0.134574
+   9   C9        c9            -0.093244
+  10   H10       h10            0.311520
+  11   H11       h11            0.311519
+  12   H12       h12            0.142184
+  13   H13       h13            0.136406
+  14   H14       h14            0.136799
+  15   H15       h15            0.136406
+  16   H16       h16            0.142184
+
+[bonds]
+N1        C2
+N1        H10
+N1        H11
+C2        O3
+C2        C4
+C4        C5
+C4        C9
+C5        C6
+C5        H12
+C6        C7
+C6        H13
+C7        C8
+C7        H14
+C8        C9
+C8        H15
+C9        H16
+
+[impropers]
+C2        N1        O3        C4
+C2        O3        C4        N1
+C2        C4        N1        O3
+N1        C2        H10       H11
+N1        H10       H11       C2
+N1        H11       C2        H10
+C4        C2        C5        C9
+C4        C5        C9        C2
+C4        C9        C2        C5
+C5        C4        C6        H12
+C5        C6        H12       C4
+C5        H12       C4        C6
+C9        C4        C8        H16
+C9        C8        H16       C4
+C9        H16       C4        C8
+C6        C5        C7        H13
+C6        C7        H13       C5
+C6        H13       C5        C7
+C7        C6        C8        H14
+C7        C8        H14       C6
+C7        H14       C6        C8
+C8        C7        C9        H15
+C8        C9        H15       C7
+C8        H15       C7        C9
