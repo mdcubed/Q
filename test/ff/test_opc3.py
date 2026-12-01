@@ -147,7 +147,7 @@ def test_opc3_water_model_geometry_neutrality_and_dielectric():
     assert wm.o_lj["r_star"] == pytest.approx(1.781499)
     assert wm.o_lj["eps"] == pytest.approx(0.163406)
 
-    # OPC3 dielectric (Izadi et al. 2014)
+    # OPC3 dielectric (Izadi & Onufriev, J. Chem. Phys. 2016, 145, 074501)
     assert wm.dielectric == pytest.approx(78.4)
 
 

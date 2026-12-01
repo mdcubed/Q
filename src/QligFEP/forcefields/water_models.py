@@ -307,7 +307,7 @@ TIP3P_CHARMM = WaterModel(
     ions=_TIP3P_CHARMM_IONS,
 )
 
-# OPC3 (Izadi, Anandakrishnan, Onufriev, J. Phys. Chem. Lett. 2014, 5, 3863) and
+# OPC3 (Izadi & Onufriev, J. Chem. Phys. 2016, 145, 074501) and
 # Sengupta et al. (JCIM 2021, 61, 869) ionslm_126_opc3 monovalent ions from
 # openff-3.0.0-rc1.offxml (verified by scripts/build_opc3_fragments.py --check).
 _OPC3_IONS: dict[str, IonParameters] = {

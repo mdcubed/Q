@@ -1085,6 +1085,50 @@ def _sfc_spanning_tree_init(
     return g0
 
 
+_SFC_DIRECT_MAX_NODES_DEFAULT = 500
+
+
+def _sfc_direct_solve(
+    n_v: int,
+    u_idx: np.ndarray,
+    v_idx: np.ndarray,
+    weights: np.ndarray,
+    Y: np.ndarray,
+    pin_node: int,
+) -> np.ndarray:
+    """Solve the pinned weighted Laplacian directly for all right-hand sides at once.
+
+    Solves ``L_free @ G_free.T = A_free.T @ W @ Y.T`` with ``G[:, pin_node] = 0``
+    via a single dense factorization (``np.linalg.solve``) across the batch ``Y``
+    of shape ``(n_batch, m)``.
+    """
+    n_batch = Y.shape[0]
+    G = np.zeros((n_batch, n_v), dtype=float)
+    free_nodes = np.array([u for u in range(n_v) if u != pin_node], dtype=np.intp)
+    if free_nodes.size == 0:
+        return G
+
+    m = weights.size
+    L_full = np.zeros((n_v, n_v), dtype=float)
+    np.add.at(L_full, (u_idx, u_idx), weights)
+    np.add.at(L_full, (v_idx, v_idx), weights)
+    np.add.at(L_full, (u_idx, v_idx), -weights)
+    np.add.at(L_full, (v_idx, u_idx), -weights)
+    L_free = L_full[np.ix_(free_nodes, free_nodes)]
+
+    # Edge row r: u -> v enforces g[v] - g[u] = Y[:, r]
+    # Weighted normal RHS: -w_r * Y[:, r] at u, +w_r * Y[:, r] at v
+    AW_T = np.zeros((n_v, m), dtype=float)
+    edge_cols = np.arange(m, dtype=np.intp)
+    AW_T[u_idx, edge_cols] = -weights
+    AW_T[v_idx, edge_cols] = weights
+    rhs_free = AW_T[free_nodes, :] @ Y.T
+
+    G_free_T = np.linalg.solve(L_free, rhs_free)
+    G[:, free_nodes] = G_free_T.T
+    return G
+
+
 def _sfc_sequential_solve(
     n_v: int,
     incident: Sequence[Sequence[tuple[int, float, int, float]]],
@@ -1140,17 +1184,28 @@ def solve_cycle_closure_sfc(
     seed: int = 42,
     max_sweeps: int = 2000,
     tol: float = 1e-10,
+    solver: str = "auto",
+    direct_max_nodes: int = _SFC_DIRECT_MAX_NODES_DEFAULT,
 ) -> dict[str, Any]:
     """Solve Sequential/Stochastic Free-energy Cycle-closure (SFC; Liu 2025).
 
-    Uses minimum-variance spanning-tree initialization followed by randomized-order
-    sequential edge/node relaxation to enforce exact cycle closure, and stochastic
-    edge-perturbation sampling (when ``n_samples > 0``) to propagate node and edge
-    uncertainties without inverting dense Laplacian matrices.
+    For connected components with fewer than ``direct_max_nodes`` (default 500)
+    nodes in ``solver="auto"`` mode (or whenever ``solver="direct"``), solves the
+    pinned weighted reduced Laplacian directly with ``np.linalg.solve`` across the
+    nominal vector and all Monte Carlo edge-perturbation samples in a single
+    factorization. For larger components (or ``solver="sweep"``), uses the
+    reference minimum-variance spanning-tree initialization followed by
+    randomized-order Gauss-Seidel/SOR sequential relaxation.
 
     Returns the exact same schema as :func:`solve_cycle_closure_mle`, plus
     ``"method": "sfc"``.
     """
+    solver_mode = str(solver).strip().lower()
+    if solver_mode not in {"auto", "direct", "sweep"}:
+        raise ValueError(
+            f"Unsupported SFC solver {solver!r}; expected 'auto', 'direct', or 'sweep'."
+        )
+
     edge_records = _normalize_ccc_edges(
         edges_or_data,
         method=method,
@@ -1176,7 +1231,13 @@ def solve_cycle_closure_sfc(
         if active_nodes is None or e["to"] in active_nodes:
             all_nodes.add(e["to"])
 
-    rng = np.random.default_rng(seed)
+    if isinstance(seed, np.random.Generator):
+        mc_rng = seed
+        sweep_rng = np.random.default_rng(int(seed.integers(0, 2**63 - 1)))
+    else:
+        mc_seed, sweep_seed = np.random.SeedSequence(seed).spawn(2)
+        mc_rng = np.random.default_rng(mc_seed)
+        sweep_rng = np.random.default_rng(sweep_seed)
     visited: set[str] = set()
     components: list[dict[str, Any]] = []
     node_results: dict[str, dict[str, Any]] = {}
@@ -1234,38 +1295,78 @@ def solve_cycle_closure_sfc(
 
         m = len(comp_edges)
         n_v = len(comp_nodes)
+        use_direct = solver_mode == "direct" or (
+            solver_mode == "auto" and n_v < int(direct_max_nodes)
+        )
         y = np.zeros(m, dtype=float)
         sigmas = np.zeros(m, dtype=float)
-        incident: list[list[tuple[int, float, int, float]]] = [[] for _ in range(n_v)]
-        sum_w = np.zeros(n_v, dtype=float)
+        u_idx = np.empty(m, dtype=np.intp)
+        v_idx = np.empty(m, dtype=np.intp)
 
         for row, e in enumerate(comp_edges):
-            u = node_idx[e["from"]]
-            v = node_idx[e["to"]]
+            u_idx[row] = node_idx[e["from"]]
+            v_idx[row] = node_idx[e["to"]]
             y[row] = float(e["ddg"])
             sigma = e["sem"] if e["sem"] is not None else default_sem
             sigmas[row] = max(float(sigma), float(min_sem))
-            w_e = 1.0 / (sigmas[row] ** 2)
-            # Edge u -> v enforces g[v] - g[u] = y_e
-            incident[u].append((v, +1.0, row, w_e))
-            incident[v].append((u, -1.0, row, w_e))
-            sum_w[u] += w_e
-            sum_w[v] += w_e
 
         weights = 1.0 / (sigmas**2)
         pin_node = node_idx[comp_anchors[0]] if comp_anchors else 0
-        g_init = _sfc_spanning_tree_init(n_v, comp_edges, node_idx, y, sigmas, root=pin_node)
-        g_raw = _sfc_sequential_solve(
-            n_v,
-            incident,
-            sum_w,
-            y[None, :],
-            g_init,
-            pin_node,
-            rng,
-            max_sweeps=max_sweeps,
-            tol=tol,
-        )[0]
+        Y_mc = (
+            y[None, :] + mc_rng.normal(0.0, 1.0, size=(int(n_samples), m)) * sigmas[None, :]
+            if int(n_samples) >= 2
+            else None
+        )
+
+        if use_direct:
+            if Y_mc is not None:
+                Y_all = np.vstack([y[None, :], Y_mc])
+                G_all = _sfc_direct_solve(n_v, u_idx, v_idx, weights, Y_all, pin_node)
+                g_raw = G_all[0]
+                G_mc_raw = G_all[1:]
+            else:
+                g_raw = _sfc_direct_solve(n_v, u_idx, v_idx, weights, y[None, :], pin_node)[0]
+                G_mc_raw = None
+        else:
+            incident: list[list[tuple[int, float, int, float]]] = [[] for _ in range(n_v)]
+            sum_w = np.zeros(n_v, dtype=float)
+            for row in range(m):
+                u = int(u_idx[row])
+                v = int(v_idx[row])
+                w_e = float(weights[row])
+                # Edge u -> v enforces g[v] - g[u] = y_e
+                incident[u].append((v, +1.0, row, w_e))
+                incident[v].append((u, -1.0, row, w_e))
+                sum_w[u] += w_e
+                sum_w[v] += w_e
+
+            g_init = _sfc_spanning_tree_init(n_v, comp_edges, node_idx, y, sigmas, root=pin_node)
+            g_raw = _sfc_sequential_solve(
+                n_v,
+                incident,
+                sum_w,
+                y[None, :],
+                g_init,
+                pin_node,
+                sweep_rng,
+                max_sweeps=max_sweeps,
+                tol=tol,
+            )[0]
+            G_mc_raw = (
+                _sfc_sequential_solve(
+                    n_v,
+                    incident,
+                    sum_w,
+                    Y_mc,
+                    g_raw,
+                    pin_node,
+                    sweep_rng,
+                    max_sweeps=max_sweeps,
+                    tol=tol,
+                )
+                if Y_mc is not None
+                else None
+            )
 
         if comp_anchors:
             anchor_target = float(np.mean([anchor_map[a] for a in comp_anchors]))
@@ -1282,19 +1383,7 @@ def solve_cycle_closure_sfc(
 
         g_hat = g_raw + shift
 
-        if int(n_samples) >= 2:
-            Y_mc = y[None, :] + rng.normal(0.0, 1.0, size=(int(n_samples), m)) * sigmas[None, :]
-            G_mc_raw = _sfc_sequential_solve(
-                n_v,
-                incident,
-                sum_w,
-                Y_mc,
-                g_raw,
-                pin_node,
-                rng,
-                max_sweeps=max_sweeps,
-                tol=tol,
-            )
+        if G_mc_raw is not None:
             mc_shifts = anchor_target - (G_mc_raw @ gauge_vec)
             G_mc = G_mc_raw + mc_shifts[:, None]
             cov_nodes = np.cov(G_mc, rowvar=False, ddof=1)
