@@ -21,9 +21,10 @@ def test_removed_names_are_not_aliases(method):
 
 
 @pytest.mark.parametrize("method", ["gapsys", "beutler"])
-def test_nonlinear_neq_is_rejected(method):
-    with pytest.raises(ValueError, match="equilibrium FEP only"):
-        QligFEP("a", "b", "AMBER14sb", "water", neq=True, softcore_method=method)
+def test_nonlinear_neq_is_accepted(method):
+    run = QligFEP("a", "b", "AMBER14sb", "water", cluster="SNELLIUS", neq=True, softcore_method=method)
+    assert run.neq is True
+    assert run.softcore_method == method
 
 
 @pytest.mark.parametrize("method", ["standard", "gapsys", "beutler", "gapsys_v2", "beutler_coul"])
