@@ -21,7 +21,7 @@ import plotly.io as pio
 from plotly.subplots import make_subplots
 from scipy.stats import gaussian_kde, kendalltau, pearsonr, spearmanr
 
-from QligFEP.forcefields.registry import default_forcefield, list_forcefields
+from QligFEP.forcefields.registry import default_forcefield, get_forcefield, list_forcefields
 from QligFEP.settings.settings import CLUSTER_DICT
 
 from ..cache import ProjectCache
@@ -33,6 +33,15 @@ COLLINEAR_MIN_ANGLE_DEG = 20.0
 _DEFAULT_APBS_BIN = "/projects/ilfgrid/apps/pymol/bin/apbs"
 QABFE_FORCE_FIELDS: Tuple[str, ...] = list_forcefields("qabfe")
 QABFE_FORCE_FIELD: str = default_forcefield("qabfe")
+
+
+def get_qabfe_forcefield_options() -> List[Dict[str, str]]:
+    """Return QABFE force-field dropdown options sourced from the registry with status labels."""
+    options: List[Dict[str, str]] = []
+    for ff_id in list_forcefields("qabfe"):
+        spec = get_forcefield(ff_id)
+        options.append({"label": f"{spec.id} ({spec.status})", "value": spec.id})
+    return options
 
 
 def _default_windows(n: int) -> List[float]:
@@ -508,6 +517,8 @@ def build_qabfe_config(
         "dry_run": dry_run,
         "run_pb": run_pb,
     }
+    if params.get("born_dielectric") not in (None, ""):
+        common["born_dielectric"] = float(params["born_dielectric"])
 
     if protocol == "neq":
         common["n_switches"] = int(params.get("n_switches", 100) or 100)
@@ -3050,6 +3061,7 @@ __all__ = [
     "export_qabfe_cluster_bundle",
     "find_low_adjacent_overlaps",
     "format_qabfe_status_reason",
+    "get_qabfe_forcefield_options",
     "load_qabfe_batch",
     "load_qabfe_project",
     "load_qabfe_run",
