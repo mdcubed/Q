@@ -7,7 +7,7 @@ from typing import Optional
 
 from ..logger import logger, setup_logger
 from ..qresfep import QRESFEP_FORCE_FIELD, QRESFEP_FORCE_FIELDS
-from ..resfep_protocols import DEFAULT_PRODUCTION_STEPS, apply_manuscript_settings
+from ..resfep_protocols import DEFAULT_PRODUCTION_STEPS, RESFEP_PROTOCOLS, apply_protocol
 from ..resfep_setup import Mutation, MutationSeries, SetupError, read_mutations
 from ..settings.settings import CLUSTER_DICT
 
@@ -284,13 +284,30 @@ def parse_arguments() -> argparse.Namespace:
         help=(
             "Soft-core method. 'standard' is the legacy maximum-potential soft-core analysed "
             "with qfep. 'gapsys' and 'beutler' are lambda-dependent soft-cores analysed with "
-            "foreign-work BAR (qligfep_fhe_analyze); they reject charge-changing mutations."
+            "foreign-work BAR (qligfep_fhe_analyze), using perstate_born_correction when "
+            "net Q-charge changes."
+        ),
+    )
+    optional.add_argument(
+        "--protocol",
+        dest="protocol",
+        choices=list(RESFEP_PROTOCOLS),
+        default="custom",
+        help=(
+            "Named protocol preset: qresfep2 (-w 50 -s sigmoidal -t Z -ps 10000), "
+            "manuscript, or custom. Defaults to custom."
         ),
     )
     optional.add_argument(
         "--manuscript-settings",
         action="store_true",
         help="Force the residue-FEP manuscript protocol settings.",
+    )
+    optional.add_argument(
+        "--mbar",
+        dest="mbar",
+        action="store_true",
+        help="Archive energies.npz per replicate for MBAR/pybar analysis (WP-06).",
     )
     seed_options = optional.add_mutually_exclusive_group()
     seed_options.add_argument(
@@ -353,15 +370,19 @@ def parse_arguments() -> argparse.Namespace:
         help="Log level. Defaults to info.",
     )
     args = parser.parse_args()
+    if args.manuscript_settings and args.protocol not in ("custom", "manuscript"):
+        parser.error(f"--manuscript-settings cannot be combined with --protocol {args.protocol}")
     if args.manuscript_settings:
-        apply_manuscript_settings(args, include_preparation=True)
+        args.protocol = "manuscript"
+    if args.protocol != "custom":
+        apply_protocol(args, args.protocol, include_preparation=(args.protocol == "manuscript"))
     return args
 
 
 def _qresfep_options(args: argparse.Namespace) -> list[str]:
     """The arguments passed straight through to `qresfep`."""
     options = ["-log", args.log]
-    if getattr(args, "manuscript_settings", False):
+    if getattr(args, "manuscript_settings", False) or getattr(args, "protocol", "custom") == "manuscript":
         options += ["--manuscript-settings"]
     else:
         options += [
@@ -385,6 +406,8 @@ def _qresfep_options(args: argparse.Namespace) -> list[str]:
     softcore_method = getattr(args, "softcore_method", "standard")
     if softcore_method != "standard":
         options += ["-sc", softcore_method]
+    if getattr(args, "mbar", False):
+        options += ["--mbar"]
     hmr_mass = getattr(args, "hmr_mass", 0.0)
     if hmr_mass > 0.0:
         options += ["--hmr-mass", str(hmr_mass)]

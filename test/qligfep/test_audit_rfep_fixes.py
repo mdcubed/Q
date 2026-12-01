@@ -266,7 +266,8 @@ def test_qresfep_amber14sb_s242a_standard_works_and_tripeptide_density_ignores_l
     run.write_qprep()
     assert "set solute_density 0.05794" in (run.inputfiles / "qprep.inp").read_text()
 
-    # Nonlinear softcore fails closed on AMBER14sb neutral S242A (CA/HA charge mismatch)
+    # P1.1: Nonlinear softcore succeeds on AMBER14sb neutral S242A (CA/HA charge mismatch)
+    # with shared backbone un-softcored (0, 0) and perstate_born_correction on.
     run_nl = QresFEP(
         mutation="SER242ALA",
         chain="R",
@@ -282,8 +283,16 @@ def test_qresfep_amber14sb_s242a_standard_works_and_tripeptide_density_ignores_l
     run_nl.pdb = {1: []}
     run_nl.q_position = 1
     run_nl.atom_ids = {}
-    with pytest.raises(MutationError, match="charge-changing"):
-        run_nl._render_fep_file(True, ["CX  1.908  0.0  0.1094  1.908  0.0547  12.01\n"])
+    from QligFEP.IO import get_force_field_paths, read_prm
+    vdw_amber = read_prm([str(get_force_field_paths("AMBER14sb")[1])])["[atom_types]"]
+    fep_nl = run_nl._render_fep_file(True, vdw_amber)
+    assert "softcore_method gapsys" in fep_nl
+    assert run_nl._is_charge_changing_nonlinear() is True
+    sc_lines = [ln.split() for ln in fep_nl.split("[softcore]")[1].split("[excluded_pairs]")[0].splitlines() if ln.strip()]
+    atom_names = [entry.split()[1] for entry in run_nl.merged_lib["[atoms]"]]
+    for name, sc in zip(atom_names, sc_lines):
+        if name in run_nl.backbone:
+            assert (sc[1], sc[2]) == ("0", "0")
 
 
 # ---------------------------------------------------------------------------

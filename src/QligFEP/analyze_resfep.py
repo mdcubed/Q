@@ -28,6 +28,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .estimators import (
+    bar_dg,
+    detect_equilibration,
+    load_replicate_windows,
+    mbar_dg,
+    orientation_sign,
+    zwanzig,
+)
 from .IO import read_qfep_profiles
 
 try:
@@ -44,6 +52,8 @@ except ImportError:
 #: primary result; the one-directional Zwanzig sums are kept because the gap
 #: between them is the most direct signal that a stage is underconverged.
 ESTIMATORS = ("dG", "dG_forward", "dG_reverse", "dG_bar")
+CLI_ESTIMATORS = ("bar", "mbar", "pybar", "dG", "dG_forward", "dG_reverse", "dG_bar")
+EQUIL_MODES = ("fixed", "auto")
 
 #: Directory name pattern written by `qresfep`.
 _FEP_DIR = re.compile(r"^FEP_([A-Z]{3})(\d+)([A-Z]{3})$")
@@ -185,6 +195,49 @@ def read_foreign_bar_stage(result_file: Path, temperature: float) -> dict[str, f
     values = dict.fromkeys(ESTIMATORS, math.nan)
     values["dG_bar"] = value
     return values
+
+
+def read_raw_stage(
+    run_dir: Path,
+    estimator: str = "pybar",
+    equil: str = "fixed",
+) -> dict[str, float]:
+    """Compute one stage's free energies from ``energies.npz`` / ``*.en`` via ``QligFEP.estimators``."""
+    lams, e_raw, kt, skip = load_replicate_windows(run_dir)
+    e_wins: list[np.ndarray] = []
+    for arr in e_raw:
+        if equil == "auto":
+            de = arr[:, 0] - arr[:, 1] if arr.shape[1] >= 2 else arr[:, 0]
+            t0, _, _ = detect_equilibration(de)
+        else:
+            t0 = skip
+        if arr.shape[0] <= t0 + 2:
+            raise ValueError(f"{run_dir}: too few frames ({arr.shape[0]}) after skip={t0}")
+        e_wins.append(arr[t0:])
+
+    sign = orientation_sign(lams)
+    beta = 1.0 / kt
+    dgf_sum = 0.0
+    dgr_sum = 0.0
+    for idx in range(lams.shape[0] - 1):
+        dl = lams[idx + 1] - lams[idx]
+        dgf_sum += zwanzig(e_wins[idx] @ dl, beta)
+        dgr_sum += zwanzig(-(e_wins[idx + 1] @ dl), beta)
+    dg_fwd = sign * dgf_sum
+    dg_rev = sign * dgr_sum
+    dg_zw = 0.5 * (dg_fwd - dg_rev)
+
+    if estimator == "mbar":
+        dg_est, _ = mbar_dg(lams, e_wins, kt)
+    else:
+        dg_est, _ = bar_dg(lams, e_wins, kt)
+
+    return {
+        "dG": dg_zw,
+        "dG_forward": dg_fwd,
+        "dG_reverse": dg_rev,
+        "dG_bar": sign * dg_est,
+    }
 
 
 def _stage_direction(wild_type: str, start: str, stage: int) -> bool:
@@ -407,7 +460,13 @@ def read_resfep_stage_profiles(
     }
 
 
-def read_mutation_leg(fep_dir: Path, leg: str, temperature: str) -> LegResult:
+def read_mutation_leg(
+    fep_dir: Path,
+    leg: str,
+    temperature: str,
+    estimator: str = "bar",
+    equil: str = "fixed",
+) -> LegResult:
     """Sum both FEP stages for every replicate of one leg.
 
     A replicate only counts when both stages produced a result: the stages are
@@ -417,7 +476,15 @@ def read_mutation_leg(fep_dir: Path, leg: str, temperature: str) -> LegResult:
         fep_dir: The ``FEP_<mutation>`` directory.
         leg: Name to record for this leg.
         temperature: Temperature subdirectory to read.
+        estimator: Estimator selector (``bar``, ``mbar``, ``pybar``, or legacy ``ESTIMATORS``).
+        equil: Equilibration skip policy (``fixed`` or ``auto``).
     """
+    if equil not in EQUIL_MODES:
+        raise ValueError(f"Unsupported equil mode {equil!r}; expected 'fixed' or 'auto'")
+    est_norm = "bar" if estimator in ESTIMATORS else estimator.lower()
+    if est_norm not in {"bar", "mbar", "pybar"}:
+        raise ValueError(f"Unsupported estimator {estimator!r}")
+
     result = LegResult(leg=leg)
     match = _FEP_DIR.match(fep_dir.name)
     wild_type = match.group(1) if match else ""
@@ -451,28 +518,36 @@ def read_mutation_leg(fep_dir: Path, leg: str, temperature: str) -> LegResult:
             run_dir = stage_dir / temperature / replicate
             qfep_out = run_dir / "qfep.out"
             foreign_bar = run_dir / "foreign_bar.json"
-            if not qfep_out.exists() and not foreign_bar.exists():
+            has_raw = (run_dir / "energies.npz").is_file() or (run_dir / "qfep.inp").is_file()
+            use_raw = (est_norm in {"mbar", "pybar"} or equil == "auto") and not foreign_bar.exists()
+            if not qfep_out.exists() and not foreign_bar.exists() and not has_raw:
                 failed = f"replicate {replicate}: {stage_dir.name} has no qfep.out"
                 break
             try:
                 if foreign_bar.exists():
                     values = read_foreign_bar_stage(foreign_bar, float(temperature))
+                elif use_raw or (not qfep_out.exists() and has_raw):
+                    values = read_raw_stage(
+                        run_dir,
+                        estimator=("mbar" if est_norm == "mbar" else "pybar"),
+                        equil=equil,
+                    )
                 else:
                     values = read_qfep_stage(
                         qfep_out, _stage_direction(wild_type, start, stage)
                     )
-            except (OSError, ValueError, KeyError) as exc:
+            except (OSError, ValueError, KeyError, FileNotFoundError) as exc:
                 failed = f"replicate {replicate}: {exc}"
                 break
-            for estimator in ESTIMATORS:
-                totals[estimator] += values[estimator]
+            for est_key in ESTIMATORS:
+                totals[est_key] += values[est_key]
 
         if failed:
             result.crashed.append(failed)
             logger.debug(failed)
             continue
-        for estimator in ESTIMATORS:
-            result.replicates.setdefault(estimator, []).append(totals[estimator])
+        for est_key in ESTIMATORS:
+            result.replicates.setdefault(est_key, []).append(totals[est_key])
 
     return result
 
@@ -481,6 +556,8 @@ def collect(
     protein_dir: Path,
     tripeptide_dir: Path,
     temperature: str = "298",
+    estimator: str = "bar",
+    equil: str = "fixed",
 ) -> list[MutationResult]:
     """Find every mutation that has been set up and read whatever has finished.
 
@@ -491,6 +568,8 @@ def collect(
         protein_dir: Directory holding the protein leg's ``FEP_*`` directories.
         tripeptide_dir: Same for the reference peptide leg.
         temperature: Temperature subdirectory to read.
+        estimator: Free-energy estimator (``bar``, ``mbar``, ``pybar``, or legacy ``ESTIMATORS``).
+        equil: Equilibration skip policy (``fixed`` or ``auto``).
     """
     found: dict[str, MutationResult] = {}
     for leg, directory in (("protein", Path(protein_dir)), ("tripeptide", Path(tripeptide_dir))):
@@ -510,7 +589,9 @@ def collect(
                     mutation=name, wild_type=wild_type, position=position, mutant=mutant
                 ),
             )
-            record.legs[leg] = read_mutation_leg(fep_dir, leg, temperature)
+            record.legs[leg] = read_mutation_leg(
+                fep_dir, leg, temperature, estimator=estimator, equil=equil
+            )
 
     return [found[name] for name in sorted(found, key=lambda n: found[n].position)]
 
@@ -625,9 +706,16 @@ def parse_arguments() -> argparse.Namespace:
         "-e",
         "--estimator",
         dest="estimator",
-        default="dG_bar",
-        choices=list(ESTIMATORS),
-        help="Free energy estimator to report. Defaults to dG_bar (Bennett acceptance ratio).",
+        default="bar",
+        choices=list(CLI_ESTIMATORS),
+        help="Free energy estimator to report (bar, mbar, pybar, or legacy dG_*). Defaults to bar.",
+    )
+    parser.add_argument(
+        "--equil",
+        dest="equil",
+        default="fixed",
+        choices=list(EQUIL_MODES),
+        help="Equilibration skip policy: fixed (qfep.inp skip) or auto (Chodera N_eff maximization).",
     )
     parser.add_argument(
         "-exp",
@@ -659,14 +747,22 @@ def main(args: argparse.Namespace | None = None) -> pd.DataFrame:
     args = args or parse_arguments()
     setup_logger(level=args.log.upper())
 
-    results = collect(Path(args.protein_dir), Path(args.tripeptide_dir), args.temperature)
+    equil = getattr(args, "equil", "fixed")
+    results = collect(
+        Path(args.protein_dir),
+        Path(args.tripeptide_dir),
+        args.temperature,
+        estimator=args.estimator,
+        equil=equil,
+    )
     if not results:
         logger.warning(
             f"No FEP_* directories found under {args.protein_dir} or {args.tripeptide_dir}"
         )
         return pd.DataFrame()
 
-    frame = to_frame(results, args.estimator)
+    frame_col = args.estimator if args.estimator in ESTIMATORS else "dG_bar"
+    frame = to_frame(results, frame_col)
     if args.experimental:
         frame = compare_to_experiment(frame, Path(args.experimental))
         logger.info(summarize(frame))
