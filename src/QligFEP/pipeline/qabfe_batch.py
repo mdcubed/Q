@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import csv
 import dataclasses
+import importlib
 import json
 import os
 import re
 import shutil
 import stat
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -846,7 +848,9 @@ def _compute_batch_benchmark_metrics(
 ) -> dict[str, Any]:
     """Compute point estimates + 95% bootstrap CIs, delegating to ``QligFEP.benchmark_metrics`` if present."""
     try:
-        from .. import benchmark_metrics as bm  # type: ignore[attr-defined]
+        bm = sys.modules.get("QligFEP.benchmark_metrics")
+        if bm is None:
+            bm = importlib.import_module("QligFEP.benchmark_metrics")
 
         cbm = getattr(bm, "compute_benchmark_metrics", None)
         if callable(cbm):
