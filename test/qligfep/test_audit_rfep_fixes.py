@@ -66,9 +66,9 @@ def test_templates_preserve_2fs_defaults_and_support_4fs_hmr_cpu_opt():
         get_resfep_equilibration_configs("4fs", shell_radius=25, hmr_mass=0.0)
 
     eq_4fs = get_equilibration_configs("4fs", shell_radius=25, hmr_mass=3.024, fast_nonbond="on")
-    assert [s.params.stepsize for s in eq_4fs] == [0.1, 1.0, 2.0, 2.0, 4.0]
+    assert [s.params.stepsize for s in eq_4fs] == [0.1, 1.0, 2.0, 2.0, 2.0]
     assert [s.params.bath_coupling for s in eq_4fs] == [0.2, 2.0, 2.0, 2.0, 10.0]
-    assert [s.params.interval_non_bond for s in eq_4fs] == [25, 25, 25, 25, 12]
+    assert [s.params.interval_non_bond for s in eq_4fs] == [25, 25, 25, 25, 25]
     assert eq_4fs[0].params.constrain_hydrogens is False
     for stage in eq_4fs:
         assert stage.params.hmr_mass == 3.024
@@ -109,8 +109,12 @@ def test_templates_preserve_2fs_defaults_and_support_4fs_hmr_cpu_opt():
     )
     kv = _kv_map(prod_text)
     assert kv["stepsize"] == "4.0"
+    assert kv["thermostat"] == "csvr"
+    assert kv["bath_coupling"] == "100.0"
     assert kv["constrain_hydrogens"] == "on"
-    assert kv["excluded_thermostat"] == "none"
+    assert kv["excluded_thermostat"] == "separate"
+    assert kv["verlet_skin"] == "1.5"
+    assert kv["lincs_tol"] == "0.0001"
     assert kv["hmr_mass"] == "3.024"
     assert kv["hmr_qatoms"] == "on"
     assert kv["fast_nonbond"] == "on"
@@ -135,9 +139,9 @@ def test_templates_preserve_2fs_defaults_and_support_4fs_hmr_cpu_opt():
     assert neq_4fs.nb_precision is None
 
     resfep_eq_4fs = get_resfep_equilibration_configs("4fs", shell_radius=25, hmr_mass=3.024, fast_nonbond="on")
-    assert resfep_eq_4fs[4].params.stepsize == 4.0
+    assert resfep_eq_4fs[4].params.stepsize == 2.0
     assert resfep_eq_4fs[4].params.constrain_hydrogens is True
-    assert resfep_eq_4fs[4].params.interval_non_bond == 12
+    assert resfep_eq_4fs[4].params.interval_non_bond == 25
 
 
 def test_part_c_clis_and_pipelines_accept_4fs_hmr_cpu_opt(monkeypatch):

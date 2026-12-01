@@ -1,5 +1,6 @@
 """Base MD template and render function for Q input files."""
 
+import math
 from dataclasses import dataclass
 
 
@@ -103,6 +104,12 @@ class MDParameters:
     hmr_qatoms: bool = False  # repartition Q-atom X-H bonds as well as environment
     fast_nonbond: str | None = None  # "on" or "off"; None omits (engine default)
     nb_precision: str | None = None  # "double" or "mixed"; None omits (engine default)
+    # Optional LINCS & Verlet buffer overrides (omitted when None; uses engine defaults)
+    lincs_order: int | None = None
+    lincs_iter: int | None = None
+    lincs_max_iter: int | None = None
+    lincs_tol: float | None = None
+    verlet_skin: float | None = None
 
     def __post_init__(self) -> None:
         """Normalize and validate the engine's two-part algorithm selector and CPU-opt fields."""
@@ -131,6 +138,73 @@ class MDParameters:
             if mode not in {"separate", "none", "legacy"}:
                 raise ValueError(f"Unsupported excluded_thermostat: {self.excluded_thermostat!r}")
             self.excluded_thermostat = mode
+        self.lincs_tol, self.verlet_skin = validate_lincs_and_verlet(
+            lincs_order=self.lincs_order,
+            lincs_iter=self.lincs_iter,
+            lincs_max_iter=self.lincs_max_iter,
+            lincs_tol=self.lincs_tol,
+            verlet_skin=self.verlet_skin,
+        )
+
+
+def validate_lincs_and_verlet(
+    *,
+    lincs_order: int | None = None,
+    lincs_iter: int | None = None,
+    lincs_max_iter: int | None = None,
+    lincs_tol: float | None = None,
+    verlet_skin: float | None = None,
+) -> tuple[float | None, float | None]:
+    """Validate optional LINCS/Verlet [MD] overrides and return normalized floats."""
+    for int_name, val in (
+        ("lincs_order", lincs_order),
+        ("lincs_iter", lincs_iter),
+        ("lincs_max_iter", lincs_max_iter),
+    ):
+        if val is not None and (isinstance(val, bool) or not isinstance(val, int) or val < 1):
+            raise ValueError(f"{int_name} must be a positive integer, got {val!r}")
+    if lincs_iter is not None and lincs_max_iter is not None and lincs_max_iter < lincs_iter:
+        raise ValueError(f"lincs_max_iter ({lincs_max_iter}) must be >= lincs_iter ({lincs_iter})")
+
+    norm_tol: float | None = None
+    if lincs_tol is not None:
+        if isinstance(lincs_tol, bool):
+            raise ValueError(f"lincs_tol must be positive and finite, got {lincs_tol!r}")
+        norm_tol = float(lincs_tol)
+        if not math.isfinite(norm_tol) or norm_tol <= 0.0:
+            raise ValueError(f"lincs_tol must be positive and finite, got {lincs_tol!r}")
+
+    norm_skin: float | None = None
+    if verlet_skin is not None:
+        if isinstance(verlet_skin, bool):
+            raise ValueError(f"verlet_skin must be >= 0.0 and finite, got {verlet_skin!r}")
+        norm_skin = float(verlet_skin)
+        if not math.isfinite(norm_skin) or norm_skin < 0.0:
+            raise ValueError(f"verlet_skin must be >= 0.0 and finite, got {verlet_skin!r}")
+
+    return norm_tol, norm_skin
+
+
+def format_lincs_and_verlet_lines(
+    *,
+    lincs_order: int | None = None,
+    lincs_iter: int | None = None,
+    lincs_max_iter: int | None = None,
+    lincs_tol: float | None = None,
+    verlet_skin: float | None = None,
+) -> str:
+    """Format non-None optional LINCS and Verlet skin [MD] lines."""
+    lines = []
+    for key, val in (
+        ("lincs_order", lincs_order),
+        ("lincs_iter", lincs_iter),
+        ("lincs_max_iter", lincs_max_iter),
+        ("lincs_tol", lincs_tol),
+        ("verlet_skin", verlet_skin),
+    ):
+        if val is not None:
+            lines.append(f"{key:<26}{val}\n")
+    return "".join(lines)
 
 
 def onoff(val: bool) -> str:
@@ -253,6 +327,13 @@ def render_md_input(
         if params.nb_precision is not None
         else ""
     )
+    lincs_verlet_setting = format_lincs_and_verlet_lines(
+        lincs_order=params.lincs_order,
+        lincs_iter=params.lincs_iter,
+        lincs_max_iter=params.lincs_max_iter,
+        lincs_tol=params.lincs_tol,
+        verlet_skin=params.verlet_skin,
+    )
 
     return f"""\
 [MD]
@@ -273,6 +354,7 @@ separate_scaling          {onoff(params.separate_scaling)}
 {hmr_qatoms_setting}\
 {fast_nonbond_setting}\
 {nb_precision_setting}\
+{lincs_verlet_setting}\
 {foreign_mode_setting}\
 {minimization_settings}\
 

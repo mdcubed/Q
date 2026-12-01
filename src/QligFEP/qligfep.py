@@ -1544,7 +1544,7 @@ class QligFEP:
                 prod_config.params,
                 random_seed=derive_window_seed(1, win_idx, self._window_seed_base),
             )
-            if self.thermostat == "csvr"
+            if prod_config.params.thermostat == "csvr"
             else prod_config.params
         )
 
@@ -1581,7 +1581,7 @@ class QligFEP:
                         prod_config.params,
                         random_seed=derive_window_seed(1, win_idx, self._window_seed_base),
                     )
-                    if self.thermostat == "csvr"
+                    if prod_config.params.thermostat == "csvr"
                     else prod_config.params
                 )
 
@@ -1634,7 +1634,7 @@ class QligFEP:
                 prod_config.params,
                 random_seed=derive_window_seed(1, win_idx, self._window_seed_base),
             )
-            if self.thermostat == "csvr"
+            if prod_config.params.thermostat == "csvr"
             else prod_config.params
         )
 
@@ -1673,7 +1673,7 @@ class QligFEP:
                     prod_config.params,
                     random_seed=derive_window_seed(1, win_idx, self._window_seed_base),
                 )
-                if self.thermostat == "csvr"
+                if prod_config.params.thermostat == "csvr"
                 else prod_config.params
             )
 

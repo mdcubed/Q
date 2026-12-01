@@ -157,14 +157,16 @@ EQ5_3FS_PARAMS = dict(
     interval_non_bond=16,
 )
 
+# eq5 before 4.0 fs production stays at 2.0 fs (matching GROMACS 2 fs equilibration)
+# before switching to 4.0 fs HMR + CSVR + verlet_skin 1.5 in production.
 EQ5_4FS_PARAMS = dict(
-    steps=25000,
-    stepsize=4.0,
+    steps=50000,
+    stepsize=2.0,
     temperature="T_VAR",
     bath_coupling=10.0,
     constrain_hydrogens=True,
     interval_output=25,
-    interval_non_bond=12,
+    interval_non_bond=25,
 )
 
 # 1fs timestep variants
@@ -277,7 +279,7 @@ _RESFEP_EQ5_BY_TIMESTEP = {
     "1fs": (EQ5_1FS_PARAMS["steps"], 1.0, False, 25),
     "2fs": (EQ5_2FS_PARAMS["steps"], 2.0, True, 25),
     "3fs": (EQ5_3FS_PARAMS["steps"], 3.0, True, 16),
-    "4fs": (EQ5_4FS_PARAMS["steps"], 4.0, True, 12),
+    "4fs": (EQ5_4FS_PARAMS["steps"], 2.0, True, 25),
 }
 
 

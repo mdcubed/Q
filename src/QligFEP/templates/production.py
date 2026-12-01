@@ -52,12 +52,14 @@ PRODUCTION_4FS_PARAMS = dict(
     steps=2500,
     stepsize=4.0,
     temperature="T_VAR",
-    bath_coupling=10.0,
+    bath_coupling=100.0,
     constrain_hydrogens=True,
     interval_output=25,
     interval_energy=10,
     interval_trajectory=100,
     interval_non_bond=12,
+    verlet_skin=1.5,
+    lincs_tol=1e-4,
 )
 
 PRODUCTION_1FS_PARAMS = dict(
@@ -120,6 +122,8 @@ def get_production_config(
             raise ValueError(f"tau_t must be positive and finite, got {tau_t!r}")
     if fast_nonbond != "off" and nb_precision is None:
         nb_precision = "double"
+    if timestep == "4fs" and thermostat is None:
+        thermostat = "csvr"
 
     base_map = {
         "1fs": PRODUCTION_1FS_PARAMS,
@@ -140,6 +144,9 @@ def get_production_config(
         merged_params["bath_coupling"] = tau_t
     elif thermostat == "csvr":
         merged_params["bath_coupling"] = 100.0
+    elif timestep == "4fs":
+        # User explicitly requested Berendsen at 4fs without tau_t: use standard 10.0 fs
+        merged_params["bath_coupling"] = 10.0
     merged_params.update(overrides)
     merged_params["shell_radius"] = shell_radius
 

@@ -19,7 +19,11 @@ from ..IO import get_force_field_paths
 from ..logger import logger
 from ..pdb_utils import pdb_parse_in, pdb_parse_out
 from ..settings.settings import CLUSTER_DICT, resolve_io_options
-from ..templates.md_template import derive_window_seed
+from ..templates.md_template import (
+    derive_window_seed,
+    format_lincs_and_verlet_lines,
+    validate_lincs_and_verlet,
+)
 from .anchors import select_boresch_anchors
 from .charge_correction import (
     APBS_BIN,
@@ -111,9 +115,10 @@ def resolve_eq_stage_md_params(
     stepsize = TIMESTEP_FS[timestep]
     eq5_bc = tau_t if tau_t is not None else (100.0 if thermostat == "csvr" else 10.0)
     if timestep in HMR_TIMESTEPS:
-        eq_dt = {1: 0.1, 2: 1.0, 3: 2.0, 4: 2.0, 5: stepsize}[idx_eq]
+        eq5_dt = 2.0 if timestep == "4fs" else stepsize
+        eq_dt = {1: 0.1, 2: 1.0, 3: 2.0, 4: 2.0, 5: eq5_dt}[idx_eq]
         eq_bc = {1: 0.2, 2: 2.0, 3: 2.0, 4: 2.0, 5: eq5_bc}[idx_eq]
-        eq_nb = 25 if idx_eq <= 4 else None
+        eq_nb = 25 if (idx_eq <= 4 or timestep == "4fs") else None
         return eq_dt, eq_bc, eq_nb
     eq_dt = 0.2 if idx_eq == 1 else stepsize
     eq_bc = 0.2 if idx_eq == 1 else (max(2.0, stepsize) if idx_eq <= 4 else eq5_bc)
@@ -267,6 +272,11 @@ class QABFEConfig:
     nb_precision: Literal["double", "mixed"] | None = None
     thermostat: Literal["berendsen", "csvr"] | None = None
     tau_t: float | None = None
+    lincs_order: int | None = None
+    lincs_iter: int | None = None
+    lincs_max_iter: int | None = None
+    lincs_tol: float | None = None
+    verlet_skin: float | None = None
     compact_outputs: bool | None = None
     scratch_dir: str | None = None
     random_seed: int = 42
@@ -332,6 +342,13 @@ class QABFEConfig:
             self.interval_non_bond,
         )
         self.thermostat, self.tau_t = validate_thermostat_options(self.thermostat, self.tau_t)
+        self.lincs_tol, self.verlet_skin = validate_lincs_and_verlet(
+            lincs_order=self.lincs_order,
+            lincs_iter=self.lincs_iter,
+            lincs_max_iter=self.lincs_max_iter,
+            lincs_tol=self.lincs_tol,
+            verlet_skin=self.verlet_skin,
+        )
         if self.cluster not in CLUSTER_DICT:
             raise ValueError(f"Unknown cluster {self.cluster!r}; expected one of {sorted(CLUSTER_DICT)}")
         if self.smoke:
@@ -659,6 +676,11 @@ class QABFESetup:
         interval_non_bond: int | None = None,
         thermostat: str | None = None,
         random_seed: int | str | None = None,
+        lincs_order: int | None = None,
+        lincs_iter: int | None = None,
+        lincs_max_iter: int | None = None,
+        lincs_tol: float | None = None,
+        verlet_skin: float | None = None,
     ) -> str:
         constrain_h = "on" if self.cfg.timestep != "1fs" and not is_eq1 else "off"
         if is_eq1:
@@ -689,6 +711,13 @@ class QABFESetup:
             f"nb_precision              {self.cfg.nb_precision}\n"
             if self.cfg.nb_precision is not None
             else ""
+        )
+        lincs_verlet_lines = format_lincs_and_verlet_lines(
+            lincs_order=self.cfg.lincs_order if lincs_order is None else lincs_order,
+            lincs_iter=self.cfg.lincs_iter if lincs_iter is None else lincs_iter,
+            lincs_max_iter=self.cfg.lincs_max_iter if lincs_max_iter is None else lincs_max_iter,
+            lincs_tol=self.cfg.lincs_tol if lincs_tol is None else lincs_tol,
+            verlet_skin=self.cfg.verlet_skin if verlet_skin is None else verlet_skin,
         )
         ene_int = f"energy                    {self.cfg.interval_energy}\n" if energy_file else ""
         traj_int = self.cfg.interval_trajectory if trajectory_file else 0
@@ -727,7 +756,7 @@ class QABFESetup:
             f"constraint_algorithm      lincs settle\n"
             f"lrf                       on\n"
             f"separate_scaling          on\n"
-            f"{thermo_line}{excl_thermo_line}{hmr_line}{fast_nb_line}{nb_prec_line}\n"
+            f"{thermo_line}{excl_thermo_line}{hmr_line}{fast_nb_line}{nb_prec_line}{lincs_verlet_lines}\n"
             f"[cut-offs]\n"
             f"solute_solvent            10\n"
             f"solute_solute             10\n"
@@ -995,15 +1024,30 @@ class QABFESetup:
                 md_l1, md_l2 = l1_s, l2_s
                 foreign = window_foreign
 
+            prod_thermo = (
+                self.cfg.thermostat
+                if self.cfg.thermostat is not None
+                else ("csvr" if self.cfg.timestep == "4fs" else None)
+            )
             prod_bc = (
                 self.cfg.tau_t
                 if self.cfg.tau_t is not None
-                else (100.0 if self.cfg.thermostat == "csvr" else 10.0)
+                else (100.0 if prod_thermo == "csvr" else 10.0)
             )
             win_seed = (
                 derive_window_seed(1, idx_w + 1, self.cfg.random_seed)
-                if self.cfg.thermostat == "csvr"
+                if prod_thermo == "csvr"
                 else None
+            )
+            prod_lincs_tol = (
+                self.cfg.lincs_tol
+                if self.cfg.lincs_tol is not None
+                else (1e-4 if self.cfg.timestep == "4fs" else None)
+            )
+            prod_verlet_skin = (
+                self.cfg.verlet_skin
+                if self.cfg.verlet_skin is not None
+                else (1.5 if self.cfg.timestep == "4fs" else None)
             )
             inp_txt = self._render_inp(
                 steps=self.cfg.prod_steps,
@@ -1020,8 +1064,10 @@ class QABFESetup:
                 boresch_line=b_line,
                 seq_restraints=prod_seq,
                 foreign_lambdas=foreign,
-                thermostat=self.cfg.thermostat,
+                thermostat=prod_thermo,
                 random_seed=win_seed,
+                lincs_tol=prod_lincs_tol,
+                verlet_skin=prod_verlet_skin,
             )
             (inputdir / f"{stem}.inp").write_text(inp_txt)
             md_files.append(stem)

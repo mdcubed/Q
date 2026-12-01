@@ -1241,7 +1241,7 @@ class QresFEP:
                         config.params,
                         random_seed=derive_window_seed(1, win_idx, self.seeds[0]),
                     )
-                    if self.thermostat == "csvr"
+                    if config.params.thermostat == "csvr"
                     else config.params
                 )
 
