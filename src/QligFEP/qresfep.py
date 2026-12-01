@@ -1395,12 +1395,16 @@ class QresFEP:
         for tokens in types:
             try:
                 lj_parameters[tokens[0]] = (float(tokens[1]), float(tokens[3]))
+                # Keep fixed-width alignment when fields fit, but never glue >=10-char OpenFF v2 values.
+                t0 = f"{tokens[0]:<8s}" if len(tokens[0]) < 8 else f"{tokens[0]} "
+                cols = [f"{v:>10s}" if len(v) < 10 else f" {v}" for v in (tokens[1], tokens[3], tokens[4], tokens[5], tokens[6])]
+                lines.append(f"{t0}{cols[0]}{cols[1]}  0.0  0.0{cols[2]}{cols[3]}{cols[4]}")
             except ValueError:
-                pass  # column-header rows of the parameter file
-            # Keep fixed-width alignment when fields fit, but never glue >=10-char OpenFF v2 values.
-            t0 = f"{tokens[0]:<8s}" if len(tokens[0]) < 8 else f"{tokens[0]} "
-            cols = [f"{v:>10s}" if len(v) < 10 else f" {v}" for v in (tokens[1], tokens[3], tokens[4], tokens[5], tokens[6])]
-            lines.append(f"{t0}{cols[0]}{cols[1]}  0.0  0.0{cols[2]}{cols[3]}{cols[4]}")
+                # Preserve exact column-header formatting of legacy parameter files.
+                lines.append(
+                    f"{tokens[0]:<8s}{tokens[1]:>10s}{tokens[3]:>10s}  0.0  0.0"
+                    f"{tokens[4]:>10s}{tokens[5]:>10s}{tokens[6]:>10s}"
+                )
 
         lines += ["", "[change_atoms]"]
         for index, entry in enumerate(self.merged_lib["[atoms]"], start=1):
