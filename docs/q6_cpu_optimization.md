@@ -186,3 +186,24 @@ python3 test/q6/bench_perf.py \
 | ilfgrid_spr OMP=2 (fast/mixed + HMR 4 fs) | test1/dc1 | 4.0 | 10000 | 46.781 | 4.678 | 73.88 | 3.68x |
 | ilfgrid_spr OMP=4 (fast/mixed + HMR 4 fs) | test1/dc1 | 4.0 | 10000 | 45.549 | 4.555 | 75.87 | 3.78x |
 | ilfgrid_spr OMP=8 (fast/mixed + HMR 4 fs) | test1/dc1 | 4.0 | 10000 | 44.368 | 4.437 | 77.89 | 3.88x |
+
+### `nb_precision double` vs `mixed` Speed Impact (WP-01, `x86-64-v3`)
+
+Serial 1000-step median timings (3 repeats, `COMP=ilfgrid_spr`, `MARCH=x86-64-v3`, `fast_nonbond on`, `nice +5`) comparing the WP-01 `double` default against opt-in `mixed` on ILFGrid Sapphire Rapids (`n04fl`, Xeon 6442Y) and AMD EPYC 7443 (`n01fl`, AVX2):
+
+| Node Class | System | dt | `double` (ms/step) | `mixed` (ms/step) | `mixed` Speed Gain |
+|---|---|---|---:|---:|---:|
+| SPR (`n04fl`) | OPLS `test1/dc1` | `2 fs` | `3.164` | `2.805` | `+11.35%` |
+| SPR (`n04fl`) | OPLS `test1/dc1` | `3 fs HMR` | `3.567` | `3.222` | `+9.67%` |
+| SPR (`n04fl`) | T4L water (AMBER14sb) | `2 fs` | `7.305` | `6.639` | `+9.12%` |
+| SPR (`n04fl`) | T4L water (AMBER14sb) | `3 fs HMR` | `8.452` | `7.770` | `+8.07%` |
+| SPR (`n04fl`) | T4L protein (AMBER14sb) | `2 fs` | `12.351` | `11.894` | `+3.70%` |
+| SPR (`n04fl`) | T4L protein (AMBER14sb) | `3 fs HMR` | `13.314` | `12.986` | `+2.46%` |
+| EPYC (`n01fl`) | OPLS `test1/dc1` | `2 fs` | `3.457` | `3.267` | `+5.50%` |
+| EPYC (`n01fl`) | OPLS `test1/dc1` | `3 fs HMR` | `3.946` | `3.785` | `+4.08%` |
+| EPYC (`n01fl`) | T4L water (AMBER14sb) | `2 fs` | `8.511` | `8.144` | `+4.31%` |
+| EPYC (`n01fl`) | T4L water (AMBER14sb) | `3 fs HMR` | `10.125` | `9.594` | `+5.24%` |
+| EPYC (`n01fl`) | T4L protein (AMBER14sb) | `2 fs` | `14.400` | `13.815` | `+4.06%` |
+| EPYC (`n01fl`) | T4L protein (AMBER14sb) | `3 fs HMR` | `15.432` | `15.176` | `+1.66%` |
+
+Because `mixed` is at most `+11.35%` faster across all tested systems and node classes (below the `15%` opt-in threshold), `nb_precision double` remains the default everywhere.
