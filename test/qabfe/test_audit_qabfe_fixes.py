@@ -571,7 +571,7 @@ def test_aud040_and_aud041_4fs_ramping_hmr_qatoms_and_modules_source(tmp_path: P
         ("eq2.inp", "1.0", "25"),
         ("eq3.inp", "2.0", "25"),
         ("eq4.inp", "2.0", "25"),
-        ("eq5.inp", "4.0", "12"),
+        ("eq5.inp", "2.0", "25"),
     ):
         txt = (eq_in / fname).read_text()
         assert f"stepsize                  {exp_dt}" in txt
@@ -595,6 +595,6 @@ def test_aud040_and_aud041_4fs_ramping_hmr_qatoms_and_modules_source(tmp_path: P
     ).run()
     neq_eq_in = Path(neq_m["legs"]["water"]["water_coupled_eq"]["dir"]) / "inputfiles"
     assert "stepsize                  1.0" in (neq_eq_in / "eq2.inp").read_text()
-    assert "stepsize                  4.0" in (neq_eq_in / "eq5.inp").read_text()
-    assert "non_bond                  12" in (neq_eq_in / "eq5.inp").read_text()
+    assert "stepsize                  2.0" in (neq_eq_in / "eq5.inp").read_text()
+    assert "non_bond                  25" in (neq_eq_in / "eq5.inp").read_text()
     assert "hmr_qatoms                on" in (neq_eq_in / "eq5.inp").read_text()

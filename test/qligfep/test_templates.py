@@ -504,15 +504,17 @@ class TestEquilibrationConfigs:
             ("1fs", 0.0, 1.0),
             ("2fs", 0.0, 2.0),
             ("3fs", 2.5, 3.0),
-            ("4fs", 3.024, 4.0),
+            ("4fs", 3.024, 2.0),
         ],
     )
     def test_eq5_bath_coupling_is_10fs_for_all_timesteps(self, timestep, hmr_mass, expected_dt):
-        """Regression for #50: eq5 must use bath_coupling=10.0 fs (dt/tau_T < 0.5, never 1.0)."""
+        """Regression for #50 & WP-09e: eq5 uses dt=2.0 for 4fs and bath_coupling=10.0 fs."""
         from QligFEP.templates.equilibration import EQ5_3FS_PARAMS, EQ5_4FS_PARAMS
 
         assert EQ5_3FS_PARAMS["bath_coupling"] == 10.0
         assert EQ5_4FS_PARAMS["bath_coupling"] == 10.0
+        assert EQ5_4FS_PARAMS["stepsize"] == 2.0
+        assert EQ5_4FS_PARAMS["interval_non_bond"] == 25
 
         configs = get_equilibration_configs(timestep, shell_radius=25, hmr_mass=hmr_mass)
         eq5 = configs[4]

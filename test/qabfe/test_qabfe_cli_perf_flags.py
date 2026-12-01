@@ -93,9 +93,13 @@ def test_qabfe_cli_eq_4fs_hmr_cpu_opt_and_15_elec_windows(tmp_path: Path, cli_mo
     assert len(md_inps) == 15
     kv = _kv_map(md_inps[0].read_text())
     assert kv["stepsize"] == "4.0"
-    assert kv["bath_coupling"] == "10.0"
+    assert kv["thermostat"] == "csvr"
+    assert kv["bath_coupling"] == "100.0"
     assert kv["constrain_hydrogens"] == "on"
-    assert kv["excluded_thermostat"] == "none"
+    assert kv["excluded_thermostat"] == "separate"
+    assert kv["verlet_skin"] == "1.5"
+    assert kv["lincs_tol"] == "0.0001"
+    assert "random_seed" in kv
     assert kv["hmr_mass"] == "3.024"
     assert kv["hmr_qatoms"] == "on"
     assert kv["fast_nonbond"] == "on"
@@ -122,10 +126,10 @@ def test_qabfe_cli_eq_4fs_hmr_cpu_opt_and_15_elec_windows(tmp_path: Path, cli_mo
     assert "excluded_thermostat" not in eq3
 
     eq5 = _kv_map((out / "water" / "1.elec" / "inputfiles" / "eq5.inp").read_text())
-    assert eq5["stepsize"] == "4.0"
+    assert eq5["stepsize"] == "2.0"
     assert eq5["bath_coupling"] == "10.0"
-    assert eq5["non_bond"] == "12"
-    assert eq5["excluded_thermostat"] == "none"
+    assert eq5["non_bond"] == "25"
+    assert "excluded_thermostat" not in eq5
 
 
 def test_qabfe_cli_eq_fast_nonbond_off_control(tmp_path: Path, cli_mod):
@@ -196,10 +200,10 @@ def test_qabfe_cli_neq_4fs_hmr_and_cpu_opt(tmp_path: Path, cli_mod):
     assert eq2["non_bond"] == "25"
     assert "excluded_thermostat" not in eq2
     eq5 = _kv_map((eq_dir / "inputfiles" / "eq5.inp").read_text())
-    assert eq5["stepsize"] == "4.0"
+    assert eq5["stepsize"] == "2.0"
     assert eq5["bath_coupling"] == "10.0"
-    assert eq5["non_bond"] == "12"
-    assert eq5["excluded_thermostat"] == "none"
+    assert eq5["non_bond"] == "25"
+    assert "excluded_thermostat" not in eq5
 
 
 def test_qabfe_cli_rejects_negative_hmr_mass(tmp_path: Path, cli_mod):
