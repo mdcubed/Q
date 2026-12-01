@@ -1,0 +1,89 @@
+*---- QligFEP provenance -------------------------------------------------------
+* Generated : by QligFEP 2.1.0, git 70c11830e28d (uncommitted changes)
+* Generator : scripts/build_opc3_fragments.py
+* Date      : 2026-12-01, 14:55:20 UTC
+* ForceField: openff-3.0.0-rc1.offxml
+* OFFXML_SHA256: e9fc46e05019ee03514529931494f2079eccb436becfd0f5b164f35f8f6f5c62
+* Toolkit   : 0.19.0
+* Interchange: 0.5.5
+* NAGL      : 0.6.1
+* NAGL_Model: none (LibraryCharges only for water/ions)
+*--------------------------------------------------------------------------------
+{HOH} !OPC3 water (openff-3.0.0-rc1.offxml)
+    [info]
+        solvent 1
+        density 0.0335
+    [atoms]
+         1 O       OW         -0.895170
+         2 H1      HW          0.447585
+         3 H2      HW          0.447585
+    [bonds]
+       O    H1
+       O    H2
+       H1   H2 !for SETTLE/SHAKE
+*--------------------------------------------------------------------------------
+{CWT} !Co-alchemical counter-water (OPC3 geometry, openff-3.0.0-rc1.offxml); no `solvent 1` flag so qprep treats it as solute
+    [atoms]
+         1 O       OW         -0.895170
+         2 H1      HW          0.447585
+         3 H2      HW          0.447585
+    [bonds]
+       O    H1
+       O    H2
+       H1   H2 !for SETTLE/SHAKE
+    [charge_groups]
+        O  H1  H2
+*--------------------------------------------------------------------------------
+{LIT}            !charge:  1.00 || Li+ OPC3 monovalent ion (openff-3.0.0-rc1.offxml)
+    [atoms]
+         1 LIT    LIT        1.000000
+    [charge_groups]
+        LIT
+*--------------------------------------------------------------------------------
+{SOD}            !charge:  1.00 || Na+ OPC3 monovalent ion (openff-3.0.0-rc1.offxml)
+    [atoms]
+         1 SOD    SOD        1.000000
+    [charge_groups]
+        SOD
+*--------------------------------------------------------------------------------
+{POT}            !charge:  1.00 || K+ OPC3 monovalent ion (openff-3.0.0-rc1.offxml)
+    [atoms]
+         1 POT    POT        1.000000
+    [charge_groups]
+        POT
+*--------------------------------------------------------------------------------
+{RUB}            !charge:  1.00 || Rb+ OPC3 monovalent ion (openff-3.0.0-rc1.offxml)
+    [atoms]
+         1 RUB    RUB        1.000000
+    [charge_groups]
+        RUB
+*--------------------------------------------------------------------------------
+{CES}            !charge:  1.00 || Cs+ OPC3 monovalent ion (openff-3.0.0-rc1.offxml)
+    [atoms]
+         1 CES    CES        1.000000
+    [charge_groups]
+        CES
+*--------------------------------------------------------------------------------
+{FLU}            !charge: -1.00 || F- OPC3 monovalent ion (openff-3.0.0-rc1.offxml)
+    [atoms]
+         1 FLU    FLU       -1.000000
+    [charge_groups]
+        FLU
+*--------------------------------------------------------------------------------
+{CHL}            !charge: -1.00 || Cl- OPC3 monovalent ion (openff-3.0.0-rc1.offxml)
+    [atoms]
+         1 CHL    CHL       -1.000000
+    [charge_groups]
+        CHL
+*--------------------------------------------------------------------------------
+{BRM}            !charge: -1.00 || Br- OPC3 monovalent ion (openff-3.0.0-rc1.offxml)
+    [atoms]
+         1 BRM    BRM       -1.000000
+    [charge_groups]
+        BRM
+*--------------------------------------------------------------------------------
+{IOD}            !charge: -1.00 || I- OPC3 monovalent ion (openff-3.0.0-rc1.offxml)
+    [atoms]
+         1 IOD    IOD       -1.000000
+    [charge_groups]
+        IOD
