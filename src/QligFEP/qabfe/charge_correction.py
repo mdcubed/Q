@@ -467,13 +467,15 @@ def write_cwt_parameters(
             f"{h_type:<13}{h_r_star:>10.1f}{0.0:>11.1f}{h_eps:>11.1f}{h_r_star:>11.1f}{h_eps / 2.0:>11.1f}{h_m_s:>11s}",
             f"{'DUM':<13}{0.0:>10.1f}{0.0:>11.1f}{0.0:>11.1f}{0.0:>11.1f}{0.0:>11.1f}{1.0080:>11.4f}",
         ]
-        fep_ion_line = (
-            f"{ion_type:<10}{r_star:<10.4f}{eps:<10.7f}{'0':<10}{'0':<10}"
-            f"{r_star:<10.4f}{eps / 2.0:<10.7f}{mass:<10.4f}"
+        def _fmt_fep_cols(cols: list[str]) -> str:
+            return "".join(f"{v:<10s}" if len(v) < 10 else f"{v} " for v in cols)
+
+        fep_ion_line = _fmt_fep_cols(
+            [ion_type, f"{r_star:.4f}", f"{eps:.7f}", "0", "0", f"{r_star:.4f}", f"{eps / 2.0:.7f}", f"{mass:.4f}"]
         )
         fep_water_lines = [
-            f"{o_type:<10}{o_r_s:<10s}{o_e_s:<10s}{'0':<10}{'0':<10}{o_r_s:<10s}{o_e2_s:<10s}{o_m_s:<10s}",
-            f"{h_type:<10}{h_r_s:<10s}{h_e_s:<10s}{'0':<10}{'0':<10}{h_r_s:<10s}{h_e2_s:<10s}{h_m_s:<10s}",
+            _fmt_fep_cols([o_type, o_r_s, o_e_s, "0", "0", o_r_s, o_e2_s, o_m_s]),
+            _fmt_fep_cols([h_type, h_r_s, h_e_s, "0", "0", h_r_s, h_e2_s, h_m_s]),
         ]
     else:
         ion_type = ion_param.q_name

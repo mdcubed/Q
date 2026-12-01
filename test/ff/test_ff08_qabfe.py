@@ -23,7 +23,7 @@ from QligFEP.forcefields import (
     get_forcefield,
     get_water_model,
 )
-from QligFEP.forcefields.parity import _check_qprep_missing, find_q_binary
+from QligFEP.forcefields.parity import _check_qprep_missing, find_q_binary, read_q_topology
 from QligFEP.gui import has_dash
 from QligFEP.gui.services import qabfe_service
 from QligFEP.gui.tabs import qabfe_tab
@@ -47,6 +47,22 @@ FF_DIR = ROOT / "src" / "QligFEP" / "FF"
 T4L_PDB = DATA_DIR / "t4l_181l_amber.pdb"
 T4L_CENTER = (27.002, 5.996, 4.245)
 
+OPENFF_PYTHON = Path(
+    os.environ.get(
+        "OPENFF_PYTHON",
+        "/opt/homebrew/Cellar/micromamba/2.9.0/envs/openff_q/bin/python",
+    )
+)
+
+
+def _has_openff() -> bool:
+    try:
+        import openff.toolkit  # noqa: F401
+
+        return True
+    except ImportError:
+        return OPENFF_PYTHON.is_file()
+
 
 def _has_q6() -> bool:
     try:
@@ -58,6 +74,54 @@ def _has_q6() -> bool:
 
 
 q6_required = pytest.mark.skipif(not _has_q6(), reason="qprep and qdyn binaries not found")
+openff_required = pytest.mark.skipif(
+    not _has_openff(),
+    reason="openff.toolkit not available in current python or openff_q env",
+)
+
+
+def _prepare_openff_ligands(out_dir: Path, offxml: str) -> None:
+    """Parameterize benzene and benzylammonium PDBs with ``smirnoff_q``."""
+    script = f"""
+import os
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+from pathlib import Path
+from rdkit import Chem
+from rdkit.Chem import AllChem
+from openff.toolkit import Molecule
+from QligFEP.forcefields.smirnoff_q import build_q_parameter_set, write_lib, write_pdb, write_prm
+
+data_dir = Path({str(DATA_DIR)!r})
+out_dir = Path({str(out_dir)!r})
+out_dir.mkdir(parents=True, exist_ok=True)
+for name, smi in (
+    ("benzene", "c1ccccc1"),
+    ("benzylammonium", "[NH3+]Cc1ccccc1"),
+):
+    pdb_mol = Chem.MolFromPDBFile(str(data_dir / f"{{name}}.pdb"), removeHs=False)
+    assert pdb_mol is not None, f"Failed to read {{name}}.pdb"
+    tmpl = Chem.AddHs(Chem.MolFromSmiles(smi))
+    rd_mol = AllChem.AssignBondOrdersFromTemplate(tmpl, pdb_mol)
+    off_mol = Molecule.from_rdkit(rd_mol, allow_undefined_stereo=False)
+    off_mol.name = name
+    ps = build_q_parameter_set(off_mol, forcefield={offxml!r}, residue_name="LIG", ligand_name=name)
+    write_lib(ps, out_dir / f"{{name}}.lib")
+    write_prm(ps, out_dir / f"{{name}}.prm")
+    write_pdb(ps, out_dir / f"{{name}}.pdb")
+"""
+    py_exe = sys.executable
+    try:
+        import openff.toolkit  # noqa: F401
+    except ImportError:
+        py_exe = str(OPENFF_PYTHON)
+
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT / "src") + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env.setdefault("MPLCONFIGDIR", str(out_dir / ".mplconfig"))
+    res = subprocess.run([py_exe, "-c", script], env=env, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"OpenFF ligand prep failed:\nstdout:\n{res.stdout}\nstderr:\n{res.stderr}")
 
 
 def _parse_cwt_lib_atoms(lib_text: str) -> list[tuple[str, str, float]]:
@@ -449,28 +513,36 @@ def test_gui_qabfe_ff_dropdown_uses_registry_status_and_no_dash_in_service():
 # ---------------------------------------------------------------------------
 
 
-@q6_required
-def test_qabfe_off230_t4l_benzene_eq_neq_and_benzylammonium_coion_10_steps(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def _run_qabfe_openff_t4l_suite(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    forcefield: str,
+    lig_dir: Path,
+    expected_eps_water: float,
+    expected_offxml_sha256: str,
+) -> None:
+    """Shared E2E helper: T4L benzene (eq + NEQ) and +1 benzylammonium (co-ion CWT)."""
+    spec = get_forcefield(forcefield)
+    wm = get_water_model(spec.water_model)
     qdyn = find_q_binary("qdyn")
     q_bin_dir = qdyn.parent
-    prot_pdb, apo_wat_pdb = _prepare_t4l_inputs(tmp_path / "t4l_prep", "OFF230_ff14SB", monkeypatch)
+    prot_pdb, apo_wat_pdb = _prepare_t4l_inputs(tmp_path / "t4l_prep", forcefield, monkeypatch)
     # Place benzylammonium at a clash-free pose inside the T4L 25 A sphere (min protein dist 2.52 A)
-    bza_pdb = _translate_pdb(DATA_DIR / "benzylammonium.pdb", tmp_path / "benzylammonium_pose.pdb", (4.0, -10.0, 8.0))
+    bza_pdb = _translate_pdb(lig_dir / "benzylammonium.pdb", tmp_path / "benzylammonium_pose.pdb", (4.0, -10.0, 8.0))
     bza_wat_pdb = _filter_clashing_waters(apo_wat_pdb, bza_pdb, tmp_path / "water_bza.pdb")
 
     # (a) T4L + benzene Equilibrium ABFE (10 steps per leg, solvate 1 HOH)
     eq_benz_dir = tmp_path / "eq_benzene"
     cfg_eq_benz = QABFEConfig(
-        ligand_pdb=DATA_DIR / "benzene.pdb",
-        ligand_lib=DATA_DIR / "benzene.lib",
-        ligand_prm=DATA_DIR / "benzene.prm",
+        ligand_pdb=lig_dir / "benzene.pdb",
+        ligand_lib=lig_dir / "benzene.lib",
+        ligand_prm=lig_dir / "benzene.prm",
         protein_pdb=prot_pdb,
         water_pdb=None,
         out_dir=eq_benz_dir,
         mode="abfe",
-        forcefield="OFF230_ff14SB",
+        forcefield=forcefield,
         charge_mode="none",
         sphere_radius=25.0,
         center=T4L_CENTER,
@@ -489,9 +561,14 @@ def test_qabfe_off230_t4l_benzene_eq_neq_and_benzylammonium_coion_10_steps(
     cfg_eq_benz.interval_trajectory = 10
     manifest_eq_benz = QABFESetup(cfg_eq_benz).run()
 
-    assert manifest_eq_benz["forcefield_id"] == "OFF230_ff14SB"
-    assert manifest_eq_benz["eps_water"] == pytest.approx(80.0)
-    assert manifest_eq_benz["offxml_sha256"] == "65b926cf38ae4bc2f6f9cac907c3cadba154cc84988dd10ab2c3895aaf2dd995"
+    assert manifest_eq_benz["forcefield_id"] == forcefield
+    assert manifest_eq_benz["eps_water"] == pytest.approx(expected_eps_water)
+    assert manifest_eq_benz["offxml_sha256"] == expected_offxml_sha256
+    disk_manifest_eq = json.loads((eq_benz_dir / "run_manifest.json").read_text(encoding="utf-8"))
+    assert disk_manifest_eq["forcefield_id"] == forcefield
+    assert disk_manifest_eq["eps_water"] == pytest.approx(expected_eps_water)
+    assert disk_manifest_eq["offxml_sha256"] == expected_offxml_sha256
+
     for qp_out in eq_benz_dir.rglob("qprep.out"):
         txt = qp_out.read_text(encoding="utf-8", errors="replace")
         assert "Topology successfully generated" in txt
@@ -499,6 +576,10 @@ def test_qabfe_off230_t4l_benzene_eq_neq_and_benzylammonium_coion_10_steps(
 
     for leg_stage in ("water/1.elec", "complex/1.restr"):
         stage_in = eq_benz_dir / leg_stage / "inputfiles"
+        leg_top = read_q_topology(stage_in / "dualtop.top")
+        assert leg_top.natoms > leg_top.natoms_solute
+        assert float(leg_top.charges[leg_top.natoms_solute]) == pytest.approx(wm.q_O, abs=1e-4)
+
         run_d = eq_benz_dir / leg_stage / "test_10steps"
         run_d.mkdir(parents=True)
         for f in stage_in.glob("*.inp"):
@@ -513,14 +594,14 @@ def test_qabfe_off230_t4l_benzene_eq_neq_and_benzylammonium_coion_10_steps(
     # (b) T4L + benzene NEQ ABFE (10 steps per leg: eq_prod + forward switch)
     neq_benz_dir = tmp_path / "neq_benzene"
     cfg_neq_benz = QNEQABFEConfig(
-        ligand_pdb=DATA_DIR / "benzene.pdb",
-        ligand_lib=DATA_DIR / "benzene.lib",
-        ligand_prm=DATA_DIR / "benzene.prm",
+        ligand_pdb=lig_dir / "benzene.pdb",
+        ligand_lib=lig_dir / "benzene.lib",
+        ligand_prm=lig_dir / "benzene.prm",
         protein_pdb=prot_pdb,
         water_pdb=None,
         out_dir=neq_benz_dir,
         mode="abfe",
-        forcefield="OFF230_ff14SB",
+        forcefield=forcefield,
         charge_mode="none",
         sphere_radius=25.0,
         center=T4L_CENTER,
@@ -541,7 +622,14 @@ def test_qabfe_off230_t4l_benzene_eq_neq_and_benzylammonium_coion_10_steps(
     cfg_neq_benz.interval_energy = 5
     cfg_neq_benz.interval_trajectory = 10
     manifest_neq_benz = QNEQABFESetup(cfg_neq_benz).run()
-    assert manifest_neq_benz["forcefield_id"] == "OFF230_ff14SB"
+    assert manifest_neq_benz["forcefield_id"] == forcefield
+    assert manifest_neq_benz["eps_water"] == pytest.approx(expected_eps_water)
+    assert manifest_neq_benz["offxml_sha256"] == expected_offxml_sha256
+    disk_manifest_neq = json.loads((neq_benz_dir / "run_manifest.json").read_text(encoding="utf-8"))
+    assert disk_manifest_neq["forcefield_id"] == forcefield
+    assert disk_manifest_neq["eps_water"] == pytest.approx(expected_eps_water)
+    assert disk_manifest_neq["offxml_sha256"] == expected_offxml_sha256
+
     for qp_out in neq_benz_dir.rglob("qprep.out"):
         txt = qp_out.read_text(encoding="utf-8", errors="replace")
         assert "Topology successfully generated" in txt
@@ -576,13 +664,13 @@ def test_qabfe_off230_t4l_benzene_eq_neq_and_benzylammonium_coion_10_steps(
     eq_bza_dir = tmp_path / "eq_benzylammonium"
     cfg_eq_bza = QABFEConfig(
         ligand_pdb=bza_pdb,
-        ligand_lib=DATA_DIR / "benzylammonium.lib",
-        ligand_prm=DATA_DIR / "benzylammonium.prm",
+        ligand_lib=lig_dir / "benzylammonium.lib",
+        ligand_prm=lig_dir / "benzylammonium.prm",
         protein_pdb=prot_pdb,
         water_pdb=bza_wat_pdb,
         out_dir=eq_bza_dir,
         mode="abfe",
-        forcefield="OFF230_ff14SB",
+        forcefield=forcefield,
         charge_mode="coion",
         sphere_radius=25.0,
         center=T4L_CENTER,
@@ -602,8 +690,17 @@ def test_qabfe_off230_t4l_benzene_eq_neq_and_benzylammonium_coion_10_steps(
     manifest_eq_bza = QABFESetup(cfg_eq_bza).run()
     assert manifest_eq_bza["charge_mode"] == "coion"
     assert manifest_eq_bza["ligand_charge"] == pytest.approx(1.0, abs=1e-4)
+    assert manifest_eq_bza["forcefield_id"] == forcefield
+    assert manifest_eq_bza["eps_water"] == pytest.approx(expected_eps_water)
+    assert manifest_eq_bza["offxml_sha256"] == expected_offxml_sha256
     assert "complex_coion_water" in manifest_eq_bza
     assert "water_coion_r_ion_A" in manifest_eq_bza
+
+    disk_manifest_bza = json.loads((eq_bza_dir / "run_manifest.json").read_text(encoding="utf-8"))
+    assert disk_manifest_bza["forcefield_id"] == forcefield
+    assert disk_manifest_bza["eps_water"] == pytest.approx(expected_eps_water)
+    assert disk_manifest_bza["offxml_sha256"] == expected_offxml_sha256
+
     for qp_out in eq_bza_dir.rglob("qprep.out"):
         txt = qp_out.read_text(encoding="utf-8", errors="replace")
         assert "Topology successfully generated" in txt
@@ -611,7 +708,11 @@ def test_qabfe_off230_t4l_benzene_eq_neq_and_benzylammonium_coion_10_steps(
 
     for leg_stage in ("water/1.elec", "complex/2.elec"):
         stage_in = eq_bza_dir / leg_stage / "inputfiles"
-        assert "CWT_NA" in (stage_in / "FEP1.fep").read_text(encoding="utf-8")
+        fep_txt = (stage_in / "FEP1.fep").read_text(encoding="utf-8")
+        assert "CWT_NA" in fep_txt
+        assert f"born_dielectric           {expected_eps_water:.2f}" in (stage_in / "md_1000_0000.inp").read_text(
+            encoding="utf-8"
+        )
         run_d = eq_bza_dir / leg_stage / "test_10steps"
         run_d.mkdir(parents=True)
         for f in stage_in.glob("*.inp"):
@@ -622,3 +723,37 @@ def test_qabfe_off230_t4l_benzene_eq_neq_and_benzylammonium_coion_10_steps(
             _run_qdyn_inp(run_d, qdyn, f"eq{idx_eq}.inp")
         _run_qdyn_inp(run_d, qdyn, "md_1000_0000.inp")
         assert (run_d / "md_1000_0000.en").is_file()
+
+
+@q6_required
+def test_qabfe_off230_t4l_benzene_eq_neq_and_benzylammonium_coion_10_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _run_qabfe_openff_t4l_suite(
+        tmp_path,
+        monkeypatch,
+        forcefield="OFF230_ff14SB",
+        lig_dir=DATA_DIR,
+        expected_eps_water=80.0,
+        expected_offxml_sha256="65b926cf38ae4bc2f6f9cac907c3cadba154cc84988dd10ab2c3895aaf2dd995",
+    )
+
+
+@q6_required
+@openff_required
+def test_qabfe_off300rc1_t4l_benzene_eq_neq_and_benzylammonium_coion_10_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """T4L benzene (eq + NEQ) and +1 benzylammonium (OPC3 CWT, eps_water=78.4) on OFF300rc1."""
+    spec = get_forcefield("OFF300rc1")
+    assert spec.ligand_offxml == "openff_unconstrained-3.0.0-rc1.offxml"
+    lig_dir = tmp_path / "rosemary_ligs"
+    _prepare_openff_ligands(lig_dir, offxml=spec.ligand_offxml)
+    _run_qabfe_openff_t4l_suite(
+        tmp_path,
+        monkeypatch,
+        forcefield="OFF300rc1",
+        lig_dir=lig_dir,
+        expected_eps_water=78.4,
+        expected_offxml_sha256="576d670323deb7c9d5c00a6ff0b98c2fcf433ef6aaf2411b6087ea337cad960d",
+    )

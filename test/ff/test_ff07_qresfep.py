@@ -17,8 +17,8 @@ import numpy as np
 import pytest
 
 from QligFEP.CLI import qprep_cli
-from QligFEP.forcefields import registry
-from QligFEP.forcefields.parity import _check_qprep_missing, find_q_binary, read_en_records
+from QligFEP.forcefields import get_water_model, registry
+from QligFEP.forcefields.parity import _check_qprep_missing, find_q_binary, read_en_records, read_q_topology
 from QligFEP.forcefields.registry import ForceFieldSpec, default_forcefield, get_forcefield, list_forcefields
 from QligFEP.gui.services import qresfep_service
 from QligFEP.gui.tabs.qresfep_tab import build_qresfep_tab
@@ -26,6 +26,7 @@ from QligFEP.pdb_utils import read_pdb_to_dataframe
 from QligFEP.pipeline import qresfep_setup
 from QligFEP.qresfep import QRESFEP_FORCE_FIELD, MutationError, QresFEP
 from QligFEP.resfep_setup import residue_center
+from QligFEP.settings import settings as q_settings
 from QligFEP.settings.settings import BIN, CLUSTER_DICT
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -480,20 +481,22 @@ def _run_short_qdyn_stage(inp_dir: Path, stage_idx: int) -> None:
     assert np.all(np.isfinite(records["total"]))
 
 
-@qprep_qdyn_required
-@pytest.mark.parametrize(
-    "mutation,pos,kind,expected_ions",
-    [
-        ("LEU39ALA", 39, "ala_scan", 0),
-        ("TYR25PHE", 25, "non_ala", 0),
-        ("LYS43ALA", 43, "charge_changing", 2),
-    ],
-)
-def test_t4l_off230_ff14sb_both_legs_qprep_and_10step_qdyn(
-    tmp_path: Path, monkeypatch, mutation: str, pos: int, kind: str, expected_ions: int
-):
-    """Set up T4L Ala-scan, non-Ala, and charge-changing mutations with OFF230_ff14SB in both legs."""
+def _run_t4l_openff_qresfep_both_legs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ff_id: str,
+    mutation: str,
+    pos: int,
+    kind: str,
+    expected_ions: int,
+) -> None:
+    """Shared E2E helper: T4L mutation in protein & tripeptide legs with qprep + 10-step qdyn."""
     assert QPREP_BIN is not None
+    spec = get_forcefield(ff_id)
+    wm = get_water_model(spec.water_model)
+
+    monkeypatch.setitem(q_settings.CONFIGS, "QPREP", str(QPREP_BIN))
+    monkeypatch.setitem(q_settings.CONFIGS, "BIN", str(QPREP_BIN.parent))
     ilf_cfg = dict(CLUSTER_DICT["ILF_SERIAL"])
     ilf_cfg["QPREP"] = str(QPREP_BIN)
     monkeypatch.setitem(CLUSTER_DICT, "ILF_SERIAL", ilf_cfg)
@@ -517,7 +520,7 @@ def test_t4l_off230_ff14sb_both_legs_qprep_and_10step_qdyn(
         sys.argv = [
             "qprep_prot",
             "-i", "t4l.pdb",
-            "-FF", "OFF230_ff14SB",
+            "-FF", ff_id,
             "-r", "25",
             "-sp", "2.5",
             "-sbc", "0",
@@ -540,7 +543,7 @@ def test_t4l_off230_ff14sb_both_legs_qprep_and_10step_qdyn(
             mutation=mutation,
             chain="A",
             system=leg,
-            force_field="OFF230_ff14SB",
+            force_field=ff_id,
             cluster="ILF_SERIAL",
             windows=3,
             sampling="linear",
@@ -559,20 +562,62 @@ def test_t4l_off230_ff14sb_both_legs_qprep_and_10step_qdyn(
         assert _check_qprep_missing(qprep_out) == ()
         assert "ERROR" not in qprep_out
 
-        merged_prm = (inp_dir / "OFF230_ff14SB_merged.prm").read_text()
+        merged_prm = (inp_dir / f"{ff_id}_merged.prm").read_text()
         assert "coulomb_constant               332.0637" in merged_prm
         assert "scale_14                       0.833333" in merged_prm
+
+        top = read_q_topology(inp_dir / "dualtop.top")
+        assert top.natoms > top.natoms_solute
+        assert float(top.charges[top.natoms_solute]) == pytest.approx(wm.q_O, abs=1e-4)
+        assert float(top.charges[top.natoms_solute + 1]) == pytest.approx(wm.q_H, abs=1e-4)
 
         if leg == "tripeptide":
             complex_txt = (inp_dir / "complex.pdb").read_text()
             assert run.counter_ions == expected_ions
+            chl_res = spec.ion_names["Cl-"]
             if expected_ions:
-                assert "CHL CHL" in complex_txt
+                assert f"{chl_res} {chl_res}" in complex_txt
                 assert "[wall_restraints]" in (inp_dir / "eq1.inp").read_text()
             else:
-                assert "CHL CHL" not in complex_txt
+                assert f"{chl_res} {chl_res}" not in complex_txt
 
         for stage_idx in (1, 2):
             fep_txt = (inp_dir / f"FEP{stage_idx}.fep").read_text()
             assert "DUM" in fep_txt
             _run_short_qdyn_stage(inp_dir, stage_idx)
+
+
+@qprep_qdyn_required
+@pytest.mark.parametrize(
+    "mutation,pos,kind,expected_ions",
+    [
+        ("LEU39ALA", 39, "ala_scan", 0),
+        ("TYR25PHE", 25, "non_ala", 0),
+        ("LYS43ALA", 43, "charge_changing", 2),
+    ],
+)
+def test_t4l_off230_ff14sb_both_legs_qprep_and_10step_qdyn(
+    tmp_path: Path, monkeypatch, mutation: str, pos: int, kind: str, expected_ions: int
+):
+    """Set up T4L Ala-scan, non-Ala, and charge-changing mutations with OFF230_ff14SB in both legs."""
+    _run_t4l_openff_qresfep_both_legs(
+        tmp_path, monkeypatch, "OFF230_ff14SB", mutation, pos, kind, expected_ions
+    )
+
+
+@qprep_qdyn_required
+@pytest.mark.parametrize(
+    "mutation,pos,kind,expected_ions",
+    [
+        ("LEU39ALA", 39, "ala_scan", 0),
+        ("TYR25PHE", 25, "non_ala", 0),
+        ("LYS43ALA", 43, "charge_changing", 2),
+    ],
+)
+def test_t4l_off300rc1_both_legs_qprep_and_10step_qdyn(
+    tmp_path: Path, monkeypatch, mutation: str, pos: int, kind: str, expected_ions: int
+):
+    """Set up T4L Ala-scan, non-Ala, and charge-changing mutations with OFF300rc1 (+ OPC3) in both legs."""
+    _run_t4l_openff_qresfep_both_legs(
+        tmp_path, monkeypatch, "OFF300rc1", mutation, pos, kind, expected_ions
+    )
