@@ -192,6 +192,7 @@ module md
   integer                   :: itrj_cycle, iene_cycle
   integer                   :: itemp_cycle, iout_cycle
   logical                   :: force_rms
+  logical                   :: energy_final = .false.
   logical                   :: foreign_hamiltonian_evaluation = .false.
   !*Petra Wennerstrom added 2001-10-23
   integer                   :: ivolume_cycle
@@ -1827,9 +1828,9 @@ end subroutine close_input_files
 subroutine close_output_files
     close (3)
     if ( itrj_cycle .gt. 0 ) close (10)
-    if ( iene_cycle .gt. 0 ) close (11)
+    if ( iene_cycle .gt. 0 .or. energy_final ) close (11)
     if ( n_foreign_lambda .gt. 0 ) close (17)
-    if ( nrstr_boresch .gt. 0 .and. iene_cycle .gt. 0 ) close (18)
+    if ( nrstr_boresch .gt. 0 .and. (iene_cycle .gt. 0 .or. energy_final) ) close (18)
     if ( neq_abfe_active .and. neq_work_unit > 0 ) then
       write(neq_work_unit, '(a,1x,es24.16)') '# FINAL_WORK', neq_work_total
       flush(neq_work_unit)
@@ -1850,14 +1851,14 @@ subroutine open_files
     open (unit=3, file=xfin_file, status='unknown', form='unformatted', action='write', err=3)
 
     ! --> energy output file (11)
-    if ( iene_cycle .gt. 0 ) then
+    if ( iene_cycle .gt. 0 .or. energy_final ) then
       open (unit=11, file=ene_file, status='unknown', form='unformatted', action='write', err=11)
     end if
     if ( n_foreign_lambda .gt. 0 ) then
       open(unit=17, file=trim(ene_file)//'.fhe', status='replace', form='formatted', &
            action='write', err=17)
     end if
-    if ( nrstr_boresch .gt. 0 .and. iene_cycle .gt. 0 ) then
+    if ( nrstr_boresch .gt. 0 .and. (iene_cycle .gt. 0 .or. energy_final) ) then
       open(unit=18, file=trim(ene_file)//'.boresch', status='replace', form='formatted', &
            action='write', err=18)
     end if
@@ -2048,7 +2049,7 @@ subroutine get_fep
         if(wpol_born) call die('charge-changing nonlinear softcore requires charge_correction off')
         if(.not. perstate_born) call die('charge-changing nonlinear softcore requires perstate_born_correction on')
       end if
-      if(iene_cycle > 0 .and. n_foreign_lambda == 0 .and. .not. neq_abfe_active) then
+      if((iene_cycle > 0 .or. energy_final) .and. n_foreign_lambda == 0 .and. .not. neq_abfe_active) then
         call die('nonlinear softcore production energy output requires [foreign_lambdas] direct-H targets')
       end if
       if(n_foreign_lambda > 0) then
@@ -3038,6 +3039,8 @@ subroutine init_nodes
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast iout_cycle')
   call MPI_Bcast(iene_cycle, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast iene_cycle')
+  call MPI_Bcast(energy_final, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast energy_final')
   call MPI_Bcast(thermostat, len(thermostat), MPI_CHARACTER, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast thermostat')
 
@@ -4354,6 +4357,7 @@ logical function initialize()
       iout_cycle = iout_cycle_default
       itemp_cycle = iout_cycle_default
       iene_cycle = 0 !no energy
+      energy_final = .false.
       itrj_cycle = 0 !no trajectory
 
       ivolume_cycle = ivolume_cycle_default
@@ -4373,6 +4377,7 @@ logical function initialize()
         itemp_cycle = iout_cycle_default
       end if
       yes = prm_get_integer_by_key('energy', iene_cycle, 0)
+      yes = prm_get_logical_by_key('energy_final', energy_final, .false.)
       yes = prm_get_integer_by_key('trajectory', itrj_cycle, 0)
 
       if( constant_pressure ) then
@@ -4413,7 +4418,10 @@ logical function initialize()
       write (*,89) iene_cycle
     else
       iene_cycle = -999999999 !no energy
-      write(*,'(a)') 'No energy file written.'
+      if(.not. energy_final) write(*,'(a)') 'No energy file written.'
+    end if
+    if(energy_final) then
+      write(*,'(a)') 'Final-step energy record enabled (energy_final).'
     end if
     if( constant_pressure ) then
       write(*,83) ivolume_cycle
@@ -4490,20 +4498,20 @@ logical function initialize()
 90    format ('Trajectory file    = ',a)
 
       if(.not. prm_get_string_by_key('energy', ene_file)) then
-        if(iene_cycle > 0) then
+        if(iene_cycle > 0 .or. energy_final) then
           write(*,'(a)') '>>> ERROR: Energy file name required to write energies!'
           initialize = .false.
         end if
       else
 
-        if(iene_cycle < 0) then
+        if(iene_cycle < 0 .and. .not. energy_final) then
 
           write(*,'(a)') '>>> ERROR: Energy file given but no energy interval'
 
           initialize=.false.
 
         end if
-        if(iene_cycle > 0) write (*,94) trim(ene_file)
+        if(iene_cycle > 0 .or. energy_final) write (*,94) trim(ene_file)
       end if
 94    format ('Energy output file = ',a)
 
@@ -8133,6 +8141,11 @@ if (neq_abfe_active) then
 end if
 call pot_energy
 lrf_mts_active = .false.
+if (energy_final) then
+  if (n_foreign_lambda > 0) call write_foreign_hamiltonians
+  if (nodeid .eq. 0 .and. nrstr_boresch .gt. 0) call write_boresch_log
+  if (nodeid .eq. 0) call put_ene(11, EQ, OFFD)
+end if
 if (nodeid .eq. 0) then
   write(*,*)
   call write_out
