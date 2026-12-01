@@ -141,7 +141,7 @@ contains
     integer, intent(in)         :: nbpp_pair
     integer(tiny), intent(in)   :: iac(:)
     type(iac_type), intent(in)  :: iaclib(:)
-    real(sp), intent(in)        :: crg(:)
+    real(dp), intent(in)        :: crg(:)
     real(dp), intent(in)        :: el14_scale
     logical, intent(in)         :: mixed_prec
     integer, intent(in), optional :: vdw_rule
@@ -224,7 +224,7 @@ contains
     integer, intent(in)         :: nbpw_pair
     integer(tiny), intent(in)   :: iac(:)
     type(iac_type), intent(in)  :: iaclib(:)
-    real(sp), intent(in)        :: crg(:)
+    real(dp), intent(in)        :: crg(:)
     logical, intent(in)         :: mixed_prec
     integer, intent(in), optional :: vdw_rule
 
@@ -302,7 +302,7 @@ contains
     integer(tiny), intent(in)   :: iac(:)
     type(iac_type), intent(in)  :: iaclib(:)
     integer, intent(in)         :: ljcod(:,:)
-    real(sp), intent(in)        :: crg_ow, crg_hw
+    real(dp), intent(in)        :: crg_ow, crg_hw
     integer, intent(in), optional :: vdw_rule
 
     integer :: nmols, m, ip, k, cap, iac_ow, ilj, rule
@@ -380,7 +380,7 @@ contains
     logical, intent(in)         :: excl(:)
     integer(tiny), intent(in)   :: iqatom(:)
     integer(ai), intent(in)     :: iwhich_cgp(:)
-    real(sp), intent(in)        :: crg(:)
+    real(dp), intent(in)        :: crg(:)
 
     integer :: i, k
 

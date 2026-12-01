@@ -73,7 +73,7 @@ module md
   ! --- water topology
   ! atoms of water, total water molecules, excluded water molecules
   integer                   :: nwat
-  real(4)                   :: crg_ow, crg_hw, mu_w
+  real(8)                   :: crg_ow, crg_hw, mu_w
 
 
   !-----------------------------------------------------------------------------
@@ -2581,9 +2581,9 @@ subroutine init_nodes
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast hmr_qatoms')
 
   ! water parameters: crg_ow, crg_hw (used by nonbond_ww)
-  call MPI_Bcast(crg_ow, 1, MPI_REAL4, 0, MPI_COMM_WORLD, ierr)
+  call MPI_Bcast(crg_ow, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast crg_ow')
-  call MPI_Bcast(crg_hw, 1, MPI_REAL4, 0, MPI_COMM_WORLD, ierr)
+  call MPI_Bcast(crg_hw, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast crg_hw')
 
   ! cutoffs: Rcpp, Rcww, Rcpw, Rcq, RcLRF (used by pair list generating functions)
@@ -2816,7 +2816,7 @@ subroutine init_nodes
   ! Bcast iac, crg and cgpatom
   call MPI_Bcast(iac, natom, MPI_INTEGER2, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast iac')
-  call MPI_Bcast(crg, natom, MPI_REAL, 0, MPI_COMM_WORLD, ierr)
+  call MPI_Bcast(crg, natom, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast crg')
   call MPI_Bcast(cgpatom, natom, MPI_INTEGER4, 0, MPI_COMM_WORLD, ierr) !(AI)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast cgpatom')
@@ -2994,7 +2994,7 @@ subroutine init_nodes
       if (ierr .ne. 0) call die('init_nodes/MPI_Bcast q_decouple_group')
       call MPI_Bcast(qiac, size(qiac), MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
       if (ierr .ne. 0) call die('init_nodes/MPI_Bcast qiac')
-      call MPI_Bcast(qcrg, size(qcrg), MPI_REAL4, 0, MPI_COMM_WORLD, ierr)
+      call MPI_Bcast(qcrg, size(qcrg), MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
       if (ierr .ne. 0) call die('init_nodes/MPI_Bcast qcrg')
     end if
 
@@ -17071,7 +17071,7 @@ subroutine nonbond_qw_3atom
   real(8)                           :: V_a1,V_b1, V_a2, V_b2, V_a3, V_b3,r6_1_sc,r6_2_sc,r6_3_sc,r6_1_hc,r6_2_hc,r6_3_hc
   real(8), save                     :: a1(2), b1(2), a2(2), b2(2), a3(2), b3(2)
   integer, save                     :: iac1, iac2, iac3
-  real, save                        :: crg1, crg2, crg3
+  real(8), save                     :: crg1, crg2, crg3
   ! global variables used:
   !  iqseq, iac, crg, x, nstates, qvdw_flag, iaclib, qiac, qavdw, qbvdw, qcrg, el14_scale, EQ, d, nat_solute
 
@@ -17203,7 +17203,7 @@ subroutine nonbond_qw_3atom_box
   real(8)                           :: boxshiftx, boxshifty, boxshiftz, dx, dy, dz
   real(8), save                     :: a1(2), b1(2), a2(2), b2(2), a3(2), b3(2)
   integer, save                     :: iac1, iac2, iac3
-  real, save                        :: crg1, crg2, crg3
+  real(8), save                     :: crg1, crg2, crg3
   ! global variables used:
   !  iqseq, iac, crg, x, nstates, qvdw_flag, iaclib, qiac, qavdw, qbvdw, qcrg, el14_scale, EQ, d, nat_solute
 
@@ -19631,7 +19631,7 @@ subroutine prep_sim
     select case (solvent_type)
       case (SOLVENT_SPC, SOLVENT_3ATOM)
         crg_ow = crg(nat_solute+1)
-        crg_hw = -crg_ow/2.0
+        crg_hw = -crg_ow/2.0_8
       case(SOLVENT_GENERAL)
         !add appropriate code here
         call die('Topology contains mixed or non-3-atomic solvent. This feature is not implemented yet.')
