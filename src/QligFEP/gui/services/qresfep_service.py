@@ -26,7 +26,7 @@ import plotly.io as pio
 from plotly.subplots import make_subplots
 from scipy.stats import kendalltau, pearsonr, spearmanr
 
-from QligFEP.forcefields.registry import default_forcefield, list_forcefields
+from QligFEP.forcefields.registry import default_forcefield, get_forcefield, list_forcefields
 from QligFEP.gui.cache import ProjectCache
 from QligFEP.gui.components.mol_viewer import build_mol_viewer_spec
 from QligFEP.gui.tabs.cluster_tab import get_all_profiles
@@ -34,6 +34,15 @@ from QligFEP.resfep_protocols import DEFAULT_PRODUCTION_STEPS
 
 QRESFEP_FORCE_FIELDS = list_forcefields("qresfep")
 QRESFEP_FORCE_FIELD = default_forcefield("qresfep")
+
+
+def qresfep_forcefield_options() -> List[Dict[str, str]]:
+    """Return dropdown options for QresFEP force fields, including registry status."""
+    options = []  # type: List[Dict[str, str]]
+    for ff_id in list_forcefields("qresfep"):
+        spec = get_forcefield(ff_id)
+        options.append({"label": f"{ff_id} ({spec.status})", "value": ff_id})
+    return options
 QRESFEP_PROTOCOLS: Dict[str, Dict[str, Any]] = {
     "qresfep2": {
         "windows": 50,
@@ -726,8 +735,13 @@ def validate_qresfep_setup_plan(
     if not mut_tokens:
         errors.append("Specify at least one mutation (e.g. LEU39ALA or use Alanine Scan).")
 
-    if force_field not in QRESFEP_FORCE_FIELDS:
-        errors.append(f"Unsupported force field {force_field!r}; expected one of {QRESFEP_FORCE_FIELDS}.")
+    supported_ffs = list_forcefields("qresfep")
+    try:
+        ff_spec = get_forcefield(force_field)
+    except FileNotFoundError:
+        ff_spec = None
+    if ff_spec is None or "qresfep" not in ff_spec.supports:
+        errors.append(f"Unsupported force field {force_field!r}; expected one of {supported_ffs}.")
 
     all_clusters = get_all_profiles(user_path=user_clusters_path)
     if cluster not in all_clusters:
@@ -2414,6 +2428,7 @@ __all__ = [
     "DIVERGING_SCALE",
     "QRESFEP_FORCE_FIELD",
     "QRESFEP_FORCE_FIELDS",
+    "qresfep_forcefield_options",
     "QRESFEP_GRADE_COLORS",
     "QRESFEP_PROTOCOLS",
     "build_ddg_bar_figure",

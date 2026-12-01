@@ -77,6 +77,7 @@ from ..services.qresfep_service import (
     get_qresfep_protocol_defaults,
     load_qresfep_project,
     parse_pdb_residues,
+    qresfep_forcefield_options,
     qresfep_row_flags,
     validate_qresfep_setup_plan,
 )
@@ -1530,7 +1531,7 @@ def _build_qresfep_mode_a(
                         "Protein force field for both legs.",
                         dcc.Dropdown(
                             id="qresfep-ff",
-                            options=[{"label": f, "value": f} for f in QRESFEP_FORCE_FIELDS],
+                            options=qresfep_forcefield_options(),
                             value=pf_ff,
                             clearable=False,
                         ),
