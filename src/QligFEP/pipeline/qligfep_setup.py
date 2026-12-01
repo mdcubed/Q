@@ -27,8 +27,10 @@ import shutil
 import subprocess
 import sys
 
+from QligFEP.forcefields.registry import default_forcefield, list_forcefields
+
 STAGES = ('align', 'convert', 'sphere', 'ligands', 'network', 'fep')
-FORCE_FIELDS = ('AMBER14sb', 'OPLS2015', 'OPLS2005', 'OPLSAAM', 'CHARMM36')
+FORCE_FIELDS = list_forcefields('qligfep')
 JOB_FILES = ('qligfep_setup.slurm',)
 # --neq: the NEQ2 protocol of the tutorials (5 forward + 5 reverse 100 ps switches per replicate)
 NEQ_ARGS = ['--neq', '--neq-reps', '5', '--neq-steps', '50000', '--neq-eq-steps', '1000',
@@ -75,8 +77,8 @@ def parser():
     p.add_argument('--out', type=Path, required=True, help='output directory (created; see --overwrite)')
     p.add_argument('--slurm', action='store_true', help='write <out>/qligfep_setup.slurm and submit it instead of running here')
     g = p.add_argument_group('system')
-    g.add_argument('--ff', default='AMBER14sb', choices=FORCE_FIELDS,
-                   help='protein/lipid/water force field (default: AMBER14sb = ff14SB + Lipid21 all-atom POPC + TIP3P)')
+    g.add_argument('--ff', default=default_forcefield('qligfep'), choices=FORCE_FIELDS,
+                   help=f"protein/lipid/water force field (default: {default_forcefield('qligfep')} = ff14SB + Lipid21 all-atom POPC + TIP3P)")
     g.add_argument('--radius', type=float, default=25.0, help='simulation sphere radius in Å (default: 25)')
     g.add_argument('--water-radius', type=float, default=None,
                    help='simulation sphere radius in Å for the water leg (neutral edges only; defaults to --radius)')
@@ -780,7 +782,7 @@ def lj_to_geometric(prm):
     reads the same columns as `A1 A2 B1 A3 B2&3` with E = A_i A_j / r^12 - B_i B_j / r^6, so unconverted
     ligands get almost no repulsion. For a self pair, eps[(2R*/r)^12 - 2(2R*/r)^6] gives
     A = sqrt(eps) (2R*)^6 and B = sqrt(2 eps) (2R*)^3 (checked: OPLS CT sigma 3.5, eps 0.066 -> 944.52/22.03,
-    as atom type C135 in OPLSAAM.prm).
+    as atom type C135 in geometric OPLS .prm files).
     """
     import math
     original = prm.with_name(prm.name + '.rstar_eps')

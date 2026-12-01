@@ -140,7 +140,7 @@ def add_charge_groups(lib):
     """Write a [charge_groups] block into a ligand .lib that has none: one group per heavy atom
     with its hydrogens, the heavy atom first (the switch atom). Returns the number of groups.
 
-    Without it qprep makes the whole ligand one charge group. Under switch_atoms on (OPLSAAM)
+    Without it qprep makes the whole ligand one charge group. Under switch_atoms on
     the solute-solute cutoff is then decided by one ligand atom, so a residue in contact with the
     far end of the ligand drops out of the pair list, slides in without vdW repulsion and blows
     up at the list update that brings the pair back (the S242A holo eq5 crashes on Ser159).
@@ -259,8 +259,11 @@ def setup(args):
     runner.note('{} mutation(s) {} in chain {}; force field {}; {}'.format(
         len(names), ' '.join(names), args.chain, args.ff,
         'holo/apo/tripeptide legs (ligand {})'.format(args.ligands) if holo else 'protein/tripeptide legs'))
-    if args.ligand_params == 'ffld' and args.ff != 'OPLSAAM':
-        raise ValueError('--ligand-params ffld gives OPLS parameters; use it with --ff OPLSAAM')
+    from QligFEP.forcefields.registry import default_forcefield, get_forcefield
+    if args.ligand_params == 'ffld' and get_forcefield(args.ff).vdw_rule != 'geometric':
+        raise ValueError(
+            f"--ligand-params ffld gives OPLS parameters; use it with --ff {default_forcefield('qresfep')}"
+        )
     source = os.path.abspath(args.system_q or args.system)
     anchors = check_residues(source, args.chain, mutations, runner)
 
@@ -379,6 +382,7 @@ def setup(args):
 # ------------------------------------------------------------------------------------- main
 
 def parse_args(argv=None):
+    from QligFEP.forcefields.registry import default_forcefield, list_forcefields
     from QligFEP.resfep_protocols import RESFEP_PROTOCOLS, apply_protocol
     from QligFEP.settings.settings import CLUSTER_DICT
     p = argparse.ArgumentParser(
@@ -399,11 +403,13 @@ def parse_args(argv=None):
     g.add_argument('--out', help='output folder')
     g.add_argument('--overwrite', action='store_true', help='replace an existing output folder')
     f = p.add_argument_group('force field')
-    f.add_argument('--ff', default='OPLSAAM', choices=('OPLSAAM', 'AMBER14sb'),
-                   help='OPLSAAM (the QresFEP-2 force field, default) or AMBER14sb (the ligand-FEP force field)')
+    default_ff = default_forcefield('qresfep')
+    qresfep_ffs = list_forcefields('qresfep')
+    f.add_argument('--ff', default=default_ff, choices=qresfep_ffs,
+                   help=f'protein force field ({", ".join(qresfep_ffs)}; default: {default_ff})')
     f.add_argument('--ligand-params', default='openff', choices=('openff', 'ffld'),
                    help='ligand parameters: openff (qligfep_setup, OpenFF/NAGL) or ffld (OPLS_2005 '
-                        'from Schrodinger ffld_server; OPLSAAM only)')
+                        f'from Schrodinger ffld_server; {default_ff} only)')
     s = p.add_argument_group('sphere and protocol (setup_resFEP)')
     s.add_argument('--radius', type=float, default=25.0, help='sphere radius, A (default 25)')
     s.add_argument('--center', type=float, nargs=3, metavar=('X', 'Y', 'Z'),

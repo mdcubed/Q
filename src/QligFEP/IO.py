@@ -23,7 +23,10 @@ except ImportError:
 
     logger = logging.getLogger(__name__)
 
+from .forcefields.registry import default_forcefield, get_forcefield
 from .settings.settings import CONFIGS, FF_DIR
+
+_DEFAULT_FF = default_forcefield()
 
 qfep_error_regex = re.compile(r"ERROR:")
 
@@ -187,7 +190,7 @@ def run_qprep(
     qprep_path: str,
     input_file: str = "qprep.inp",
     output_file: str = "qprep.out",
-    ff_name: str = "AMBER14sb",
+    ff_name: str = _DEFAULT_FF,
     allow_fractional_charge: bool = False,
 ) -> subprocess.CompletedProcess:
     """Run qprep and check for errors.
@@ -220,8 +223,8 @@ charged_res = {"HIS": {"HD1": "HID", "HE2": "HIE"}, "GLU": {"HE2": "GLH"}, "ASP"
 
 def get_force_field_paths(force_field: str):
     """Return the paths to the .lib and .prm files for the given force field. Inputs can
-    either be Path-like objects or strings, as for QligFEP-implemented forcefields (AMBER14sb,
-    CHARMM36, OPLS2005, OPLS2015, OPLSAAM).
+    either be Path-like objects or strings for any registered force field in
+    ``QligFEP.forcefields.registry``.
 
     Args:
         force_field: Either a string with the name of the force field or a Path-like object
@@ -233,29 +236,21 @@ def get_force_field_paths(force_field: str):
     Returns:
         tuple: A tuple containing the paths to the .lib and .prm files.
     """
-    _available = ["AMBER14sb", "CHARMM36", "OPLS2005", "OPLS2015", "OPLSAAM"]
-    if force_field in _available:
-        lib_file = CONFIGS["FF_DIR"] + "/" + force_field + ".lib"
-        prm_file = CONFIGS["FF_DIR"] + "/" + force_field + ".prm"
-    else:
-        ff_path_obj = Path(force_field)
-        extensions = [".lib", ".prm"]
-        for ext in extensions:
-            if not ff_path_obj.with_suffix(ext).exists():
-                logger.error(
-                    "If passing a Path-like object, both .lib and .prm files must be present in the same directory."
-                )
-                raise FileNotFoundError(f"Could not find the {ext} file for the force field: {ff_path_obj}")
-        lib_file = str(ff_path_obj.with_suffix(".lib").resolve().absolute())
-        prm_file = str(ff_path_obj.with_suffix(".prm").resolve().absolute())
-    return lib_file, prm_file
+    try:
+        spec = get_forcefield(force_field)
+    except FileNotFoundError:
+        logger.error(
+            "If passing a Path-like object, both .lib and .prm files must be present in the same directory."
+        )
+        raise
+    return str(spec.lib), str(spec.prm)
 
 
-def parse_lib(force_field: str = "AMBER14sb") -> dict:
+def parse_lib(force_field: str = _DEFAULT_FF) -> dict:
     """Parse a Q force field .lib file into a dict of residue entries.
 
     Args:
-        force_field: Force field name (e.g., 'AMBER14sb') or path to .lib file.
+        force_field: Force field name (registered in the FF registry) or path to .lib file.
 
     Returns:
         Dict mapping residue names to their entries. Each entry has:
@@ -303,7 +298,7 @@ def parse_lib(force_field: str = "AMBER14sb") -> dict:
     return residues
 
 
-def parse_prm_options(force_field: str = "AMBER14sb") -> dict[str, str]:
+def parse_prm_options(force_field: str = _DEFAULT_FF) -> dict[str, str]:
     """Parse the ``[options]`` section of a Q force-field parameter file."""
     _, prm_path = get_force_field_paths(force_field)
     options = {}
@@ -323,7 +318,7 @@ def parse_prm_options(force_field: str = "AMBER14sb") -> dict[str, str]:
     return options
 
 
-def lookup_residue(query: str, force_field: str = "AMBER14sb"):
+def lookup_residue(query: str, force_field: str = _DEFAULT_FF):
     """Look up residue(s) in a Q force field .lib file. Prints matching entries.
 
     Usage from CLI:
@@ -332,7 +327,7 @@ def lookup_residue(query: str, force_field: str = "AMBER14sb"):
 
     Args:
         query: Residue name or partial name to search for (case-insensitive).
-        force_field: Force field name. Default: AMBER14sb.
+        force_field: Force field name. Defaults to the registry default.
     """
     residues = parse_lib(force_field)
     query_upper = query.upper()

@@ -2,10 +2,13 @@
 
 import argparse
 
+from ..forcefields.registry import default_forcefield, list_forcefields
 from ..settings.settings import CLUSTER_DICT
 
 
 def parse_arguments(program: str, argv: list[str] | None = None) -> argparse.Namespace:
+    default_ff = default_forcefield("qligfep")
+    available_ffs = ", ".join(list_forcefields("qligfep"))
     if program == "QligFEP":
         parser = argparse.ArgumentParser(
             prog="QligFEP",
@@ -22,7 +25,7 @@ def parse_arguments(program: str, argv: list[str] | None = None) -> argparse.Nam
                 "Generate all FEP files for the directory you're working on, according to the "
                 "edges input in the json_map file. This includes creating directories for both "
                 "water and protein system. Submitting the FEP calculations to the cluster is up to the user. "
-                "A minimal example of usage: setupFEP -FF OPLS2015 -c KEBNE -S sigmoidal -r 25 -l 0.5 -w 100"
+                f"A minimal example of usage: setupFEP -FF {default_ff} -c KEBNE -S sigmoidal -r 25 -l 0.5 -w 100"
             ),
         )
     parser.add_argument(
@@ -30,11 +33,11 @@ def parse_arguments(program: str, argv: list[str] | None = None) -> argparse.Nam
         "--forcefield",
         dest="FF",
         required=True,
-        default="AMBER14sb",
+        default=default_ff,
         help=(
             "Protein forcefield to be used. Valid inputs: existing path to a forcefield file without the extensions"
             "(either .lib, .prm, or Path without the extensions will work) or one of the following: "
-            "OPLS2005, OPLS2015, OPLSAAM, AMBER14sb, CHARMM36. Defaults to AMBER14sb."
+            f"{available_ffs}. Defaults to {default_ff}."
         ),
     )
     if program == "QligFEP":

@@ -18,6 +18,7 @@ import re
 import sys
 from pathlib import Path
 
+from ..forcefields.registry import default_forcefield, get_forcefield
 from ..logger import logger
 from ..pdb_utils import (
     nest_pdb,
@@ -27,14 +28,11 @@ from ..pdb_utils import (
 )
 from .aa_atom_rename import rename_mapping
 
-# Monatomic ions: PDB/source residue name -> AMBER14sb library name.
-# In AMBER14sb the atom name equals the residue name for every monatomic ion.
+# Monatomic ions: PDB/source residue name -> AMBER library name from the registry.
+# In Q's AMBER library the atom name equals the residue name for every monatomic ion.
 ION_RENAME = {
-    "MG": "MAG",
-    "ZN": "ZIN",
-    "NA": "SOD",
-    "CL": "CHL",
-    "CA": "CAL",
+    symbol.rstrip("+-0123456789").upper(): q_name
+    for symbol, q_name in get_forcefield(default_forcefield("qprep")).ion_names.items()
 }
 
 # Protein amino acids whose backbone nitrogen carries an amide proton. Proline
@@ -172,9 +170,9 @@ def _rename_atoms(npdb_i, renames):
 
 
 def normalize_protonated_carboxylate(npdb_i, resname):
-    """Normalize protonated Asp/Glu atom identities to the AMBER14sb convention.
+    """Normalize protonated Asp/Glu atom identities to the AMBER library convention.
 
-    AMBER14sb bonds GLH HE2 to OE2 and ASH HD2 to OD2. Some preparation
+    Q's AMBER library bonds GLH HE2 to OE2 and ASH HD2 to OD2. Some preparation
     programs use the opposite oxygen numbering, or rename only the acidic
     hydrogen. Geometry identifies the hydroxyl oxygen: when the proton is next
     to oxygen 1, exchange the two oxygen *names* and normalize the hydrogen name
@@ -226,7 +224,7 @@ def normalize_protonated_carboxylate(npdb_i, resname):
     if nearest_oxygen == oxygen1:
         renames.update({oxygen1: oxygen2, oxygen2: oxygen1})
         residue_id = lines_by_name[hydrogen_name][0][21:27].strip()
-        logger.info(f"{resname} {residue_id}: exchanged {oxygen1}/{oxygen2} to match AMBER14sb")
+        logger.info(f"{resname} {residue_id}: exchanged {oxygen1}/{oxygen2} to match {default_forcefield('qprep')}")
     return _rename_atoms(npdb_i, renames)
 
 
@@ -255,20 +253,20 @@ def normalize_neutral_arginine_geometry(npdb_i):
         return npdb_i
     if assignment_is_bonded(opposite):
         residue_id = lines_by_name["NH1"][21:27].strip()
-        logger.info(f"ARN {residue_id}: exchanged NH1/NH2 to match AMBER14sb")
+        logger.info(f"ARN {residue_id}: exchanged NH1/NH2 to match {default_forcefield('qprep')}")
         return _rename_atoms(npdb_i, {"NH1": "NH2", "NH2": "NH1"})
 
     distances = ", ".join(
         f"{hydrogen}-{nitrogen}={math.dist(xyz[hydrogen], xyz[nitrogen]):.3f} A"
         for hydrogen, nitrogen in expected
     )
-    raise ValueError(f"ARN terminal-hydrogen assignment is inconsistent with AMBER14sb ({distances})")
+    raise ValueError(f"ARN terminal-hydrogen assignment is inconsistent with {default_forcefield('qprep')} ({distances})")
 
 
 def _normalize_arn_before_nesting(pdb_lines):
     """Normalize ARN terminal nitrogens/hydrogens before duplicate names split a residue.
 
-    The neutral AMBER14sb ARN convention calls the two-hydrogen nitrogen NH1
+    The neutral AMBER ARN convention calls the two-hydrogen nitrogen NH1
     (HH11/HH12) and the one-hydrogen nitrogen NH2 (HH21). Source files may use
     the opposite nitrogen numbering or duplicate HH21 names. Geometry and the
     proton count determine the identities without moving coordinates.
@@ -407,7 +405,7 @@ def validate_backbone_amide_geometry(npdb_i, resname):
 
 
 def normalize_neutral_lysine_hydrogens(npdb_i, resname):
-    """Normalize neutral lysine NZ hydrogens to AMBER14sb HZ2/HZ3 names."""
+    """Normalize neutral lysine NZ hydrogens to AMBER library HZ2/HZ3 names."""
     if resname != "LYN":
         return npdb_i
     present = {line[12:16].strip() for line in npdb_i}
@@ -441,7 +439,7 @@ def normalize_cterminal_oxygens(npdb_i, resname):
     renames = {}
 
     # Some Maestro exports use O for the carbonyl oxygen and O1 for a protonated terminal hydroxyl.
-    # AMBER14sb uses the charged C-terminal O/OXT form, so retain the oxygen coordinate as OXT
+    # Q's AMBER library uses the charged C-terminal O/OXT form, so retain the oxygen coordinate as OXT
     # and remove only its directly attached proton.
     if "O" in present and "OXT" not in present:
         extra_oxygens = present & {"O1", "O2", "OT1", "OT2", "OC1", "OC2"}
@@ -481,7 +479,7 @@ def _pdb_formal_charge(line):
 
 
 def infer_explicit_cysteine_thiolates(pdb_lines):
-    """Rename explicit CYS-S- residues to the AMBER14sb CYM state.
+    """Rename explicit CYS-S- residues to the AMBER library CYM state.
 
     Prepared structures may retain the generic CYS residue name while recording
     a deprotonated sulfur as HG-absent SG with formal charge ``1-``. Leaving that
@@ -515,7 +513,7 @@ def infer_explicit_cysteine_thiolates(pdb_lines):
             pdb_lines[index] = line[:17] + "CYM " + line[21:]
         chain, number, insertion = key
         residue_id = f"{chain or '-'}:{number.strip()}{insertion.strip()}"
-        logger.info(f"CYS {residue_id}: inferred AMBER14sb CYM from explicit SG(-1)/HG-absent state")
+        logger.info(f"CYS {residue_id}: inferred {default_forcefield('qprep')} CYM from explicit SG(-1)/HG-absent state")
     return pdb_lines
 
 
@@ -602,7 +600,7 @@ def fix_pdb(pdb_path: Path, rename_mapping=rename_mapping, out_name=None):
 
 def correct_neutral_arginine(npdb):
     """
-    Updates residue naming for ARN (neutral arginine - AMBER14sb) residues to ensure
+    Updates residue naming for ARN (neutral arginine in Q's AMBER library) residues to ensure
     compatibility.
 
     Will check for HH22 atom in ARN residues. If HH22 is found, it indicates that the

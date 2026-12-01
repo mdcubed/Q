@@ -25,8 +25,8 @@ def parse_arguments() -> argparse.Namespace:
             "The mutant residue must also be present as <MUT><POSITION>.pdb (e.g. ALA39.pdb), "
             "holding that residue alone, positioned on the wild-type backbone.\n\n"
             "A complete calculation needs both legs:\n"
-            "  qresfep -m LEU39ALA -mc A -S protein    -FF OPLSAAM -c SNELLIUS\n"
-            "  qresfep -m LEU39ALA -mc A -S tripeptide -FF OPLSAAM -c SNELLIUS"
+            f"  qresfep -m LEU39ALA -mc A -S protein    -FF {QRESFEP_FORCE_FIELD} -c SNELLIUS\n"
+            f"  qresfep -m LEU39ALA -mc A -S tripeptide -FF {QRESFEP_FORCE_FIELD} -c SNELLIUS"
         ),
     )
 

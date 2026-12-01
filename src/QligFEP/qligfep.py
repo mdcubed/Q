@@ -15,8 +15,9 @@ from sklearn.neighbors import NearestNeighbors
 
 from .CLI.utils import handle_cysbonds, parse_restraint_method
 from .counter_ions import minimize_coulomb_on_sphere
+from .forcefields import get_forcefield, get_water_model, list_forcefields
 from .functions import COG, overlapping_pairs
-from .IO import get_force_field_paths, get_lambdas as _shared_get_lambdas, qprep_error_check, replace, run_qprep
+from .IO import get_lambdas as _shared_get_lambdas, qprep_error_check, replace, run_qprep
 from .logger import logger
 from .pdb_utils import (
     calculate_distance,
@@ -49,13 +50,13 @@ from .templates.sections import (
 )
 
 WATER_ATOM_TYPES = {
-    "AMBER14sb": ("OW", "HW"),
-    "OPLS2015": ("OT", "HT"),
-    "CHARMM36": ("OT", "HT"),
+    ff_id: get_water_model(get_forcefield(ff_id).water_model).atom_types
+    for ff_id in list_forcefields("qligfep")
 }
 
-TIP3P_CHARGE_O = -0.834
-TIP3P_CHARGE_H = 0.417
+_DEFAULT_WATER_MODEL = get_water_model("TIP3P_JC")
+TIP3P_CHARGE_O = _DEFAULT_WATER_MODEL.q_O
+TIP3P_CHARGE_H = _DEFAULT_WATER_MODEL.q_H
 
 
 def zero_lj_atom_types(fep_vdw) -> set[str]:
@@ -118,9 +119,9 @@ def adjacent_state2_lambdas(lambda1: str, lambda2: str, lambdas: list[str]) -> l
 
 
 CHLORIDE_NAME = {
-    "AMBER14sb": "CHL",
-    "OPLS2015": "CLA",
-    "CHARMM36": "CLA",
+    ff_id: get_forcefield(ff_id).ion_names["Cl-"]
+    for ff_id in list_forcefields("qligfep")
+    if "Cl-" in get_forcefield(ff_id).ion_names
 }
 
 # Residue name for the co-alchemical counter-water. Must not be HOH, since
@@ -353,7 +354,9 @@ class QligFEP:
         self.lig1 = lig1
         self.lig2 = lig2
         self.FF = FF
-        self.lib_file, self.prm_file = get_force_field_paths(FF)
+        self._ff_spec = get_forcefield(FF)
+        self.lib_file, self.prm_file = str(self._ff_spec.lib), str(self._ff_spec.prm)
+        self._water_model = get_water_model(self._ff_spec.water_model)
         self.system = system
         self.rootdir = os.getcwd()
         self.cluster = cluster
@@ -515,7 +518,7 @@ class QligFEP:
                     cnt = 0
                     for i in [line[1], line[2]]:
                         cnt = cnt + 1
-                        if "AMBER14sb" in self.FF or "CHARMM36" in self.FF:
+                        if self._ff_spec.ligand2_type_rule == "prefix_X":
                             j = "X" + i
                         else:
                             match = re.match(r"([a-z]+)([0-9]+)", i, re.I)
@@ -897,27 +900,21 @@ class QligFEP:
         if self.charge_method != "ion_match":
             return 0
 
-        # Temporary: in the future let's have standard 2-letter code for ions and not
-        # these made up names for Q because it demands for 3-letter residue names...
-        CHLORIDE_NAME = {
-            "AMBER14sb": "CHL",
-            "OPLS2015": "CLA",
-            "CHARMM36": "CLA",
-        }
-        chloride = CHLORIDE_NAME.get(self.FF, "CLA")
+        chloride = self._ff_spec.ion_names.get("Cl-", "CLA")
+        sodium = self._ff_spec.ion_names.get("Na+", "SOD")
 
         if self.protein_charge is not None:
             water_charge = self.charge_lig1 + self.charge_lig2
             ions_charge = self.protein_charge - water_charge
             n_ions = abs(ions_charge)
-            self.ion_type = chloride if ions_charge < 0 else "SOD"
+            self.ion_type = chloride if ions_charge < 0 else sodium
             logger.info(
                 f"Matching protein leg charge {self.protein_charge}: "
                 f"placing {n_ions} {self.ion_type} ion(s)"
             )
         else:
             n_ions = abs(delta_q)
-            self.ion_type = chloride if delta_q > 0 else "SOD"
+            self.ion_type = chloride if delta_q > 0 else sodium
 
         self.n_counter_ions = n_ions
 
@@ -976,13 +973,10 @@ class QligFEP:
         if self.charge_method != "coalchemical_water":
             return 0
 
-        chloride = CHLORIDE_NAME.get(self.FF, "CLA")
-        if self.FF not in WATER_ATOM_TYPES:
-            raise ValueError(
-                f"coalchemical_water mode does not have water atom types defined for FF={self.FF}; "
-                f"supported FFs: {sorted(WATER_ATOM_TYPES)}"
-            )
-        water_o, water_h = WATER_ATOM_TYPES[self.FF]
+        chloride = self._ff_spec.ion_names.get("Cl-", "CLA")
+        sodium = self._ff_spec.ion_names.get("Na+", "SOD")
+        wm = self._water_model
+        water_o, water_h = wm.atom_types
         n_ions = abs(delta_q)
 
         # Choose state assignment that minimizes absolute system charge at each
@@ -993,14 +987,14 @@ class QligFEP:
             ion_real_charge = (self.charge_lig2 - self.charge_lig1) / n_ions
         else:
             ion_real_charge = (self.charge_lig1 - self.charge_lig2) / n_ions
-        self.ion_type = chloride if ion_real_charge < 0 else "SOD"
+        self.ion_type = chloride if ion_real_charge < 0 else sodium
         ion_real_charge = round(ion_real_charge)
 
         h_sc_real = "1" if self.softcore_method in {"gapsys", "beutler"} else "0"
         if ion_real_in_state1:
             o_qatom = {
                 "charge_s1": float(ion_real_charge),
-                "charge_s2": TIP3P_CHARGE_O,
+                "charge_s2": wm.q_O,
                 "type_s1": self.ion_type,
                 "type_s2": water_o,
                 "softcore_s1": "0",
@@ -1008,7 +1002,7 @@ class QligFEP:
             }
             h_qatom = {
                 "charge_s1": 0.0,
-                "charge_s2": TIP3P_CHARGE_H,
+                "charge_s2": wm.q_H,
                 "type_s1": "DUM",
                 "type_s2": water_h,
                 "softcore_s1": "0",
@@ -1016,7 +1010,7 @@ class QligFEP:
             }
         else:
             o_qatom = {
-                "charge_s1": TIP3P_CHARGE_O,
+                "charge_s1": wm.q_O,
                 "charge_s2": float(ion_real_charge),
                 "type_s1": water_o,
                 "type_s2": self.ion_type,
@@ -1024,7 +1018,7 @@ class QligFEP:
                 "softcore_s2": "0",
             }
             h_qatom = {
-                "charge_s1": TIP3P_CHARGE_H,
+                "charge_s1": wm.q_H,
                 "charge_s2": 0.0,
                 "type_s1": water_h,
                 "type_s2": "DUM",
@@ -1099,7 +1093,7 @@ class QligFEP:
                 o_serial = last_serial + 1 + i * 3
                 h1_serial = o_serial + 1
                 h2_serial = o_serial + 2
-                h1_pos, h2_pos = self._tip3p_hydrogen_positions(o_pos, placement_dir)
+                h1_pos, h2_pos = wm.hydrogen_positions(o_pos, placement_dir)
                 fh.write(_pdb_atom(o_serial, "O", resseq, o_pos, " O") + "\n")
                 fh.write(_pdb_atom(h1_serial, "H1", resseq, h1_pos, " H") + "\n")
                 fh.write(_pdb_atom(h2_serial, "H2", resseq, h2_pos, " H") + "\n")
@@ -1147,18 +1141,8 @@ class QligFEP:
 
     @staticmethod
     def _tip3p_hydrogen_positions(o_pos, direction):
-        """Compute the two H positions for a TIP3P water given the O and a
-        reference direction. TIP3P: O-H = 0.9572 A, H-O-H = 104.52 deg."""
-        bond_length = 0.9572
-        half_angle = np.radians(104.52 / 2.0)
-        z = direction / np.linalg.norm(direction)
-        perp = np.cross(z, [1, 0, 0])
-        if np.linalg.norm(perp) < 1e-6:
-            perp = np.cross(z, [0, 1, 0])
-        x = perp / np.linalg.norm(perp)
-        h1_dir = z * np.cos(half_angle) + x * np.sin(half_angle)
-        h2_dir = z * np.cos(half_angle) - x * np.sin(half_angle)
-        return o_pos + bond_length * h1_dir, o_pos + bond_length * h2_dir
+        """Compute the two H positions for a water molecule using the default WaterModel."""
+        return get_water_model("TIP3P_JC").hydrogen_positions(o_pos, direction)
 
     def _counter_water_direction(self, pdb_df, lig_cog):
         """Pick a placement direction for the counter-water that points away

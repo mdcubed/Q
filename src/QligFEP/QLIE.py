@@ -6,6 +6,7 @@ import glob
 from .IO import read_prm, replace, run_command, write_submitfile, merge_two_dicts
 from .pdb_utils import pdb_parse_in, pdb_parse_out
 
+from .forcefields.registry import list_forcefields
 from .functions import COG, euclidian_overlap
 from .settings.settings import CONFIGS, CLUSTER_DICT, TEMPERATURE, REPLICATES
 
@@ -403,7 +404,7 @@ if __name__ == "__main__":
     parser.add_argument('-f', '--forcefield',
                         dest = "forcefield",
                         required = True,
-                        choices = ['OPLS2015', 'OPLS2005'],
+                        choices = list(list_forcefields("qlie")),
                         help = "Forcefield to use.")
     
     parser.add_argument('-S', '--system',

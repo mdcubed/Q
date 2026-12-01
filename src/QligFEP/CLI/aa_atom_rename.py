@@ -1,9 +1,9 @@
 """Module containing dictionaries and functions to help handling non-default atom naming.
 
-Covers amino acids, DNA nucleotides (Maestro -> AMBER14sb), and ions.
+Covers amino acids, DNA nucleotides (Maestro -> AMBER/BSC1), and ions.
 """
 
-# Sugar hydrogen renaming shared across all DNA nucleotide types (Maestro -> AMBER14sb)
+# Sugar hydrogen renaming shared across all DNA nucleotide types (Maestro -> AMBER/BSC1)
 _DNA_SUGAR_RENAME = {
     "H5'1": "H5'",
     "H5'2": "H5''",
@@ -132,7 +132,7 @@ rename_mapping = {
         "2HG": "HG3",
         "1HG": "HG2",
     },
-    # DNA nucleotides: Maestro hydrogen naming -> AMBER14sb (BSC1)
+    # DNA nucleotides: Maestro hydrogen naming -> AMBER (BSC1)
     "DA": {
         **_DNA_SUGAR_RENAME,
         "HC8": "H8",

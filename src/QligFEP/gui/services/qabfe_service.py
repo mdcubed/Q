@@ -20,6 +20,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from scipy.stats import gaussian_kde, kendalltau, pearsonr, spearmanr
 
+from QligFEP.forcefields.registry import default_forcefield, list_forcefields
 from QligFEP.settings.settings import CLUSTER_DICT
 
 from ..cache import ProjectCache
@@ -29,8 +30,8 @@ from ..tabs.cluster_tab import get_all_profiles
 LOW_OVERLAP_THRESHOLD = 0.03
 COLLINEAR_MIN_ANGLE_DEG = 20.0
 _DEFAULT_APBS_BIN = "/projects/ilfgrid/apps/pymol/bin/apbs"
-QABFE_FORCE_FIELDS: Tuple[str, ...] = ("AMBER14sb", "OPLS2015", "OPLS2005", "OPLSAAM", "CHARMM36")
-QABFE_FORCE_FIELD: str = QABFE_FORCE_FIELDS[0]
+QABFE_FORCE_FIELDS: Tuple[str, ...] = list_forcefields("qabfe")
+QABFE_FORCE_FIELD: str = default_forcefield("qabfe")
 
 
 def _default_windows(n: int) -> List[float]:
