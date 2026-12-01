@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import shutil
 import struct
@@ -23,6 +24,7 @@ from QligFEP.pipeline.hrex_driver import (  # noqa: E402
     compute_metropolis_delta,
     count_round_trips,
     derive_segment_seed,
+    detect_nonlinear_fep,
     discover_window_inputs,
     expected_en_records,
     extract_final_en_energy,
@@ -329,6 +331,157 @@ def test_discover_window_inputs_sorts_by_lambda(tmp_path: Path):
 
     ordered = discover_window_inputs(tmp_path)
     assert [f.name for f in ordered] == ["md_1000_0000.inp", "md_0500_0500.inp", "md_0000_1000.inp"]
+
+
+def test_detect_nonlinear_fep_standard_vs_nonlinear(tmp_path: Path):
+    # Standard QligFEP .fep with [softcore] (lambda-independent) -> linear
+    std_fep = tmp_path / "std.fep"
+    std_fep.write_text(
+        MILD_BENZ_FEP
+        + "\n[softcore]\n1 0.0 20.0\n2 0.0 20.0\n",
+        encoding="utf-8",
+    )
+    assert detect_nonlinear_fep(std_fep) is False
+
+    # Explicit softcore_method standard with [softcore] -> linear
+    std_explicit = tmp_path / "std_explicit.fep"
+    std_explicit.write_text(
+        "[FEP]\nstates 2\nsoftcore_use_max_potential on\nsoftcore_method standard\n\n"
+        "[softcore]\n1 0.0 20.0\n",
+        encoding="utf-8",
+    )
+    assert detect_nonlinear_fep(std_explicit) is False
+
+    # Commented-out nonlinear softcore_method -> linear
+    commented = tmp_path / "commented.fep"
+    commented.write_text(
+        "[FEP]\nstates 2\n! softcore_method beutler\n# softcore_method gapsys\n\n"
+        "[softcore]\n1 0.0 20.0\n",
+        encoding="utf-8",
+    )
+    assert detect_nonlinear_fep(commented) is False
+
+    # Beutler / Gapsys (case-insensitive, with inline comments) -> nonlinear
+    for idx, line in enumerate(
+        (
+            "softcore_method beutler",
+            "SOFTCORE_METHOD BEUTLER ! inline comment",
+            "softcore_method gapsys",
+            "softcore_method Gapsys # inline comment",
+        )
+    ):
+        nl_fep = tmp_path / f"nl_{idx}.fep"
+        nl_fep.write_text(f"[fep]\nstates 2\n{line}\n\n[softcore]\n1 1 0\n", encoding="utf-8")
+        assert detect_nonlinear_fep(nl_fep) is True
+
+    # [lambda_scaling] section in .fep -> nonlinear
+    ls_fep = tmp_path / "ls.fep"
+    ls_fep.write_text("[FEP]\nstates 2\n\n[lambda_scaling]\nscaling_parameter 0.0\n", encoding="utf-8")
+    assert detect_nonlinear_fep(ls_fep) is True
+
+
+def test_run_hrex_standard_softcore_runs_without_warning(tmp_path: Path, caplog, monkeypatch):
+    import QligFEP.pipeline.hrex_driver as hd
+
+    fep_file = tmp_path / "FEP1.fep"
+    fep_file.write_text(
+        "[FEP]\nstates 2\nsoftcore_use_max_potential on\n\n"
+        "[atoms]\n1 1\n\n[softcore]\n1 0.0 20.0\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "dualtop.top").write_text("mock-top\n", encoding="utf-8")
+    p = MDParameters(
+        steps=20,
+        stepsize=2.0,
+        temperature=300.0,
+        bath_coupling=100.0,
+        thermostat="csvr",
+        topology="dualtop.top",
+        fep_file="FEP1.fep",
+        interval_energy=10,
+        energy_final=True,
+    )
+    (tmp_path / "md_1000_0000.inp").write_text(render_md_input(p, "1.000", "0.000", None, "a.re"))
+    (tmp_path / "md_0000_1000.inp").write_text(render_md_input(p, "0.000", "1.000", None, "b.re"))
+
+    def _fake_run_qdyn(qdyn_parts, inp_name, cwd, log_path):
+        lams = hd.extract_lambdas_from_inp(cwd / inp_name)
+        stem = Path(inp_name).stem
+        # steps=20, energy_interval=10, energy_final=True -> 2 records
+        _write_mock_en(cwd / f"{stem}.en", list(lams), [[-10.0, -11.0], [-10.1, -11.1]])
+        (cwd / f"{stem}.re").write_bytes(b"MOCK_RESTART")
+        log_path.write_text("terminated normally\n", encoding="utf-8")
+
+    monkeypatch.setattr(hd, "_run_qdyn", _fake_run_qdyn)
+
+    with caplog.at_level(logging.WARNING, logger="QligFEP.pipeline.hrex_driver"):
+        res = run_hrex(
+            HREXConfig(
+                workdir=tmp_path,
+                qdyn_cmd="mock_qdyn",
+                n_segments=2,
+                segment_steps=20,
+                energy_interval=10,
+                temperature=300.0,
+                measure_overhead=False,
+                max_workers=1,
+            )
+        )
+
+    assert res.energies_npz.is_file()
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+@pytest.mark.parametrize(
+    ("label", "fep_body", "extra_inp_section"),
+    [
+        ("beutler", "[FEP]\nstates 2\nsoftcore_method beutler\n\n[softcore]\n1 1 0\n", ""),
+        ("gapsys", "[FEP]\nstates 2\nsoftcore_method GAPSYS\n\n[softcore]\n1 1 0\n", ""),
+        ("fep_lambda_scaling", "[FEP]\nstates 2\n\n[lambda_scaling]\nscaling_parameter 0.0\n", ""),
+        (
+            "inp_lambda_scaling",
+            "[FEP]\nstates 2\n\n[softcore]\n1 0.0 20.0\n",
+            "\n[lambda_scaling]\nscaling_parameter 0.0\n",
+        ),
+    ],
+)
+def test_run_hrex_rejects_nonlinear_softcore_and_lambda_scaling(
+    tmp_path: Path, label: str, fep_body: str, extra_inp_section: str
+):
+    wdir = tmp_path / label
+    wdir.mkdir()
+    (wdir / "FEP1.fep").write_text(fep_body, encoding="utf-8")
+    p = MDParameters(
+        steps=20,
+        stepsize=2.0,
+        temperature=300.0,
+        bath_coupling=100.0,
+        thermostat="csvr",
+        topology="dualtop.top",
+        fep_file="FEP1.fep",
+        interval_energy=10,
+        energy_final=True,
+    )
+    (wdir / "md_1000_0000.inp").write_text(
+        render_md_input(p, "1.000", "0.000", None, "a.re") + extra_inp_section,
+        encoding="utf-8",
+    )
+    (wdir / "md_0000_1000.inp").write_text(
+        render_md_input(p, "0.000", "1.000", None, "b.re") + extra_inp_section,
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="nonlinear|lambda_scaling"):
+        run_hrex(
+            HREXConfig(
+                workdir=wdir,
+                qdyn_cmd="mock_qdyn",
+                n_segments=2,
+                segment_steps=20,
+                energy_interval=10,
+                temperature=300.0,
+                measure_overhead=False,
+            )
+        )
 
 
 def test_run_hrex_sh_syntax_and_placeholders():
