@@ -7679,6 +7679,11 @@ subroutine md_run
       (use_PBC .and. constant_pressure .and. ivolume_cycle > 0 .and. &
        mod(istep, ivolume_cycle) == 0 .and. istep > 0)
     call pot_energy(do_calc_energy)
+#ifdef Q_DEBUG_FORCES
+    if (istep == 0 .and. nodeid == 0) then
+      call dump_debug_forces('forces_step0.bin')
+    end if
+#endif
     neq_fused_step = .false.
 
     ! Direct target-H evaluations must happen here, before coordinates advance,
@@ -14513,6 +14518,65 @@ subroutine nonbon2_qw
 end subroutine nonbon2_qw
 
 !-----------------------------------------------------------------------
+
+subroutine nonbon2_qw_spc2
+  ! Vectorized 2-state Q-atom / SPC-water evaluator for standard softcore
+  ! under VDW_ARITHMETIC. Computes per-(iq, state) parameters in FP64 and
+  ! delegates the water loop to nb_fast::qw_spc2_kernel.
+  integer :: iq, istate, iLJO
+  integer, save :: iac_ow = 0, iac_hw = 0
+  real(8), save :: aO(2) = 0.0_8, bO(2) = 0.0_8, bH(2) = 0.0_8
+  real(8) :: aLJO, bLJO
+  real(8) :: c12_o(nqat, 2), c6_o(nqat, 2), sc_o(nqat, 2)
+  real(8) :: q_o(nqat, 2), q_h(nqat, 2), lam(2), eqw_el(2), eqw_vdw(2)
+
+  if (natom < nat_solute + 3 .or. nbqw_pair <= 0 .or. nqat <= 0) return
+  if (.not. qeff_ready) call update_qeff
+
+  if (iac_ow == 0) then
+    iac_ow = iac(nat_solute + 1)
+    iac_hw = iac(nat_solute + 2)
+    aO(1:2) = iaclib(iac_ow)%avdw(1:2)
+    bO(1:2) = iaclib(iac_ow)%bvdw(1:2)
+    bH(1:2) = iaclib(iac_hw)%bvdw(1:2)
+  end if
+
+  ! SOLVENT_SPC guarantees zero water-H LJ; guard defensively.
+  if (bH(1) /= 0.0_8 .or. bH(2) /= 0.0_8) then
+    call nonbon2_qw
+    return
+  end if
+
+  do iq = 1, nqat
+    iLJO = LJcod(iac_ow, iac(iqseq(iq)))
+    do istate = 1, 2
+      aLJO = qavdw(qiac(iq, istate), 1) + aO(iLJO)
+      bLJO = qbvdw(qiac(iq, istate), 1) * bO(iLJO)
+      aLJO = aLJO * aLJO
+      aLJO = aLJO * aLJO * aLJO
+      c12_o(iq, istate) = bLJO * aLJO * aLJO
+      c6_o(iq, istate)  = 2.0_8 * bLJO * aLJO
+      sc_o(iq, istate)  = sc_lookup(iq, iac_ow, istate)
+      q_o(iq, istate)   = crg_ow * qeff(iq, istate)
+      q_h(iq, istate)   = crg_hw * qeff(iq, istate)
+    end do
+  end do
+
+  lam(1) = EQ(1)%lambda
+  lam(2) = EQ(2)%lambda
+  eqw_el = 0.0_8
+  eqw_vdw = 0.0_8
+
+  call qw_spc2_kernel(nbqw_pair, nbqw, nqat, iqseq, x, d, nat3, &
+                      c12_o, c6_o, sc_o, q_o, q_h, lam, eqw_el, eqw_vdw)
+
+  EQ(1)%qw%el  = EQ(1)%qw%el  + eqw_el(1)
+  EQ(2)%qw%el  = EQ(2)%qw%el  + eqw_el(2)
+  EQ(1)%qw%vdw = EQ(1)%qw%vdw + eqw_vdw(1)
+  EQ(2)%qw%vdw = EQ(2)%qw%vdw + eqw_vdw(2)
+end subroutine nonbon2_qw_spc2
+
+!-----------------------------------------------------------------------
 subroutine ensure_qw_sc_tables
   ! Cache lambda-independent Q-water nonlinear pair parameters (3 sites x nqat x nstates).
   integer :: site, iq, istate, iaci, iLJW
@@ -18936,6 +19000,8 @@ subroutine pot_energy_nonbonds(calc_energy)
           end if
           if(lambda_dependent_softcore()) then
             call nonbon2_qw_softcore
+          elseif(fast_nonbond .and. solvent_type == SOLVENT_SPC .and. qvdw_flag .and. nstates == 2) then
+            call nonbon2_qw_spc2
           else
             call nonbon2_qw !no SPC-specific optimized routines here
           end if
@@ -22237,5 +22303,16 @@ subroutine neq_abfe_step_work(step_idx)
   neq_lam_vdw   = saved_lam_vdw
 end subroutine neq_abfe_step_work
 
+
+#ifdef Q_DEBUG_FORCES
+subroutine dump_debug_forces(fname)
+  character(len=*), intent(in) :: fname
+  integer :: fu
+
+  open(newunit=fu, file=trim(fname), form='unformatted', access='stream', status='replace')
+  write(fu) d(1:nat3)
+  close(fu)
+end subroutine dump_debug_forces
+#endif
 
 end module md

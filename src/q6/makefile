@@ -138,7 +138,7 @@ else ifeq ($(COMP),ilfgrid_spr)
 	MARCH?=         x86-64-v3
 	MTUNE?=         generic
 	FC_OPT=         -O3 -march=$(MARCH) -mtune=$(MTUNE) -flto \
-	                -fno-math-errno -fno-trapping-math
+	                -fno-math-errno -fno-trapping-math -fopenmp-simd
 	FFLAGS=         -ffree-line-length-none -fcray-pointer \
 	                -fall-intrinsics -std=legacy \
 	                ${FC_OPT} -DG95=1 -w
@@ -165,9 +165,20 @@ ifeq ($(origin FC),default)
 	FC=             gfortran
 endif
 	MARCH?=         native
+	MTUNE?=         $(if $(filter x86-64-v%,$(MARCH)),generic,$(MARCH))
+	HOST_ARCH:=     $(shell uname -m)
+ifeq ($(MARCH),native)
+ifneq (,$(filter arm64 aarch64,$(HOST_ARCH)))
+	ARCH_FLAGS=     -mcpu=native
+else
+	ARCH_FLAGS=     -march=$(MARCH) -mtune=$(MTUNE)
+endif
+else
+	ARCH_FLAGS=     -march=$(MARCH) -mtune=$(MTUNE)
+endif
 	EXTRA_FLIBS?=
-	FC_OPT=         -O3 -march=$(MARCH) -mtune=$(MARCH) -flto \
-	                -fno-math-errno -fno-trapping-math
+	FC_OPT=         -O3 $(ARCH_FLAGS) -flto \
+	                -fno-math-errno -fno-trapping-math -fopenmp-simd
 	FFLAGS=         -ffree-line-length-none -fcray-pointer \
 	                -fall-intrinsics -std=legacy \
 	                ${FC_OPT} -DG95=1 -w
@@ -226,6 +237,11 @@ else
 	DEBUG=          -debug -g ${FC_OPT}
 	DEBUGMPI=       -debug -g ${FC_OPT}
 endif
+
+EXTRA_FFLAGS?=
+FFLAGS+=        ${EXTRA_FFLAGS}
+OMPI_FCFLAGS+=  ${EXTRA_FFLAGS}
+MPI+=           ${EXTRA_FFLAGS}
 
 
 ################################################################################

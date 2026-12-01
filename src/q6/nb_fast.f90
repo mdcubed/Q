@@ -2186,4 +2186,198 @@ contains
     end if
   end subroutine lrf_taylor_fast
 
+  ! ---------------------------------------------------------------------------
+  ! Vectorized 2-state Q-atom / SPC-water kernel (standard softcore)
+  ! Processes listed waters in L1-resident SoA blocks (QW2_BLK=256), loops
+  ! Q-atoms over the resident block with !$omp simd reductions, and scatters
+  ! water forces once per block. Water-H LJ is omitted (exact for SOLVENT_SPC).
+  ! ---------------------------------------------------------------------------
+  subroutine qw_spc2_kernel(nw, nbqw, nqat, iqseq, x, d, nat3, &
+                            c12_o, c6_o, sc_o, q_o, q_h, lam, eqw_el, eqw_vdw)
+    integer, intent(in)     :: nw, nqat, nat3
+    integer(ai), intent(in) :: nbqw(nw)
+    integer(ai), intent(in) :: iqseq(nqat)
+    real(dp), intent(in)    :: x(nat3)
+    real(dp), intent(inout) :: d(nat3)
+    real(dp), intent(in)    :: c12_o(nqat, 2), c6_o(nqat, 2), sc_o(nqat, 2)
+    real(dp), intent(in)    :: q_o(nqat, 2), q_h(nqat, 2), lam(2)
+    real(dp), intent(inout) :: eqw_el(2), eqw_vdw(2)
+
+    integer, parameter :: QW2_BLK = 256
+    integer  :: k0, k1, nb, m, iq, i3, j3
+    real(dp) :: wxO(QW2_BLK),  wyO(QW2_BLK),  wzO(QW2_BLK)
+    real(dp) :: wxH1(QW2_BLK), wyH1(QW2_BLK), wzH1(QW2_BLK)
+    real(dp) :: wxH2(QW2_BLK), wyH2(QW2_BLK), wzH2(QW2_BLK)
+    real(dp) :: fxO(QW2_BLK),  fyO(QW2_BLK),  fzO(QW2_BLK)
+    real(dp) :: fxH1(QW2_BLK), fyH1(QW2_BLK), fzH1(QW2_BLK)
+    real(dp) :: fxH2(QW2_BLK), fyH2(QW2_BLK), fzH2(QW2_BLK)
+    real(dp) :: qx(nqat), qy(nqat), qz(nqat), qfx(nqat), qfy(nqat), qfz(nqat)
+    real(dp) :: xi, yi, zi, fxi, fyi, fzi
+    real(dp) :: c12_1, c12_2, c6_1, c6_2, sc1, sc2, qO1, qO2, qH1, qH2, lam1, lam2
+    real(dp) :: el1, el2, vdw1, vdw2
+    real(dp) :: dxO, dyO, dzO, dxH1, dyH1, dzH1, dxH2, dyH2, dzH2
+    real(dp) :: r2O_raw, r6O_raw, r2O, r2H1, r2H2, rO, rH1, rH2
+    real(dp) :: r6O_1, r6O_2, V_aO_1, V_bO_1, V_aO_2, V_bO_2
+    real(dp) :: VelO_1, VelO_2, VelH1_1, VelH2_1, VelH1_2, VelH2_2
+    real(dp) :: dvO_1, dvO_2, dvO, dvH1, dvH2
+    real(dp) :: dfOx, dfOy, dfOz, dfH1x, dfH1y, dfH1z, dfH2x, dfH2y, dfH2z
+
+    if (nw <= 0 .or. nqat <= 0) return
+
+    lam1 = lam(1)
+    lam2 = lam(2)
+    el1  = 0.0_dp
+    el2  = 0.0_dp
+    vdw1 = 0.0_dp
+    vdw2 = 0.0_dp
+
+    do iq = 1, nqat
+      i3 = 3 * int(iqseq(iq)) - 3
+      qx(iq)  = x(i3+1)
+      qy(iq)  = x(i3+2)
+      qz(iq)  = x(i3+3)
+      qfx(iq) = 0.0_dp
+      qfy(iq) = 0.0_dp
+      qfz(iq) = 0.0_dp
+    end do
+
+    do k0 = 1, nw, QW2_BLK
+      k1 = min(k0 + QW2_BLK - 1, nw)
+      nb = k1 - k0 + 1
+
+      do m = 1, nb
+        j3 = 3 * int(nbqw(k0 + m - 1)) - 3
+        wxO(m)  = x(j3+1); wyO(m)  = x(j3+2); wzO(m)  = x(j3+3)
+        wxH1(m) = x(j3+4); wyH1(m) = x(j3+5); wzH1(m) = x(j3+6)
+        wxH2(m) = x(j3+7); wyH2(m) = x(j3+8); wzH2(m) = x(j3+9)
+        fxO(m)  = 0.0_dp;  fyO(m)  = 0.0_dp;  fzO(m)  = 0.0_dp
+        fxH1(m) = 0.0_dp;  fyH1(m) = 0.0_dp;  fzH1(m) = 0.0_dp
+        fxH2(m) = 0.0_dp;  fyH2(m) = 0.0_dp;  fzH2(m) = 0.0_dp
+      end do
+
+      do iq = 1, nqat
+        xi    = qx(iq)
+        yi    = qy(iq)
+        zi    = qz(iq)
+        c12_1 = c12_o(iq, 1)
+        c12_2 = c12_o(iq, 2)
+        c6_1  = c6_o(iq, 1)
+        c6_2  = c6_o(iq, 2)
+        sc1   = sc_o(iq, 1)
+        sc2   = sc_o(iq, 2)
+        qO1   = q_o(iq, 1)
+        qO2   = q_o(iq, 2)
+        qH1   = q_h(iq, 1)
+        qH2   = q_h(iq, 2)
+
+        fxi = 0.0_dp
+        fyi = 0.0_dp
+        fzi = 0.0_dp
+
+        !$omp simd reduction(+:fxi,fyi,fzi,el1,el2,vdw1,vdw2)
+        do m = 1, nb
+          dxO  = wxO(m)  - xi
+          dyO  = wyO(m)  - yi
+          dzO  = wzO(m)  - zi
+          dxH1 = wxH1(m) - xi
+          dyH1 = wyH1(m) - yi
+          dzH1 = wzH1(m) - zi
+          dxH2 = wxH2(m) - xi
+          dyH2 = wyH2(m) - yi
+          dzH2 = wzH2(m) - zi
+
+          r2O_raw = dxO*dxO + dyO*dyO + dzO*dzO
+          r6O_raw = r2O_raw * r2O_raw * r2O_raw
+          r2O     = 1.0_dp / r2O_raw
+          r2H1    = 1.0_dp / (dxH1*dxH1 + dyH1*dyH1 + dzH1*dzH1)
+          r2H2    = 1.0_dp / (dxH2*dxH2 + dyH2*dyH2 + dzH2*dzH2)
+
+          rO  = sqrt(r2O)
+          rH1 = sqrt(r2H1)
+          rH2 = sqrt(r2H2)
+
+          r6O_1  = 1.0_dp / (r6O_raw + sc1)
+          V_aO_1 = c12_1 * r6O_1 * r6O_1
+          V_bO_1 = c6_1  * r6O_1
+          VelO_1 = qO1 * rO
+          dvO_1  = r2O * (-VelO_1 - (12.0_dp * V_aO_1 - 6.0_dp * V_bO_1) * r6O_1 * r6O_raw) * lam1
+
+          r6O_2  = 1.0_dp / (r6O_raw + sc2)
+          V_aO_2 = c12_2 * r6O_2 * r6O_2
+          V_bO_2 = c6_2  * r6O_2
+          VelO_2 = qO2 * rO
+          dvO_2  = r2O * (-VelO_2 - (12.0_dp * V_aO_2 - 6.0_dp * V_bO_2) * r6O_2 * r6O_raw) * lam2
+
+          dvO = dvO_1 + dvO_2
+
+          VelH1_1 = qH1 * rH1
+          VelH2_1 = qH1 * rH2
+          VelH1_2 = qH2 * rH1
+          VelH2_2 = qH2 * rH2
+
+          dvH1 = r2H1 * (-VelH1_1) * lam1 + r2H1 * (-VelH1_2) * lam2
+          dvH2 = r2H2 * (-VelH2_1) * lam1 + r2H2 * (-VelH2_2) * lam2
+
+          el1  = el1  + (VelO_1 + VelH1_1 + VelH2_1)
+          el2  = el2  + (VelO_2 + VelH1_2 + VelH2_2)
+          vdw1 = vdw1 + (V_aO_1 - V_bO_1)
+          vdw2 = vdw2 + (V_aO_2 - V_bO_2)
+
+          dfOx  = dvO  * dxO
+          dfOy  = dvO  * dyO
+          dfOz  = dvO  * dzO
+          dfH1x = dvH1 * dxH1
+          dfH1y = dvH1 * dyH1
+          dfH1z = dvH1 * dzH1
+          dfH2x = dvH2 * dxH2
+          dfH2y = dvH2 * dyH2
+          dfH2z = dvH2 * dzH2
+
+          fxi = fxi - dfOx - dfH1x - dfH2x
+          fyi = fyi - dfOy - dfH1y - dfH2y
+          fzi = fzi - dfOz - dfH1z - dfH2z
+
+          fxO(m)  = fxO(m)  + dfOx
+          fyO(m)  = fyO(m)  + dfOy
+          fzO(m)  = fzO(m)  + dfOz
+          fxH1(m) = fxH1(m) + dfH1x
+          fyH1(m) = fyH1(m) + dfH1y
+          fzH1(m) = fzH1(m) + dfH1z
+          fxH2(m) = fxH2(m) + dfH2x
+          fyH2(m) = fyH2(m) + dfH2y
+          fzH2(m) = fzH2(m) + dfH2z
+        end do
+
+        qfx(iq) = qfx(iq) + fxi
+        qfy(iq) = qfy(iq) + fyi
+        qfz(iq) = qfz(iq) + fzi
+      end do
+
+      do m = 1, nb
+        j3 = 3 * int(nbqw(k0 + m - 1)) - 3
+        d(j3+1) = d(j3+1) + fxO(m)
+        d(j3+2) = d(j3+2) + fyO(m)
+        d(j3+3) = d(j3+3) + fzO(m)
+        d(j3+4) = d(j3+4) + fxH1(m)
+        d(j3+5) = d(j3+5) + fyH1(m)
+        d(j3+6) = d(j3+6) + fzH1(m)
+        d(j3+7) = d(j3+7) + fxH2(m)
+        d(j3+8) = d(j3+8) + fyH2(m)
+        d(j3+9) = d(j3+9) + fzH2(m)
+      end do
+    end do
+
+    do iq = 1, nqat
+      i3 = 3 * int(iqseq(iq)) - 3
+      d(i3+1) = d(i3+1) + qfx(iq)
+      d(i3+2) = d(i3+2) + qfy(iq)
+      d(i3+3) = d(i3+3) + qfz(iq)
+    end do
+
+    eqw_el(1)  = eqw_el(1)  + el1
+    eqw_el(2)  = eqw_el(2)  + el2
+    eqw_vdw(1) = eqw_vdw(1) + vdw1
+    eqw_vdw(2) = eqw_vdw(2) + vdw2
+  end subroutine qw_spc2_kernel
+
 end module nb_fast
