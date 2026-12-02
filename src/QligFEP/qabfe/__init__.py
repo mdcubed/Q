@@ -18,6 +18,8 @@ from .charge_correction import (
     detect_membrane_slab,
     extract_engine_born_params,
     select_coion_water,
+    split_receptor_heavy_coords,
+    validate_membrane_slab,
     write_cwt_parameters,
 )
 from .neq import (
@@ -92,11 +94,13 @@ __all__ = [
     "resolve_posthoc_project_symmetry",
     "select_boresch_anchors",
     "select_coion_water",
+    "split_receptor_heavy_coords",
     "solve_bar",
     "solve_crooks_bar",
     "solve_mbar",
     "statistical_inefficiency",
     "superpose_decoupled_frame",
     "symmetry_correction_kcal",
+    "validate_membrane_slab",
     "write_cwt_parameters",
 ]

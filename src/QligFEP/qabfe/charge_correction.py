@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import subprocess
@@ -85,7 +86,7 @@ def detect_cysbonds(prot_records: Sequence[Sequence[Any]], cysbond_spec: str) ->
             )
     return cmds
 WATER_O_NAMES = frozenset({"O", "OW", "OH2"})
-LIPID_RESNAMES = frozenset({"POP", "POPC"})
+LIPID_RESNAMES = frozenset({"POP", "POPC", "POPE", "DOPC", "DPPC", "DMPC", "POPS"})
 
 # Joung & Cheatham (2008) J. Phys. Chem. B 112, 9020 TIP3P parameters (R* = Rmin/2 in A, eps in kcal/mol)
 JOUNG_CHEATHAM_TIP3P = {
@@ -106,7 +107,7 @@ def _parse_pdb_records(pdb_path: Path) -> list[dict[str, Any]]:
                 continue
             serial = int(line[6:11])
             name = line[12:16].strip()
-            resname = line[17:20].strip()
+            resname = line[17:21].strip()
             chain = line[21].strip()
             resseq = int(line[22:26])
             x = float(line[30:38])
@@ -228,6 +229,16 @@ def select_coion_water(
     else:
         solute_dists = np.full(len(o_coords), float(sphere_radius), dtype=float)
 
+    lipid_heavy = np.array(
+        [a["xyz"] for a in atoms if a["resname"] in LIPID_RESNAMES and a["is_heavy"]],
+        dtype=float,
+    )
+    if lipid_heavy.size > 0:
+        lipid_tree = cKDTree(lipid_heavy)
+        lipid_dists, _ = lipid_tree.query(o_coords, k=1)
+    else:
+        lipid_dists = np.full(len(o_coords), float(sphere_radius), dtype=float)
+
     best_idx = -1
     best_score = -float("inf")
     relaxed = False
@@ -279,6 +290,7 @@ def select_coion_water(
     r_val = float(r_ions[best_idx])
     d_lig = float(lig_dists[best_idx])
     d_sol = float(solute_dists[best_idx])
+    d_lip = float(lipid_dists[best_idx])
     b_clear = float(sphere_radius) - r_val
 
     result: dict[str, Any] = {
@@ -290,6 +302,7 @@ def select_coion_water(
         "clearances": {
             "min_lig_dist_A": d_lig,
             "min_solute_dist_A": d_sol,
+            "min_lipid_dist_A": d_lip,
             "dist_to_boundary_A": b_clear,
             "margin_beyond_thresholds_A": float(min(d_lig - min_lig_dist, d_sol - min_solute_dist, max_r - r_val)),
             "relaxed_thresholds": relaxed,
@@ -700,19 +713,72 @@ def extract_engine_born_params(
     }
 
 
-def detect_membrane_slab(pdb_path: str | Path) -> tuple[float, float] | None:
-    """Auto-detect `POP`/`POPC` lipid heavy-atom `(z_min, z_max)` slab bounds.
+def validate_membrane_slab(slab: Sequence[float] | None) -> tuple[float, float] | None:
+    """Validate an explicit ``(z_min, z_max)`` membrane slab override."""
+    if slab is None:
+        return None
+    if len(slab) != 2:
+        raise ValueError(f"membrane_slab must have 2 elements (z_min, z_max), got {slab!r}")
+    z_min, z_max = float(slab[0]), float(slab[1])
+    if not (math.isfinite(z_min) and math.isfinite(z_max)) or z_max <= z_min:
+        raise ValueError(f"membrane_slab must satisfy finite z_min < z_max, got {(z_min, z_max)!r}")
+    return (z_min, z_max)
 
-    Returns `None` for soluble proteins with no lipid residues.
+
+def split_receptor_heavy_coords(pdb_path: str | Path) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(protein_heavy_xyz, lipid_heavy_xyz)`` arrays for heavy atoms in a receptor PDB."""
+    path = Path(pdb_path)
+    if not path.exists():
+        raise FileNotFoundError(f"PDB file not found: {path}")
+    atoms = _parse_pdb_records(path)
+    prot_xyz = [
+        a["xyz"]
+        for a in atoms
+        if a["is_heavy"] and a["resname"] not in WATER_RESNAMES and a["resname"] not in LIPID_RESNAMES
+    ]
+    lipid_xyz = [a["xyz"] for a in atoms if a["is_heavy"] and a["resname"] in LIPID_RESNAMES]
+    prot_arr = np.asarray(prot_xyz, dtype=float) if prot_xyz else np.empty((0, 3), dtype=float)
+    lipid_arr = np.asarray(lipid_xyz, dtype=float) if lipid_xyz else np.empty((0, 3), dtype=float)
+    return prot_arr, lipid_arr
+
+
+def detect_membrane_slab(pdb_path: str | Path) -> tuple[float, float] | None:
+    """Auto-detect low-dielectric lipid hydrocarbon-core ``(z_min, z_max)`` slab bounds.
+
+    Excludes protruding polar headgroups (via phosphorus leaflet medians inset by 4.0 A, or
+    10th–90th percentile of lipid carbons when leaflet phosphorus atoms are absent) so polar
+    choline/phosphate groups remain solvent-exposed rather than inflating slab thickness.
+    Returns ``None`` for soluble proteins with no lipid residues.
     """
     path = Path(pdb_path)
     if not path.exists():
         raise FileNotFoundError(f"PDB file not found: {path}")
     atoms = _parse_pdb_records(path)
-    z_vals = [float(a["xyz"][2]) for a in atoms if a["resname"] in LIPID_RESNAMES and a["is_heavy"]]
-    if not z_vals:
+    lipid_heavy = [a for a in atoms if a["resname"] in LIPID_RESNAMES and a["is_heavy"]]
+    if not lipid_heavy:
         return None
-    return (min(z_vals), max(z_vals))
+
+    z_all = [float(a["xyz"][2]) for a in lipid_heavy]
+    z_p = [float(a["xyz"][2]) for a in lipid_heavy if str(a["name"]).upper().startswith("P")]
+    z_c = [float(a["xyz"][2]) for a in lipid_heavy if str(a["name"]).upper().startswith("C")]
+
+    if len(z_p) >= 4 and len(z_c) >= 20:
+        z_mid = float(np.median(z_c))
+        lower_p = [z for z in z_p if z < z_mid]
+        upper_p = [z for z in z_p if z >= z_mid]
+        if len(lower_p) >= 2 and len(upper_p) >= 2:
+            z_min = float(np.median(lower_p)) + 4.0
+            z_max = float(np.median(upper_p)) - 4.0
+            if (z_max - z_min) >= 15.0:
+                return (z_min, z_max)
+
+    if len(z_c) >= 20:
+        z_min = float(np.percentile(z_c, 10.0))
+        z_max = float(np.percentile(z_c, 90.0))
+        if z_max > z_min:
+            return (z_min, z_max)
+
+    return (min(z_all), max(z_all))
 
 
 def _write_opendx(path: Path, arr: np.ndarray, ox: float, oy: float, oz: float, h: float) -> None:
@@ -792,6 +858,8 @@ def _eval_diel_map(
     interior_solvent_eps: float | None = None,
     cavity_tree: cKDTree | None = None,
     cavity_radius: float = 2.0,
+    lipid_tree: cKDTree | None = None,
+    lipid_cutoff: float = 2.5,
 ) -> np.ndarray:
     # Broadcasted distances on (nx, ny, nz)
     dx = gx[:, None, None] - center[0]
@@ -808,16 +876,22 @@ def _eval_diel_map(
 
     if interior_solvent_eps is not None:
         # Screened-interior SBC model: explicit water inside r <= R screens
-        # off-center charges (such as a co-ion in the water cap) with eps_water,
-        # while membrane slab, protein, and charged-solute cavities keep their
-        # low dielectrics identically in both finite and infinite maps.
+        # off-center charges (such as a co-ion in the water cap) with eps_water.
+        # NEVER apply the planar z-slab inside r <= R (it would turn the aqueous cap
+        # into eps_membrane oil); assign eps_membrane strictly by spatial proximity
+        # to actual lipid heavy atoms inside r <= R.
         eps[inside_sphere] = interior_solvent_eps
-        if membrane_slab is not None:
-            z_min, z_max = membrane_slab
-            in_mem = (gz >= z_min) & (gz <= z_max)
-            eps[:, :, in_mem] = np.where(inside_sphere[:, :, in_mem], eps_membrane, eps[:, :, in_mem])
-        if prot_tree is not None or cavity_tree is not None:
+        if lipid_tree is not None or prot_tree is not None or cavity_tree is not None:
             X, Y, Z = np.meshgrid(gx, gy, gz, indexing="ij")
+            if lipid_tree is not None:
+                pts_in_lip = np.column_stack([X[inside_sphere], Y[inside_sphere], Z[inside_sphere]])
+                if pts_in_lip.size > 0:
+                    dists, _ = lipid_tree.query(pts_in_lip, k=1, distance_upper_bound=lipid_cutoff)
+                    hit = np.isfinite(dists)
+                    if np.any(hit):
+                        flat_eps = eps[inside_sphere]
+                        flat_eps[hit] = eps_membrane
+                        eps[inside_sphere] = flat_eps
             if prot_tree is not None:
                 pts_all = np.column_stack([X.ravel(), Y.ravel(), Z.ravel()])
                 dists, _ = prot_tree.query(pts_all, k=1, distance_upper_bound=prot_cutoff)
@@ -962,6 +1036,8 @@ def compute_pb_outer_sphere_correction(
     temperature: float = 298.15,
     apbs_bin: str | Path = APBS_BIN,
     work_dir: str | Path | None = None,
+    lipid_coords: np.ndarray | None = None,
+    lipid_radius: float = 2.5,
 ) -> dict[str, Any]:
     """Compute 3D APBS 1.5 Poisson-Boltzmann outer-sphere dielectric correction.
 
@@ -1014,11 +1090,20 @@ def compute_pb_outer_sphere_correction(
     # explicit interior water (eps_water) inside r <= R; keep charged-atom cavities at eps_in.
     interior_solvent_eps = float(eps_water) if coion_atom_index is not None else None
     cavity_tree = cKDTree(records[:, :3]) if coion_atom_index is not None else None
+    lipid_tree = None
+    if coion_atom_index is not None and lipid_coords is not None and len(lipid_coords) > 0:
+        lipid_arr = np.asarray(lipid_coords, dtype=float)
+        if membrane_slab is not None:
+            z_min, z_max = membrane_slab
+            lipid_arr = lipid_arr[(lipid_arr[:, 2] >= z_min) & (lipid_arr[:, 2] <= z_max)]
+        if len(lipid_arr) > 0:
+            lipid_tree = cKDTree(lipid_arr)
 
     def _run_in_dir(d: Path) -> dict[str, Any]:
         # Build finite and infinite dielectric maps once and reuse across state1/state2
         dx_fin_paths = (d / "dielx_fin.dx", d / "diely_fin.dx", d / "dielz_fin.dx")
         dx_inf_paths = (d / "dielx_inf.dx", d / "diely_inf.dx", d / "dielz_inf.dx")
+        last_inf_map: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
 
         for axis, fin_p, inf_p, shift in (
             ("x", dx_fin_paths[0], dx_inf_paths[0], (0.5 * h, 0.0, 0.0)),
@@ -1042,6 +1127,8 @@ def compute_pb_outer_sphere_correction(
                 0.0 if interior_solvent_eps is None else exterior_protein_radius,
                 interior_solvent_eps=interior_solvent_eps,
                 cavity_tree=cavity_tree,
+                lipid_tree=lipid_tree,
+                lipid_cutoff=lipid_radius,
             )
             if interior_solvent_eps is not None:
                 # Ensure outside r > R is strictly vacuum (eps=1.0) for the finite SBC map
@@ -1065,9 +1152,31 @@ def compute_pb_outer_sphere_correction(
                 exterior_protein_radius,
                 interior_solvent_eps=interior_solvent_eps,
                 cavity_tree=cavity_tree,
+                lipid_tree=lipid_tree,
+                lipid_cutoff=lipid_radius,
             )
+            last_inf_map = (gx_s, gy_s, gz_s, arr_inf)
             _write_opendx(fin_p, arr_fin, ox + sx, oy + sy, oz + sz, h)
             _write_opendx(inf_p, arr_inf, ox + sx, oy + sy, oz + sz, h)
+
+        coion_shell_water_fraction: float | None = None
+        if coion_atom_index is not None and last_inf_map is not None:
+            gxs, gys, gzs, inf_arr = last_inf_map
+            cx, cy, cz = records[coion_atom_index, :3]
+            d2 = (
+                (gxs[:, None, None] - cx) ** 2
+                + (gys[None, :, None] - cy) ** 2
+                + (gzs[None, None, :] - cz) ** 2
+            )
+            shell = (d2 > 4.0) & (d2 <= 16.0)
+            if np.any(shell):
+                shell_vals = inf_arr[shell]
+                coion_shell_water_fraction = float(np.mean(np.isclose(shell_vals, eps_water, rtol=1e-2)))
+                if coion_shell_water_fraction < 0.5:
+                    logger.warning(
+                        f"Co-ion water shell is only {coion_shell_water_fraction * 100.0:.1f}% aqueous "
+                        f"(eps={eps_water:.1f}); check co-ion clearance from lipid/protein cavities."
+                    )
 
         # Optional sphere environment net charge (e.g., Q_prot = -1 for holo-neutralized GPCR
         # binding pocket with Asp3.32) placed at sphere center in both State 1 and State 2 so
@@ -1167,6 +1276,7 @@ def compute_pb_outer_sphere_correction(
             "grid_dim": int(grid_dim),
             "grid_spacing_A": float(h),
             "membrane_slab_A": list(membrane_slab) if membrane_slab is not None else None,
+            "coion_shell_water_fraction": coion_shell_water_fraction,
         }
 
     if work_dir is not None:

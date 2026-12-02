@@ -51,6 +51,8 @@ from .charge_correction import (
     is_heavy_atom_record,
     resolve_born_dielectric,
     select_coion_water,
+    split_receptor_heavy_coords,
+    validate_membrane_slab,
     write_cwt_parameters,
 )
 from .setup import (
@@ -491,6 +493,7 @@ class QNEQABFEConfig:
     softcore_method: Literal["beutler", "gapsys"] = "beutler"
     sphere_radius: float = 25.0
     center: tuple[float, float, float] | None = None
+    membrane_slab: tuple[float, float] | None = None
 
     cluster: str = "ILF"
     q_bin: Path | None = None
@@ -499,6 +502,7 @@ class QNEQABFEConfig:
     temperature: float = 298.15
     timestep: Literal["1fs", "2fs", "3fs", "4fs"] = "2fs"
     hmr_mass: float = 0.0
+    hmr_qatoms: bool = True
     fast_nonbond: Literal["on", "off"] | None = None
     nb_precision: Literal["double", "mixed"] | None = None
     thermostat: Literal["berendsen", "csvr"] | None = None
@@ -570,6 +574,7 @@ class QNEQABFEConfig:
             self.interval_non_bond,
         )
         self.thermostat, self.tau_t = validate_thermostat_options(self.thermostat, self.tau_t)
+        self.membrane_slab = validate_membrane_slab(self.membrane_slab)
         if self.cluster not in CLUSTER_DICT:
             raise ValueError(f"Unknown cluster {self.cluster!r}; expected one of {sorted(CLUSTER_DICT)}")
         if self.n_switches < 1:
@@ -774,9 +779,10 @@ class QNEQABFESetup:
             excl_thermo_line = f"excluded_thermostat       {excl_mode}\n"
         else:
             excl_thermo_line = ""
+        hmr_qatoms_line = "hmr_qatoms                on\n" if self.cfg.hmr_qatoms else ""
         hmr_line = (
             f"hmr_mass                  {self.cfg.hmr_mass}\n"
-            f"hmr_qatoms                on\n"
+            f"{hmr_qatoms_line}"
             if self.cfg.hmr_mass > 0.0
             else ""
         )
@@ -1667,6 +1673,7 @@ if __name__ == "__main__":
             "sigma_method": sigma_method,
             "dg_sym_kcal": float(dg_sym),
             "temperature_K": float(self.cfg.temperature),
+            "hmr_qatoms": bool(self.cfg.hmr_qatoms),
             "cluster": self.cfg.cluster,
             "q_bin": str(self.cfg.q_bin) if self.cfg.q_bin else None,
             "n_switches_per_rep": int(self.cfg.n_switches),
@@ -1689,7 +1696,11 @@ if __name__ == "__main__":
             complex_dir = out_dir / "complex"
             complex_dir.mkdir(parents=True, exist_ok=True)
             prot_records, _ = _parse_pdb_coords(self.cfg.protein_pdb)
-            membrane_slab = detect_membrane_slab(self.cfg.protein_pdb)
+            membrane_slab = (
+                self.cfg.membrane_slab
+                if self.cfg.membrane_slab is not None
+                else detect_membrane_slab(self.cfg.protein_pdb)
+            )
             manifest["membrane_slab_A"] = list(membrane_slab) if membrane_slab else None
 
             prot_solute_records = [r for r in prot_records if str(r[4]).strip() not in WATER_RESNAMES]
@@ -2156,11 +2167,7 @@ if __name__ == "__main__":
                     manifest["pb_water"] = pb_wat
                     manifest["dg_charge_water_kcal"] = pb_wat["dg_pb_outer_kcal"]
                     if self.cfg.mode == "abfe":
-                        prot_recs, prot_xyz = _parse_pdb_coords(self.cfg.protein_pdb)
-                        prot_heavy = np.array(
-                            [xyz for r, xyz in zip(prot_recs, prot_xyz) if is_heavy_atom_record(r)],
-                            dtype=float,
-                        )
+                        prot_heavy, lipid_heavy = split_receptor_heavy_coords(self.cfg.protein_pdb)
                         pb_cpx = compute_pb_outer_sphere_correction(
                             pqr_rows,
                             center=center,
@@ -2168,6 +2175,7 @@ if __name__ == "__main__":
                             eps_water=apbs_eps_complex,
                             membrane_slab=membrane_slab,
                             exterior_protein_coords=prot_heavy,
+                            lipid_coords=lipid_heavy if len(lipid_heavy) > 0 else None,
                             env_net_charge=complex_env_charge,
                             subtract_isotropic_born=True,
                             temperature=self.cfg.temperature,
@@ -2207,11 +2215,7 @@ if __name__ == "__main__":
                     if self.cfg.mode == "abfe" and "complex_coion_water" in manifest:
                         cpx_ion_xyz = manifest["complex_coion_water"]["xyz"]
                         pqr_cpx = [*pqr_lig, [float(cpx_ion_xyz[0]), float(cpx_ion_xyz[1]), float(cpx_ion_xyz[2]), 0.0, 2.0]]
-                        prot_recs, prot_xyz = _parse_pdb_coords(self.cfg.protein_pdb)
-                        prot_heavy = np.array(
-                            [xyz for r, xyz in zip(prot_recs, prot_xyz) if is_heavy_atom_record(r)],
-                            dtype=float,
-                        )
+                        prot_heavy, lipid_heavy = split_receptor_heavy_coords(self.cfg.protein_pdb)
                         pb_cpx = compute_pb_outer_sphere_correction(
                             pqr_cpx,
                             center=center,
@@ -2219,13 +2223,15 @@ if __name__ == "__main__":
                             eps_water=apbs_eps_complex,
                             membrane_slab=membrane_slab,
                             exterior_protein_coords=prot_heavy,
+                            lipid_coords=lipid_heavy if len(lipid_heavy) > 0 else None,
                             coion_atom_index=coion_idx,
                             coion_charge=lig_charge,
-                            env_net_charge=complex_env_charge,
+                            env_net_charge=0.0,
                             subtract_isotropic_born=True,
                             temperature=self.cfg.temperature,
                             apbs_bin=self.cfg.apbs_bin,
                         )
+                        manifest["pb_env_net_charge_mode"] = "coion_conserved_zero"
                         manifest["pb_complex"] = pb_cpx
                         manifest["dg_charge_complex_kcal"] = float(pb_cpx["dg_pb_outer_kcal"])
                         manifest["dg_charge_kcal"] = float(

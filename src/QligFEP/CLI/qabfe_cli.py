@@ -54,6 +54,14 @@ def _add_common_abfe_options(parser: argparse.ArgumentParser) -> None:
         help="Optional water-leg spherical radius in Angstrom (batch mode; defaults to --sphere-radius)",
     )
     parser.add_argument("--center", type=float, nargs=3, metavar=("X", "Y", "Z"), default=None)
+    parser.add_argument(
+        "--membrane-slab",
+        type=float,
+        nargs=2,
+        metavar=("ZMIN", "ZMAX"),
+        default=None,
+        help="Override membrane hydrocarbon slab Z bounds in Angstrom (ZMIN ZMAX)",
+    )
     parser.add_argument("-c", "--cluster", choices=sorted(CLUSTER_DICT.keys()), default="ILF")
     parser.add_argument("--q-bin", type=Path, default=None, help="Path to directory with qdyn/qdynp/qprep/qfep")
     parser.add_argument("--apbs-bin", type=Path, default=Path("/projects/ilfgrid/apps/pymol/bin/apbs"))
@@ -65,6 +73,12 @@ def _add_common_abfe_options(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=0.0,
         help="Target hydrogen mass (amu) for HMR (0.0 disables; e.g. 2.5 for 3fs, 3.024 for 4fs)",
+    )
+    parser.add_argument(
+        "--hmr-qatoms",
+        choices=["on", "off"],
+        default="on",
+        help="Apply HMR to Q-atoms when --hmr-mass > 0 (default: on; use 'off' to exclude Q-atoms)",
     )
     parser.add_argument(
         "--fast-nonbond",
@@ -202,6 +216,7 @@ def _run_batch_from_args(args: argparse.Namespace, ligand_source: Path) -> dict[
         sphere_radius=args.sphere_radius,
         water_radius=args.water_radius,
         center=tuple(args.center) if args.center is not None else None,
+        membrane_slab=tuple(args.membrane_slab) if args.membrane_slab is not None else None,
         cluster=args.cluster,
         q_bin=args.q_bin,
         apbs_bin=args.apbs_bin,
@@ -209,6 +224,7 @@ def _run_batch_from_args(args: argparse.Namespace, ligand_source: Path) -> dict[
         temperature=args.temperature,
         timestep=args.timestep,
         hmr_mass=args.hmr_mass,
+        hmr_qatoms=(args.hmr_qatoms == "on"),
         fast_nonbond=args.fast_nonbond,
         nb_precision=args.nb_precision,
         thermostat=args.thermostat,
@@ -288,6 +304,7 @@ def main_setup(argv: list[str] | None = None) -> None:
             softcore_method=args.softcore_method,
             sphere_radius=args.sphere_radius,
             center=tuple(args.center) if args.center is not None else None,
+            membrane_slab=tuple(args.membrane_slab) if args.membrane_slab is not None else None,
             cluster=args.cluster,
             q_bin=args.q_bin,
             apbs_bin=args.apbs_bin,
@@ -295,6 +312,7 @@ def main_setup(argv: list[str] | None = None) -> None:
             temperature=args.temperature,
             timestep=args.timestep,
             hmr_mass=args.hmr_mass,
+            hmr_qatoms=(args.hmr_qatoms == "on"),
             fast_nonbond=args.fast_nonbond,
             nb_precision=args.nb_precision,
             thermostat=getattr(args, "thermostat", None),
@@ -341,6 +359,7 @@ def main_setup(argv: list[str] | None = None) -> None:
         foreign_targets=args.foreign_targets,
         sphere_radius=args.sphere_radius,
         center=tuple(args.center) if args.center is not None else None,
+        membrane_slab=tuple(args.membrane_slab) if args.membrane_slab is not None else None,
         cluster=args.cluster,
         q_bin=args.q_bin,
         apbs_bin=args.apbs_bin,
@@ -348,6 +367,7 @@ def main_setup(argv: list[str] | None = None) -> None:
         temperature=args.temperature,
         timestep=args.timestep,
         hmr_mass=args.hmr_mass,
+        hmr_qatoms=(args.hmr_qatoms == "on"),
         fast_nonbond=args.fast_nonbond,
         nb_precision=args.nb_precision,
         thermostat=getattr(args, "thermostat", None),
