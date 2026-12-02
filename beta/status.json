@@ -1,69 +1,80 @@
 {
   "project": "Q-FEP Beta Release",
   "subtitle": "MD³ Group · Free Energy Perturbation Validation Campaign",
-  "snapshot_iso": "2026-11-30T17:46:00+01:00",
+  "snapshot_iso": "2026-12-02T07:40:00+01:00",
   "eta": {
-    "optimistic_iso": "2026-12-01T23:00:00+01:00",
-    "nominal_iso": "2026-12-02T06:00:00+01:00",
-    "conservative_iso": "2026-12-02T18:00:00+01:00"
+    "optimistic_iso": "2026-12-03T02:00:00+01:00",
+    "nominal_iso": "2026-12-03T06:00:00+01:00",
+    "conservative_iso": "2026-12-03T12:00:00+01:00"
   },
   "snapshot_counts": {
-    "total_tasks": 1154,
-    "completed": 532,
-    "running": 413,
-    "pending": 209,
+    "total_tasks": 1479,
+    "completed": 1195,
+    "running": 101,
+    "pending": 183,
     "failed": 0,
-    "active_cpus": 629
+    "active_cpus": 202
   },
   "milestones": [
     {
       "id": "partA",
       "name": "Engine & Physics Gates",
-      "description": "Portable x86-64-v3 qdyn, LRF check, 1 ns & 5 ns membrane stability at 3 fs HMR (done), T4L NEQ gate (0 pending)",
-      "status": "in_progress",
-      "progress_completed": 144,
+      "description": "Portable x86-64-v3 qdyn, LRF check, 1 ns & 5 ns membrane stability at 3 fs HMR, T4L NEQ gate — all passed",
+      "status": "done",
+      "progress_completed": 181,
       "progress_total": 181,
-      "eta_iso": "2026-11-30T21:00:00+01:00",
-      "eta_range_hours": [2, 5]
+      "eta_iso": "2026-12-01T00:00:00+01:00",
+      "eta_range_hours": [0, 0]
     },
     {
       "id": "step5",
       "name": "Water-Sphere ABFE Series",
-      "description": "13-ligand equilibrium ABFE benchmark (3 fs HMR)",
-      "status": "in_progress",
-      "progress_completed": 285,
+      "description": "13-ligand equilibrium ABFE benchmark in water sphere (3 fs HMR) — complete",
+      "status": "done",
+      "progress_completed": 325,
       "progress_total": 325,
-      "eta_iso": "2026-12-01T06:00:00+01:00",
-      "eta_range_hours": [10, 15]
+      "eta_iso": "2026-12-01T08:00:00+01:00",
+      "eta_range_hours": [0, 0]
     },
     {
       "id": "pilot",
       "name": "Membrane ABFE Pilot (2 fs vs 3 fs HMR)",
-      "description": "Paired 2 fs reference vs 3 fs HMR validation in lipid membrane (running in parallel across HPC clusters)",
+      "description": "Paired 2 fs reference vs 3 fs HMR validation in lipid membrane (final 2 fs task finishing on EuroHPC LUMI)",
       "status": "in_progress",
-      "progress_completed": 0,
+      "progress_completed": 39,
       "progress_total": 40,
-      "eta_iso": "2026-12-01T18:00:00+01:00",
-      "eta_range_hours": [20, 28]
+      "eta_iso": "2026-12-02T10:00:00+01:00",
+      "eta_range_hours": [1, 4]
     },
     {
       "id": "full_beta",
-      "name": "Full Validation → Q-FEP Beta Release",
-      "description": "Full membrane ABFE series + RBFE/ResFEP tracks (Tyk2, 2C-B → 2C-H, GPCR S242A, T4L) comparing 2 fs vs 3 fs HMR",
+      "name": "Membrane ABFE & RBFE/ResFEP Validation (2 fs vs 3 fs HMR)",
+      "description": "Full membrane ABFE series + RBFE/ResFEP tracks (Tyk2, 2C-B → 2C-H, GPCR S242A, T4L); all RBFE/ResFEP and 3 fs HMR legs done, final 18 reference 2 fs tasks finishing on EuroHPC LUMI",
       "status": "in_progress",
-      "progress_completed": 103,
+      "progress_completed": 590,
       "progress_total": 608,
-      "eta_iso": "2026-12-02T06:00:00+01:00",
-      "eta_range_hours": [29, 48]
+      "eta_iso": "2026-12-02T11:00:00+01:00",
+      "eta_range_hours": [1, 5]
+    },
+    {
+      "id": "openff_4fs",
+      "name": "OpenFF 3.0 + OPC3 + 4 fs HMR → Q-FEP Beta Release",
+      "description": "13-ligand membrane ABFE series with OpenFF 3.0.0-rc1, OPC3 water, and 4 fs HMR on the updated Q6 engine (82 tasks running in parallel)",
+      "status": "in_progress",
+      "progress_completed": 60,
+      "progress_total": 325,
+      "eta_iso": "2026-12-03T06:00:00+01:00",
+      "eta_range_hours": [18, 28]
     }
   ],
   "scope": [
     "Portable x86-64-v3 Q6",
-    "3 fs HMR",
+    "3 fs & 4 fs HMR",
+    "OpenFF 3.0 + OPC3",
     "Q-ABFE EQ & NEQ",
     "QligFEP: Tyk2 & 2C-B → 2C-H",
     "QresFEP: T4L & GPCR S242A",
     "Q-FEP GUI v3.1"
   ],
-  "disclaimer": "Countdown is based on combined HPC cluster throughput (local cluster + EuroHPC LUMI) as of 2026-11-30 17:46 CET."
+  "disclaimer": "Countdown is based on combined HPC cluster throughput (local cluster + EuroHPC LUMI) as of 2026-12-02 07:40 CET."
 }
