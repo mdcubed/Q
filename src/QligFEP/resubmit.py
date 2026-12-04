@@ -14,11 +14,13 @@ Supports three complementary strategies without invoking SSH or SLURM directly:
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
 import shlex
 import stat
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -859,3 +861,306 @@ def build_resubmit_script(
         "commands": commands,
         "plans": plans,
     }
+
+
+def _split_cli_tokens(values: Sequence[str] | None) -> list[str]:
+    """Flatten space- or comma-separated CLI selector tokens, ignoring ``none`` placeholders."""
+    if not values:
+        return []
+    out: list[str] = []
+    for raw in values:
+        for piece in re.split(r"[,\s]+", str(raw).strip()):
+            tok = piece.strip()
+            if tok and tok.lower() != "none":
+                out.append(tok)
+    return out
+
+
+def _infer_workflow_from_dir(project: Path) -> str:
+    """Infer ``qligfep``, ``qresfep``, or ``qabfe`` from a project directory layout."""
+    if (project / "run_manifest.json").is_file() or any(
+        (project / sub).is_dir() for sub in ("water", "complex")
+    ):
+        return "qabfe"
+    if any((project / sub).is_dir() for sub in ("protein", "tripeptide")) or (
+        (project / "FEP2").is_dir()
+    ):
+        return "qresfep"
+    if (project / "legs").is_dir() and any(
+        ((project / "legs" / sub).is_dir()) for sub in ("protein", "tripeptide")
+    ):
+        return "qresfep"
+    return "qligfep"
+
+
+def _discover_cli_targets(
+    workflow: str,
+    project: Path,
+    *,
+    legs: Sequence[str] = (),
+    edges: Sequence[str] = (),
+    targets: Sequence[str] = (),
+    stages: Sequence[str] = (),
+) -> list[ResubmitTarget]:
+    """Discover :class:`ResubmitTarget` entries below ``project`` for ``qfep_resubmit``."""
+    wf = workflow.lower()
+    if not project.is_dir():
+        raise FileNotFoundError(f"Project directory not found: {project}")
+
+    res: list[ResubmitTarget] = []
+    seen: set[Path] = set()
+
+    def _add(d: Path, label: str, leg: str = "") -> None:
+        r = d.resolve()
+        if r in seen or not d.is_dir():
+            return
+        seen.add(r)
+        res.append(ResubmitTarget(workflow=wf, directory=d, label=label, leg=leg))
+
+    if wf == "qligfep":
+        leg_list = list(legs) or ["1.water", "2.protein"]
+        edge_list = list(edges) or list(targets)
+        if _find_run_script(wf, project) is not None and not edge_list:
+            _add(project, project.name)
+            return res
+        if edge_list:
+            for eid in edge_list:
+                for leg in leg_list:
+                    _add(project / leg / eid, f"{eid} ({leg})", leg=leg)
+                if (project / eid).is_dir():
+                    _add(project / eid, eid)
+        else:
+            for leg in leg_list:
+                leg_dir = project / leg
+                if leg_dir.is_dir():
+                    for fep_dir in sorted(p for p in leg_dir.glob("FEP_*") if p.is_dir()):
+                        _add(fep_dir, f"{fep_dir.name} ({leg})", leg=leg)
+            if not res:
+                for fep_dir in sorted(p for p in project.glob("FEP_*") if p.is_dir()):
+                    _add(fep_dir, fep_dir.name)
+        return res
+
+    if wf == "qresfep":
+        leg_list = list(legs) or ["protein", "tripeptide"]
+        mut_list = list(targets) or list(edges)
+        mut_norm = {m.removeprefix("FEP_") for m in mut_list}
+        if _find_run_script(wf, project) is not None and not mut_list:
+            _add(project, project.name)
+            return res
+        base = project / "legs" if (project / "legs").is_dir() else project
+        for leg in leg_list:
+            leg_dir = base / leg
+            if not leg_dir.is_dir():
+                continue
+            for fep_dir in sorted(p for p in leg_dir.glob("FEP_*") if p.is_dir()):
+                mut_name = fep_dir.name.removeprefix("FEP_")
+                if mut_norm and mut_name not in mut_norm and fep_dir.name not in mut_list:
+                    continue
+                _add(fep_dir, f"{mut_name} ({leg})", leg=leg)
+        if not res:
+            for fep_dir in sorted(p for p in project.glob("FEP_*") if p.is_dir()):
+                mut_name = fep_dir.name.removeprefix("FEP_")
+                if mut_norm and mut_name not in mut_norm and fep_dir.name not in mut_list:
+                    continue
+                _add(fep_dir, mut_name)
+        return res
+
+    # qabfe
+    stage_list = [s.strip("/") for s in (list(stages) or list(legs))]
+    target_list = list(targets)
+    if _find_run_script(wf, project) is not None and not stage_list and not target_list:
+        _add(project, project.name)
+        return res
+
+    default_stages = (
+        "water/1.elec",
+        "water/2.vdw",
+        "water/forward",
+        "water/reverse",
+        "complex/1.restr",
+        "complex/2.elec",
+        "complex/3.vdw",
+        "complex/forward",
+        "complex/reverse",
+    )
+    use_stages = stage_list or list(default_stages)
+    if target_list:
+        for tname in target_list:
+            tdir = project / tname
+            for st in use_stages:
+                sdir = tdir / st
+                if _find_run_script(wf, sdir) is not None:
+                    _add(sdir, f"{tname}/{st}", leg=st.split("/", 1)[0])
+    else:
+        for st in use_stages:
+            sdir = project / st
+            if sdir.is_dir() and (_find_run_script(wf, sdir) is not None or stage_list):
+                _add(sdir, st, leg=st.split("/", 1)[0])
+    return res
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Construct the CLI parser for ``qfep_resubmit``."""
+    p = argparse.ArgumentParser(
+        prog="qfep_resubmit",
+        description="Build targeted SLURM or local resubmission scripts for QligFEP, QresFEP, and QABFE.",
+    )
+    p.add_argument(
+        "project_dir",
+        nargs="?",
+        type=Path,
+        default=None,
+        help="Project root directory (alternative to --project; defaults to '.')",
+    )
+    p.add_argument(
+        "--project",
+        type=Path,
+        default=None,
+        help="Project root directory (defaults to current working directory)",
+    )
+    p.add_argument(
+        "--workflow",
+        choices=["qligfep", "qresfep", "qabfe"],
+        default=None,
+        help="Workflow type (auto-detected from project layout if omitted)",
+    )
+    p.add_argument(
+        "--strategy",
+        choices=["failed", "extend_reps", "extend_md"],
+        default="failed",
+        help="Resubmission strategy (default: failed)",
+    )
+    p.add_argument(
+        "--mode",
+        choices=["slurm", "local"],
+        default="slurm",
+        help="Submission mode (default: slurm)",
+    )
+    p.add_argument(
+        "--legs",
+        nargs="+",
+        default=None,
+        help="Leg names (e.g. 1.water 2.protein or protein tripeptide)",
+    )
+    p.add_argument(
+        "--edges",
+        nargs="+",
+        default=None,
+        help="Edge directory names for QligFEP (e.g. FEP_ligA_ligB)",
+    )
+    p.add_argument(
+        "--targets",
+        nargs="+",
+        default=None,
+        help="Target names (QresFEP mutations, QligFEP edges, or QABFE batch target dirs)",
+    )
+    p.add_argument(
+        "--stages",
+        nargs="+",
+        default=None,
+        help="QABFE stage paths (e.g. water/1.elec,complex/3.vdw)",
+    )
+    p.add_argument(
+        "-o",
+        "--output",
+        "--out",
+        dest="output",
+        type=Path,
+        default=None,
+        help="Output resubmission script path (default: <project>/resubmit_selected.sh)",
+    )
+    p.add_argument(
+        "--extra-reps",
+        "--extra-replicates",
+        dest="extra_reps",
+        type=int,
+        default=2,
+        help="Additional replicates for --strategy extend_reps (default: 2)",
+    )
+    p.add_argument(
+        "--steps",
+        type=int,
+        default=None,
+        help="Explicit production MD steps for --strategy extend_md",
+    )
+    p.add_argument(
+        "--step-multiplier",
+        type=float,
+        default=None,
+        help="Step multiplier for --strategy extend_md (used when --steps is unset)",
+    )
+    p.add_argument(
+        "--n-windows",
+        type=int,
+        default=None,
+        help="Resample production lambda windows for --strategy extend_md",
+    )
+    p.add_argument(
+        "--walltime",
+        default=None,
+        help="Override SLURM --time in run*.sh (e.g. 12:00:00)",
+    )
+    p.add_argument(
+        "--rng-seed",
+        type=int,
+        default=None,
+        help="Deterministic RNG seed for new replicate random seeds",
+    )
+    p.add_argument(
+        "--extra-sbatch-args",
+        default="",
+        help="Extra flags forwarded to sbatch in slurm mode",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Inspect and print the resubmission script without modifying files or writing output",
+    )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help="Print structured JSON plan instead of shell script text",
+    )
+    return p
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point for ``qfep_resubmit``."""
+    parser = build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    project = (args.project or args.project_dir or Path(".")).resolve()
+    workflow = args.workflow or _infer_workflow_from_dir(project)
+
+    targets = _discover_cli_targets(
+        workflow,
+        project,
+        legs=_split_cli_tokens(args.legs),
+        edges=_split_cli_tokens(args.edges),
+        targets=_split_cli_tokens(args.targets),
+        stages=_split_cli_tokens(args.stages),
+    )
+
+    out_path = None if args.dry_run else (args.output or (project / "resubmit_selected.sh"))
+    res = build_resubmit_script(
+        targets,
+        strategy=args.strategy,
+        mode=args.mode,
+        output_path=out_path,
+        extra_replicates=args.extra_reps,
+        steps=args.steps,
+        step_multiplier=args.step_multiplier,
+        n_windows=args.n_windows,
+        walltime=args.walltime,
+        rng_seed=args.rng_seed,
+        extra_sbatch_args=args.extra_sbatch_args,
+        apply_changes=not args.dry_run,
+    )
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        sys.stdout.write(res["script_text"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

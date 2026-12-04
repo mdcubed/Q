@@ -2978,6 +2978,10 @@ subroutine readlib(file)
     !if no chargegroups construct one
     if(lib(nlibres)%ncgp == 0) then
       write(*,7) 'none, creating default'
+      if (lib(nlibres)%nat > 40) then
+        write(*,'(a,a,a,i0,a)') '>>>>> WARNING: Large residue ', trim(lib(nlibres)%nam), &
+          ' (', lib(nlibres)%nat, ' atoms > 40) has no [charge_groups]; using ncgp=1 single-charge-group fallback.'
+      end if
       lib(nlibres)%ncgp = 1
       allocate(atcgp(max(max_atcgplib, lib(nlibres)%nat), 1))
       lib(nlibres)%atcgp => atcgp
@@ -4472,11 +4476,13 @@ subroutine set_cgp
   real                             :: r2
   real(8)                          :: cgp_cent(3)
   integer                          :: nheavy
+  integer                          :: large_cgp_count(max_entry)
 
   ntot = 0
   ntot_solute = 0
   ncgp = 0
   ncgp_solute = 0
+  large_cgp_count(:) = 0
 
   !do exclusions here as well
   nexats = 0
@@ -4485,6 +4491,9 @@ subroutine set_cgp
         
   !set chargegroups for all atoms!
   do ires = 1, nres
+    if (lib(res(ires)%irc)%ncgp == 1 .and. lib(res(ires)%irc)%nat > 40) then
+      large_cgp_count(res(ires)%irc) = large_cgp_count(res(ires)%irc) + 1
+    end if
     do igp = 1, lib(res(ires)%irc)%ncgp
       if(use_PBC ) then
         r2 = -1 !do not exclude
@@ -4554,6 +4563,20 @@ subroutine set_cgp
   if(nexwat > 0) then
     write(*, 110) nexwat
   end if
+
+  do i = 1, nlibres
+    if (large_cgp_count(i) > 0) then
+      if (.not. use_PBC) then
+        write(*,'(a,a,a,i0,a,i0,a)') '>>>>> WARNING: Spherical boundary mode (.not. use_PBC): residue ', &
+          trim(lib(i)%nam), ' (', lib(i)%nat, ' atoms > 40) uses ncgp=1 single charge group across ', &
+          large_cgp_count(i), ' residue(s); boundary exclusions and cutoffs may be distorted.'
+      else
+        write(*,'(a,a,a,i0,a,i0,a)') '>>>>> WARNING: Large residue ', &
+          trim(lib(i)%nam), ' (', lib(i)%nat, ' atoms > 40) uses ncgp=1 single charge group across ', &
+          large_cgp_count(i), ' residue(s).'
+      end if
+    end if
+  end do
 
   if (.not. use_PBC) then
     rwat = rwat_eff()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import subprocess
@@ -58,7 +59,11 @@ else:
     )
 
 from QligFEP.forcefields.protein_templates import (
+    ChargedResidueTemplate,
+    ResidueDefinition,
+    enforce_charge_group_neutrality,
     load_amber14sb_residue_definitions,
+    optimize_popc_charge_groups,
     spread_residual_uniformly,
 )
 from QligFEP.forcefields.typing import (
@@ -66,6 +71,8 @@ from QligFEP.forcefields.typing import (
     Q_MAX_TOR_TERMS,
     RESERVED_OPC3_TYPE_NAMES,
     TYPE_NAME_REGEX,
+    RefinementReport,
+    RosemaryTypedLibrary,
     encode_rosemary_type_name,
     refine_atom_types,
 )
@@ -109,7 +116,14 @@ def _parse_lib_residues(lib_text: str) -> dict[str, dict[str, object]]:
         m = re.match(r"^\{([^}]+)\}", line)
         if m:
             cur = m.group(1).strip()
-            residues[cur] = {"atoms": [], "bonds": [], "impropers": [], "connections": [], "info": {}}
+            residues[cur] = {
+                "atoms": [],
+                "bonds": [],
+                "impropers": [],
+                "charge_groups": [],
+                "connections": [],
+                "info": {},
+            }
             section = None
             continue
         if cur is None:
@@ -128,6 +142,8 @@ def _parse_lib_residues(lib_text: str) -> dict[str, dict[str, object]]:
             residues[cur]["bonds"].append((parts[0], parts[1]))  # type: ignore[union-attr]
         elif section == "impropers" and len(parts) >= 4:
             residues[cur]["impropers"].append(tuple(parts[:4]))  # type: ignore[union-attr]
+        elif section == "charge_groups":
+            residues[cur]["charge_groups"].append(tuple(parts))  # type: ignore[union-attr]
         elif section == "connections":
             residues[cur]["connections"].append(tuple(parts))  # type: ignore[union-attr]
         elif section == "info" and len(parts) >= 2:
@@ -403,6 +419,185 @@ def test_spread_residual_uniformly_offline():
     assert sum(adj) == pytest.approx(0.0, abs=1e-12)
 
 
+def test_optimize_popc_and_enforce_charge_group_neutrality_offline():
+    defs = load_amber14sb_residue_definitions(AMBER_LIB)
+    pop_orig = defs["POP"]
+    assert [len(g) for g in pop_orig.charge_groups] == [38, 46, 50]
+
+    pop_opt = optimize_popc_charge_groups(pop_orig)
+    assert [len(g) for g in pop_opt.charge_groups] == [44, 43, 47]
+    for atom in ("C12", "H2R", "H2S", "C22", "H22R", "H22S"):
+        assert atom in pop_opt.charge_groups[0]
+        assert atom not in pop_opt.charge_groups[1]
+        assert atom not in pop_opt.charge_groups[2]
+
+    # Inject realistic per-group residuals matching Rosemary intact-POP NAGL magnitudes.
+    raw = np.zeros(len(pop_opt.atom_names), dtype=float)
+    name_to_idx = {name: i for i, name in enumerate(pop_opt.atom_names)}
+    raw[name_to_idx["C11"]] = -0.099377
+    raw[name_to_idx["C13"]] = +0.037871
+    raw[name_to_idx["C23"]] = +0.061506
+    adj, max_clamp, max_grp_res = enforce_charge_group_neutrality(
+        raw, pop_opt.atom_names, pop_opt.charge_groups, pop_opt.net_charge
+    )
+    assert max_clamp <= 0.0025
+    assert max_grp_res == pytest.approx(0.099377, abs=1e-6)
+    adj_map = dict(zip(pop_opt.atom_names, adj))
+    for grp in pop_opt.charge_groups:
+        assert sum(adj_map[a] for a in grp) == pytest.approx(0.0, abs=1e-12)
+
+    # Excessively large group residual must fail loudly instead of clamping silently.
+    raw_bad = raw.copy()
+    raw_bad[name_to_idx["C11"]] = -0.60
+    raw_bad[name_to_idx["C13"]] = +0.60
+    with pytest.raises(RuntimeError):
+        enforce_charge_group_neutrality(
+            raw_bad, pop_opt.atom_names, pop_opt.charge_groups, pop_opt.net_charge
+        )
+
+
+def test_all_modern_ff_libs_large_residues_have_neutral_charge_groups():
+    # Legacy 52-atom united-atom POP templates predate explicit [charge_groups] and are not
+    # part of the modern all-atom / candidate membrane force fields.
+    legacy_united_atom_libs = frozenset({"OPLS2005.lib", "OPLS2015.lib", "popc_hugo.lib"})
+    checked_libs: set[str] = set()
+
+    for lib_path in sorted(FF_DIR.glob("*.lib")):
+        if lib_path.name in legacy_united_atom_libs:
+            continue
+        checked_libs.add(lib_path.name)
+        residues = _parse_lib_residues(lib_path.read_text(encoding="utf-8", errors="replace"))
+        for resname, entry in residues.items():
+            atoms = entry["atoms"]  # type: ignore[assignment]
+            if len(atoms) <= 40:
+                continue
+            cgps = entry["charge_groups"]  # type: ignore[assignment]
+            assert len(cgps) >= 2, f"{lib_path.name} {resname} (>40 atoms) has ncgp={len(cgps)} < 2"
+            atom_names = [a[0] for a in atoms]
+            q_by_atom = {a[0]: a[2] for a in atoms}
+            flat_cg = [tok for grp in cgps for tok in grp]
+            assert len(flat_cg) == len(atom_names), (
+                f"{lib_path.name} {resname} [charge_groups] atom count {len(flat_cg)} != {len(atom_names)}"
+            )
+            assert set(flat_cg) == set(atom_names), (
+                f"{lib_path.name} {resname} [charge_groups] do not cover 100% of atoms"
+            )
+            for idx, grp in enumerate(cgps):
+                grp_sum = sum(q_by_atom[a] for a in grp)
+                assert abs(grp_sum - round(grp_sum)) <= 1e-5, (
+                    f"{lib_path.name} {resname} cg[{idx}] sum={grp_sum:+.6f} is not integer-neutral"
+                )
+
+    assert {"AMBER14sb.lib", "OFF230_ff14SB.lib", "OFF300rc1.lib", "OPLSAAM.lib"} <= checked_libs
+
+    off300_pop = _parse_lib_residues(OFF300_LIB.read_text(encoding="utf-8"))["POP"]
+    assert [len(g) for g in off300_pop["charge_groups"]] == [44, 43, 47]  # type: ignore[index]
+    pop_header = next(
+        line for line in OFF300_LIB.read_text(encoding="utf-8").splitlines() if line.startswith("{POP}")
+    )
+    assert "max_cg_clamp_e:" in pop_header
+
+
+def test_render_off300rc1_lib_raises_on_missing_or_non_neutral_charge_groups():
+    spec = importlib.util.spec_from_file_location("build_rosemary_library_testmod", BUILD_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    builder_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder_mod)
+
+    atom_names = tuple(f"C{i}" for i in range(1, 43))
+    elements = tuple("C" for _ in atom_names)
+    bonds = tuple((atom_names[i], atom_names[i + 1]) for i in range(len(atom_names) - 1))
+    report = RefinementReport(
+        coverage_molecules=1,
+        atom_templates=42,
+        initial_classes=1,
+        final_classes=1,
+        iterations=0,
+        bond_types=1,
+        angle_types=0,
+        proper_quartets=0,
+        proper_lines=0,
+        improper_types=0,
+        max_proper_terms=0,
+    )
+    typed_lib = RosemaryTypedLibrary(
+        atom_types=(),
+        residue_atom_types={"BIG": tuple("R000" for _ in atom_names)},
+        residue_impropers={},
+        bonds=(),
+        angles=(),
+        torsions=(),
+        impropers=(),
+        report=report,
+    )
+
+    def _make_template(cgs: tuple[tuple[str, ...], ...], charges: tuple[float, ...]) -> ChargedResidueTemplate:
+        defn = ResidueDefinition(
+            name="BIG",
+            atom_names=atom_names,
+            elements=elements,
+            bonds=bonds,
+            head_atom=None,
+            tail_atom=None,
+            charge_groups=cgs,
+            net_charge=0,
+        )
+        return ChargedResidueTemplate(
+            definition=defn,
+            raw_charges=charges,
+            charges=charges,
+            residual=0.0,
+            flagged=False,
+            fragment_description="synthetic",
+        )
+
+    zeros = tuple(0.0 for _ in atom_names)
+
+    # (1) >40-atom residue with empty charge_groups must raise RuntimeError
+    with pytest.raises(RuntimeError):
+        builder_mod.render_off300rc1_lib(
+            {"BIG": _make_template((), zeros)},
+            typed_lib,
+            OPC3_LIB,
+            "synthetic.offxml",
+            "0" * 64,
+        )
+
+    # (2) >40-atom residue with non-integer charge_groups must raise RuntimeError (never silently drop)
+    non_neutral = list(zeros)
+    non_neutral[0] = +0.15
+    non_neutral[21] = -0.15
+    with pytest.raises(RuntimeError):
+        builder_mod.render_off300rc1_lib(
+            {"BIG": _make_template((atom_names[:21], atom_names[21:]), tuple(non_neutral))},
+            typed_lib,
+            OPC3_LIB,
+            "synthetic.offxml",
+            "0" * 64,
+        )
+
+    # (3) >40-atom residue with incomplete charge_groups coverage must raise RuntimeError
+    with pytest.raises(RuntimeError):
+        builder_mod.render_off300rc1_lib(
+            {"BIG": _make_template((atom_names[:20], atom_names[21:]), zeros)},
+            typed_lib,
+            OPC3_LIB,
+            "synthetic.offxml",
+            "0" * 64,
+        )
+
+    # (4) Valid 2-group neutral coverage renders [charge_groups] cleanly
+    rendered = builder_mod.render_off300rc1_lib(
+        {"BIG": _make_template((atom_names[:21], atom_names[21:]), zeros)},
+        typed_lib,
+        OPC3_LIB,
+        "synthetic.offxml",
+        "0" * 64,
+    )
+    parsed = _parse_lib_residues(rendered)["BIG"]
+    assert len(parsed["charge_groups"]) == 2  # type: ignore[arg-type]
+
+
 @qprep_required
 def test_qprep_builds_dipeptides_pop_and_flanks():
     defs = load_amber14sb_residue_definitions(AMBER_LIB)
@@ -507,6 +702,9 @@ if __name__ == "__main__":
     test_tripeptide_flanks_match_off300rc1_lib()
     test_partition_refinement_algorithm_offline()
     test_spread_residual_uniformly_offline()
+    test_optimize_popc_and_enforce_charge_group_neutrality_offline()
+    test_all_modern_ff_libs_large_residues_have_neutral_charge_groups()
+    test_render_off300rc1_lib_raises_on_missing_or_non_neutral_charge_groups()
     if QPREP.is_file():
         test_qprep_builds_dipeptides_pop_and_flanks()
     if HAS_OPENFF:

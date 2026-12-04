@@ -495,7 +495,10 @@ def test_export_bundle_with_intermediate(tmp_path):
     assert all("depiction_uri" not in n for n in mapping["nodes"])
     assert any(n.get("is_intermediate") for n in mapping["nodes"])
     assert Path(out["intermediates_smi"]).read_text(encoding="utf-8").strip() == "CCOc1ccccc1 int_tp"
-    assert Path(out["setup_script"]).read_text(encoding="utf-8").count("qligfep -l1") == len(net["edges"])
+    # One qligfep command per leg (-s protein and -s water) for every edge (review P0).
+    setup_txt = Path(out["setup_script"]).read_text(encoding="utf-8")
+    assert setup_txt.count("qligfep -l1") == 2 * len(net["edges"])
+    assert setup_txt.count(" -s protein ") == setup_txt.count(" -s water ") == len(net["edges"])
 
 
 def test_build_qligfep_tab_mode_a_b_isolation(tmp_path, monkeypatch):

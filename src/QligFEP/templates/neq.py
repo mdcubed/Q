@@ -29,6 +29,7 @@ NEQ_ENDPOINT_3FS_PARAMS = dict(
     interval_output=10,
     interval_trajectory=100000000,
     interval_non_bond=16,
+    polarization_window_steps=67,
 )
 
 NEQ_ENDPOINT_4FS_PARAMS = dict(
@@ -40,6 +41,7 @@ NEQ_ENDPOINT_4FS_PARAMS = dict(
     interval_output=10,
     interval_trajectory=100000000,
     interval_non_bond=12,
+    polarization_window_steps=50,
 )
 
 NEQ_ENDPOINT_1FS_PARAMS = dict(
@@ -58,10 +60,12 @@ def get_neq_endpoint_config(
     shell_radius: int,
     steps: int,
     hmr_mass: float = 0.0,
+    hmr_qatoms: bool = False,
     fast_nonbond: Literal["on", "off"] | None = None,
     nb_precision: Literal["double", "mixed"] | None = None,
     thermostat: Literal["berendsen", "csvr"] | None = None,
     tau_t: float | None = None,
+    polarization_window_steps: int | None = None,
 ) -> MDParameters:
     """Return the MD parameters for a non-equilibrium endpoint input file.
 
@@ -75,11 +79,11 @@ def get_neq_endpoint_config(
         steps: Number of MD steps for this endpoint file
         hmr_mass: Target hydrogen mass (amu) for HMR (0.0 disables)
         fast_nonbond: Q6 [MD] fast_nonbond ("on"/"off", or None to omit)
-        nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None; defaults to
-            "double" unless fast_nonbond="off")
+        nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None to omit)
         thermostat: Q6 [MD] thermostat ("berendsen"/"csvr", or None to omit)
         tau_t: Thermostat relaxation time tau_T in fs (defaults to 100.0 for csvr,
             10.0 for berendsen/None)
+        polarization_window_steps: Optional override for [solvent] dipole averaging window.
 
     Returns:
         MDParameters for a relax/eq6/neq .inp file
@@ -96,8 +100,8 @@ def get_neq_endpoint_config(
         tau_t = float(tau_t)
         if not math.isfinite(tau_t) or tau_t <= 0.0:
             raise ValueError(f"tau_t must be positive and finite, got {tau_t!r}")
-    if fast_nonbond != "off" and nb_precision is None:
-        nb_precision = "double"
+    if thermostat is None:
+        thermostat = "csvr"
     base_map = {
         "1fs": NEQ_ENDPOINT_1FS_PARAMS,
         "2fs": NEQ_ENDPOINT_2FS_PARAMS,
@@ -109,12 +113,16 @@ def get_neq_endpoint_config(
         base_params["bath_coupling"] = tau_t
     elif thermostat == "csvr":
         base_params["bath_coupling"] = 100.0
+    if polarization_window_steps is not None:
+        base_params["polarization_window_steps"] = polarization_window_steps
+    if float(base_params["stepsize"]) > 2.0:
+        base_params["excluded_thermostat"] = "separate" if thermostat == "csvr" else "none"
     return MDParameters(
         **base_params,
         steps=steps,
         shell_radius=shell_radius,
         hmr_mass=hmr_mass,
-        hmr_qatoms=hmr_mass > 0.0,
+        hmr_qatoms=bool(hmr_qatoms and hmr_mass > 0.0),
         fast_nonbond=fast_nonbond,
         nb_precision=nb_precision,
         thermostat=thermostat,

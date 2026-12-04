@@ -140,6 +140,13 @@ def parse_arguments() -> argparse.Namespace:
         help="Target hydrogen mass (amu) for HMR (0.0 disables; e.g. 3.024 for 4fs).",
     )
     optional.add_argument(
+        "--hmr-qatoms",
+        dest="hmr_qatoms",
+        action="store_true",
+        default=False,
+        help="Apply HMR mass repartitioning to Q-atoms as well (disabled by default for alchemical stability).",
+    )
+    optional.add_argument(
         "--fast-nonbond",
         dest="fast_nonbond",
         choices=["on", "off"],
@@ -361,6 +368,7 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> Path:
             "seeds": seeds,
             "softcore_method": args.softcore_method,
             "hmr_mass": getattr(args, "hmr_mass", 0.0),
+            "hmr_qatoms": getattr(args, "hmr_qatoms", False),
             "fast_nonbond": getattr(args, "fast_nonbond", None),
             "nb_precision": getattr(args, "nb_precision", None),
             "thermostat": getattr(args, "thermostat", None),
@@ -402,6 +410,7 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> Path:
                 "separate_scaling": run.separate_scaling,
                 "softcore_method": run.softcore_method,
                 "hmr_mass": run.hmr_mass,
+                "hmr_qatoms": run.hmr_qatoms,
                 "fast_nonbond": run.fast_nonbond,
                 "nb_precision": run.nb_precision,
                 "thermostat": run.thermostat,

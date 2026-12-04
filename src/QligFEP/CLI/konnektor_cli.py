@@ -3,6 +3,7 @@
 import argparse
 import json
 import re
+import tempfile
 import warnings
 from pathlib import Path
 from typing import Optional
@@ -459,21 +460,40 @@ class KonnektorWrap:
         parent_sdfs = sorted(p for p in sdf_dir.glob("*.sdf") if p.stem in result.get("nodes", {}))
         if parent_sdfs:
             try:
-                gen = BiasedConformerGenerator([str(p) for p in parent_sdfs])
-                for rec in intermediates:
-                    gen.add(
-                        rec["name"],
-                        rec["smiles"],
-                        parents=f"{rec['parent_a']},{rec['parent_b']}",
-                    )
-                mols = gen.generate()
-                for rec in intermediates:
-                    mol = mols.get(rec["name"])
-                    if mol is not None:
-                        w = Chem.SDWriter(str(Path(self.out) / f"{rec['name']}.sdf"))
-                        w.write(mol)
-                        w.close()
-            except Exception as exc:
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    merged_sdf = Path(tmpdir) / "parents.sdf"
+                    writer = Chem.SDWriter(str(merged_sdf))
+                    n_refs = 0
+                    for p in parent_sdfs:
+                        for m in Chem.SDMolSupplier(str(p), removeHs=False):
+                            if m is None:
+                                continue
+                            if not m.HasProp("_Name") or not m.GetProp("_Name").strip():
+                                m.SetProp("_Name", p.stem)
+                            writer.write(m)
+                            n_refs += 1
+                    writer.close()
+
+                    if n_refs > 0:
+                        gen = BiasedConformerGenerator(str(merged_sdf))
+                        for rec in intermediates:
+                            gen.add(
+                                rec["name"],
+                                rec["smiles"],
+                                parents=f"{rec['parent_a']},{rec['parent_b']}",
+                            )
+                        gen.generate()
+                        by_gen_name = dict(zip(gen.lig_names, gen.molecules))
+                        for rec in intermediates:
+                            raw_mol = by_gen_name.get(rec["name"])
+                            if raw_mol is not None:
+                                rdmol = raw_mol.to_rdkit() if hasattr(raw_mol, "to_rdkit") else raw_mol
+                                if not rdmol.HasProp("_Name") or not rdmol.GetProp("_Name").strip():
+                                    rdmol.SetProp("_Name", rec["name"])
+                                w = Chem.SDWriter(str(Path(self.out) / f"{rec['name']}.sdf"))
+                                w.write(rdmol)
+                                w.close()
+            except (ImportError, OSError, RuntimeError, ValueError) as exc:
                 logger.warning(f"--imerge: 3D conformer generation skipped ({exc})")
 
         self.nodes = updated["nodes"]

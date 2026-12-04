@@ -35,6 +35,15 @@ def make_run(**overrides):
     run.lig1 = "lig1"
     run.lig2 = "lig2"
     run.to_clean = None
+    run.hmr_mass = 0.0
+    run.hmr_qatoms = False
+    run.fast_nonbond = "off"
+    run.nb_precision = "double"
+    run.thermostat = "berendsen"
+    run.tau_t = None
+    run.softcore_method = "standard"
+    run.counter_water_atoms = []
+    run._window_seed_base = 42
     for key, value in overrides.items():
         setattr(run, key, value)
     return run
@@ -179,7 +188,7 @@ def test_neq_runfile_parallelizes_switches(tmp_path):
     assert "#SBATCH --ntasks-per-node=16" in script
     assert "neq_reps=3" in script
     assert "#SBATCH --array=1-4" in script
-    assert "qfep" not in script  # NEQ uses BAR, not the windowed qfep step
+    assert "qfep <" not in script  # NEQ uses BAR, not the windowed qfep step
 
 
 def test_a_crashed_switch_does_not_abort_its_siblings(tmp_path):

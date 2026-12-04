@@ -169,7 +169,7 @@ def test_wp09e_lincs_keys_defaults_overrides_and_mpi(tmp_path: Path):
 
 
 def test_wp09e_lincs_tol_guard_and_failure_diagnostics(tmp_path: Path):
-    """WP-09e: LINCS failed prints (ia, ja, atom_type, resname) and abort guard respects max(1e-4, lincs_tol)."""
+    """WP-09e + C15: LINCS failed prints atom/res detail and fixed 1.0d-4 fatal threshold is enforced regardless of lincs_tol."""
     leg = tmp_path / "leg"
     _build_t4l_water_leg(leg)
 
@@ -197,9 +197,10 @@ def test_wp09e_lincs_tol_guard_and_failure_diagnostics(tmp_path: Path):
         out_fail,
     ), f"Missing atom/residue detail in LINCS failure:\n{out_fail[-1500:]}"
 
-    # With lincs_tol=5.0e-1 (> 1.0e-4), the 0-rotation step (~6.9e-2 error > 1e-4) completes without tripping the old hardcoded 1e-4 abort
-    res_pass = _run_qdyn(
-        tmp_path / "tol_pass",
+    # C15: Even with loose lincs_tol=5.0e-1 (> 1.0e-4), the 0-rotation step (~6.9e-2 error > 1e-4)
+    # must abort with the fixed 1.0d-4 fatal error threshold.
+    res_loose = _run_qdyn(
+        tmp_path / "tol_abort",
         leg,
         _make_inp(
             steps=2,
@@ -209,7 +210,9 @@ def test_wp09e_lincs_tol_guard_and_failure_diagnostics(tmp_path: Path):
         ),
         restart_src=tmp_path / "eq" / "final.re",
     )
-    assert res_pass.returncode == 0 and "terminated normally" in res_pass.stdout, res_pass.stdout[-1500:]
+    out_loose = res_loose.stdout + res_loose.stderr
+    assert res_loose.returncode != 0
+    assert "LINCS maximum relative constraint error" in out_loose, out_loose[-1500:]
 
 
 def test_wp09e_hmr_heavy_atom_mass_floor_4_amu(tmp_path: Path):

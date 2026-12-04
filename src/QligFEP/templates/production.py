@@ -46,6 +46,7 @@ PRODUCTION_3FS_PARAMS = dict(
     interval_energy=10,
     interval_trajectory=100,
     interval_non_bond=16,
+    polarization_window_steps=67,
 )
 
 PRODUCTION_4FS_PARAMS = dict(
@@ -58,8 +59,8 @@ PRODUCTION_4FS_PARAMS = dict(
     interval_energy=10,
     interval_trajectory=100,
     interval_non_bond=12,
-    verlet_skin=1.5,
     lincs_tol=1e-4,
+    polarization_window_steps=50,
 )
 
 PRODUCTION_1FS_PARAMS = dict(
@@ -80,6 +81,7 @@ def get_production_config(
     shell_radius: int,
     distance_restraint_force: float = 0.5,
     hmr_mass: float = 0.0,
+    hmr_qatoms: bool = False,
     fast_nonbond: Literal["on", "off"] | None = None,
     nb_precision: Literal["double", "mixed"] | None = None,
     thermostat: Literal["berendsen", "csvr"] | None = None,
@@ -97,8 +99,7 @@ def get_production_config(
         distance_restraint_force: Force constant for distance restraints
         hmr_mass: Target hydrogen mass (amu) for HMR (0.0 disables)
         fast_nonbond: Q6 [MD] fast_nonbond ("on"/"off", or None to omit)
-        nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None; defaults to
-            "double" unless fast_nonbond="off")
+        nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None to omit)
         thermostat: Q6 [MD] thermostat ("berendsen"/"csvr", or None to omit)
         tau_t: Thermostat relaxation time tau_T in fs (defaults to 100.0 for csvr,
             10.0 for berendsen/None)
@@ -120,9 +121,7 @@ def get_production_config(
         tau_t = float(tau_t)
         if not math.isfinite(tau_t) or tau_t <= 0.0:
             raise ValueError(f"tau_t must be positive and finite, got {tau_t!r}")
-    if fast_nonbond != "off" and nb_precision is None:
-        nb_precision = "double"
-    if timestep == "4fs" and thermostat is None:
+    if thermostat is None:
         thermostat = "csvr"
 
     base_map = {
@@ -135,7 +134,7 @@ def get_production_config(
     merged_params = {
         **base_params,
         "hmr_mass": hmr_mass,
-        "hmr_qatoms": hmr_mass > 0.0,
+        "hmr_qatoms": bool(hmr_qatoms and hmr_mass > 0.0),
         "fast_nonbond": fast_nonbond,
         "nb_precision": nb_precision,
         "thermostat": thermostat,
@@ -144,10 +143,13 @@ def get_production_config(
         merged_params["bath_coupling"] = tau_t
     elif thermostat == "csvr":
         merged_params["bath_coupling"] = 100.0
-    elif timestep == "4fs":
-        # User explicitly requested Berendsen at 4fs without tau_t: use standard 10.0 fs
+    elif thermostat == "berendsen":
         merged_params["bath_coupling"] = 10.0
     merged_params.update(overrides)
+    if "excluded_thermostat" not in overrides and float(merged_params["stepsize"]) > 2.0:
+        merged_params["excluded_thermostat"] = (
+            "separate" if merged_params.get("thermostat") == "csvr" else "none"
+        )
     merged_params["shell_radius"] = shell_radius
 
     return ProductionConfig(

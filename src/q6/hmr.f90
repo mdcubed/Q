@@ -8,7 +8,7 @@ module hmr
   implicit none
 
   private
-  public :: hmr_mass, hmr_qatoms, hmr_active, hmr_atom_mass
+  public :: hmr_mass, hmr_qatoms, hmr_active, hmr_atom_mass, hmr_skipped_q
   public :: apply_hmr, hmr_cleanup
 
   real(8), parameter   :: HMR_MIN_HEAVY_MASS = 4.0_8
@@ -16,6 +16,7 @@ module hmr
   real(8)              :: hmr_mass = 0.0_8
   logical              :: hmr_qatoms = .false.
   logical              :: hmr_active = .false.
+  integer              :: hmr_skipped_q = 0
   real(8), allocatable :: hmr_atom_mass(:)
 
 contains
@@ -33,11 +34,12 @@ contains
     end do
   end function is_redefined_qbond
 
-  subroutine apply_hmr(natom, iqatom, winv, include_qatoms)
+  subroutine apply_hmr(natom, iqatom, winv, include_qatoms, stepsize_fs)
     integer, intent(in)       :: natom
     integer(tiny), intent(in) :: iqatom(:)
     real, intent(inout)       :: winv(:)
     logical, intent(in), optional :: include_qatoms
+    real(8), intent(in), optional :: stepsize_fs
 
     logical, allocatable :: h_assigned(:), heavy_capped(:)
     integer, allocatable :: heavy_nh(:), elig_h(:), elig_heavy(:)
@@ -53,6 +55,7 @@ contains
     real(8)              :: total_mass_before, total_mass_after
 
     hmr_active = .false.
+    hmr_skipped_q = 0
     if (hmr_mass <= 0.0_8) return
     use_qatoms = hmr_qatoms
     if (present(include_qatoms)) use_qatoms = include_qatoms
@@ -232,8 +235,16 @@ contains
     write(*, '(a,f14.4,a,f14.4,a)') 'HMR solute total mass: before = ', &
       total_mass_before, ' amu, after = ', total_mass_after, ' amu'
     if (n_skipped_q > 0) then
+      hmr_skipped_q = n_skipped_q
       write(*, '(a,i8,a)') 'HMR skipped ', n_skipped_q, &
         ' bonds involving Q-atoms'
+      if (present(stepsize_fs)) then
+        if (stepsize_fs >= 4.0_8 .and. .not. use_qatoms) then
+          write(*, '(a,f6.2,a,i0,a)') 'WARNING: stepsize >= 4.0 fs (', stepsize_fs, &
+            ' fs) with ', n_skipped_q, &
+            ' Q-atom bond(s) skipped by HMR (hmr_qatoms off); light Q-atom hydrogens may become unstable or lose equipartition at >= 4 fs.'
+        end if
+      end if
     end if
     if (n_capped_heavy > 0) then
       if (abs(max_eff_hmass - min_eff_hmass) < 1.0e-6_8) then
@@ -258,6 +269,7 @@ contains
   subroutine hmr_cleanup()
     if (allocated(hmr_atom_mass)) deallocate(hmr_atom_mass)
     hmr_active = .false.
+    hmr_skipped_q = 0
   end subroutine hmr_cleanup
 
 end module hmr

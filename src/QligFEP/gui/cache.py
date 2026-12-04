@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Union
@@ -82,9 +83,19 @@ class ProjectCache:
             "fingerprints": _fingerprint_paths(source_paths),
             "payload": payload,
         }
-        tmp_path = entry_path.with_suffix(".json.tmp")
-        tmp_path.write_text(json.dumps(envelope, indent=2, sort_keys=True), encoding="utf-8")
-        os.replace(str(tmp_path), str(entry_path))
+        # Unique temporary file per writer so simultaneous writers never clobber each other's
+        # partial output; os.replace makes the final swap atomic.
+        fd, tmp_name = tempfile.mkstemp(prefix=entry_path.stem + ".", suffix=".tmp", dir=str(self.cache_dir))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(envelope, indent=2, sort_keys=True))
+            os.replace(tmp_name, str(entry_path))
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
         return entry_path
 
     def get_or_compute(
@@ -92,9 +103,14 @@ class ProjectCache:
         key: str,
         source_paths: Sequence[Union[str, Path]],
         compute_fn: Callable[[], Any],
+        *,
+        force: bool = False,
     ) -> Any:
-        """Fetch cached payload on mtime hit, otherwise compute, store, and return."""
-        cached = self.get(key, source_paths)
+        """Fetch cached payload on mtime hit, otherwise compute, store, and return.
+
+        ``force=True`` recomputes and replaces the cached entry.
+        """
+        cached = None if force else self.get(key, source_paths)
         if cached is not None:
             return cached
         payload = compute_fn()

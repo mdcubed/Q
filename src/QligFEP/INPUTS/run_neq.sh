@@ -251,7 +251,12 @@ done
 # Equilibration must finish in full -- with no eq6 checkpoint there is nothing to switch from.
 eq_bad=""
 for log in eq*.log; do
-    grep -q "terminated normally" "$log" 2>/dev/null || eq_bad="$eq_bad $log"
+    if [ ! -s "$log" ] \
+        || ! grep -q "terminated normally" "$log" 2>/dev/null \
+        || grep -E -q "terminated abnormally|ABNORMAL" "$log" 2>/dev/null \
+        || grep -E -q '(^|[^[:alnum:]_])(nan|NaN|NAN)([^[:alnum:]_]|$)' "$log" 2>/dev/null; then
+        eq_bad="$eq_bad $log"
+    fi
 done
 if [ -n "$eq_bad" ]; then
     echo "ERROR: replicate $run_num (T=$temperature, seed=$seed): equilibration incomplete:$eq_bad"
@@ -260,7 +265,16 @@ fi
 
 # A lost switch is tolerated -- analyze_neq discards it (analyze_neq._scan_leg). A partial loss is
 # just sampling noise; only a total loss (e.g. mpirun never launched) is fatal.
-nsw_ok=$(grep -l "terminated normally" neq_*.log 2>/dev/null | wc -l || true)
+nsw_ok=0
+for swlog in neq_*.log; do
+    [ -e "$swlog" ] || continue
+    if [ -s "$swlog" ] \
+        && grep -q "terminated normally" "$swlog" 2>/dev/null \
+        && ! grep -E -q "terminated abnormally|ABNORMAL" "$swlog" 2>/dev/null \
+        && ! grep -E -q '(^|[^[:alnum:]_])(nan|NaN|NAN)([^[:alnum:]_]|$)' "$swlog" 2>/dev/null; then
+        nsw_ok=$((nsw_ok + 1))
+    fi
+done
 if [ "$nsw_ok" -eq 0 ]; then
     echo "ERROR: replicate $run_num (T=$temperature, seed=$seed): no switch produced work."
     exit 1

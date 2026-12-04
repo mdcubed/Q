@@ -121,7 +121,7 @@ def test_aud003_config_guards_and_vdw_window_warning(tmp_path: Path, monkeypatch
         ligand_sdf=lig, out_dir=tmp_path / "eq_3fs", mode="hydration",
         timestep="3fs", hmr_mass=2.5, fast_nonbond="on",
     )
-    assert eq_3fs.nb_precision == "double" and eq_3fs.interval_non_bond == 16
+    assert eq_3fs.nb_precision is None and eq_3fs.interval_non_bond == 16
 
     eq_cfg = QABFEConfig(
         ligand_sdf=lig,
@@ -130,6 +130,7 @@ def test_aud003_config_guards_and_vdw_window_warning(tmp_path: Path, monkeypatch
         timestep="4fs",
         hmr_mass=3.024,
         fast_nonbond="on",
+        nb_precision="double",
     )
     assert eq_cfg.nb_precision == "double"
     assert eq_cfg.interval_non_bond == 12
@@ -142,7 +143,7 @@ def test_aud003_config_guards_and_vdw_window_warning(tmp_path: Path, monkeypatch
         hmr_mass=3.024,
         fast_nonbond="on",
     )
-    assert neq_cfg.nb_precision == "double"
+    assert neq_cfg.nb_precision is None
     assert neq_cfg.interval_non_bond == 12
 
     eq_override = QABFEConfig(
@@ -241,6 +242,8 @@ def test_aud005_and_coion_env_net_charge_perstate_born(tmp_path: Path, monkeypat
         seen.append((pqr_path.name, float(sum(charges)), float(max((abs(q) for q in charges), default=0.0))))
         if pqr_path.name == "state1.pqr":
             return -10.0, -15.0  # dg_pb_s1 = -5.0
+        if pqr_path.name == "iso_state2.pqr":
+            return -2.0, -8.5  # dg_pb_iso_s2 = -6.5
         return -4.0, -7.0  # dg_pb_s2 = -3.0
 
     monkeypatch.setattr(cc, "_run_apbs_pair", fake_run_apbs_pair)
@@ -254,17 +257,19 @@ def test_aud005_and_coion_env_net_charge_perstate_born(tmp_path: Path, monkeypat
         subtract_isotropic_born=True,
         apbs_bin=fake_apbs,
     )
-    # AUD-005: State 1 is evaluated even though q_s1 = +1 + (-1) = 0
-    assert [name for name, _, _ in seen] == ["state1.pqr", "state2.pqr"]
+    # AUD-005: State 1 is evaluated even though q_s1 = +1 + (-1) = 0; C5 runs same-grid iso_state2.pqr
+    assert [name for name, _, _ in seen] == ["state1.pqr", "state2.pqr", "iso_state2.pqr"]
     assert res_pb["q_total_state1"] == pytest.approx(0.0, abs=1e-9)
     assert res_pb["q_total_state2"] == pytest.approx(-1.0, abs=1e-9)
     assert res_pb["dg_pb_state1_kcal"] == pytest.approx(-5.0, abs=1e-9)
     assert res_pb["dg_pb_state2_kcal"] == pytest.approx(-3.0, abs=1e-9)
     expected_iso_pb = cc.analytical_born_sphere(0.0, 25.0) - cc.analytical_born_sphere(-1.0, 25.0)
-    assert res_pb["dg_born_iso_subtracted_kcal"] == pytest.approx(expected_iso_pb, abs=1e-9)
-    assert res_pb["dg_pb_outer_kcal"] == pytest.approx(res_pb["dg_pb_outer_raw_kcal"] - expected_iso_pb)
+    assert res_pb["dg_born_iso_analytic_kcal"] == pytest.approx(expected_iso_pb, abs=1e-9)
+    assert res_pb["dg_pb_iso_grid_kcal"] == pytest.approx(6.5, abs=1e-9)
+    assert res_pb["dg_born_iso_subtracted_kcal"] == pytest.approx(6.5, abs=1e-9)
+    assert res_pb["dg_pb_outer_kcal"] == pytest.approx(res_pb["dg_pb_outer_raw_kcal"] - 6.5)
 
-    # coion + 7555a6a3: coion_atom_index + env_net_charge + subtract_isotropic_born
+    # coion + Fix 3: coion_residual defaults to env_charge_mode="none" (never injects monolithic r=0 charge)
     seen.clear()
     pqr_coion = np.array([[0.0, 0.0, 0.0, 1.0, 2.0], [15.0, 0.0, 0.0, 0.0, 2.0]], dtype=float)
     res_coion = cc.compute_pb_outer_sphere_correction(
@@ -278,11 +283,33 @@ def test_aud005_and_coion_env_net_charge_perstate_born(tmp_path: Path, monkeypat
         apbs_bin=fake_apbs,
     )
     assert [name for name, _, _ in seen] == ["state1.pqr", "state2.pqr"]
-    assert res_coion["env_net_charge"] == pytest.approx(-1.0, abs=1e-9)
-    assert res_coion["q_total_state1"] == pytest.approx(0.0, abs=1e-9)
-    assert res_coion["q_total_state2"] == pytest.approx(0.0, abs=1e-9)
+    assert res_coion["env_charge_mode"] == "none"
+    assert res_coion["env_net_charge"] == pytest.approx(0.0, abs=1e-9)
+    assert res_coion["q_total_state1"] == pytest.approx(1.0, abs=1e-9)
+    assert res_coion["q_total_state2"] == pytest.approx(1.0, abs=1e-9)
     assert res_coion["dg_born_iso_subtracted_kcal"] == pytest.approx(0.0, abs=1e-9)
     assert res_coion["dg_pb_outer_kcal"] == pytest.approx(res_coion["dg_pb_outer_raw_kcal"])
+
+    # Opt-in env_charge_mode="distributed" uses actual interior atoms (never r=0 monopole)
+    seen.clear()
+    env_pqr = np.array([[8.0, 0.0, 0.0, -0.5, 1.7], [-8.0, 0.0, 0.0, -0.5, 1.7]], dtype=float)
+    res_coion_dist = cc.compute_pb_outer_sphere_correction(
+        pqr_coion,
+        center=(0.0, 0.0, 0.0),
+        sphere_radius=25.0,
+        coion_atom_index=1,
+        coion_charge=1.0,
+        env_charge_mode="distributed",
+        env_distributed_pqr=env_pqr,
+        subtract_isotropic_born=True,
+        apbs_bin=fake_apbs,
+    )
+    assert [name for name, _, _ in seen] == ["state1.pqr", "state2.pqr"]
+    assert res_coion_dist["env_charge_mode"] == "distributed"
+    assert res_coion_dist["env_net_charge"] == pytest.approx(-1.0, abs=1e-9)
+    assert res_coion_dist["q_total_state1"] == pytest.approx(0.0, abs=1e-9)
+    assert res_coion_dist["q_total_state2"] == pytest.approx(0.0, abs=1e-9)
+    assert res_coion_dist["dg_born_iso_subtracted_kcal"] == pytest.approx(0.0, abs=1e-9)
 
 
 def test_aud019_omp_threads_and_neq_missing_snapshot_fails_nonzero(tmp_path: Path, qabfe_pkg):
@@ -576,7 +603,7 @@ def test_aud040_and_aud041_4fs_ramping_hmr_qatoms_and_modules_source(tmp_path: P
         txt = (eq_in / fname).read_text()
         assert f"stepsize                  {exp_dt}" in txt
         assert f"non_bond                  {exp_nb}" in txt
-        assert "hmr_qatoms                on" in txt
+        assert "hmr_qatoms" not in txt
 
     out_neq = tmp_path / "neq_ramp"
     neq_m = QNEQABFESetup(
@@ -597,4 +624,23 @@ def test_aud040_and_aud041_4fs_ramping_hmr_qatoms_and_modules_source(tmp_path: P
     assert "stepsize                  1.0" in (neq_eq_in / "eq2.inp").read_text()
     assert "stepsize                  2.0" in (neq_eq_in / "eq5.inp").read_text()
     assert "non_bond                  25" in (neq_eq_in / "eq5.inp").read_text()
-    assert "hmr_qatoms                on" in (neq_eq_in / "eq5.inp").read_text()
+    assert "hmr_qatoms" not in (neq_eq_in / "eq5.inp").read_text()
+
+    # Opt-in hmr_qatoms=True emits hmr_qatoms on explicitly
+    out_optin = tmp_path / "eq_ramp_optin"
+    QABFESetup(
+        QABFEConfig(
+            ligand_sdf=lig,
+            out_dir=out_optin,
+            mode="hydration",
+            cluster="ILF_SERIAL",
+            timestep="4fs",
+            hmr_mass=3.024,
+            hmr_qatoms=True,
+            fast_nonbond="on",
+            smoke=True,
+            dry_run=True,
+            run_pb=False,
+        )
+    ).run()
+    assert "hmr_qatoms                on" in (out_optin / "water" / "1.elec" / "inputfiles" / "eq5.inp").read_text()

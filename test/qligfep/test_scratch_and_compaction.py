@@ -265,7 +265,8 @@ def test_bash_scratch_execution_success_fallback_and_failure_sync(tmp_path):
     assert (rundir / "qfep.inp").is_file()
     assert (rundir / "logs_rep1.tar.gz").is_file()
     assert not list(rundir.glob("*.dcd"))
-    assert not list(rundir.glob("*.en"))
+    # C12: mock qdyn wrote non-binary dummy .en so energies.npz failed; raw *.en MUST be kept
+    assert list(rundir.glob("*.en"))
     assert not list(rundir.glob("*.re"))
     assert not list(rundir.glob("*.top"))
     assert not list(rundir.glob("eq*.inp"))
@@ -395,7 +396,7 @@ def test_qfep_compact_dry_run_and_safe_compaction(tmp_path):
     assert (comp_rep / "md_0000.dcd").is_file()
     assert not (comp_rep / "logs_rep1.tar.gz").exists()
 
-    # Real run (keeping .re)
+    # Real run (keeping .re): without energies.npz or .fhe, raw *.en MUST stay (C12)
     res = compact_tree(root, dry_run=False, include_re=False, keep_en=False)
     assert res.dirs_compacted == 3
     assert res.dirs_skipped_incomplete == 1
@@ -404,14 +405,30 @@ def test_qfep_compact_dry_run_and_safe_compaction(tmp_path):
     assert (comp_rep / "energies.csv").is_file()
     assert (comp_rep / "md_0000.re").is_file()  # kept because include_re=False
     assert not (comp_rep / "md_0000.dcd").exists()
-    assert not (comp_rep / "md_0000.en").exists()
+    assert (comp_rep / "md_0000.en").is_file()  # preserved until energies.npz exists
 
-    # QABFE preserves .en.fhe / .en.boresch / .work / switch.log.gz
+    # QABFE has non-empty md_01.en.fhe, so it preserves .en.fhe / .en.boresch and can compact md_01.en
     assert (qabfe_rep / "logs_rep1.tar.gz").is_file()
     assert (qabfe_rep / "md_01.en.fhe").is_file()
     assert (qabfe_rep / "md_01.en.boresch").is_file()
     assert not (qabfe_rep / "md_01.en").exists()
     assert not (qabfe_rep / "md_01.dcd").exists()
+
+    # Once valid energies.npz exists in comp_rep, md_0000.en IS safely removed
+    import numpy as np
+
+    np.savez_compressed(
+        comp_rep / "energies.npz",
+        lambdas=np.array([[1.0, 0.0]], dtype=np.float64),
+        EQtot=np.array([[[-10.0, -9.0]]], dtype=np.float64),
+        N_k=np.array([1], dtype=np.int64),
+        kT=np.float64(0.592),
+        skip=np.int64(0),
+        files=np.array(["md_0000.en"]),
+    )
+    res2 = compact_tree(root, dry_run=False, include_re=False, keep_en=False)
+    assert res2.dirs_compacted >= 1
+    assert not (comp_rep / "md_0000.en").exists()
 
     assert (sw_rep / "neq.work").is_file()
     assert (sw_rep / "switch.log.gz").is_file()

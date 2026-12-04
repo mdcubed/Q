@@ -140,7 +140,7 @@ def build_membrane_prep_plan(params: Mapping[str, Any]) -> Dict[str, Any]:
             f"{equil_ns:g}",
         ]
     else:
-        cli_tokens += ["--pymemdyn", input_path_raw or "<MDoutput.tgz>"]
+        cli_tokens += ["--pymemdyn-input", input_path_raw or "<MDoutput.tgz>"]
 
     cli_tokens += ["--out", str(out_dir)]
     if write_slurm:

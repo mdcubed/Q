@@ -2,13 +2,14 @@
 steps                     5000
 stepsize                  2.0
 temperature               T_VAR
-bath_coupling             10.0
+bath_coupling             100.0
 constrain_solvent         on
 constrain_hydrogens       on
 constrain_solute          off
 constraint_algorithm      lincs settle
 lrf                       on
 separate_scaling          on
+thermostat                csvr
 
 [cut-offs]
 solute_solvent            10

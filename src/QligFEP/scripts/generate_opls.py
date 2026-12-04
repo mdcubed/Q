@@ -1,21 +1,29 @@
+import argparse
 import glob
-from subprocess import check_output
-import shlex
-import os
-import sys
+from pathlib import Path
+from typing import Optional, Sequence
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../')))
-
-import settings
-
-curdir = os.getcwd()
-os.chdir(curdir)
-opls2Q = settings.ROOT_DIR + '/opls2Q.py'
-generate = 'python3 ' + opls2Q
+from QligFEP.opls2Q import Run as Opls2QRun
+from QligFEP.settings.settings import ROOT_DIR
 
 
-for pdb in glob.glob('*.pdb'):
-    name = pdb.split('.')[0]
-    options = ' -l ' + name + ' -FF OPLS2015 -m'
-    args = shlex.split(generate + options)
-    out = check_output(args)
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    parser = argparse.ArgumentParser(description='Batch-convert *.pdb ligands using opls2Q.')
+    parser.add_argument('-FF', '--forcefield', default='OPLS2015', help='Forcefield name (default: OPLS2015)')
+    parser.add_argument('pdbs', nargs='*', help='Input PDB files (defaults to *.pdb in cwd)')
+    args = parser.parse_args(argv)
+    _ = ROOT_DIR  # retained for compatibility checks
+    pdb_files = list(args.pdbs) if args.pdbs else sorted(glob.glob('*.pdb'))
+    for pdb in pdb_files:
+        name = Path(pdb).stem
+        run = Opls2QRun(lig=name, FF=args.forcefield, merge=False, vs=False, AA=False, resname='LIG')
+        run.get_parameters()
+        run.read_log()
+        run.convert_toQ()
+        run.write_lib_Q()
+        run.write_prm_Q()
+        run.rename_pdb()
+
+
+if __name__ == '__main__':
+    main()

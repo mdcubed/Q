@@ -230,10 +230,18 @@ def test_qligfep_plan2_controls_and_4fs_csvr(tmp_path):
         ],
         "edges": [{"from": "L1", "to": "int_L1_L2_1"}, {"from": "int_L1_L2_1", "to": "L2"}],
     }
+    # The qligfep CLI has no --hrex option: the validated configuration rejects it (review P0).
+    with pytest.raises(ValueError, match="HREX"):
+        qligfep_service.export_qligfep_bundle(
+            tmp_path / "qlig_4fs_hrex",
+            net,
+            {**md_4fs, "sampling": "custom", "protocol": "neq"},
+            dry_run=True,
+        )
     exported = qligfep_service.export_qligfep_bundle(
         tmp_path / "qlig_4fs",
         net,
-        {**md_4fs, "sampling": "custom", "protocol": "neq"},
+        {**md_4fs, "hrex": False, "sampling": "custom", "protocol": "neq"},
         dry_run=True,
     )
     setup_sh = Path(exported["setup_script"]).read_text(encoding="utf-8")
@@ -242,9 +250,11 @@ def test_qligfep_plan2_controls_and_4fs_csvr(tmp_path):
     assert "--water-radius 20" in setup_sh
     assert "--parallel-chains" in setup_sh
     assert "--lambda-file custom_lam.txt" in setup_sh
-    assert "--hrex" in setup_sh
+    assert "--hrex" not in setup_sh
     assert "-sc gapsys" in setup_sh
-    assert "--intermediates-smi" in setup_sh
+    # Intermediates are ordinary map edges; intermediates.smi is for parametrization, not a qligfep flag.
+    assert "--intermediates-smi" not in setup_sh
+    assert "intermediates.smi" in setup_sh
 
 
 def test_imerge_bridge_delegation_and_cards(monkeypatch):

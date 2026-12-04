@@ -76,6 +76,7 @@ class MDParameters:
     radial_force: float = 60.0  # kcal/mol/A^2; radial restraint keeping surface waters in
     polarization: bool = True  # SCAAS surface-water dipole-orientation restraint
     polarization_force: float = 20.0  # kcal/mol/rad^2; force constant for the orientation restraint
+    polarization_window_steps: int | None = None  # [solvent] dipole-averaging window in steps (67 at 3fs, 50 at 4fs)
 
     # Intervals
     interval_output: int = 5
@@ -138,6 +139,14 @@ class MDParameters:
             if mode not in {"separate", "none", "legacy"}:
                 raise ValueError(f"Unsupported excluded_thermostat: {self.excluded_thermostat!r}")
             self.excluded_thermostat = mode
+        if self.polarization_window_steps is not None and (
+            isinstance(self.polarization_window_steps, bool)
+            or not isinstance(self.polarization_window_steps, int)
+            or self.polarization_window_steps < 1
+        ):
+            raise ValueError(
+                f"polarization_window_steps must be a positive integer, got {self.polarization_window_steps!r}"
+            )
         self.lincs_tol, self.verlet_skin = validate_lincs_and_verlet(
             lincs_order=self.lincs_order,
             lincs_iter=self.lincs_iter,
@@ -334,6 +343,11 @@ def render_md_input(
         lincs_tol=params.lincs_tol,
         verlet_skin=params.verlet_skin,
     )
+    polarization_window_setting = (
+        f"polarization_window_steps {params.polarization_window_steps}\n"
+        if params.polarization_window_steps is not None
+        else ""
+    )
 
     return f"""\
 [MD]
@@ -373,6 +387,7 @@ shell_radius              {params.shell_radius}
 radial_force              {params.radial_force}
 polarization              {onoff(params.polarization)}
 polarization_force        {params.polarization_force}
+{polarization_window_setting}
 
 [intervals]
 output                    {params.interval_output}

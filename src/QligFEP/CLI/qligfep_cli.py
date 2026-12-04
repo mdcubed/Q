@@ -57,6 +57,7 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
             "softcore_method": args.softcore_method,
             "charge_method": args.charge_method,
             "hmr_mass": getattr(args, "hmr_mass", 0.0),
+            "hmr_qatoms": getattr(args, "hmr_qatoms", False),
             "fast_nonbond": getattr(args, "fast_nonbond", None),
             "nb_precision": getattr(args, "nb_precision", None),
             "thermostat": getattr(args, "thermostat", None),
@@ -64,6 +65,7 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
             "compact_outputs": getattr(args, "compact_outputs", None),
             "scratch_dir": getattr(args, "scratch_dir", None),
             "parallel_chains": getattr(args, "parallel_chains", False),
+            "sphere_center": getattr(args, "sphere_center", None),
         }
         if args.protein_charge is not None:
             param_dict["protein_charge"] = args.protein_charge
@@ -110,6 +112,9 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
         elif k == "hmr_mass":
             if v and v > 0.0:
                 command_str += f" --hmr-mass {v}"
+        elif k == "hmr_qatoms":
+            if v:
+                command_str += " --hmr-qatoms"
         elif k == "fast_nonbond":
             if v is not None:
                 command_str += f" --fast-nonbond {v}"
@@ -136,6 +141,11 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
         elif k == "water_radius":
             if v is not None:
                 command_str += f" --water-radius {v}"
+        elif k == "sphere_center":
+            if run.sphere_center is not None:
+                command_str += (
+                    f" --sphere-center {run.sphere_center[0]:g},{run.sphere_center[1]:g},{run.sphere_center[2]:g}"
+                )
         else:
             command_str += f" --{k} {v}"
     command_str += f" --restraint_method {args.restraint_method}"

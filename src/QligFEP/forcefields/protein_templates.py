@@ -11,13 +11,14 @@ charges.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Iterable, Sequence
 
 import numpy as np
 
 from .registry import get_forcefield, list_forcefields
+from .smirnoff_q import round_charges_preserving_sum
 
 DEFAULT_ROSEMARY_OFFXML = "openff_unconstrained-3.0.0-rc1.offxml"
 DEFAULT_NAGL_MODEL = "openff-gnn-am1bcc-1.0.0.pt"
@@ -132,6 +133,8 @@ class ChargedResidueTemplate:
     residual: float
     flagged: bool
     fragment_description: str
+    max_cg_clamp: float = 0.0
+    max_cg_residual: float = 0.0
 
     @property
     def name(self) -> str:
@@ -377,6 +380,112 @@ def _assign_rosemary_nagl_charges(
     return charges
 
 
+DEFAULT_MAX_CG_ATOM_CLAMP = 0.01
+DEFAULT_MAX_CG_RESIDUAL = 0.25
+_POP_SN1_BOUNDARY_ATOMS: tuple[str, ...] = ("C12", "H2R", "H2S")
+_POP_SN2_BOUNDARY_ATOMS: tuple[str, ...] = ("C22", "H22R", "H22S")
+
+
+def optimize_popc_charge_groups(defn: ResidueDefinition) -> ResidueDefinition:
+    """Shift POP ester alpha-CH2 atoms (C12H2, C22H2) into the headgroup/ester group.
+
+    Moving ``C12 H2R H2S`` from the sn-1 chain and ``C22 H22R H22S`` from the sn-2
+    chain into group 0 gives a ``[44, 43, 47]`` partition that keeps the sn-1
+    (``C13..C116``) and sn-2 (``C23..C218``) hydrocarbon tails neutral and cuts
+    per-atom NAGL charge clamping compared with ``[38, 46, 50]``.
+    """
+    if defn.name != "POP" or len(defn.charge_groups) != 3:
+        return defn
+    head, sn1, sn2 = defn.charge_groups
+    sn1_move = tuple(a for a in _POP_SN1_BOUNDARY_ATOMS if a in sn1)
+    sn2_move = tuple(a for a in _POP_SN2_BOUNDARY_ATOMS if a in sn2)
+    if len(sn1_move) != len(_POP_SN1_BOUNDARY_ATOMS) or len(sn2_move) != len(_POP_SN2_BOUNDARY_ATOMS):
+        return defn
+    move_set = set(sn1_move) | set(sn2_move)
+    new_head = tuple(head) + sn1_move + sn2_move
+    new_sn1 = tuple(a for a in sn1 if a not in move_set)
+    new_sn2 = tuple(a for a in sn2 if a not in move_set)
+    return replace(defn, charge_groups=(new_head, new_sn1, new_sn2))
+
+
+def enforce_charge_group_neutrality(
+    raw_charges: Sequence[float],
+    atom_names: Sequence[str],
+    charge_groups: Sequence[Sequence[str]],
+    target_charge: int,
+    *,
+    max_per_atom_clamp: float = DEFAULT_MAX_CG_ATOM_CLAMP,
+    max_group_residual: float = DEFAULT_MAX_CG_RESIDUAL,
+    decimals: int = 6,
+) -> tuple[tuple[float, ...], float, float]:
+    """Redistribute per-charge-group residuals uniformly and round preserving exact integer sums.
+
+    Returns:
+        ``(adjusted_charges, max_per_atom_clamp_applied, max_group_residual_seen)``
+    """
+    if not charge_groups:
+        raise RuntimeError("charge_groups must be non-empty when enforcing per-group neutrality")
+    if len(raw_charges) != len(atom_names):
+        raise ValueError(
+            f"raw_charges length ({len(raw_charges)}) != atom_names length ({len(atom_names)})"
+        )
+
+    expected_atoms = set(atom_names)
+    seen_atoms: set[str] = set()
+    for idx, grp in enumerate(charge_groups):
+        if not grp:
+            raise RuntimeError(f"Charge group {idx} is empty")
+        for aname in grp:
+            if aname not in expected_atoms:
+                raise RuntimeError(f"Charge group {idx} references unknown atom {aname!r}")
+            if aname in seen_atoms:
+                raise RuntimeError(f"Atom {aname!r} appears in multiple charge groups")
+            seen_atoms.add(aname)
+    if seen_atoms != expected_atoms:
+        missing = sorted(expected_atoms - seen_atoms)
+        raise RuntimeError(f"Charge groups omit {len(missing)} atom(s): {missing[:10]}")
+
+    raw_by_atom = dict(zip(atom_names, (float(q) for q in raw_charges)))
+    adj_by_atom: dict[str, float] = {}
+    max_atom_shift = 0.0
+    max_grp_res = 0.0
+    group_target_sum = 0
+
+    for idx, grp in enumerate(charge_groups):
+        grp_raw = [raw_by_atom[a] for a in grp]
+        grp_raw_sum = float(sum(grp_raw))
+        grp_target = int(round(grp_raw_sum))
+        grp_res = grp_raw_sum - float(grp_target)
+        per_atom_shift = abs(grp_res) / float(len(grp))
+        if abs(grp_res) > max_group_residual or per_atom_shift > max_per_atom_clamp:
+            raise RuntimeError(
+                f"Charge group {idx} residual {grp_res:+.6f} e "
+                f"({per_atom_shift:.6f} e/atom across {len(grp)} atoms) exceeds bounds "
+                f"(max_group_residual={max_group_residual}, max_per_atom_clamp={max_per_atom_clamp})"
+            )
+        grp_uniform, _ = spread_residual_uniformly(grp_raw, grp_target)
+        grp_rounded = round_charges_preserving_sum(np.asarray(grp_uniform, dtype=float), decimals=decimals)
+        if abs(float(grp_rounded.sum()) - float(grp_target)) > 1e-6:
+            raise RuntimeError(
+                f"Charge group {idx} failed exact integer sum after rounding: "
+                f"{float(grp_rounded.sum()):.6f} != {grp_target}"
+            )
+        for aname, q_adj in zip(grp, grp_rounded):
+            q_val = float(q_adj)
+            adj_by_atom[aname] = q_val
+            max_atom_shift = max(max_atom_shift, abs(q_val - raw_by_atom[aname]))
+        max_grp_res = max(max_grp_res, abs(grp_res))
+        group_target_sum += grp_target
+
+    if group_target_sum != target_charge:
+        raise RuntimeError(
+            f"Sum of charge-group integer targets ({group_target_sum}) != residue net_charge ({target_charge})"
+        )
+
+    adjusted = tuple(adj_by_atom[a] for a in atom_names)
+    return adjusted, max_atom_shift, max_grp_res
+
+
 def spread_residual_uniformly(raw_charges: Sequence[float], target_charge: int) -> tuple[tuple[float, ...], float]:
     """Shift ``raw_charges`` uniformly so their sum equals exact integer ``target_charge``.
 
@@ -405,7 +514,8 @@ def generate_protein_and_popc_templates(
     Uses ``Interchange.from_smirnoff(ForceField(offxml), ...)`` on capped fragments
     (``ACE-X-NME``, ``NH3+-X-NME``, ``ACE-X-COO-``, symmetric ``CYX`` disulfide
     dimers, and intact zwitterionic ``POP``), strips caps, and spreads any
-    residual uniformly over each residue's atoms to exact integer net charge.
+    residual uniformly over each residue's atoms (or per charge group when
+    ``charge_groups`` are defined) to exact integer net charge.
     """
     from openff.toolkit import ForceField
 
@@ -420,7 +530,7 @@ def generate_protein_and_popc_templates(
     templates: dict[str, ChargedResidueTemplate] = {}
 
     for resname in selected:
-        defn = definitions[resname]
+        defn = optimize_popc_charge_groups(definitions[resname])
         frag_res, target_idx, disulfides, label = _fragment_spec_for_residue(defn)
         cache_key = (frag_res, disulfides)
 
@@ -434,7 +544,22 @@ def generate_protein_and_popc_templates(
         frag_charges = fragment_cache[cache_key]
 
         raw_q = tuple(float(frag_charges[atom_map[(target_idx, aname)]]) for aname in defn.atom_names)
-        adj_q, residual = spread_residual_uniformly(raw_q, defn.net_charge)
+        if defn.charge_groups:
+            residual = float(sum(raw_q)) - float(defn.net_charge)
+            adj_q, max_cg_clamp, max_cg_res = enforce_charge_group_neutrality(
+                raw_q,
+                defn.atom_names,
+                defn.charge_groups,
+                defn.net_charge,
+            )
+        else:
+            if len(defn.atom_names) > 40:
+                raise RuntimeError(
+                    f"Residue {resname!r} has {len(defn.atom_names)} atoms (>40) without [charge_groups]"
+                )
+            adj_q, residual = spread_residual_uniformly(raw_q, defn.net_charge)
+            max_cg_clamp = 0.0
+            max_cg_res = 0.0
         templates[resname] = ChargedResidueTemplate(
             definition=defn,
             raw_charges=raw_q,
@@ -442,6 +567,8 @@ def generate_protein_and_popc_templates(
             residual=residual,
             flagged=abs(residual) > residual_threshold,
             fragment_description=label,
+            max_cg_clamp=max_cg_clamp,
+            max_cg_residual=max_cg_res,
         )
 
     return templates

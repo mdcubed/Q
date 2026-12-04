@@ -262,7 +262,7 @@ class TestModeASetupAndBoreschPreview:
         sw_txt = (out_dir / "complex" / "forward" / "inputfiles" / "switch.inp").read_text(encoding="utf-8")
         assert "stepsize                  3.0" in sw_txt
         assert "non_bond                  16" in sw_txt
-        assert "hmr_qatoms                on" in sw_txt
+        assert "hmr_qatoms" not in sw_txt
 
     def test_3fs_requires_positive_hmr_mass(self, tmp_path: Path):
         res_dir = _tyk2_resources()

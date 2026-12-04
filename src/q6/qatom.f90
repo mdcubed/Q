@@ -167,6 +167,7 @@ module qatom
   logical, allocatable                    :: softcore_enabled(:,:)
   real(8)                                 :: sc_aq,sc_bq,sc_aj,sc_bj,alpha_max_tmp
   logical                                 :: softcore_use_max_potential
+  logical, public                         :: softcore_qsolute_atom_type = .false.
 
   ! Soft-core method configuration
   integer                                 :: softcore_method = SC_STANDARD
@@ -306,6 +307,7 @@ logical function qatom_load_atoms(fep_file)
     use_new_fep_format = .true.
     qatom_load_atoms = .true.                               !assume this for a start
     softcore_use_max_potential = .false.    !default
+    softcore_qsolute_atom_type = .false.    !default
     decouple_only = .false.                 !default
 
     call centered_heading('Reading Q atom list','-')
@@ -384,6 +386,22 @@ logical function qatom_load_atoms(fep_file)
           write(*,'(a)') '>>>>> ERROR: nonlinear softcore requires softcore_use_max_potential off (activation flags)'
           qatom_load_atoms = .false.
           return
+       end if
+
+       if(prm_get_string_by_key('softcore_qsolute_offset', word)) then
+          call upcase(word)
+          select case(trim(adjustl(word)))
+          case('LAST_TYPE')
+             softcore_qsolute_atom_type = .false.
+             write(*,'(a)') 'Soft-core Q-solute offset: last_type'
+          case('ATOM_TYPE')
+             softcore_qsolute_atom_type = .true.
+             write(*,'(a)') 'Soft-core Q-solute offset: atom_type'
+          case default
+             write(*,'(a,a)') '>>>>> ERROR: softcore_qsolute_offset must be atom_type or last_type, not ', trim(adjustl(word))
+             qatom_load_atoms = .false.
+             return
+          end select
        end if
 
        ! Print selected soft-core method

@@ -1,3 +1,4 @@
+import shlex
 import warnings
 from multiprocessing import cpu_count
 from typing import Any, Dict, Mapping, Optional
@@ -31,34 +32,77 @@ SCHROD_DIR = r"/mnt/c/Program\sFiles/Schrodinger2022-2/"
 # quick fix to run .exe files on wsl
 EXE = ".exe"
 
+def format_shell_var(var_name: str, cmd_or_path: str) -> str:
+    """Return a shell assignment ``var=value`` safely quoting paths with spaces."""
+    raw = str(cmd_or_path)
+    prefix = f"{var_name}="
+    if raw.startswith(prefix):
+        raw = raw[len(prefix):]
+    return f"{var_name}={shlex.quote(raw)}"
+
+
+def quote_shell_assignment_or_cmd(expr: str) -> str:
+    """Safely quote ``var=path`` or bare command path for shell scripts."""
+    raw = str(expr).strip()
+    if "=" in raw and not raw.startswith("="):
+        var_name, rhs = raw.split("=", 1)
+        if var_name.isidentifier():
+            if len(rhs) >= 2 and ((rhs[0] == "'" and rhs[-1] == "'") or (rhs[0] == '"' and rhs[-1] == '"')):
+                return raw
+            return f"{var_name}={shlex.quote(rhs)}"
+    if len(raw) >= 2 and ((raw[0] == "'" and raw[-1] == "'") or (raw[0] == '"' and raw[-1] == '"')):
+        return raw
+    return shlex.quote(raw)
+
+
+def format_slurm_time_block(
+    cluster_cfg: Mapping[str, Any] | str,
+    cpus_per_task: Any = None,
+) -> str:
+    """Return ``TIME`` plus ``#SBATCH --cpus-per-task=...`` from ``CPUS_PER_TASK``.
+
+    Accepts either a cluster config mapping (matching ``QFEP``) or ``(time_val, cpus_per_task)``,
+    preserving legacy profiles whose ``TIME`` already embeds ``--cpus-per-task``.
+    """
+    if isinstance(cluster_cfg, Mapping):
+        time_val = str(cluster_cfg.get("TIME") or "0-12:00:00").rstrip("\n")
+        cpus = cluster_cfg.get("CPUS_PER_TASK") if cpus_per_task is None else cpus_per_task
+    else:
+        time_val = str(cluster_cfg or "0-12:00:00").rstrip("\n")
+        cpus = cpus_per_task
+    if cpus not in (None, "") and "--cpus-per-task" not in time_val:
+        return f"{time_val}\n#SBATCH --cpus-per-task={int(cpus)}"
+    return time_val
+
+
 Q_PATHS = {
     # Windowed FEP run templates use $qdyn as the profile's primary engine (the MPI
     # qdynp on clusters, the serial qdyn on LOCAL).
-    "QDYN": "qdyn=" + str((BIN / "qdynp").absolute()),
+    "QDYN": format_shell_var("qdyn", str((BIN / "qdynp").absolute())),
     # Non-equilibrium runs drive both engines by name: $qdynp (parallel) for the
     # fixed-lambda equilibration and $qdyn (serial) for the lambda switches, which select
     # NEQ mode from the input's [lambda_scaling] section. The standalone qdyn_neq binary
     # no longer exists -- the switch is the consolidated serial qdyn.
-    "QDYNP": "qdynp=" + str((BIN / "qdynp").absolute()),
-    "QDYN_NEQ": "qdyn=" + str((BIN / "qdyn").absolute()),
-    "QPREP": str(BIN / "qprep"),
-    "QFEP": str(BIN / "qfep"),
-    "QCALC": str(BIN / "qcalc"),
+    "QDYNP": format_shell_var("qdynp", str((BIN / "qdynp").absolute())),
+    "QDYN_NEQ": format_shell_var("qdyn", str((BIN / "qdyn").absolute())),
+    "QPREP": shlex.quote(str(BIN / "qprep")),
+    "QFEP": shlex.quote(str(BIN / "qfep")),
+    "QCALC": shlex.quote(str(BIN / "qcalc")),
 }
 
 # Bare paths for local execution (Python template handles formatting, not shell assignment)
 Q_PATHS_LOCAL = {
-    "QDYN": str((BIN / "qdyn").absolute()),
-    "QPREP": str(BIN / "qprep"),
-    "QFEP": str(BIN / "qfep"),
-    "QCALC": str(BIN / "qcalc"),
+    "QDYN": shlex.quote(str((BIN / "qdyn").absolute())),
+    "QPREP": shlex.quote(str(BIN / "qprep")),
+    "QFEP": shlex.quote(str(BIN / "qfep")),
+    "QCALC": shlex.quote(str(BIN / "qcalc")),
 }
 
 Q_PATHS_LOCALP = {
-    "QDYN": str((BIN / "qdynp").absolute()),
-    "QPREP": str(BIN / "qprep"),
-    "QFEP": str(BIN / "qfep"),
-    "QCALC": str(BIN / "qcalc"),
+    "QDYN": shlex.quote(str((BIN / "qdynp").absolute())),
+    "QPREP": shlex.quote(str(BIN / "qprep")),
+    "QFEP": shlex.quote(str(BIN / "qfep")),
+    "QCALC": shlex.quote(str(BIN / "qcalc")),
 }
 
 CONFIGS = {
@@ -180,9 +224,8 @@ ILF = {
     # templates' `mpirun --map-by core --bind-to core` aborts, so 2 CPUs per task give one core per rank.
     "NODES": "1",
     "NTASKS": "8",
-    "TIME": nljoin(
-        ["UNLIMITED", "#SBATCH --partition=cpu_jobs", "#SBATCH --qos=cpu", "#SBATCH --cpus-per-task=2"]
-    ).rstrip("\n"),
+    "TIME": nljoin(["UNLIMITED", "#SBATCH --partition=cpu_jobs", "#SBATCH --qos=cpu"]).rstrip("\n"),
+    "CPUS_PER_TASK": "2",
     "MODULES": nljoin(
         [
             "[ -f /etc/profile.d/2-modulepath.sh ] && source /etc/profile.d/2-modulepath.sh",
@@ -201,9 +244,8 @@ ILF_SERIAL = {
     # 1-core serial Q6 profile on ILFGrid (optimal for AVX-512 fast_nonbond + HMR on small/medium spheres).
     "NODES": "1",
     "NTASKS": "1",
-    "TIME": nljoin(
-        ["UNLIMITED", "#SBATCH --partition=cpu_jobs", "#SBATCH --qos=cpu", "#SBATCH --cpus-per-task=2"]
-    ).rstrip("\n"),
+    "TIME": nljoin(["UNLIMITED", "#SBATCH --partition=cpu_jobs", "#SBATCH --qos=cpu"]).rstrip("\n"),
+    "CPUS_PER_TASK": "2",
     "MODULES": nljoin(
         [
             "[ -f /etc/profile.d/2-modulepath.sh ] && source /etc/profile.d/2-modulepath.sh",
@@ -216,7 +258,7 @@ ILF_SERIAL = {
     "ARCHIVE_LOGS": True,
     "COMPACT_OUTPUTS": True,
     "USE_MPI": False,
-    "QDYN": "qdyn=" + str((BIN / "qdyn").absolute()),
+    "QDYN": format_shell_var("qdyn", str((BIN / "qdyn").absolute())),
     "QDYNP": Q_PATHS["QDYNP"],
     "QDYN_NEQ": Q_PATHS["QDYN_NEQ"],
     "QPREP": Q_PATHS["QPREP"],

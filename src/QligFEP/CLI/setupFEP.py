@@ -64,6 +64,8 @@ def create_call(**kwargs):
         template += " -cm {charge_method}"
     if kwargs.get("hmr_mass", 0.0) > 0.0:
         template += " --hmr-mass {hmr_mass}"
+    if kwargs.get("hmr_qatoms"):
+        template += " --hmr-qatoms"
     if kwargs.get("fast_nonbond") is not None:
         template += " --fast-nonbond {fast_nonbond}"
     if kwargs.get("nb_precision") is not None:
@@ -84,6 +86,8 @@ def create_call(**kwargs):
         template += " --lambda-file " + shlex.quote(str(kwargs["lambda_file"]))
     if kwargs.get("parallel_chains"):
         template += " --parallel-chains"
+    if kwargs.get("sphere_center") is not None:
+        template += " --sphere-center " + shlex.quote(str(kwargs["sphere_center"]))
     return template.format(**kwargs)
 
 
@@ -208,6 +212,7 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
                 softcore_method=args.softcore_method,
                 charge_method=args.charge_method,
                 hmr_mass=getattr(args, "hmr_mass", 0.0),
+                hmr_qatoms=getattr(args, "hmr_qatoms", False),
                 fast_nonbond=getattr(args, "fast_nonbond", None),
                 nb_precision=getattr(args, "nb_precision", None),
                 thermostat=getattr(args, "thermostat", None),
@@ -216,6 +221,7 @@ def main(args: Optional[argparse.Namespace] = None, **kwargs) -> None:
                 scratch_dir=getattr(args, "scratch_dir", None),
                 lambda_file=getattr(args, "lambda_file", None),
                 parallel_chains=getattr(args, "parallel_chains", False),
+                sphere_center=getattr(args, "sphere_center", None),
             )
             command = create_call(**call_kwargs)
             logger.info(f"Submitting the command:\n{command}")

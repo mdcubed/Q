@@ -237,19 +237,27 @@ def project_has_results(project_info: Optional[Union[Dict[str, Any], str, Path]]
     wf = str(info.get("workflow") or "unknown").lower()
     if wf == "qligfep":
         return any(
-            _has_matching_file(root / leg, ("qfep.out",))
+            _has_matching_file(
+                root / leg,
+                ("qfep.out", "foreign_bar.json", "energies.npz"),
+                suffixes=(".fhe",),
+            )
             for leg in ("1.water", "2.protein")
         )
     if wf == "qresfep":
         return any(
-            _has_matching_file(root / leg, ("qfep.out",))
+            _has_matching_file(
+                root / leg,
+                ("qfep.out", "foreign_bar.json", "energies.npz"),
+                suffixes=(".fhe",),
+            )
             for leg in ("protein", "tripeptide", "holo", "apo")
         )
     if wf in ("qabfe", "qabfe_batch"):
         return _has_matching_file(
             root,
-            ("abfe_results.json", "neq_abfe_results.json", "qfep.out"),
-            suffixes=(".work",),
+            ("abfe_results.json", "neq_abfe_results.json", "qfep.out", "foreign_bar.json"),
+            suffixes=(".work", ".fhe"),
         )
     return False
 

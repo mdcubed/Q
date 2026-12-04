@@ -60,7 +60,8 @@ def test_qabfe_cli_preserves_existing_defaults(tmp_path: Path, cli_mod):
     assert "excluded_thermostat" not in kv
     assert "hmr_mass" not in kv
     assert "fast_nonbond" not in kv
-    assert kv["nb_precision"] == "double"
+    assert "nb_precision" not in kv
+    assert "verlet_skin" not in kv
 
     eq2 = _kv_map((out / "water" / "1.elec" / "inputfiles" / "eq2.inp").read_text())
     assert eq2["stepsize"] == "2.0"
@@ -97,11 +98,11 @@ def test_qabfe_cli_eq_4fs_hmr_cpu_opt_and_15_elec_windows(tmp_path: Path, cli_mo
     assert kv["bath_coupling"] == "100.0"
     assert kv["constrain_hydrogens"] == "on"
     assert kv["excluded_thermostat"] == "separate"
-    assert kv["verlet_skin"] == "1.5"
+    assert "verlet_skin" not in kv
     assert kv["lincs_tol"] == "0.0001"
     assert "random_seed" in kv
     assert kv["hmr_mass"] == "3.024"
-    assert kv["hmr_qatoms"] == "on"
+    assert "hmr_qatoms" not in kv
     assert kv["fast_nonbond"] == "on"
     assert kv["nb_precision"] == "double"
 
@@ -111,7 +112,7 @@ def test_qabfe_cli_eq_4fs_hmr_cpu_opt_and_15_elec_windows(tmp_path: Path, cli_mo
     assert eq1["non_bond"] == "25"
     assert eq1["constrain_hydrogens"] == "off"
     assert eq1["hmr_mass"] == "3.024"
-    assert eq1["hmr_qatoms"] == "on"
+    assert "hmr_qatoms" not in eq1
 
     eq2 = _kv_map((out / "water" / "1.elec" / "inputfiles" / "eq2.inp").read_text())
     assert eq2["stepsize"] == "1.0"
@@ -184,9 +185,10 @@ def test_qabfe_cli_neq_4fs_hmr_and_cpu_opt(tmp_path: Path, cli_mod):
     sw = _kv_map((out / "water" / "forward" / "inputfiles" / "switch.inp").read_text())
     assert sw["stepsize"] == "4.0"
     assert sw["constrain_hydrogens"] == "on"
-    assert sw["excluded_thermostat"] == "none"
+    assert sw["thermostat"] == "csvr"
+    assert sw["excluded_thermostat"] == "separate"
     assert sw["hmr_mass"] == "3.024"
-    assert sw["hmr_qatoms"] == "on"
+    assert "hmr_qatoms" not in sw
     assert sw["fast_nonbond"] == "on"
     assert sw["nb_precision"] == "double"
 
@@ -262,11 +264,12 @@ def test_qabfe_cli_eq_and_neq_3fs_hmr_defaults_nonbond_16(tmp_path: Path, cli_mo
     kv_prod = _kv_map(sorted(eq_in.glob("md_*.inp"))[0].read_text())
     assert kv_prod["steps"] == "33333"
     assert kv_prod["stepsize"] == "3.0"
-    assert kv_prod["bath_coupling"] == "10.0"
+    assert kv_prod["thermostat"] == "csvr"
+    assert kv_prod["bath_coupling"] == "100.0"
     assert kv_prod["non_bond"] == "16"
     assert kv_prod["hmr_mass"] == "2.5"
-    assert kv_prod["hmr_qatoms"] == "on"
-    assert kv_prod["nb_precision"] == "double"
+    assert "hmr_qatoms" not in kv_prod
+    assert "nb_precision" not in kv_prod
     eq1 = _kv_map((eq_in / "eq1.inp").read_text())
     eq5 = _kv_map((eq_in / "eq5.inp").read_text())
     assert eq1["stepsize"] == "0.1" and eq1["bath_coupling"] == "0.2" and eq1["non_bond"] == "25"
@@ -293,10 +296,10 @@ def test_qabfe_cli_eq_and_neq_3fs_hmr_defaults_nonbond_16(tmp_path: Path, cli_mo
     assert kv_sw["stepsize"] == "3.0"
     assert kv_sw["non_bond"] == "16"
     assert kv_sw["hmr_mass"] == "2.5"
-    assert kv_sw["hmr_qatoms"] == "on"
+    assert "hmr_qatoms" not in kv_sw
 
 
-def test_qabfe_cli_fast_nonbond_defaults_nb_precision_double_and_4fs_nonbond_12(tmp_path: Path, cli_mod):
+def test_qabfe_cli_fast_nonbond_omits_nb_precision_by_default_and_4fs_nonbond_12(tmp_path: Path, cli_mod):
     lig = _require_tyk2()
     out_eq = tmp_path / "eq_auto"
     cli_mod.main_setup(
@@ -314,7 +317,9 @@ def test_qabfe_cli_fast_nonbond_defaults_nb_precision_double_and_4fs_nonbond_12(
         ]
     )
     kv_eq = _kv_map(sorted((out_eq / "water" / "1.elec" / "inputfiles").glob("md_*.inp"))[0].read_text())
-    assert kv_eq["nb_precision"] == "double"
+    assert kv_eq["fast_nonbond"] == "on"
+    assert "nb_precision" not in kv_eq
+    assert "verlet_skin" not in kv_eq
     assert kv_eq["non_bond"] == "12"
 
     out_neq = tmp_path / "neq_auto"
@@ -333,6 +338,7 @@ def test_qabfe_cli_fast_nonbond_defaults_nb_precision_double_and_4fs_nonbond_12(
         ]
     )
     kv_neq = _kv_map((out_neq / "water" / "forward" / "inputfiles" / "switch.inp").read_text())
-    assert kv_neq["nb_precision"] == "double"
+    assert kv_neq["fast_nonbond"] == "on"
+    assert "nb_precision" not in kv_neq
     assert kv_neq["non_bond"] == "12"
 

@@ -5,11 +5,17 @@ __date__ = "2015"
 
 import sys
 import os
-from string import maketrans
+import argparse
 from copy import deepcopy
 import numpy as np
-import argparse
-import settings as s
+
+from .settings import settings as s
+
+_X_TO_Q_TRANS = str.maketrans("X", "?")
+
+
+def _delete_chars(text: str, chars: str) -> str:
+    return text.translate(str.maketrans("", "", chars))
 
 
 class Run(object):
@@ -103,7 +109,7 @@ class Run(object):
                     if not data.startswith('!') and len(data.split()) > 3:
                         types = ' '.join(data.split()[0:2])
                         if types not in existing_prm['[bonds]']:
-                            types = types.translate(maketrans('X', '?'))
+                            types = types.translate(_X_TO_Q_TRANS)
                             a1, a2 = types.split()[0], types.split()[1]
                             k = 2 * float(line.split()[2])
                             r = float(line.split()[3])
@@ -113,13 +119,13 @@ class Run(object):
                     if not data.startswith('!') and len(data.split()) > 4:
                         types = ' '.join(data.split()[0:3])
                         if types not in existing_prm['[angles]']:
-                            types = types.translate(maketrans('X', '?'))
+                            types = types.translate(_X_TO_Q_TRANS)
                             a1, a2, a3 = types.split()[0], types.split()[1], types.split()[2]
                             k = 2 * float(line.split()[3])
                             theta = float(line.split()[4])
                             if len(data.split()) == 7:
                                 Kub = float(line.split()[5])
-                                Stheta = float(line.split()[6].translate(None, '!'))
+                                Stheta = float(_delete_chars(line.split()[6], '!'))
 
                             else:
                                 Kub = 0.00
@@ -140,7 +146,7 @@ class Run(object):
                                     params['[torsions]'][-1] = '%6s %6s %6s %6s %9.3f %9.3f %9.3f     1 %s' \
                                                                      % (t1.ljust(6), t2.ljust(6), t3.ljust(6), t4.ljust(6),
                                                                         float(k), float(minima), float(phase), prev_comment)
-                                types = types.translate(maketrans('X', '?'))
+                                types = types.translate(_X_TO_Q_TRANS)
                                 a1, a2, a3, a4 = types.split()[0], types.split()[1], types.split()[2], types.split()[3]
                                 k, minima, phase = map(float, line.split()[4:7])
                                 params['[torsions]'].append('%6s %6s %6s %6s %9.3f %9.3f %9.3f     1 %s' %
@@ -156,7 +162,7 @@ class Run(object):
                         try:
                             types = ' '.join(data.split()[0:4])
                             if types not in existing_prm['[impropers]']:
-                                types = types.translate(maketrans('X', '?'))
+                                types = types.translate(_X_TO_Q_TRANS)
                                 a1, a2, a3, a4 = types.split()[0], types.split()[1], types.split()[2], types.split()[3]
                                 k = float(line.split()[4])
                                 if not convert_to_opls:
@@ -266,7 +272,7 @@ class Run(object):
         if not found_name:
             ff_name += ' %s' % filename.split('.')[0]
         else:
-            ff_name = ff_name.translate(None, '*></\\')
+            ff_name = _delete_chars(ff_name, '*></\\')
 
         return ff_name.strip('\n')
 
@@ -461,7 +467,7 @@ class Run(object):
                         #Get atom information (name, type and charge)
                         if line.split()[0] == 'ATOM':
                             atomname, atomtype, charge = line.split()[1:4]
-                            charge = charge.translate(None, '!')
+                            charge = _delete_chars(charge, '!')
                             group.append(atomname)
                             comment = ' '
                             if '!' in line:
@@ -480,7 +486,7 @@ class Run(object):
                             for atom in line.split('!')[0].split()[1:]:
                                 if '+' in atom:
                                     print(atom)
-                                atom = atom.translate(None, '+-')
+                                atom = _delete_chars(atom, '+-')
                                 pair.append(atom)
                                 if len(pair) == 2:
                                     add_too[res]['bonds'].append(pair)
@@ -509,21 +515,21 @@ class Run(object):
                                 if not add_too[res]['head']:
                                     for atom in line.split()[2:5]:
                                         if '*' in atom:
-                                            add_too[res]['head'] = atom.translate(None, '*')
+                                            add_too[res]['head'] = _delete_chars(atom, '*')
                             elif '+' in line.split()[1]:
                                 if not add_too[res]['tail']:
                                     for atom in line.split()[2:5]:
                                         if '*' in atom:
-                                            add_too[res]['tail'] = atom.translate(None, '*')
+                                            add_too[res]['tail'] = _delete_chars(atom, '*')
 
                         #DNA:
                         if line.split()[0] == 'BILD':
                             if not add_too[res]['tail'] or not residues[res]['head']:
                                 if '-' in line.split()[1]:
-                                    add_too[res]['tail'] = line.split()[1].translate(None, '-')
+                                    add_too[res]['tail'] = _delete_chars(line.split()[1], '-')
                                     for atom in line.split()[2:5]:
                                         if '*' in atom:
-                                            add_too[res]['head'] = atom.translate(None, '*')
+                                            add_too[res]['head'] = _delete_chars(atom, '*')
 
         #Return residues and patches
         return residues, presidues
@@ -948,7 +954,7 @@ class Run(object):
 
     def toplevel(self):
         #Try to get force field name and version:
-        ff_name = run.find_ff_name(self.charmm_prm)
+        ff_name = self.find_ff_name(self.charmm_prm)
         convert_to_opls = False
         #Append new parameters to existing Q parameter file?
         qprm = {'[atom_types]': list(),
@@ -958,19 +964,19 @@ class Run(object):
                 '[impropers]': list()}
 
         #Get atom weights from top .rtf file
-        atom_mass = run.get_atom_masses(self.charmm_top)
+        atom_mass = self.get_atom_masses(self.charmm_top)
 
         #Get new parameters from charmm .par file
-        new_prm, scale_14 = run.read_charmm_par(self.charmm_prm, atom_mass, qprm, convert_to_opls)
+        new_prm, scale_14 = self.read_charmm_par(self.charmm_prm, atom_mass, qprm, convert_to_opls)
 
         if self.merge == True:
             print('NOT WORKING YET')
-            old_q_prm = s.FF_DIR + self.FF + '.prm'
+            old_q_prm = str(s.FF_DIR / (self.FF + '.prm'))
             
         else:
             old_q_prm = 'Q{}.prm'.format(self.lig)
         
-        run.write_file_header(old_q_prm, ff_name, scale_14, convert_to_opls)
+        self.write_file_header(old_q_prm, ff_name, scale_14, convert_to_opls)
 
         print('')
 
@@ -981,24 +987,24 @@ class Run(object):
         print('%6d NEW IMPROPER PARAMETERS FOUND' % len(new_prm['[impropers]']))
 
         #Write new parameters to Q .prm file
-        run.write_Q_prm(old_q_prm, new_prm)
+        self.write_Q_prm(old_q_prm, new_prm)
 
-        residues, patches = run.read_charmm_top(self.charmm_top)
+        residues, patches = self.read_charmm_top(self.charmm_top)
 
         print('\n%6d RESIDUES FOUND' % len(residues.keys()))
         print('%6d PATCHES FOUND' % len(patches.keys()))
 
         #Use relevant patches and generate suitable residues for Q lib:
-        residues = run.patch_to_residue(residues, patches)
+        residues = self.patch_to_residue(residues, patches)
 
         #Generate all N- and C-terminals from patches
-        residues = run.patch_terminals(residues, patches)
+        residues = self.patch_terminals(residues, patches)
 
         #Write Q library file
         q_libfile = 'Q{}.lib'.format(self.lig)
-        top_name = run.find_ff_name(self.charmm_top)
+        top_name = self.find_ff_name(self.charmm_top)
 
-        run.write_Q_lib(q_libfile, residues, top_name)
+        self.write_Q_lib(q_libfile, residues, top_name)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(

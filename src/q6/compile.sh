@@ -1,1 +1,2 @@
-make all COMP=gcc && make mpi COMP=gcc
+COMP=${COMP:-gcc_native}
+make all COMP="$COMP" && make mpi COMP="$COMP"

@@ -317,22 +317,55 @@ def test_bar_mbar_gaussian_ensembles_and_stat_ineff(qabfe_pkg):
         bar_sum += df_pair
     assert bar_sum == pytest.approx(offsets[-1] - offsets[0], abs=0.06)
 
-    # MBAR on full reduced potential matrix u_kn (shape K x N_tot)
-    all_x = np.concatenate(samples)
-    u_kn = np.vstack([beta * (0.5 * k * (all_x - mu) ** 2 + c) for mu, c in zip(mus, offsets)])
-    n_k = np.array([n_per_state] * len(mus), dtype=int)
+    # MBAR on the full potential matrix u_kn (shape K x N_tot) in PHYSICAL units (kcal/mol).
+    # solve_mbar applies beta internally and returns kcal/mol; verify that contract against
+    # (a) the analytic harmonic free energies and (b) an independent self-consistent MBAR
+    # iteration on reduced potentials, at two temperatures with UNEQUAL curvatures (a
+    # units/beta error cannot cancel there, unlike a constant-offset equal-curvature case).
+    def _independent_reduced_mbar(u_red: np.ndarray, n_k: np.ndarray, n_iter: int = 20000) -> np.ndarray:
+        from scipy.special import logsumexp as _lse
 
-    f_k, df_k, overlap = solve_mbar(u_kn, n_k, temperature=T)
-    # solve_mbar takes reduced u_kn (in kT) and returns f_k in kT units (pymbar convention)
-    df_mbar = float(f_k[-1] - f_k[0]) / beta
-    assert df_mbar == pytest.approx(offsets[-1] - offsets[0], abs=0.05)
-    assert np.all(np.isfinite(df_k))
+        f = np.zeros(u_red.shape[0])
+        log_n = np.log(n_k.astype(float))
+        for _ in range(n_iter):
+            log_den = _lse((f + log_n)[:, None] - u_red, axis=0)
+            f_new = -_lse(-u_red - log_den[None, :], axis=1)
+            f_new -= f_new[0]
+            if np.max(np.abs(f_new - f)) < 1e-12:
+                f = f_new
+                break
+            f = f_new
+        return f  # reduced (dimensionless) free energies, f[0] == 0
 
-    ov = np.asarray(overlap, dtype=float)
-    assert ov.shape == (len(mus), len(mus))
-    assert np.all(ov >= -1e-12)
-    np.testing.assert_allclose(ov.sum(axis=1), 1.0, atol=1e-6)
-    assert np.all(np.diag(ov, k=1) > 0.05)
+    curvatures = [1.0, 1.7, 2.6, 4.0]
+    centers = [0.0, 0.3, 0.6, 0.9]
+    consts = [0.0, 0.4, 0.9, 1.5]
+    for T_m in (298.15, 400.0):
+        beta_m = 1.0 / (KB_KCAL * T_m)
+        rng_m = np.random.default_rng(int(T_m))
+        n_m = 3000
+        xs = np.concatenate(
+            [rng_m.normal(mu, 1.0 / math.sqrt(beta_m * kk), size=n_m) for mu, kk in zip(centers, curvatures)]
+        )
+        u_phys = np.vstack([0.5 * kk * (xs - mu) ** 2 + c for mu, kk, c in zip(centers, curvatures, consts)])
+        n_k = np.array([n_m] * len(curvatures), dtype=int)
+
+        f_k, df_k, overlap = solve_mbar(u_phys, n_k, temperature=T_m)  # kcal/mol in, kcal/mol out
+        f_ref = _independent_reduced_mbar(beta_m * u_phys, n_k) / beta_m
+        np.testing.assert_allclose(f_k, f_ref, atol=1e-6)
+
+        # Analytic: F_k = c_k - kT ln sqrt(2 pi kT / k_k)  ->  dF_0k = dc + (kT/2) ln(k_k / k_0)
+        f_exact = np.array(
+            [c - consts[0] + 0.5 / beta_m * math.log(kk / curvatures[0]) for c, kk in zip(consts, curvatures)]
+        )
+        np.testing.assert_allclose(f_k, f_exact, atol=0.03)
+        assert np.all(np.isfinite(df_k)) and df_k[0] == 0.0 and np.all(df_k[1:] > 0.0)
+
+        ov = np.asarray(overlap, dtype=float)
+        assert ov.shape == (len(curvatures), len(curvatures))
+        assert np.all(ov >= -1e-12)
+        np.testing.assert_allclose(ov.sum(axis=1), 1.0, atol=1e-6)
+        assert np.all(np.diag(ov, k=1) > 0.05)
 
     # Statistical inefficiency: white noise ~ 1.0, AR(1) rho=0.8 ~ (1+rho)/(1-rho) = 9.0
     iid = rng.normal(size=5000)
@@ -435,7 +468,7 @@ def test_coion_water_selection_and_membrane_detection(tmp_path: Path, qabfe_pkg)
         assert abs(xyz[2]) > 15.0, f"Selected co-ion water z={xyz[2]} lies inside membrane slab"
         assert np.linalg.norm(xyz) > 10.0
 
-    # Test real 5HT2A GPCR PDB if present on cluster (actual 5HT2A sphere center)
+    # Test real membrane GPCR PDB if present on cluster (reference pocket sphere center)
     if GPCR_PDB.is_file():
         gpcr_slab = detect_membrane_slab(GPCR_PDB)
         assert gpcr_slab is not None
@@ -554,7 +587,7 @@ def _build_qabfe_config(QABFEConfig, workdir: Path, *, mode: str, charge: int):
     charge_corr = "none" if mode in {"neutral", "hydration"} else mode
 
     candidates = {
-        ("work_dir", "workdir", "output_dir", "root_dir", "project_dir"): workdir,
+        ("out_dir", "work_dir", "workdir", "output_dir", "root_dir", "project_dir"): workdir,
         ("ligand", "ligand_path", "ligand_sdf", "ligand_pdb", "lig_file"): lig_sdf if lig_sdf.is_file() else lig_pdb,
         ("protein", "protein_pdb", "receptor", "receptor_pdb"): None if is_hydration else prot_pdb,
         ("mode", "abfe_mode", "cycle_mode", "leg_mode"): "hydration" if is_hydration else "abfe",

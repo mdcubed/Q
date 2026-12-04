@@ -146,20 +146,20 @@ def test_default_at_2fs_remains_separate_without_warning(tmp_path):
     assert "parametric resonance" not in log
 
 
-def test_default_above_2fs_switches_to_none(tmp_path):
+def test_default_above_2fs_remains_separate(tmp_path):
+    """C14: omitted excluded_thermostat always defaults to 'separate', even at > 2.0 fs."""
     log = _run(
         tmp_path,
         None,
-        steps=500,
+        steps=200,
         stepsize=3.0,
         hmr_mass=2.5,
         shake_hydrogens=True,
         name="default_3fs",
     )
-    assert "Excluded atoms are not coupled to a heat bath (default for stepsize > 2.0 fs" in log
+    assert "Excluded atoms coupled to their own heat bath." in log
+    assert ">>> WARNING: excluded_thermostat separate with stepsize > 2.0 fs" in log
     assert "parametric resonance" in log
-    assert "excluded_thermostat separate explicitly to override" in log
-    assert ">>> WARNING: excluded_thermostat" not in log
 
 
 def test_explicit_separate_above_2fs_is_honored_with_warning(tmp_path):

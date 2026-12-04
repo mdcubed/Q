@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import struct
 import subprocess
 from collections import defaultdict
 from collections.abc import Sequence
@@ -33,7 +34,7 @@ from ..forcefields.water_models import get_water_model
 from ..IO import get_force_field_paths
 from ..logger import logger
 from ..pdb_utils import pdb_parse_out
-from ..settings.settings import CLUSTER_DICT
+from ..settings.settings import CLUSTER_DICT, format_slurm_time_block
 from .analysis import solve_bar
 from .anchors import select_boresch_anchors
 from .charge_correction import (
@@ -44,23 +45,29 @@ from .charge_correction import (
     analytical_born_sphere,
     build_coion_water_leg_position,
     compute_pb_outer_sphere_correction,
+    count_lipid_atoms_in_sphere,
     detect_cysbonds,
     detect_membrane_slab,
     extract_engine_born_params,
+    extract_interior_solute_pqr,
     extract_offxml_sha256,
+    extract_protein_and_lipid_coords,
     is_heavy_atom_record,
+    parse_membrane_slab_override,
+    resolve_apbs_bin,
     resolve_born_dielectric,
     select_coion_water,
-    split_receptor_heavy_coords,
-    validate_membrane_slab,
+    select_shell_safe_coion_water,
     write_cwt_parameters,
 )
 from .setup import (
     TIMESTEP_FS,
+    default_polarization_window_steps,
     render_scratch_enter,
     render_scratch_preamble,
     render_scratch_sync,
     resolve_eq_stage_md_params,
+    validate_polarization_window_steps,
     validate_thermostat_options,
     validate_timestep_and_perf,
 )
@@ -474,6 +481,74 @@ def _format_schedule(sched: tuple[float, float, float, float]) -> str:
     return f"{sched[0]:.4f} {sched[1]:.4f} {sched[2]:.4f} {sched[3]:.4f}"
 
 
+def write_q6_restart(path: Path, coords_angstrom: np.ndarray) -> None:
+    """Write a Q6 unformatted Fortran binary .re file (coordinates + zero velocities).
+
+    Q6 switch.inp supplies ``initial_temperature`` + ``random_seed`` so qdyn generates
+    fresh constraint-projected Maxwell-Boltzmann velocities from these exact coordinates.
+    """
+    xyz = np.asarray(coords_angstrom, dtype=np.float64).reshape(-1)
+    nat3 = int(xyz.size)
+    vel = np.zeros(nat3, dtype=np.float64)
+    reclen = 4 + 8 * nat3
+    with path.open("wb") as fh:
+        fh.write(struct.pack("<ii", reclen, nat3))
+        fh.write(xyz.tobytes())
+        fh.write(struct.pack("<i", reclen))
+        fh.write(struct.pack("<ii", reclen, nat3))
+        fh.write(vel.tobytes())
+        fh.write(struct.pack("<i", reclen))
+
+
+def extract_eq_snapshots(
+    eq_dir: Path,
+    temp_str: str,
+    n_replicates: int,
+    n_switches: int,
+    burnin_frac: float = 0.2,
+) -> int:
+    """Extract ``n_switches`` distinct evenly spaced frames per replicate from ``eq_prod.dcd``.
+
+    Raises:
+        ValueError: If fewer post-burnin frames than ``n_switches`` are available,
+            preventing silent duplication of starting coordinates across switches.
+    """
+    import mdtraj as md
+
+    top_pdb = eq_dir / "inputfiles" / "top_p.pdb"
+    if not top_pdb.exists():
+        raise FileNotFoundError(f"Missing topology PDB for snapshot extraction: {top_pdb}")
+    if n_switches < 1:
+        raise ValueError(f"n_switches must be >= 1, got {n_switches}")
+    written = 0
+    for rep in range(1, n_replicates + 1):
+        rep_dir = eq_dir / temp_str / str(rep)
+        dcd_path = rep_dir / "eq_prod.dcd"
+        if not dcd_path.exists():
+            raise FileNotFoundError(f"Missing equilibrium trajectory: {dcd_path}")
+        traj = md.load_dcd(str(dcd_path), top=str(top_pdb))
+        n_frames = int(traj.n_frames)
+        if n_frames < 1:
+            raise RuntimeError(f"Trajectory {dcd_path} contains 0 frames")
+        start_idx = min(int(n_frames * burnin_frac), max(0, n_frames - 1))
+        avail = n_frames - start_idx
+        if avail < n_switches:
+            raise ValueError(
+                f"Insufficient post-burnin frames in {dcd_path}: available={avail} "
+                f"(n_frames={n_frames}, burnin_start={start_idx}) < n_switches={n_switches}. "
+                "Reduce n_switches, increase eq_prod_steps, or reduce interval_trajectory "
+                "(or burnin_frac) so every NEQ switch starts from a distinct equilibrium frame."
+            )
+        indices = np.linspace(start_idx, n_frames - 1, n_switches, dtype=int)
+        snap_dir = rep_dir / "snapshots"
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        for sw_idx, frame_idx in enumerate(indices, start=1):
+            coords_A = np.asarray(traj.xyz[int(frame_idx)], dtype=np.float64) * 10.0
+            write_q6_restart(snap_dir / f"snap_{sw_idx}.re", coords_A)
+            written += 1
+    return written
+
+
 @dataclass
 class QNEQABFEConfig:
     """Configuration for NEQ-TI ABFE or hydration setup using Q6 ``[neq_abfe]``."""
@@ -494,19 +569,22 @@ class QNEQABFEConfig:
     sphere_radius: float = 25.0
     center: tuple[float, float, float] | None = None
     membrane_slab: tuple[float, float] | None = None
+    env_charge_mode: Literal["none", "distributed"] = "none"
 
     cluster: str = "ILF"
     q_bin: Path | None = None
-    apbs_bin: Path = Path(APBS_BIN)
+    apbs_bin: Path = field(default_factory=lambda: Path(resolve_apbs_bin()))
     replicates: int = 5
     temperature: float = 298.15
     timestep: Literal["1fs", "2fs", "3fs", "4fs"] = "2fs"
     hmr_mass: float = 0.0
-    hmr_qatoms: bool = True
+    hmr_qatoms: bool = False
     fast_nonbond: Literal["on", "off"] | None = None
     nb_precision: Literal["double", "mixed"] | None = None
     thermostat: Literal["berendsen", "csvr"] | None = None
     tau_t: float | None = None
+    polarization_adaptation: bool = False
+    polarization_window_steps: int | None = None
     compact_outputs: bool | None = None
     scratch_dir: str | None = None
     random_seed: int = 42
@@ -566,6 +644,12 @@ class QNEQABFEConfig:
             raise ValueError(f"ligand_sigma must be an integer >= 1, got {self.ligand_sigma!r}")
         if self.born_dielectric <= 1.0 or not np.isfinite(self.born_dielectric):
             raise ValueError(f"born_dielectric must be > 1.0, got {self.born_dielectric!r}")
+        if self.env_charge_mode not in {"none", "distributed"}:
+            raise ValueError(
+                f"Unsupported env_charge_mode: {self.env_charge_mode!r}; expected 'none' or 'distributed'"
+            )
+        if self.membrane_slab is not None:
+            self.membrane_slab = parse_membrane_slab_override(self.membrane_slab)
         self.nb_precision, self.interval_non_bond = validate_timestep_and_perf(
             self.timestep,
             self.hmr_mass,
@@ -574,7 +658,8 @@ class QNEQABFEConfig:
             self.interval_non_bond,
         )
         self.thermostat, self.tau_t = validate_thermostat_options(self.thermostat, self.tau_t)
-        self.membrane_slab = validate_membrane_slab(self.membrane_slab)
+        self.polarization_adaptation = bool(self.polarization_adaptation)
+        self.polarization_window_steps = validate_polarization_window_steps(self.polarization_window_steps)
         if self.cluster not in CLUSTER_DICT:
             raise ValueError(f"Unknown cluster {self.cluster!r}; expected one of {sorted(CLUSTER_DICT)}")
         if self.n_switches < 1:
@@ -771,6 +856,8 @@ class QNEQABFESetup:
         interval_non_bond: int | None = None,
         thermostat: str | None = None,
         random_seed: int | str | None = None,
+        polarization_adaptation: bool | None = None,
+        polarization_window_steps: int | None = None,
     ) -> str:
         constrain_h = "on" if self.cfg.timestep != "1fs" and not is_eq1 else "off"
         thermo_line = f"thermostat                {thermostat}\n" if thermostat is not None else ""
@@ -823,15 +910,34 @@ class QNEQABFESetup:
             if charge_changing_solvent and emit_born_eps
             else ""
         )
-        solvent_extra = (
-            "charge_correction         off\n"
-            "perstate_born_correction  on\n"
-            f"{born_eps_line}"
-            "polarization_adaptation   off\n"
-            "polarization_zero_offsets on\n"
-            if charge_changing_solvent
-            else ""
+        pol_adapt = (
+            self.cfg.polarization_adaptation
+            if polarization_adaptation is None
+            else bool(polarization_adaptation)
         )
+        pol_win = (
+            self.cfg.polarization_window_steps
+            if polarization_window_steps is None
+            else validate_polarization_window_steps(polarization_window_steps)
+        )
+        if pol_win is None and pol_adapt:
+            pol_win = default_polarization_window_steps(stepsize)
+        pol_win_line = f"polarization_window_steps {pol_win}\n" if pol_win is not None else ""
+        pol_adapt_str = "on" if pol_adapt else "off"
+        if charge_changing_solvent:
+            solvent_extra = (
+                "charge_correction         off\n"
+                "perstate_born_correction  on\n"
+                f"{born_eps_line}"
+                f"polarization_adaptation   {pol_adapt_str}\n"
+                f"{pol_win_line}"
+                "polarization_zero_offsets on\n"
+            )
+        else:
+            solvent_extra = (
+                ("polarization_adaptation   on\n" if pol_adapt else "")
+                + pol_win_line
+            )
 
         return (
             f"[MD]\n"
@@ -980,7 +1086,7 @@ class QNEQABFESetup:
                     f"#SBATCH --nodes={cluster_cfg['NODES']}",
                     f"#SBATCH --ntasks-per-node={cluster_cfg['NTASKS']}",
                     "#SBATCH --mem-per-cpu=512",
-                    f"#SBATCH --time={cluster_cfg['TIME']}",
+                    f"#SBATCH --time={format_slurm_time_block(cluster_cfg)}",
                     f"#SBATCH -J {job_name}",
                     f"#SBATCH --array=1-{self.cfg.replicates}",
                     "#SBATCH -o slurm.eq%a.%N.%j.out",
@@ -1360,14 +1466,15 @@ class QNEQABFESetup:
             (inputdir / f"eq{idx_eq}.inp").write_text(txt)
             eq_stems.append(f"eq{idx_eq}")
 
+        prod_thermo = self.cfg.thermostat if self.cfg.thermostat is not None else "csvr"
         prod_bc = (
             self.cfg.tau_t
             if self.cfg.tau_t is not None
-            else (100.0 if self.cfg.thermostat == "csvr" else 10.0)
+            else (100.0 if prod_thermo == "csvr" else 10.0)
         )
         prod_seed = (
             derive_window_seed(1, 1, self.cfg.random_seed)
-            if self.cfg.thermostat == "csvr"
+            if prod_thermo == "csvr"
             else None
         )
         prod_txt = self._render_md_inp(
@@ -1387,7 +1494,7 @@ class QNEQABFESetup:
             boresch_line=boresch_line,
             seq_restraints=eff_seq,
             charge_changing_solvent=has_ligand,
-            thermostat=self.cfg.thermostat,
+            thermostat=prod_thermo,
             random_seed=prod_seed,
         )
         (inputdir / "eq_prod.inp").write_text(prod_txt)
@@ -1456,10 +1563,11 @@ class QNEQABFESetup:
         )
 
         stepsize = TIMESTEP_FS[self.cfg.timestep]
+        switch_thermo = self.cfg.thermostat if self.cfg.thermostat is not None else "csvr"
         switch_bc = (
             self.cfg.tau_t
             if self.cfg.tau_t is not None
-            else (100.0 if self.cfg.thermostat == "csvr" else 10.0)
+            else (100.0 if switch_thermo == "csvr" else 10.0)
         )
         inp_txt = self._render_md_inp(
             steps=self.cfg.switch_steps,
@@ -1479,7 +1587,7 @@ class QNEQABFESetup:
             seq_restraints=seq_restraints,
             neq_abfe_block=neq_block,
             charge_changing_solvent=True,
-            thermostat=self.cfg.thermostat,
+            thermostat=switch_thermo,
         )
         (inputdir / "switch.inp").write_text(inp_txt)
         script_path = self._write_neq_array_script(switch_dir, leg_name, direction, eq_source_dir)
@@ -1503,62 +1611,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import struct
 from pathlib import Path
 
-import mdtraj as md
 import numpy as np
 
+from QligFEP.qabfe.neq import extract_eq_snapshots
 from QligFEP.qabfe.superposition import check_sbc_outer_consistency
-
-
-def write_q6_restart(path: Path, coords_angstrom: np.ndarray) -> None:
-    """Write a Q6 unformatted Fortran binary .re file (coordinates + zero velocities).
-
-    Q6 switch.inp supplies ``initial_temperature`` + ``random_seed`` so qdyn generates
-    fresh constraint-projected Maxwell-Boltzmann velocities from these exact coordinates.
-    """
-    xyz = np.asarray(coords_angstrom, dtype=np.float64).reshape(-1)
-    nat3 = int(xyz.size)
-    vel = np.zeros(nat3, dtype=np.float64)
-    reclen = 4 + 8 * nat3
-    with path.open("wb") as fh:
-        fh.write(struct.pack("<ii", reclen, nat3))
-        fh.write(xyz.tobytes())
-        fh.write(struct.pack("<i", reclen))
-        fh.write(struct.pack("<ii", reclen, nat3))
-        fh.write(vel.tobytes())
-        fh.write(struct.pack("<i", reclen))
-
-
-def extract_eq_snapshots(eq_dir: Path, temp_str: str, n_replicates: int, n_switches: int, burnin_frac: float = 0.2) -> int:
-    """Extract ``n_switches`` evenly spaced frames per replicate from ``eq_prod.dcd``."""
-    top_pdb = eq_dir / "inputfiles" / "top_p.pdb"
-    if not top_pdb.exists():
-        raise FileNotFoundError(f"Missing topology PDB for snapshot extraction: {top_pdb}")
-    written = 0
-    for rep in range(1, n_replicates + 1):
-        rep_dir = eq_dir / temp_str / str(rep)
-        dcd_path = rep_dir / "eq_prod.dcd"
-        if not dcd_path.exists():
-            raise FileNotFoundError(f"Missing equilibrium trajectory: {dcd_path}")
-        traj = md.load_dcd(str(dcd_path), top=str(top_pdb))
-        n_frames = int(traj.n_frames)
-        if n_frames < 1:
-            raise RuntimeError(f"Trajectory {dcd_path} contains 0 frames")
-        start_idx = min(int(n_frames * burnin_frac), max(0, n_frames - 1))
-        avail = n_frames - start_idx
-        if avail >= n_switches:
-            indices = np.linspace(start_idx, n_frames - 1, n_switches, dtype=int)
-        else:
-            indices = np.linspace(start_idx, n_frames - 1, n_switches).round().astype(int)
-        snap_dir = rep_dir / "snapshots"
-        snap_dir.mkdir(parents=True, exist_ok=True)
-        for sw_idx, frame_idx in enumerate(indices, start=1):
-            coords_A = np.asarray(traj.xyz[int(frame_idx)], dtype=np.float64) * 10.0
-            write_q6_restart(snap_dir / f"snap_{sw_idx}.re", coords_A)
-            written += 1
-    return written
 
 
 def main() -> None:
@@ -1662,18 +1720,25 @@ if __name__ == "__main__":
             "mode": self.cfg.mode,
             "forcefield": self.cfg.forcefield,
             "charge_mode": effective_charge_mode,
+            "env_charge_mode": self.cfg.env_charge_mode,
             "softcore_method": self.cfg.softcore_method,
             "sphere_radius_A": float(self.cfg.sphere_radius),
             "apbs_sphere_radius_A": float(self.cfg.sphere_radius),
             "apbs_eps_water": float(self.cfg.born_dielectric),
+            "eps_water": float(self.cfg.born_dielectric),
             "center": center.tolist(),
+            "sphere_center": center.tolist(),
+            "membrane_slab_A": list(self.cfg.membrane_slab) if self.cfg.membrane_slab is not None else None,
+            "membrane_core_slab_A": list(self.cfg.membrane_slab) if self.cfg.membrane_slab is not None else None,
+            "lipid_atom_count_in_sphere": 0,
+            "coion_xyz": None,
+            "min_coion_lipid_dist_A": None,
             "ligand_charge": lig_charge,
             "ligand_sigma": int(sigma_lig),
             "sigma_lig": int(sigma_lig),
             "sigma_method": sigma_method,
             "dg_sym_kcal": float(dg_sym),
             "temperature_K": float(self.cfg.temperature),
-            "hmr_qatoms": bool(self.cfg.hmr_qatoms),
             "cluster": self.cfg.cluster,
             "q_bin": str(self.cfg.q_bin) if self.cfg.q_bin else None,
             "n_switches_per_rep": int(self.cfg.n_switches),
@@ -1702,6 +1767,12 @@ if __name__ == "__main__":
                 else detect_membrane_slab(self.cfg.protein_pdb)
             )
             manifest["membrane_slab_A"] = list(membrane_slab) if membrane_slab else None
+            manifest["membrane_core_slab_A"] = list(membrane_slab) if membrane_slab else None
+            manifest["lipid_atom_count_in_sphere"] = count_lipid_atoms_in_sphere(
+                self.cfg.protein_pdb,
+                center=center,
+                sphere_radius=self.cfg.sphere_radius,
+            )
 
             prot_solute_records = [r for r in prot_records if str(r[4]).strip() not in WATER_RESNAMES]
             prot_water_records = [r for r in prot_records if str(r[4]).strip() in WATER_RESNAMES]
@@ -1710,7 +1781,7 @@ if __name__ == "__main__":
             cwt_from_water_pdb: list[list[Any]] = []
             if cwt_info is not None:
                 if self.cfg.water_pdb is None:
-                    coion_sel = select_coion_water(
+                    coion_sel = select_shell_safe_coion_water(
                         self.cfg.protein_pdb,
                         center=center,
                         sphere_radius=self.cfg.sphere_radius,
@@ -1740,7 +1811,7 @@ if __name__ == "__main__":
                         wat_map[ser_tmp] = r
                         comb_lines.append(pdb_parse_out(rc))
                     comb_pdb.write_text("\n".join(comb_lines) + "\n")
-                    coion_sel = select_coion_water(
+                    coion_sel = select_shell_safe_coion_water(
                         comb_pdb,
                         center=center,
                         sphere_radius=self.cfg.sphere_radius,
@@ -1764,6 +1835,8 @@ if __name__ == "__main__":
                     comb_pdb.unlink(missing_ok=True)
                 r_ion_matched = float(coion_sel["r_ion"])
                 manifest["complex_coion_water"] = coion_sel
+                manifest["coion_xyz"] = [float(v) for v in coion_sel["xyz"]]
+                manifest["min_coion_lipid_dist_A"] = coion_sel.get("clearances", {}).get("min_lipid_dist_A")
                 complex_cwt_info = cwt_info
 
             complex_merged_pdb = complex_dir / "complex_merged.pdb"
@@ -2007,6 +2080,8 @@ if __name__ == "__main__":
                     )
                 water_cwt_serials.append(grp_serials)
             manifest["water_coion_r_ion_A"] = float(r_ion)
+            if manifest["coion_xyz"] is None and water_cwt_o_xyz is not None:
+                manifest["coion_xyz"] = list(water_cwt_o_xyz)
 
         water_merged_pdb.write_text("\n".join(water_lines) + "\n")
 
@@ -2116,14 +2191,15 @@ if __name__ == "__main__":
             manifest["apbs_sphere_radius_complex_A"] = apbs_r_complex
             manifest["apbs_sphere_radius_A"] = apbs_r_complex
             manifest["apbs_eps_water"] = apbs_eps_complex
+            manifest["eps_water"] = apbs_eps_complex
         else:
             manifest["apbs_sphere_radius_A"] = apbs_r_water
             manifest["apbs_eps_water"] = apbs_eps_water
+            manifest["eps_water"] = apbs_eps_water
         if (
             self.ff_spec.ligand_offxml is not None
             or abs(float(manifest["apbs_eps_water"]) - BORN_DIELECTRIC_DEFAULT) > 1e-6
         ):
-            manifest["eps_water"] = float(manifest["apbs_eps_water"])
             manifest["forcefield_id"] = self.ff_spec.id
             manifest["offxml_sha256"] = extract_offxml_sha256(self.cfg.ligand_prm, self.ff_prm)
 
@@ -2167,16 +2243,18 @@ if __name__ == "__main__":
                     manifest["pb_water"] = pb_wat
                     manifest["dg_charge_water_kcal"] = pb_wat["dg_pb_outer_kcal"]
                     if self.cfg.mode == "abfe":
-                        prot_heavy, lipid_heavy = split_receptor_heavy_coords(self.cfg.protein_pdb)
+                        prot_heavy, lipid_hydro, _ = extract_protein_and_lipid_coords(self.cfg.protein_pdb)
                         pb_cpx = compute_pb_outer_sphere_correction(
                             pqr_rows,
                             center=center,
                             sphere_radius=apbs_r_complex,
                             eps_water=apbs_eps_complex,
+                            eps_protein=4.0,
                             membrane_slab=membrane_slab,
                             exterior_protein_coords=prot_heavy,
-                            lipid_coords=lipid_heavy if len(lipid_heavy) > 0 else None,
+                            interior_lipid_coords=lipid_hydro,
                             env_net_charge=complex_env_charge,
+                            env_charge_mode=self.cfg.env_charge_mode,
                             subtract_isotropic_born=True,
                             temperature=self.cfg.temperature,
                             apbs_bin=self.cfg.apbs_bin,
@@ -2215,23 +2293,36 @@ if __name__ == "__main__":
                     if self.cfg.mode == "abfe" and "complex_coion_water" in manifest:
                         cpx_ion_xyz = manifest["complex_coion_water"]["xyz"]
                         pqr_cpx = [*pqr_lig, [float(cpx_ion_xyz[0]), float(cpx_ion_xyz[1]), float(cpx_ion_xyz[2]), 0.0, 2.0]]
-                        prot_heavy, lipid_heavy = split_receptor_heavy_coords(self.cfg.protein_pdb)
+                        prot_heavy, lipid_hydro, _ = extract_protein_and_lipid_coords(self.cfg.protein_pdb)
+                        env_dist_pqr = (
+                            extract_interior_solute_pqr(
+                                complex_qprep_out.parent / "dualtop.top",
+                                complex_qprep_out.parent / "top_p.pdb",
+                                center=center,
+                                sphere_radius=apbs_r_complex,
+                                exclude_resnames=(self.cfg.lig_resname, "LID", "CWT"),
+                            )
+                            if self.cfg.env_charge_mode == "distributed"
+                            else None
+                        )
                         pb_cpx = compute_pb_outer_sphere_correction(
                             pqr_cpx,
                             center=center,
                             sphere_radius=apbs_r_complex,
                             eps_water=apbs_eps_complex,
+                            eps_protein=4.0,
                             membrane_slab=membrane_slab,
                             exterior_protein_coords=prot_heavy,
-                            lipid_coords=lipid_heavy if len(lipid_heavy) > 0 else None,
+                            interior_lipid_coords=lipid_hydro,
                             coion_atom_index=coion_idx,
                             coion_charge=lig_charge,
-                            env_net_charge=0.0,
+                            env_net_charge=0.0 if self.cfg.env_charge_mode == "none" else complex_env_charge,
+                            env_charge_mode=self.cfg.env_charge_mode,
+                            env_distributed_pqr=env_dist_pqr,
                             subtract_isotropic_born=True,
                             temperature=self.cfg.temperature,
                             apbs_bin=self.cfg.apbs_bin,
                         )
-                        manifest["pb_env_net_charge_mode"] = "coion_conserved_zero"
                         manifest["pb_complex"] = pb_cpx
                         manifest["dg_charge_complex_kcal"] = float(pb_cpx["dg_pb_outer_kcal"])
                         manifest["dg_charge_kcal"] = float(

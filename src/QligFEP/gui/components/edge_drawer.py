@@ -1,12 +1,22 @@
 """Edge deep-dive Plotly figure builders and Dash drawer for QligFEP."""
 
+from __future__ import annotations
+
 import math
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import numpy as np
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 from scipy.stats import gaussian_kde
+
+if TYPE_CHECKING:
+    import plotly.graph_objects as go
+
+
+def _import_plotly():
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+
+    return go, make_subplots
 
 from .. import get_dash_modules
 from ..services.qligfep_service import preview_restraint_mapping_3d
@@ -103,6 +113,7 @@ def _add_leg_profile_traces(
     show_legend: bool,
 ) -> None:
     """Populate one subplot panel with forward/reverse/BAR ΔG(λ) mean ± SD & hysteresis fill."""
+    go, _ = _import_plotly()
     tok = get_md3_plot_tokens(theme)
     profiles = leg_data.get("profiles")
     rep_profiles = leg_data.get("rep_profiles") or []
@@ -258,6 +269,7 @@ def build_side_by_side_profiles_figure(
     show_title: bool = True,
 ) -> go.Figure:
     """Create side-by-side Water & Protein forward vs reverse ``ΔG(λ)`` profiles."""
+    _, make_subplots = _import_plotly()
     edge_id = edge_bundle.get("edge_id", "Edge")
     fig = make_subplots(
         rows=1,
@@ -312,6 +324,7 @@ def build_window_energy_breakdown_figure(
     show_title: bool = True,
 ) -> go.Figure:
     """Plot per-window ``δΔG(λ_i)`` and ``qfep.out`` Part 0 energy terms."""
+    go, make_subplots = _import_plotly()
     leg_data = edge_bundle.get(leg, {})
     profiles = leg_data.get("profiles")
     part0_rows = leg_data.get("energy_terms") or []
@@ -393,6 +406,7 @@ def build_replicate_strip_figure(
     theme: str = "light",
 ) -> go.Figure:
     """Plot per-replicate values across estimators (BAR, OS, Fwd, Rev, Zwanzig) + SlurmRunInfo."""
+    go, _ = _import_plotly()
     fig = go.Figure()
     estimators = [("dGbar", "BAR"), ("dGos", "OS"), ("dGf", "Fwd"), ("dGr", "Rev (−)"), ("dG", "Zwanzig")]
     legend_statuses = set()
@@ -469,6 +483,7 @@ def build_neq_work_kde_figure(
     theme: str = "light",
 ) -> go.Figure:
     """Plot NEQ switching work distributions ``P_f(W)`` vs ``P_r(−W)`` with KDE overlap."""
+    go, _ = _import_plotly()
     leg_data = edge_bundle.get(leg, {})
     neq = leg_data.get("neq_works") or {}
     fwd = np.asarray(neq.get("forward") or [], dtype=float)
@@ -879,6 +894,7 @@ def _add_neq_traces(
     tok: Dict[str, str],
     show_legend: bool,
 ) -> None:
+    go, _ = _import_plotly()
     neq = leg_data.get("neq_works") or {}
     fwd = np.asarray(neq.get("forward") or [], dtype=float)
     rev_neg = -np.asarray(neq.get("reverse") or [], dtype=float)
@@ -978,6 +994,7 @@ def build_neq_work_pair_figure(
     theme: str = "light",
 ) -> go.Figure:
     """Stacked 1.water + 2.protein NEQ switching work distributions for the 520 px drawer."""
+    _, make_subplots = _import_plotly()
     tok = get_md3_plot_tokens(theme)
     fig = make_subplots(
         rows=2,
@@ -1119,7 +1136,13 @@ def build_qlig_replicates_tab(
     for leg_name in ("1.water", "2.protein"):
         for rep in (edge_bundle.get(leg_name) or {}).get("replicates") or []:
             dg_val = rep.get("dGbar")
-            dg_txt = format_signed_kcal(float(dg_val)) if dg_val is not None and math.isfinite(float(dg_val)) else "\u2014"
+            bar_sem = rep.get("bar_sem_kcal")
+            if dg_val is not None and math.isfinite(float(dg_val)):
+                dg_txt = format_signed_kcal(float(dg_val))
+                if bar_sem is not None and math.isfinite(float(bar_sem)):
+                    dg_txt = "{0} \u00b1 {1:.2f}".format(dg_txt, float(bar_sem))
+            else:
+                dg_txt = "\u2014"
             status_raw = str(rep.get("status") or "UNKNOWN").upper()
             grade = "GOOD" if status_raw == "SUCCESS" else ("MISSING" if status_raw in ("MISSING", "UNKNOWN") else "BAD")
             rep_rows.append(

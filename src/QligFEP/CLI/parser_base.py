@@ -1,9 +1,38 @@
 """Module holding a parse_arguments base function for both qligfep and setupFEP CLI's"""
 
 import argparse
+import math
+import re
+from typing import Any
 
 from ..forcefields.registry import default_forcefield, list_forcefields
 from ..settings.settings import CLUSTER_DICT
+
+
+def parse_sphere_center(value: Any) -> tuple[float, float, float] | None:
+    """Parse ``sphere_center`` from ``'x,y,z'``, ``'x y z'``, ``'ligand'``, or a 3-float sequence."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or text.lower() == "ligand":
+            return None
+        parts = [p for p in re.split(r"[,\s]+", text) if p]
+        if len(parts) != 3:
+            raise ValueError(
+                f"Invalid --sphere-center {value!r}; expected three coordinates 'x,y,z' or 'ligand'"
+            )
+        coords = tuple(float(p) for p in parts)
+    elif isinstance(value, (list, tuple)) or hasattr(value, "__len__"):
+        seq = list(value)
+        if len(seq) != 3:
+            raise ValueError(f"Invalid sphere_center {value!r}; expected 3 coordinates")
+        coords = tuple(float(c) for c in seq)
+    else:
+        raise ValueError(f"Invalid sphere_center {value!r}; expected 'x,y,z', sequence of 3 floats, or None")
+    if not all(math.isfinite(c) for c in coords):
+        raise ValueError(f"Invalid sphere_center {value!r}; coordinates must be finite")
+    return coords
 
 
 def parse_arguments(program: str, argv: list[str] | None = None) -> argparse.Namespace:
@@ -73,6 +102,16 @@ def parse_arguments(program: str, argv: list[str] | None = None) -> argparse.Nam
         help=(
             "Simulation sphere radius in A for the water leg (neutral edges only; "
             "defaults to --sphereradius). Must match --sphereradius on charge-changing edges."
+        ),
+    )
+    parser.add_argument(
+        "--sphere-center",
+        dest="sphere_center",
+        required=False,
+        default=None,
+        help=(
+            "Explicit simulation sphere center coordinates as 'x,y,z' (or 'ligand' to center "
+            "on water.pdb TITLE / ligand1 COG)."
         ),
     )
     parser.add_argument(
@@ -182,6 +221,13 @@ def parse_arguments(program: str, argv: list[str] | None = None) -> argparse.Nam
         type=float,
         default=0.0,
         help="Target hydrogen mass (amu) for HMR (0.0 disables; e.g. 3.024 for 4fs)",
+    )
+    parser.add_argument(
+        "--hmr-qatoms",
+        dest="hmr_qatoms",
+        action="store_true",
+        default=False,
+        help="Apply HMR mass repartitioning to Q-atoms as well (disabled by default for alchemical stability)",
     )
     parser.add_argument(
         "--fast-nonbond",

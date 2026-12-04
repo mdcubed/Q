@@ -91,8 +91,12 @@ validate_qdyn_logs() {
     local incomplete=""
     local log
     for log in "$@"; do
-        grep -q "terminated normally" "$log" 2>/dev/null \
-            || incomplete="$incomplete $log"
+        if [ ! -s "$log" ] \
+            || ! grep -q "terminated normally" "$log" 2>/dev/null \
+            || grep -E -q "terminated abnormally|ABNORMAL" "$log" 2>/dev/null \
+            || grep -E -q '(^|[^[:alnum:]_])(nan|NaN|NAN)([^[:alnum:]_]|$)' "$log" 2>/dev/null; then
+            incomplete="$incomplete $log"
+        fi
     done
     if [ -n "$incomplete" ]; then
         echo "ERROR: $description is incomplete."
@@ -113,7 +117,8 @@ write_footer() {
         mkdir -p "$active_rundir"
         for diag in "$active_scratch_dir"/*.log "$active_scratch_dir"/*.tar.gz "$active_scratch_dir"/*.gz \
                     "$active_scratch_dir"/qfep.out "$active_scratch_dir"/foreign_bar.* \
-                    "$active_scratch_dir"/energies.csv "$active_scratch_dir"/*.status \
+                    "$active_scratch_dir"/energies.csv "$active_scratch_dir"/energies.npz \
+                    "$active_scratch_dir"/*.status \
                     "$active_scratch_dir"/*.work "$active_scratch_dir"/*.done; do
             [ -f "$diag" ] && cp -f -- "$diag" "$active_rundir/" 2>/dev/null || true
         done
@@ -262,6 +267,42 @@ printf 'status=ok\nstage=%s\ntemperature=%s\nreplicate=%s\nseed=%s\nproduction_l
 if [ $index -lt 1 ]; then
     cp -- "$restartfile" "$bridge_restart"
 fi
+# Save compact energies.npz before optional *.en cleanup, and never delete *.en
+# unless energies.npz passes readback validation (C12).
+_en_safe_to_delete=0
+_py_cmd=""
+if command -v qligfep_analyze >/dev/null 2>&1; then
+    _qlig_bin="$(command -v qligfep_analyze)"
+    _shebang="$(head -n 1 "$_qlig_bin" 2>/dev/null || true)"
+    case "$_shebang" in
+        '#!'*)
+            _py_cmd="${_shebang#\#!}"
+            _py_cmd="${_py_cmd%% *}"
+            ;;
+    esac
+fi
+if [ -z "$_py_cmd" ] || [ ! -x "$_py_cmd" ]; then
+    _py_cmd="$(command -v python3 || command -v python || true)"
+fi
+if [ -f qfep.inp ]; then
+    if [ -n "$_py_cmd" ]; then
+        if "$_py_cmd" -c "
+from QligFEP.estimators import load_energies_npz, parse_qfep_inp, write_energies_npz
+write_energies_npz('.')
+data = load_energies_npz('energies.npz')
+_, _, _, qfiles = parse_qfep_inp('qfep.inp')
+assert len(data['windows']) == len(qfiles) and len(qfiles) > 0
+for _, arr in data['windows']:
+    assert arr.size > 0
+" 2>/dev/null; then
+            _en_safe_to_delete=1
+        else
+            echo "WARNING: failed to write or validate energies.npz; keeping *.en files"
+        fi
+    else
+        echo "WARNING: failed to write energies.npz; keeping *.en files"
+    fi
+fi
 # Cleanup must stay inside the stage loop and follow all qdyn/qfep validation. On failure,
 # the current stage's energy, restart, input, topology and log files remain for diagnosis.
 #CLEANUP
@@ -277,7 +318,18 @@ if [ "${QFEP_COMPACT_OUTPUTS:-0}" -eq 1 ]; then
         fi
     fi
     for gf in *.dcd *.en *.re *.top eq*.inp md*.inp *.fep; do
-        if [ -e "$gf" ]; then rm -f -- "$gf"; fi
+        if [ -e "$gf" ]; then
+            case "$gf" in
+                *.en)
+                    if [ "$_en_safe_to_delete" -eq 1 ]; then
+                        rm -f -- "$gf"
+                    fi
+                    ;;
+                *)
+                    rm -f -- "$gf"
+                    ;;
+            esac
+        fi
     done
 fi
 if [ -n "${active_scratch_dir:-}" ] && [ "$active_scratch_dir" != "$rundir" ]; then

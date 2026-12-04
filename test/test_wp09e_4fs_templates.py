@@ -164,14 +164,14 @@ def test_4fs_equilibration_keeps_eq5_at_2fs_with_nonbond_25():
 
 def test_4fs_production_defaults_to_csvr_verlet_skin_and_lincs_tol():
     assert PRODUCTION_4FS_PARAMS["bath_coupling"] == 100.0
-    assert PRODUCTION_4FS_PARAMS["verlet_skin"] == 1.5
+    assert "verlet_skin" not in PRODUCTION_4FS_PARAMS
     assert PRODUCTION_4FS_PARAMS["lincs_tol"] == pytest.approx(1e-4)
 
     prod_default = get_production_config("4fs", shell_radius=25.0, hmr_mass=3.024)
     assert prod_default.params.stepsize == 4.0
     assert prod_default.params.thermostat == "csvr"
     assert prod_default.params.bath_coupling == 100.0
-    assert prod_default.params.verlet_skin == pytest.approx(1.5)
+    assert prod_default.params.verlet_skin is None
     assert prod_default.params.lincs_tol == pytest.approx(1e-4)
 
     kv = _kv_map(
@@ -186,20 +186,22 @@ def test_4fs_production_defaults_to_csvr_verlet_skin_and_lincs_tol():
     assert kv["thermostat"] == "csvr"
     assert kv["bath_coupling"] == "100.0"
     assert kv["excluded_thermostat"] == "separate"
-    assert kv["verlet_skin"] == "1.5"
+    assert "verlet_skin" not in kv
     assert float(kv["lincs_tol"]) == pytest.approx(1e-4)
 
     # Explicit Berendsen override respects user thermostat and tau_t=10.0 fs
     prod_ber = get_production_config("4fs", shell_radius=25.0, hmr_mass=3.024, thermostat="berendsen")
     assert prod_ber.params.thermostat == "berendsen"
     assert prod_ber.params.bath_coupling == 10.0
-    assert prod_ber.params.verlet_skin == pytest.approx(1.5)
+    assert prod_ber.params.excluded_thermostat == "none"
+    assert prod_ber.params.verlet_skin is None
     assert prod_ber.params.lincs_tol == pytest.approx(1e-4)
 
-    # 2fs and 3fs defaults remain unchanged
+    # 2fs and 3fs production default to CSVR (tau_t=100 fs) without 4fs skin/LINCS overrides
     for ts, hmr in (("2fs", 0.0), ("3fs", 2.5)):
         prod_other = get_production_config(ts, shell_radius=25.0, hmr_mass=hmr)
-        assert prod_other.params.thermostat is None
+        assert prod_other.params.thermostat == "csvr"
+        assert prod_other.params.bath_coupling == 100.0
         assert prod_other.params.verlet_skin is None
         assert prod_other.params.lincs_tol is None
 
@@ -240,7 +242,7 @@ def test_qligfep_4fs_writes_2fs_eq5_and_csvr_verlet_lincs_prod(tmp_path: Path):
         assert kv["thermostat"] == "csvr"
         assert kv["bath_coupling"] == "100.0"
         assert kv["excluded_thermostat"] == "separate"
-        assert kv["verlet_skin"] == "1.5"
+        assert "verlet_skin" not in kv
         assert float(kv["lincs_tol"]) == pytest.approx(1e-4)
         seeds.append(int(kv["random_seed"]))
     assert len(set(seeds)) == len(lambdas)
@@ -280,7 +282,7 @@ def test_qresfep_4fs_writes_2fs_eq5_and_csvr_verlet_lincs_prod(tmp_path: Path):
     assert kv["thermostat"] == "csvr"
     assert kv["bath_coupling"] == "100.0"
     assert kv["excluded_thermostat"] == "separate"
-    assert kv["verlet_skin"] == "1.5"
+    assert "verlet_skin" not in kv
     assert float(kv["lincs_tol"]) == pytest.approx(1e-4)
     assert "random_seed" in kv
 

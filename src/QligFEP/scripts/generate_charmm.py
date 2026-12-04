@@ -1,13 +1,14 @@
+import argparse
 import glob
-from subprocess import check_output
-import shlex
 import os
+import shlex
 import shutil
+import subprocess
+from pathlib import Path
+from typing import Optional, Sequence
 
-molecules = glob.glob('*.mol2')
-# FIX THIS
-os.system('module load openbabel/2.4.1')
-cgenff = '/home/jespers/software/cgenff/cgenff'
+from QligFEP.charmm2Q import Run as Charmm2QRun
+
 
 def readprm(prmfile):
     block = 0
@@ -22,7 +23,7 @@ def readprm(prmfile):
 
             if line1[0] == 'NONBONDED':
                 block = 2
-            
+
             if block == 1:
                 if line1[0] == 'MASS':
                     nonbonded[line1[2]] = [line]
@@ -32,25 +33,24 @@ def readprm(prmfile):
                     continue
                 try:
                     nonbonded[line1[0]].append(line)
-                except:
+                except KeyError:
                     continue
 
     return nonbonded
 
-def CGenFF(molecules, nonbonded):
+
+def CGenFF(molecules, nonbonded, cgenff_exe='cgenff'):
     for molecule in molecules:
         block = 0
-        lig = molecule.split('.')[0]
+        lig = Path(molecule).stem
         atomtypes = []
-        call = '/home/jespers/software/cgenff/cgenff {} -a > {}.str'.format(molecule, lig)
-        os.system(call)
         str_file = '{}.str'.format(lig)
+        res = subprocess.run([cgenff_exe, str(molecule), '-a'], check=True, text=True, capture_output=True)
+        Path(str_file).write_text(res.stdout)
         prm_file = '{}.prm'.format(lig)
         prm_file2 = '{}.merge.prm'.format(lig)
-        tpr_file  = '{}.rtf'.format(lig) 
-        with open(str_file) as infile,         \
-             open(prm_file, 'w') as outfile1,  \
-             open(tpr_file, 'w') as outfile2:
+        tpr_file = '{}.rtf'.format(lig)
+        with open(str_file) as infile, open(prm_file, 'w') as outfile1, open(tpr_file, 'w') as outfile2:
             for line in infile:
                 if line == 'read rtf card append\n':
                     block = 1
@@ -64,47 +64,45 @@ def CGenFF(molecules, nonbonded):
                     line_split = line.split()
                     if len(line_split) < 1:
                         continue
-                    if line_split[0] == 'ATOM':
-                        if line_split[2] not in atomtypes:
-                            atomtypes.append(line_split[2])
+                    if line_split[0] == 'ATOM' and line_split[2] not in atomtypes:
+                        atomtypes.append(line_split[2])
                     outfile2.write(line)
 
                 if block == 2:
                     outfile1.write(line)
-        
-        with open(prm_file) as infile,     \
-             open(prm_file2, 'w') as outfile:
-                
+
+        with open(prm_file) as infile, open(prm_file2, 'w') as outfile:
             for line in infile:
                 outfile.write(line)
                 if len(line.split()) > 0:
                     if line.split()[-1] == 'validation/optimization.':
                         outfile.write('\n')
-                        for line in atomtypes:
-                            outline = nonbonded[line][0]
-                            outfile.write(outline)
+                        for at in atomtypes:
+                            outfile.write(nonbonded[at][0])
                     if line.split()[-1].strip() == 'RETURN':
                         outfile.write('NONBONDED\n')
-                        outfile.write('cutnb 14.0 ctofnb 12.0 ctonnb 10.0 eps 1.0 e14fac 1.0 wmin 1.5\n') # NOTE: this needs to be dehardcoded!!
-                        for line in atomtypes:
-                            outfile.write(nonbonded[line][1])
+                        outfile.write('cutnb 14.0 ctofnb 12.0 ctonnb 10.0 eps 1.0 e14fac 1.0 wmin 1.5\n')
+                        for at in atomtypes:
+                            outfile.write(nonbonded[at][1])
 
-def mol2pdb(molecules):
-    for molecule in molecules:
-        lig = molecule.split('.')[0]
-        call = 'babel -imol2 {} -opdb {}.pdb'.format(molecule, lig)
-        os.system(call)
 
-def charmm2Q(molecules):
+def mol2pdb(molecules, obabel_exe='obabel'):
     for molecule in molecules:
-        lig = molecule.split('.')[0]
+        lig = Path(molecule).stem
+        exe = obabel_exe if shutil.which(obabel_exe) else 'babel'
+        subprocess.run([exe, '-imol2', str(molecule), '-opdb', f'{lig}.pdb'], check=True)
+
+
+def charmm2Q(molecules, forcefield='CHARMM36'):
+    for molecule in molecules:
+        lig = Path(molecule).stem
         shutil.move('{}.merge.prm'.format(lig), '{}.prm'.format(lig))
-        call = 'python  /home/jespers/software/setupFEP/charmm2Q.py -l {} -FF CHARMM36'.format(lig)
-        os.system(call)
+        Charmm2QRun(lig=lig, merge=False, forcefield=forcefield).toplevel()
+
 
 def movefiles(molecules):
     for molecule in molecules:
-        lig = molecule.split('.')[0]
+        lig = Path(molecule).stem
         for extension in ['.pdb', '.lib', '.prm']:
             if extension == '.pdb':
                 src = lig + extension
@@ -112,11 +110,30 @@ def movefiles(molecules):
             else:
                 src = 'Q' + lig + extension
                 tgt = lig + extension
-            
-            shutil.move(src, tgt)
+            if Path(src).resolve() != Path(tgt).resolve():
+                shutil.move(src, tgt)
 
-nonbonded = readprm('/home/jespers/software/cgenff/par_all36_cgenff.prm')
-CGenFF(molecules, nonbonded)
-mol2pdb(molecules)
-charmm2Q(molecules)
-movefiles(molecules)
+
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    parser = argparse.ArgumentParser(description='Generate Q CHARMM parameter files from *.mol2 inputs.')
+    parser.add_argument('--cgenff', default=os.environ.get('CGENFF_EXE', 'cgenff'), help='Path/name of cgenff executable')
+    parser.add_argument(
+        '--cgenff-prm',
+        default=os.environ.get('CGENFF_PRM', 'par_all36_cgenff.prm'),
+        help='Path to CHARMM CGenFF parameter file (par_all36_cgenff.prm)',
+    )
+    parser.add_argument('-FF', '--forcefield', default='CHARMM36', help='Target Q forcefield name (default: CHARMM36)')
+    parser.add_argument('molecules', nargs='*', help='Input .mol2 files (defaults to *.mol2 in cwd)')
+    args = parser.parse_args(argv)
+    molecules = list(args.molecules) if args.molecules else sorted(glob.glob('*.mol2'))
+    if not molecules:
+        raise FileNotFoundError('No .mol2 files found to parametrize')
+    nonbonded = readprm(args.cgenff_prm)
+    CGenFF(molecules, nonbonded, cgenff_exe=args.cgenff)
+    mol2pdb(molecules)
+    charmm2Q(molecules, forcefield=args.forcefield)
+    movefiles(molecules)
+
+
+if __name__ == '__main__':
+    main()

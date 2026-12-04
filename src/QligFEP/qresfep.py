@@ -42,7 +42,13 @@ from .pdb_utils import pdb_parse_in, pdb_parse_out
 from .peptide_caps import PeptideBuildError, build_reference_peptide
 from .provenance import copy_with_provenance, provenance_header
 from .resfep_protocols import DEFAULT_PRODUCTION_STEPS
-from .settings.settings import CLUSTER_DICT, CONFIGS, resolve_io_options
+from .settings.settings import (
+    CLUSTER_DICT,
+    CONFIGS,
+    format_slurm_time_block,
+    quote_shell_assignment_or_cmd,
+    resolve_io_options,
+)
 from .sphere_prep import SpherePrep, residue_distance_from_center
 from .templates import (
     QprepResFEPParameters,
@@ -233,6 +239,8 @@ def parse_mutation(mutation: str) -> tuple[str, int, str]:
 class QresFEP:
     """Generate the input files for one amino-acid mutation FEP."""
 
+    hmr_qatoms: bool = False
+
     def __init__(
         self,
         mutation: str,
@@ -257,6 +265,7 @@ class QresFEP:
         workdir: Path | None = None,
         softcore_method: str = "standard",
         hmr_mass: float = 0.0,
+        hmr_qatoms: bool = False,
         fast_nonbond: str | None = None,
         nb_precision: str | None = None,
         thermostat: str | None = None,
@@ -337,6 +346,7 @@ class QresFEP:
             nb_precision = "double"
         self.softcore_method = softcore_method
         self.hmr_mass = float(hmr_mass)
+        self.hmr_qatoms = bool(hmr_qatoms)
         self.fast_nonbond = fast_nonbond
         self.nb_precision = nb_precision
         self.thermostat = thermostat
@@ -1218,6 +1228,7 @@ class QresFEP:
             self.eq5_steps,
             separate_scaling=self.separate_scaling,
             hmr_mass=self.hmr_mass,
+            hmr_qatoms=getattr(self, "hmr_qatoms", False),
             fast_nonbond=self.fast_nonbond,
             nb_precision=self.nb_precision,
             thermostat=self.thermostat,
@@ -1265,6 +1276,7 @@ class QresFEP:
             interval_output=5,
             separate_scaling=self.separate_scaling,
             hmr_mass=self.hmr_mass,
+            hmr_qatoms=getattr(self, "hmr_qatoms", False),
             fast_nonbond=self.fast_nonbond,
             nb_precision=self.nb_precision,
             thermostat=self.thermostat,
@@ -1576,6 +1588,10 @@ class QresFEP:
             scratch_dir=getattr(self, "scratch_dir", None),
         )
         substitutions = {k: v for k, v in cluster_cfg.items() if isinstance(v, str)}
+        for _bin_key in ("QDYN", "QDYNP", "QDYN_NEQ", "QPREP", "QFEP", "QCALC"):
+            if _bin_key in substitutions:
+                substitutions[_bin_key] = quote_shell_assignment_or_cmd(substitutions[_bin_key])
+        substitutions["TIME"] = format_slurm_time_block(cluster_cfg)
         substitutions["FEPS"] = " ".join(FEP_STAGES)
         substitutions["JOBNAME"] = f"{self.system[0]}_{self.name}"
         substitutions["TOTAL_JOBS"] = str(self.replicates * len(self.temperature.split(",")))
@@ -1588,10 +1604,12 @@ class QresFEP:
         substitutions["RESTARTFILE"] = f"{stage_files[0][-1]}.re"
 
         use_mpi = CLUSTER_DICT[self.cluster].get("USE_MPI", True)
+        qdyn_has_spaces = " " in str(cluster_cfg.get("QDYN", ""))
+        qdyn_ref = '"$qdyn"' if qdyn_has_spaces else "$qdyn"
         mpirun = (
-            "time mpirun -n $SLURM_NTASKS --map-by core --bind-to core $qdyn"
+            f"time mpirun -n $SLURM_NTASKS --map-by core --bind-to core {qdyn_ref}"
             if use_mpi
-            else "time $qdyn"
+            else f"time {qdyn_ref}"
         )
         equilibration = [
             Path(path).stem for path in sorted(glob.glob(str(self.inputfiles / "eq*.inp")))

@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 from sklearn.neighbors import NearestNeighbors
 
+from .CLI.parser_base import parse_sphere_center
 from .CLI.utils import handle_cysbonds, parse_restraint_method
 from .counter_ions import minimize_coulomb_on_sphere
 from .forcefields import get_forcefield, get_water_model, list_forcefields
@@ -30,7 +31,13 @@ from .pdb_utils import (
     shift_from_ligand_collision,
 )
 from .provenance import copy_with_provenance, is_comment, provenance_header
-from .settings.settings import CLUSTER_DICT, CONFIGS, resolve_io_options
+from .settings.settings import (
+    CLUSTER_DICT,
+    CONFIGS,
+    format_slurm_time_block,
+    quote_shell_assignment_or_cmd,
+    resolve_io_options,
+)
 from .templates import (
     QprepFEPParameters,
     derive_window_seed,
@@ -312,6 +319,8 @@ class QligFEP:
     execution, and bitwise identical only if each chain keeps the same MPI rank count.
     """
 
+    hmr_qatoms: bool = False
+
     def __init__(
         self,
         lig1: str,
@@ -346,6 +355,7 @@ class QligFEP:
         production: bool = False,
         softcore_method: str = "standard",
         hmr_mass: float = 0.0,
+        hmr_qatoms: bool = False,
         fast_nonbond: Optional[Literal["on", "off"]] = None,
         nb_precision: Optional[Literal["double", "mixed"]] = None,
         thermostat: Optional[Literal["berendsen", "csvr"]] = None,
@@ -353,6 +363,7 @@ class QligFEP:
         compact_outputs: Optional[bool] = None,
         scratch_dir: Optional[str] = None,
         parallel_chains: bool = False,
+        sphere_center: Optional[Union[str, Sequence[float]]] = None,
     ):
         if timestep not in {"1fs", "2fs", "3fs", "4fs"}:
             raise ValueError(f"Unsupported timestep: {timestep!r}")
@@ -376,6 +387,7 @@ class QligFEP:
             nb_precision = "double"
         self.timestep = timestep
         self.hmr_mass = float(hmr_mass)
+        self.hmr_qatoms = bool(hmr_qatoms)
         self.fast_nonbond = fast_nonbond
         self.nb_precision = nb_precision
         self.thermostat = thermostat
@@ -403,6 +415,7 @@ class QligFEP:
         self.sphereradius = (
             self.water_radius if (self.system == "water" and self.water_radius is not None) else self.protein_radius
         )
+        self.sphere_center = parse_sphere_center(sphere_center)
         self.cysbond = cysbond
         self.start = "1" if start == "0.0" else start
         if parallel_chains and self.start != "0.5" and not neq:
@@ -968,7 +981,7 @@ class QligFEP:
 
         self.n_counter_ions = n_ions
 
-        cog = np.array(COG(self.lig1 + ".pdb"))
+        cog = np.array(self._get_cog_from_water(writedir))
         ion_radius = int(self.sphereradius) - 11
         ion_xyz = minimize_coulomb_on_sphere(n_ions, ion_radius, cog, seed=42)
 
@@ -1085,7 +1098,10 @@ class QligFEP:
         pdb_path = Path(writedir) / self.pdb_fname
         pdb_df = read_pdb_to_dataframe(pdb_path)
         lig_df = pdb_df[pdb_df["residue_name"] == "LIG"]
-        lig_cog = np.array([lig_df["x"].mean(), lig_df["y"].mean(), lig_df["z"].mean()])
+        if self.sphere_center is not None:
+            lig_cog = np.array(self.sphere_center, dtype=float)
+        else:
+            lig_cog = np.array([lig_df["x"].mean(), lig_df["y"].mean(), lig_df["z"].mean()])
 
         sphere_r = int(self.sphereradius)
         target_dist = max(sphere_r - 11.0, 10.0)
@@ -1229,7 +1245,7 @@ class QligFEP:
     def _format_counter_water_restraint(self) -> str:
         """Sequence-restraint lines pinning each counter-water oxygen, applied
         across all eq and production stages. Returns "" if no counter-waters."""
-        if not self.counter_water_atoms:
+        if not getattr(self, "counter_water_atoms", None):
             return ""
         lines = []
         for cw in self.counter_water_atoms:
@@ -1422,6 +1438,7 @@ class QligFEP:
                 int(self.sphereradius),
                 minimize=self.minimize,
                 hmr_mass=self.hmr_mass,
+                hmr_qatoms=getattr(self, "hmr_qatoms", False),
                 fast_nonbond=self.fast_nonbond,
                 nb_precision=self.nb_precision,
                 thermostat=self.thermostat,
@@ -1548,6 +1565,7 @@ class QligFEP:
             int(self.sphereradius),
             self.dr_force,
             hmr_mass=self.hmr_mass,
+            hmr_qatoms=getattr(self, "hmr_qatoms", False),
             fast_nonbond=self.fast_nonbond,
             nb_precision=self.nb_precision,
             thermostat=self.thermostat,
@@ -1811,12 +1829,13 @@ class QligFEP:
             int(self.sphereradius),
             steps,
             hmr_mass=self.hmr_mass,
+            hmr_qatoms=getattr(self, "hmr_qatoms", False),
             fast_nonbond=self.fast_nonbond,
             nb_precision=self.nb_precision,
             thermostat=self.thermostat,
             tau_t=self.tau_t,
         )
-        if self.thermostat == "csvr" and segment_index is not None:
+        if params.thermostat == "csvr" and segment_index is not None:
             params.random_seed = derive_window_seed(1, segment_index, self._window_seed_base)
         content = render_md_input(
             params=params,
@@ -1928,6 +1947,10 @@ class QligFEP:
             scratch_dir=getattr(self, "scratch_dir", None),
         )
         replacements = {k: v for k, v in cluster_cfg.items() if isinstance(v, str)}
+        for _bin_key in ("QDYN", "QDYNP", "QDYN_NEQ", "QPREP", "QFEP", "QCALC"):
+            if _bin_key in replacements:
+                replacements[_bin_key] = quote_shell_assignment_or_cmd(replacements[_bin_key])
+        replacements["TIME"] = format_slurm_time_block(cluster_cfg)
         replacements["FEPS"] = "FEP1.fep"
         replacements["NEQ_REPS"] = str(self.neq_reps)
         replacements["SCRATCH_DIR_VAR"] = io_opts["scratch_dir"]
@@ -1969,6 +1992,10 @@ class QligFEP:
                         logger.error(f"Something went wrong while defining the jobname:\n{e}")
                         line = ""
                 outline = replace(line, replacements)
+                if " " in replacements.get("QDYNP", ""):
+                    outline = outline.replace(" $qdynp ", ' "$qdynp" ')
+                if " " in replacements.get("QDYN_NEQ", "") and outline.strip().startswith("$qdyn "):
+                    outline = outline.replace("$qdyn ", '"$qdyn" ', 1)
                 if outline.strip().startswith("#SBATCH --mem-per-cpu=512") and self.cluster == "CSB":
                     continue
                 outfile.write(outline)
@@ -2206,10 +2233,12 @@ class QligFEP:
         # uneven split (e.g. 6+2 of 8) that maps more ranks to the small socket than it has cores, and
         # --bind-to core then refuses to launch ("binding more processes than cpus on a resource").
         use_mpi = CLUSTER_DICT[self.cluster].get("USE_MPI", True)
+        qdyn_has_spaces = " " in str(CLUSTER_DICT[self.cluster].get("QDYN", ""))
+        qdyn_ref = '"$qdyn"' if qdyn_has_spaces else "$qdyn"
         mpirun = (
-            "time mpirun -n $SLURM_NTASKS --map-by core --bind-to core $qdyn"
+            f"time mpirun -n $SLURM_NTASKS --map-by core --bind-to core {qdyn_ref}"
             if use_mpi
-            else "time $qdyn"
+            else f"time {qdyn_ref}"
         )
 
         cluster_cfg = CLUSTER_DICT[self.cluster]
@@ -2219,6 +2248,10 @@ class QligFEP:
             scratch_dir=getattr(self, "scratch_dir", None),
         )
         replacements = {k: v for k, v in cluster_cfg.items() if isinstance(v, str)}
+        for _bin_key in ("QDYN", "QDYNP", "QDYN_NEQ", "QPREP", "QFEP", "QCALC"):
+            if _bin_key in replacements:
+                replacements[_bin_key] = quote_shell_assignment_or_cmd(replacements[_bin_key])
+        replacements["TIME"] = format_slurm_time_block(cluster_cfg)
         replacements["FEPS"] = "FEP1.fep"
         replacements["SCRATCH_DIR_VAR"] = io_opts["scratch_dir"]
         replacements["ARCHIVE_LOGS_VAR"] = "1" if io_opts["archive_logs"] else "0"
@@ -2371,7 +2404,7 @@ class QligFEP:
         )
 
     def _get_cog_from_water(self, writedir: str) -> list[float]:
-        """Extract COG from water.pdb TITLE line.
+        """Extract sphere COG from explicit ``sphere_center``, ``water.pdb`` TITLE, or ``lig1`` COG.
 
         Args:
             writedir: directory where inputfiles are written (e.g., FEP_lig1_lig2/inputfiles)
@@ -2379,6 +2412,8 @@ class QligFEP:
         Returns:
             list[float]: [x, y, z] coordinates of center of geometry
         """
+        if self.sphere_center is not None:
+            return [float(c) for c in self.sphere_center]
         cog_regex = re.compile(r"([-]?\d{1,3}\.\d{3})\s+([-]?\d{1,3}\.\d{3})\s+([-]?\d{1,3}\.\d{3})")
         water_pdb_path = Path(writedir).parents[1] / "water.pdb"
 
@@ -2455,6 +2490,18 @@ class QligFEP:
         # We reindex the residues prior to defining the cysbonds because Q considers
         # the first residue to be always 1, regardless of the numbering in the PDB file.
         merged_pdb_path = Path(writedir) / self.pdb_fname
+        if self.sphere_center is not None and merged_pdb_path.exists():
+            pdb_df = read_pdb_to_dataframe(merged_pdb_path)
+            q_df = pdb_df[pdb_df["residue_name"].isin(["LIG", "LID"])]
+            if not q_df.empty:
+                q_coords = q_df[["x", "y", "z"]].to_numpy(dtype=float)
+                max_q_dist = float(np.linalg.norm(q_coords - np.asarray(self.cog, dtype=float), axis=1).max())
+                max_allowed = float(self.sphereradius) - 3.0
+                if max_q_dist > max_allowed + 1e-9:
+                    raise ValueError(
+                        f"Q atoms for {self.lig1}->{self.lig2} ({self.system}) extend to {max_q_dist:.2f} A "
+                        f"from sphere center {self.cog}, exceeding R - 3 A ({max_allowed:.2f} A)."
+                    )
         if self.system in ("water", "protein") and merged_pdb_path.exists():
             lig_heavy = extract_ligand_heavy_coords(merged_pdb_path, residue_names=("LIG", "LID"))
             if lig_heavy.size > 0:

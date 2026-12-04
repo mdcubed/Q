@@ -322,7 +322,7 @@ qcalc qdyn qdyn_test qdum qdynp qfep: nrgy.o
 
 qcalc qdyn qdyn_test qdum qdynp: qsoftcore.o qatom.o
 
-qdyn qdum qdynp: lincs.o settle.o nb_fast.o cell_list.o boresch.o neq_abfe.o
+qdyn qdum qdynp: lincs.o settle.o nb_fast.o cell_list.o boresch.o neq_abfe.o gcmc.o
 
 qdyn qdynp qdyn_test qdum: hmr.o
 
@@ -453,19 +453,22 @@ test_boresch.o: test_boresch.f90 boresch.o
 neq_abfe.o: neq_abfe.f90
 	${FC} ${FFLAGS} -c $<
 
+gcmc.o: gcmc.f90 sizes.o misc.o prmfile.o topo.o nrgy.o qatom.o qsoftcore.o mpiglob.o
+	${FC} ${FFLAGS} -c $<
+
 test_neq_abfe.o: test_neq_abfe.f90 neq_abfe.o
 	${FC} ${FFLAGS} -c $<
 
-md.o: md.f90 boundary_corrections.o mpiglob.o qatom.o qsoftcore.o sizes.o trj.o topo.o lincs.o settle.o hmr.o nb_fast.o cell_list.o boresch.o neq_abfe.o
+md.o: md.f90 boundary_corrections.o mpiglob.o qatom.o qsoftcore.o sizes.o trj.o topo.o lincs.o settle.o hmr.o nb_fast.o cell_list.o boresch.o neq_abfe.o gcmc.o
 	${FC} ${FFLAGS} ${FPP_FLG} -c md.f90
 
 md_test.o: md_test.f90 mpiglob.o qatom.o sizes.o trj.o topo.o
 	${FC} ${FFLAGS} ${FPP_FLG} -c md_test.f90
 
-md_dum.o:md.f90 boundary_corrections.o mpiglob.o qatom.o qsoftcore.o sizes.o trj.o topo.o lincs.o settle.o hmr.o nb_fast.o cell_list.o boresch.o neq_abfe.o
+md_dum.o:md.f90 boundary_corrections.o mpiglob.o qatom.o qsoftcore.o sizes.o trj.o topo.o lincs.o settle.o hmr.o nb_fast.o cell_list.o boresch.o neq_abfe.o gcmc.o
 	${FC} ${FFLAGS} ${FPP_FLG} -DDUM -c md.f90 -o md_dum.o
 
-md_mpi.o: md.f90 boundary_corrections.o mpiglob.o qatom.o qsoftcore.o sizes.o topo.o trj.o lincs.o settle.o lincs_mpi.o hmr.o nb_fast.o cell_list.o boresch.o neq_abfe.o
+md_mpi.o: md.f90 boundary_corrections.o mpiglob.o qatom.o qsoftcore.o sizes.o topo.o trj.o lincs.o settle.o lincs_mpi.o hmr.o nb_fast.o cell_list.o boresch.o neq_abfe.o gcmc.o
 	${MPIFC} ${MPIFLAGS} ${FFLAGS} ${FPP_FLG} -DUSE_MPI \
 	-c md.f90 -o md_mpi.o
 

@@ -749,8 +749,11 @@ def load_and_align_intermediates(smi_path, ligands, seed=42):
 
                 gen = BiasedConformerGenerator(str(ref_sdf), random_seed=seed)
                 gen.add(name, smiles)
-                mols = gen.generate()
-                mol = mols.get(name)
+                gen.generate()
+                by_gen_name = dict(zip(gen.lig_names, gen.molecules))
+                raw_mol = by_gen_name.get(name)
+                if raw_mol is not None:
+                    mol = raw_mol.to_rdkit() if hasattr(raw_mol, 'to_rdkit') else raw_mol
             if mol is None:
                 mol = _rdkit_constrained_embed(smiles, ref_ligands, seed=seed)
             if mol is None:

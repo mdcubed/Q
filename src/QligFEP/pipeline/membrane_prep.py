@@ -728,6 +728,7 @@ def prepare_membrane_openmm(cfg: MembranePrepConfig) -> dict[str, Any]:
     pdb_obj = app.PDBFile(str(oriented_pdb))
     ff = app.ForceField(cfg.ff_protein, lipid_xml, water_xml)
     modeller = app.Modeller(pdb_obj.topology, pdb_obj.positions)
+    modeller.addHydrogens(ff)
     modeller.addMembrane(
         ff,
         lipidType=cfg.lipid,

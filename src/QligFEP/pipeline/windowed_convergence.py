@@ -47,12 +47,20 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt  # noqa: E402
 
 from QligFEP.estimators import (  # noqa: E402
+    IncompleteReplicateError,
+    UnsupportedHamiltonianError,
     bar_many,
     detect_equilibration,
     load_energies_npz,
+    load_replicate_data,
     mbar_dg,
     parse_qfep_inp,
     read_en,
+    replicate_adjacent_works,
+    replicate_equilibration_series,
+    replicate_estimate,
+    replicate_hamiltonian,
+    replicate_trim_offsets,
     thin_indices,
     thin_replicates_dg,
     window_autocorrelation_summary,
@@ -80,7 +88,8 @@ def find_legs(root):
         d = os.path.join(root, name)
         if os.path.isdir(d) and name not in SKIP_DIRS and (
                 glob.glob(os.path.join(d, 'FEP_*', 'FEP*', '*', '*', 'qfep.inp'))
-                or glob.glob(os.path.join(d, 'FEP_*', 'FEP*', '*', '*', 'energies.npz'))):
+                or glob.glob(os.path.join(d, 'FEP_*', 'FEP*', '*', '*', 'energies.npz'))
+                or glob.glob(os.path.join(d, 'FEP_*', 'FEP*', '*', '*', '*.fhe'))):
             legs.append((name, d))
     return legs
 
@@ -92,7 +101,8 @@ def find_roots(parent):
         fep = [d for d in dirnames if d.startswith('FEP_')]
         if fep:
             if any(glob.glob(os.path.join(dirpath, d, 'FEP*', '*', '*', 'qfep.inp'))
-                   or glob.glob(os.path.join(dirpath, d, 'FEP*', '*', '*', 'energies.npz')) for d in fep):
+                   or glob.glob(os.path.join(dirpath, d, 'FEP*', '*', '*', 'energies.npz'))
+                   or glob.glob(os.path.join(dirpath, d, 'FEP*', '*', '*', '*.fhe')) for d in fep):
                 roots.add(os.path.dirname(dirpath))
             dirnames[:] = [d for d in dirnames if not d.startswith('FEP_')]
     return sorted(roots)
@@ -118,6 +128,36 @@ def pick_temperature(stage, temperature):
     return temps[0]
 
 
+def _nonlinear_stage(sdir, rdir, equil):
+    """Stage dict for a nonlinear (soft-core) replicate, analysed from measured foreign work.
+
+    Uses the shared loader / trim / estimator of ``QligFEP.estimators`` (the same routing
+    as ``compute_replicate_dg``): neighbour works are the measured ``W_k`` of the same
+    frames, never ``SUM_k @ dlambda``.
+    """
+    stage = {'stage': os.path.basename(sdir), 'dir': rdir, 'hamiltonian': 'nonlinear',
+             'windows': [], 'raw_windows': [], 'missing': [], 'files': []}
+    try:
+        data = load_replicate_data(rdir)
+    except (IncompleteReplicateError, UnsupportedHamiltonianError, OSError, ValueError) as exc:
+        stage.update(kT=float('nan'), skip=0, missing=[str(exc)])
+        return stage
+    t0s = replicate_trim_offsets(data, auto_equil=(equil == 'auto'))
+    stage.update(kT=data.kT, skip=data.skip, files=list(data.labels), data=data, t0s=t0s)
+    for w, win in enumerate(data.blocks):
+        lam = data.lambdas[w]
+        short = [blk.label for b, blk in enumerate(win) if blk.n_frames <= t0s[w][b] + 2]
+        if short:
+            stage['missing'].extend(short)
+            stage['raw_windows'].append(None)
+            stage['windows'].append(None)
+            continue
+        # The arrays only carry frame counts / lambdas; works are taken from stage['data'].
+        stage['raw_windows'].append((lam, win[0].works))
+        stage['windows'].append((lam, win[0].works[t0s[w][0]:]))
+    return stage
+
+
 def load_replicates(fep_dir, temperature, equil='fixed'):
     """{replicate: [stage dict]}; a stage dict holds the windows of one qfep run."""
     stages = stage_dirs(fep_dir)
@@ -128,6 +168,12 @@ def load_replicates(fep_dir, temperature, equil='fixed'):
             continue
         for rdir in sorted(glob.glob(os.path.join(sdir, tname, '*')),
                            key=lambda p: rep_key(os.path.basename(p))):
+            if not os.path.isdir(rdir):
+                continue
+            if replicate_hamiltonian(rdir) == 'nonlinear':
+                reps.setdefault(os.path.basename(rdir), []).append(
+                    _nonlinear_stage(sdir, rdir, equil))
+                continue
             inp = os.path.join(rdir, 'qfep.inp')
             npz_path = os.path.join(rdir, 'energies.npz')
             if not os.path.isfile(inp) and not os.path.isfile(npz_path):
@@ -177,8 +223,18 @@ def load_replicates(fep_dir, temperature, equil='fixed'):
 
 # ------------------------------------------------------------------------------- estimators
 
+def _is_nonlinear(stage):
+    return stage.get('hamiltonian') == 'nonlinear'
+
+
 def pair_works(stage, a=0.0, b=1.0):
-    """Forward/reverse works between neighbouring windows, from fraction a..b of each window."""
+    """Forward/reverse works between neighbouring windows, from fraction a..b of each window.
+
+    Nonlinear stages use the measured foreign work of the same frames (shared routing in
+    ``QligFEP.estimators``); linear stages reconstruct ``E @ dlambda`` as before.
+    """
+    if _is_nonlinear(stage):
+        return replicate_adjacent_works(stage['data'], stage['t0s'], (a, b))
     out = []
     w = stage['windows']
     for i in range(len(w) - 1):
@@ -196,7 +252,16 @@ def orientation(stage):
     return 1.0 if first >= last else -1.0
 
 
+def _nonlinear_stage_estimate(stage, a=0.0, b=1.0, estimator='bar'):
+    """Shared-estimator result (reported direction) for a nonlinear stage; dg NaN unless ok."""
+    res = replicate_estimate(stage['data'], stage['t0s'], estimator=estimator, frac=(a, b))
+    dg = res['dg'] if res['status'] == 'ok' and res['dg'] is not None else float('nan')
+    return dg, res
+
+
 def stage_dg(stage, a=0.0, b=1.0, estimator='bar'):
+    if _is_nonlinear(stage):
+        return _nonlinear_stage_estimate(stage, a, b, estimator)[0]
     if estimator == 'mbar':
         w = stage['windows']
         lams = np.vstack([lam for lam, _ in w])
@@ -222,16 +287,26 @@ def analyse_replicate(stages, args):
     for s in stages:
         beta, sign = 1.0 / s['kT'], orientation(s)
         works = pair_works(s)
-        dfs = bar_many(works, beta)
         lam1 = [w[0][0] for w in s['windows']]
-        raw_w = s.get('raw_windows') or s['windows']
-        raw_lams = np.vstack([w[0] for w in raw_w])
-        raw_e = [w[1] for w in raw_w]
-        ac_rows = window_autocorrelation_summary(raw_lams, raw_e, fixed_skip=s['skip'])
-        lams_2d = np.vstack([w[0] for w in s['windows']])
-        e_wins = [w[1] for w in s['windows']]
-        dg_m, _ = mbar_dg(lams_2d, e_wins, s['kT'])
-        tot['dG_mbar'] += sign * dg_m
+        if _is_nonlinear(s):
+            data = s['data']
+            dg_b, res_b = _nonlinear_stage_estimate(s, estimator='bar')
+            dfs = [p['dg'] for p in res_b['pairs']]
+            series = [replicate_equilibration_series(data, i, 0) for i in range(data.n_windows)]
+            ac_rows = window_autocorrelation_summary(data.lambdas, [None] * data.n_windows,
+                                                     fixed_skip=s['skip'], series=series)
+            dg_m, _ = _nonlinear_stage_estimate(s, estimator='mbar')
+            tot['dG_mbar'] += dg_m  # NaN when no complete foreign target grid exists
+        else:
+            dfs = bar_many(works, beta)
+            raw_w = s.get('raw_windows') or s['windows']
+            raw_lams = np.vstack([w[0] for w in raw_w])
+            raw_e = [w[1] for w in raw_w]
+            ac_rows = window_autocorrelation_summary(raw_lams, raw_e, fixed_skip=s['skip'])
+            lams_2d = np.vstack([w[0] for w in s['windows']])
+            e_wins = [w[1] for w in s['windows']]
+            dg_m, _ = mbar_dg(lams_2d, e_wins, s['kT'])
+            tot['dG_mbar'] += sign * dg_m
         for i, ((wf, wr), df) in enumerate(zip(works, dfs)):
             zf, zr = zwanzig(wf, beta), zwanzig(wr, beta)
             ac = ac_rows[i]
@@ -558,6 +633,10 @@ def compute_leg_thinning(reps, n_stages, strides=(1, 2, 3, 4)):
         if len(stages) >= n_stages and not any(s['missing'] for s in stages)
     ]
     if not complete:
+        return []
+    if any(_is_nonlinear(s) for stages in complete for s in stages):
+        # Thinning drops windows, which needs foreign work between non-adjacent windows;
+        # the linear E @ dlambda reconstruction is invalid for nonlinear Hamiltonians.
         return []
     # Single-stage thinning is the standard QligFEP case; multi-stage sums per-stage thinned values.
     n_stage_count = len(complete[0])

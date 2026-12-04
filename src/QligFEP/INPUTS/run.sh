@@ -241,7 +241,12 @@ if [ $index -lt 1 ]; then
     logs_to_check+=(eq*.log)
 fi
 for log in "${logs_to_check[@]}"; do
-    grep -q "terminated normally" "$log" 2>/dev/null || incomplete="$incomplete $log"
+    if [ ! -s "$log" ] \
+        || ! grep -q "terminated normally" "$log" 2>/dev/null \
+        || grep -E -q "terminated abnormally|ABNORMAL" "$log" 2>/dev/null \
+        || grep -E -q '(^|[^[:alnum:]_])(nan|NaN|NAN)([^[:alnum:]_]|$)' "$log" 2>/dev/null; then
+        incomplete="$incomplete $log"
+    fi
 done
 if [ -n "$incomplete" ]; then
     echo "ERROR: FEP$((index+1)) replicate $run_num (T=$temperature, seed=$seed) is incomplete."
@@ -273,6 +278,7 @@ if ! awk '
     exit 1
 fi
 #QFEP_END
+_en_safe_to_delete=0
 if [ -f qfep.inp ]; then
     _py_cmd=""
     if command -v qligfep_analyze >/dev/null 2>&1; then
@@ -289,7 +295,21 @@ if [ -f qfep.inp ]; then
         _py_cmd="$(command -v python3 || command -v python || true)"
     fi
     if [ -n "$_py_cmd" ]; then
-        "$_py_cmd" -c "from QligFEP.estimators import write_energies_npz; write_energies_npz('.')" 2>/dev/null || echo "WARNING: failed to write energies.npz"
+        if "$_py_cmd" -c "
+from QligFEP.estimators import load_energies_npz, parse_qfep_inp, write_energies_npz
+write_energies_npz('.')
+data = load_energies_npz('energies.npz')
+_, _, _, qfiles = parse_qfep_inp('qfep.inp')
+assert len(data['windows']) == len(qfiles) and len(qfiles) > 0
+for _, arr in data['windows']:
+    assert arr.size > 0
+" 2>/dev/null; then
+            _en_safe_to_delete=1
+        else
+            echo "WARNING: failed to write or validate energies.npz; keeping *.en files"
+        fi
+    else
+        echo "WARNING: failed to write energies.npz; keeping *.en files"
     fi
 fi
 #CLEANUP
@@ -305,7 +325,18 @@ if [ "${QFEP_COMPACT_OUTPUTS:-0}" -eq 1 ]; then
         fi
     fi
     for gf in *.dcd *.en *.top eq*.inp md*.inp *.fep; do
-        if [ -e "$gf" ]; then rm -f -- "$gf"; fi
+        if [ -e "$gf" ]; then
+            case "$gf" in
+                *.en)
+                    if [ "$_en_safe_to_delete" -eq 1 ]; then
+                        rm -f -- "$gf"
+                    fi
+                    ;;
+                *)
+                    rm -f -- "$gf"
+                    ;;
+            esac
+        fi
     done
     for rf in *.re; do
         if [ ! -e "$rf" ]; then continue; fi

@@ -1,12 +1,16 @@
 """Correlation scatter plots (pairwise ΔΔG & node ΔG), bootstrap KPIs, and MD³ pub export."""
 
+from __future__ import annotations
+
 import math
 from copy import deepcopy
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
-import plotly.graph_objects as go
 from scipy.stats import kendalltau, pearsonr, spearmanr
+
+if TYPE_CHECKING:
+    import plotly.graph_objects as go
 
 from .. import get_dash_modules
 from .hints import with_hint
@@ -496,6 +500,8 @@ def build_correlation_figure(
     ``active: False`` records are drawn hollow grey. Statistics (KPIs, OLS) are computed
     exactly as before from :func:`extract_correlation_points`.
     """
+    import plotly.graph_objects as go
+
     points, kpis = extract_correlation_points(project_payload, kind=kind, estimator=estimator)
     inactive_points = _extract_inactive_points(project_payload, kind=kind, estimator=estimator)
     tok = get_md3_plot_tokens(theme)
@@ -770,6 +776,8 @@ def build_publication_figure(
     Enforces crisp white ``#FFFFFF`` background, Arial 5–7 pt typography, and the
     MD³ publication working palette (never navy/gold background tokens).
     """
+    import plotly.graph_objects as go
+
     pub = go.Figure(deepcopy(fig.to_plotly_json()))
     font_px = max(8, min(14, int(round(font_size_pt * 1.333))))
 

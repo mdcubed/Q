@@ -52,7 +52,7 @@ def test_templates_preserve_2fs_defaults_and_support_4fs_hmr_cpu_opt():
     assert "hmr_mass" not in rendered
     assert "hmr_qatoms" not in rendered
     assert "fast_nonbond" not in rendered
-    assert "nb_precision              double" in rendered
+    assert "nb_precision" not in rendered
     assert "excluded_thermostat" not in rendered
     assert eq_default[1].params.stepsize == 2.0
 
@@ -72,9 +72,9 @@ def test_templates_preserve_2fs_defaults_and_support_4fs_hmr_cpu_opt():
     assert eq_4fs[0].params.constrain_hydrogens is False
     for stage in eq_4fs:
         assert stage.params.hmr_mass == 3.024
-        assert stage.params.hmr_qatoms is True
+        assert stage.params.hmr_qatoms is False
         assert stage.params.fast_nonbond == "on"
-        assert stage.params.nb_precision == "double"
+        assert stage.params.nb_precision is None
     for stage in eq_4fs[1:]:
         assert stage.params.constrain_hydrogens is True
 
@@ -83,21 +83,21 @@ def test_templates_preserve_2fs_defaults_and_support_4fs_hmr_cpu_opt():
     assert [s.params.bath_coupling for s in eq_3fs] == [0.2, 2.0, 2.0, 2.0, 10.0]
     assert [s.params.interval_non_bond for s in eq_3fs] == [25, 25, 25, 25, 16]
     assert eq_3fs[4].params.steps == 33333
-    assert eq_3fs[4].params.hmr_qatoms is True
+    assert eq_3fs[4].params.hmr_qatoms is False
     prod_3fs = get_production_config("3fs", shell_radius=25, hmr_mass=2.5, fast_nonbond="on")
     assert prod_3fs.params.steps == 3333
     assert prod_3fs.params.stepsize == 3.0
     assert prod_3fs.params.interval_non_bond == 16
-    assert prod_3fs.params.hmr_qatoms is True
+    assert prod_3fs.params.hmr_qatoms is False
     neq_3fs = get_neq_endpoint_config("3fs", shell_radius=25, steps=33333, hmr_mass=2.5, fast_nonbond="on")
     assert neq_3fs.stepsize == 3.0
     assert neq_3fs.interval_non_bond == 16
-    assert neq_3fs.hmr_qatoms is True
+    assert neq_3fs.hmr_qatoms is False
     resfep_eq_3fs = get_resfep_equilibration_configs("3fs", shell_radius=25, hmr_mass=2.5, fast_nonbond="on")
     assert resfep_eq_3fs[4].params.stepsize == 3.0
     assert resfep_eq_3fs[4].params.steps == 33333
     assert resfep_eq_3fs[4].params.interval_non_bond == 16
-    assert resfep_eq_3fs[4].params.hmr_qatoms is True
+    assert resfep_eq_3fs[4].params.hmr_qatoms is False
 
     prod_4fs = get_production_config("4fs", shell_radius=25, hmr_mass=3.024, fast_nonbond="on")
     prod_text = render_md_input(
@@ -113,13 +113,27 @@ def test_templates_preserve_2fs_defaults_and_support_4fs_hmr_cpu_opt():
     assert kv["bath_coupling"] == "100.0"
     assert kv["constrain_hydrogens"] == "on"
     assert kv["excluded_thermostat"] == "separate"
-    assert kv["verlet_skin"] == "1.5"
+    assert "verlet_skin" not in kv
     assert kv["lincs_tol"] == "0.0001"
     assert kv["hmr_mass"] == "3.024"
-    assert kv["hmr_qatoms"] == "on"
+    assert "hmr_qatoms" not in kv
     assert kv["fast_nonbond"] == "on"
-    assert kv["nb_precision"] == "double"
+    assert "nb_precision" not in kv
     assert kv["non_bond"] == "12"
+
+    # Explicit opt-in hmr_qatoms=True emits hmr_qatoms on
+    prod_4fs_optin = get_production_config("4fs", shell_radius=25, hmr_mass=3.024, hmr_qatoms=True, fast_nonbond="on")
+    assert prod_4fs_optin.params.hmr_qatoms is True
+    kv_optin = _kv_map(
+        render_md_input(
+            prod_4fs_optin.params,
+            lambda1="0.500",
+            lambda2="0.500",
+            trajectory_file=None,
+            final_file="md.re",
+        )
+    )
+    assert kv_optin["hmr_qatoms"] == "on"
 
     # eq1..eq4 at <= 2.0 fs omit excluded_thermostat; eq5 at > 2.0 fs emits none.
     for stage in eq_3fs[:4]:

@@ -29,6 +29,7 @@ class ForeignHamiltonianSamples:
     values: np.ndarray
     method: str | None = None
     softcore_parameters: tuple[float, ...] | None = None
+    run: str | None = None
 
     def _target_column(self, target_lambda2: float, atol: float = LAMBDA_ATOL) -> np.ndarray:
         matches = np.flatnonzero(np.isclose(self.targets, target_lambda2, atol=atol, rtol=0.0))
@@ -53,6 +54,11 @@ class ForeignHamiltonianSamples:
         source = self._target_column(self.source_lambda2, atol=atol)
         return target - source
 
+
+
+def discover_foreign_work_inputs(directory: str | Path) -> list[Path]:
+    """Return sorted ``*.fhe`` foreign-work sidecars in ``directory``."""
+    return sorted(Path(directory).glob("*.fhe"))
 
 
 def read_fhe(path: str | Path) -> ForeignHamiltonianSamples:
@@ -174,21 +180,97 @@ def _bar_delta_f(forward: np.ndarray, reverse: np.ndarray, beta: float) -> float
 
 
 
-def _bar_sem_kcal(weights_forward: np.ndarray, weights_reverse: np.ndarray, beta: float) -> float:
-    """Asymptotic BAR standard error in kcal/mol from Fermi weights (uncorrelated limit)."""
-    nf = weights_forward.size
-    nr = weights_reverse.size
-    if nf < 2 and nr < 2:
-        return 0.0
-    var_f = float(np.var(weights_forward, ddof=1)) if nf >= 2 else 0.0
-    var_r = float(np.var(weights_reverse, ddof=1)) if nr >= 2 else 0.0
+BAR_MIN_INFORMATION = 1e-8
+
+
+def statistical_inefficiency(x: np.ndarray) -> float:
+    """Statistical inefficiency ``g >= 1`` via Geyer's initial positive sequence cutoff (Chodera 2016)."""
+    arr = np.asarray(x, dtype=float).ravel()
+    n = int(arr.size)
+    if n < 4:
+        return 1.0
+    m = float(arr.mean())
+    dx = arr - m
+    var = float(np.dot(dx, dx) / n)
+    if var <= 1e-30 or not np.isfinite(var):
+        return 1.0
+    denom = float(n) * var
+
+    def _acf_weighted(t: int) -> tuple[float, float]:
+        wr = float(np.dot(dx[: n - t], dx[t:]) / denom)
+        rho = wr / max(1.0 - float(t) / float(n), 1e-12)
+        return wr, rho
+
+    g = 1.0
+    t = 1
+    cached_next: tuple[float, float] | None = None
+    while t < n - 1:
+        if cached_next is not None:
+            wr_t, rho_t = cached_next
+            cached_next = None
+        else:
+            wr_t, rho_t = _acf_weighted(t)
+        if rho_t <= 0.0:
+            break
+        if t + 1 < n:
+            nxt = _acf_weighted(t + 1)
+            if rho_t + nxt[1] <= 0.0:
+                break
+            cached_next = nxt
+        g += 2.0 * wr_t
+        t += 1
+    return float(max(g, 1.0))
+
+
+def _bar_sem_and_g(
+    work_forward: np.ndarray,
+    work_reverse: np.ndarray,
+    weights_forward: np.ndarray,
+    weights_reverse: np.ndarray,
+    beta: float,
+) -> tuple[float, float, float]:
+    """Asymptotic BAR SEM (kcal/mol) inflated by per-window statistical inefficiency."""
+    g_f = statistical_inefficiency(work_forward)
+    g_r = statistical_inefficiency(work_reverse)
+    nf = int(weights_forward.size)
+    nr = int(weights_reverse.size)
     slope = float(
         np.sum(weights_forward * (1.0 - weights_forward))
         + np.sum(weights_reverse * (1.0 - weights_reverse))
     )
-    if slope <= 0.0:
-        return 0.0
-    var_beta_df = (nf * var_f + nr * var_r) / (slope * slope)
+    if not np.isfinite(slope) or slope <= BAR_MIN_INFORMATION:
+        return float("inf"), g_f, g_r
+    if nf < 2 and nr < 2:
+        return float("inf"), g_f, g_r
+    var_f = float(np.var(weights_forward, ddof=1)) if nf >= 2 else 0.0
+    var_r = float(np.var(weights_reverse, ddof=1)) if nr >= 2 else 0.0
+    var_beta_df = (g_f * nf * var_f + g_r * nr * var_r) / (slope * slope)
+    return float(np.sqrt(max(0.0, var_beta_df)) / beta), g_f, g_r
+
+
+def _bar_sem_kcal(
+    weights_forward: np.ndarray,
+    weights_reverse: np.ndarray,
+    beta: float,
+    work_forward: np.ndarray | None = None,
+    work_reverse: np.ndarray | None = None,
+) -> float:
+    """Asymptotic BAR standard error in kcal/mol from Fermi weights (with optional correlation g)."""
+    g_f = statistical_inefficiency(work_forward) if work_forward is not None else 1.0
+    g_r = statistical_inefficiency(work_reverse) if work_reverse is not None else 1.0
+    nf = int(weights_forward.size)
+    nr = int(weights_reverse.size)
+    slope = float(
+        np.sum(weights_forward * (1.0 - weights_forward))
+        + np.sum(weights_reverse * (1.0 - weights_reverse))
+    )
+    if not np.isfinite(slope) or slope <= BAR_MIN_INFORMATION:
+        return float("inf")
+    if nf < 2 and nr < 2:
+        return float("inf")
+    var_f = float(np.var(weights_forward, ddof=1)) if nf >= 2 else 0.0
+    var_r = float(np.var(weights_reverse, ddof=1)) if nr >= 2 else 0.0
+    var_beta_df = (g_f * nf * var_f + g_r * nr * var_r) / (slope * slope)
     return float(np.sqrt(max(0.0, var_beta_df)) / beta)
 
 
@@ -220,22 +302,45 @@ def analyze_fhe(
     grouped: dict[float, list[ForeignHamiltonianSamples]] = {}
     formats = set()
     hamiltonian_metadata = set()
-    seen = set()
-    for path in paths:
-        resolved = Path(path).resolve()
-        if resolved in seen:
+    seen_files: set[Path] = set()
+    seen_runs: set[str] = set()
+
+    expanded_paths: list[Path] = []
+    raw_iter = [paths] if isinstance(paths, (str, Path)) else paths
+    for raw_path in raw_iter:
+        p = Path(raw_path)
+        if p.is_dir():
+            expanded_paths.extend(discover_foreign_work_inputs(p))
+        else:
+            expanded_paths.append(p)
+
+    for path in expanded_paths:
+        resolved = path.resolve()
+        if resolved in seen_files:
             raise ValueError(f"duplicate sidecar: {path}")
-        seen.add(resolved)
-        sample = read_fhe(path)
-        hamiltonian_metadata.add((sample.method, sample.softcore_parameters))
-        if len(hamiltonian_metadata) > 1:
-            raise ValueError("cannot combine different softcore methods/parameters or incomplete Hamiltonian metadata")
-        effective_skip = int(sample.values.shape[0] * skip_fraction) if skip_fraction is not None else skip
-        sample.values = sample.values[effective_skip::stride]
-        if sample.values.shape[0] == 0:
-            raise ValueError(f"{sample.path}: no frames remain after skip={effective_skip}, stride={stride}")
-        grouped.setdefault(sample.source_lambda2, []).append(sample)
-        formats.add(sample.format)
+        seen_files.add(resolved)
+        loaded_samples = [read_fhe(path)]
+        for sample in loaded_samples:
+            if sample.run is not None:
+                if sample.run in seen_runs:
+                    raise ValueError(f"duplicate run: {sample.run}")
+                seen_runs.add(sample.run)
+            hamiltonian_metadata.add((sample.method, sample.softcore_parameters))
+            if len(hamiltonian_metadata) > 1:
+                raise ValueError(
+                    "cannot combine different softcore methods/parameters or incomplete Hamiltonian metadata"
+                )
+            effective_skip = int(sample.values.shape[0] * skip_fraction) if skip_fraction is not None else skip
+            sample.values = sample.values[effective_skip::stride]
+            if sample.values.shape[0] == 0:
+                label = f"{sample.path} ({sample.run})" if sample.run else str(sample.path)
+                raise ValueError(f"{label}: no frames remain after skip={effective_skip}, stride={stride}")
+            matched_lam = next((k for k in grouped if abs(k - sample.source_lambda2) <= LAMBDA_ATOL), None)
+            if matched_lam is None:
+                grouped[sample.source_lambda2] = [sample]
+            else:
+                grouped[matched_lam].append(sample)
+            formats.add(sample.format)
     if len(grouped) < 2:
         raise ValueError("BAR needs at least two source lambda windows")
 
@@ -259,14 +364,16 @@ def analyze_fhe(
         count_offset = np.log(work_forward.size / work_reverse.size)
         weights_forward = _fermi_weights(beta * (work_forward - delta_g) + count_offset)
         weights_reverse = _fermi_weights(beta * (work_reverse + delta_g) - count_offset)
-        delta_g_sem = _bar_sem_kcal(weights_forward, weights_reverse, beta)
+        delta_g_sem, g_forward, g_reverse = _bar_sem_and_g(
+            work_forward, work_reverse, weights_forward, weights_reverse, beta
+        )
         total_var += delta_g_sem * delta_g_sem
         acceptance_forward = float(weights_forward.mean())
         acceptance_reverse = float(weights_reverse.mean())
         ess_forward = _weight_ess(weights_forward)
         ess_reverse = _weight_ess(weights_reverse)
         bar_residual = float((weights_forward.sum() - weights_reverse.sum()) / (work_forward.size + work_reverse.size))
-        poor = abs(gap_kt) > 2.0 or min(acceptance_forward, acceptance_reverse) < 0.05
+        poor = abs(gap_kt) > 2.0 or min(acceptance_forward, acceptance_reverse) < 0.05 or not np.isfinite(delta_g_sem)
         results.append(
             {
                 "lambda2_i": lambda_i,
@@ -285,6 +392,8 @@ def analyze_fhe(
                 "fermi_ess_forward": ess_forward,
                 "fermi_ess_reverse": ess_reverse,
                 "bar_residual": bar_residual,
+                "g_forward": g_forward,
+                "g_reverse": g_reverse,
                 "poor_overlap": poor,
             }
         )
@@ -308,10 +417,19 @@ def analyze_fhe(
     }
 
 
+def _json_sanitize(obj: object) -> object:
+    if isinstance(obj, float):
+        return obj if np.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _json_sanitize(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_json_sanitize(v) for v in obj]
+    return obj
+
 
 def write_results(result: dict, output_prefix: str | Path) -> None:
     prefix = Path(output_prefix)
-    prefix.with_suffix(".json").write_text(json.dumps(result, indent=2) + "\n")
+    prefix.with_suffix(".json").write_text(json.dumps(_json_sanitize(result), indent=2) + "\n")
     rows = result["adjacent"]
     with prefix.with_suffix(".csv").open("w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
@@ -344,7 +462,7 @@ def main_exe() -> None:
     for value in args.paths:
         path = Path(value)
         if path.is_dir():
-            paths.extend(sorted(path.glob("*.fhe")))
+            paths.extend(discover_foreign_work_inputs(path))
         else:
             paths.append(path)
     result = analyze_fhe(

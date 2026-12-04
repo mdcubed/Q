@@ -5,6 +5,8 @@ loaders, batch aggregators, Plotly figure builders, and targeted resubmission
 planners execute cleanly under both base Python and full ``[gui]`` environments.
 """
 
+from __future__ import annotations
+
 import csv
 import json
 import logging
@@ -13,13 +15,21 @@ import sys
 import tempfile
 import types
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
-import plotly.graph_objects as go
-import plotly.io as pio
-from plotly.subplots import make_subplots
 from scipy.stats import gaussian_kde, kendalltau, pearsonr, spearmanr
+
+if TYPE_CHECKING:
+    import plotly.graph_objects as go
+
+
+def _import_plotly():
+    import plotly.graph_objects as go
+    import plotly.io as pio
+    from plotly.subplots import make_subplots
+
+    return go, pio, make_subplots
 
 from QligFEP.forcefields.registry import default_forcefield, get_forcefield, list_forcefields
 from QligFEP.settings.settings import CLUSTER_DICT
@@ -141,6 +151,11 @@ _CACHE_PATTERNS: Tuple[str, ...] = (
     "neq_abfe_results.json",
     "boresch_params.json",
     "qfep_project.json",
+    "foreign_bar.json",
+    "energies.npz",
+    "FAILED.log",
+    "qfep.inp",
+    "*.en",
     "*.fhe",
     "*.boresch",
     "*.work",
@@ -162,6 +177,7 @@ def _apply_md3_layout(
     margin_r: int = 24,
 ) -> go.Figure:
     """Apply consistent offline MD³ typography and color tokens to a Plotly figure."""
+    _, pio, _ = _import_plotly()
     tok = _theme_tokens(theme)
     if theme != "dark" and "qfep" not in pio.templates:
         from ..components.graph_view import register_qfep_template
@@ -450,7 +466,7 @@ def build_qabfe_config(
 
     timestep = str(params.get("timestep") or "2fs")
     hmr_mass = float(params.get("hmr_mass", 0.0) or 0.0)
-    hmr_qatoms = bool(params.get("hmr_qatoms", True))
+    hmr_qatoms = bool(params.get("hmr_qatoms", False))
     fast_nonbond = params.get("fast_nonbond") or None
     nb_precision = params.get("nb_precision") or None
     thermostat = params.get("thermostat") or None
@@ -503,6 +519,7 @@ def build_qabfe_config(
         "temperature": float(params.get("temperature", 298.15) or 298.15),
         "timestep": timestep,
         "hmr_mass": hmr_mass,
+        "hmr_qatoms": hmr_qatoms,
         "fast_nonbond": fast_nonbond,
         "nb_precision": nb_precision,
         "thermostat": thermostat,
@@ -560,6 +577,9 @@ def build_qabfe_config(
         cfg.eq_final_steps = int(params["eq_final_steps"])
 
     effective_hmr_qatoms = bool(hmr_qatoms and cfg.hmr_mass > 0.0)
+    from .run_config import scheduler_resources
+
+    resources = scheduler_resources(cluster_name)
     extra = {
         "protocol": protocol,
         "hmr_qatoms": effective_hmr_qatoms,
@@ -568,6 +588,7 @@ def build_qabfe_config(
         "nb_precision": cfg.nb_precision,
         "compact_outputs": getattr(cfg, "compact_outputs", compact_outputs),
         "scratch_dir": getattr(cfg, "scratch_dir", scratch_dir),
+        "scheduler_resources": resources,
     }
     return cfg, extra
 
@@ -763,10 +784,30 @@ def export_qabfe_cluster_bundle(
     else:
         manifest = QABFESetup(cfg).run()  # type: ignore[arg-type]
 
+    import os
+    import stat
+
     from QligFEP import __version__ as _qfep_version
     from QligFEP.project import save_project_manifest
 
+    from .run_config import render_submit_wrapper
+
     out_dir = Path(cfg.out_dir)
+    resources = extra["scheduler_resources"]
+    legs = qabfe_stage_legs(extra["protocol"], cfg.mode, cfg.cluster, local=resources["scheduler"] == "local")
+    submit_path: Optional[Path] = None
+    if legs:
+        # Replaces the setup's own chain: same dependencies, per-stage status and job IDs,
+        # and a non-zero exit when any stage launcher is missing or fails.
+        submit_path = out_dir / "submit_all.sh"
+        submit_path.write_text(
+            render_submit_wrapper(legs, resources, title=f"Q-ABFE {cfg.mode} {extra['protocol']} stages"),
+            encoding="utf-8",
+        )
+        os.chmod(submit_path, os.stat(submit_path).st_mode | stat.S_IEXEC)
+    leg_rows = [
+        {"name": leg.name, "workdir": leg.workdir, "launcher": leg.launcher, "after": leg.after} for leg in legs
+    ]
     qabfe_setup_params = {
         "mode": cfg.mode,
         "protocol": extra["protocol"],
@@ -796,6 +837,7 @@ def export_qabfe_cluster_bundle(
         "switch_steps": getattr(cfg, "switch_steps", None),
         "compact_outputs": extra.get("compact_outputs"),
         "scratch_dir": extra.get("scratch_dir"),
+        "scheduler_resources": dict(resources),
     }
     project_manifest_path = save_project_manifest(
         out_dir,
@@ -805,6 +847,7 @@ def export_qabfe_cluster_bundle(
             "qfep_version": _qfep_version,
             "mode": cfg.mode,
             "cluster": cfg.cluster,
+            "temperature": cfg.temperature,
             "timestep": cfg.timestep,
             "hmr_mass": cfg.hmr_mass,
             "hmr_qatoms": extra["hmr_qatoms"],
@@ -817,6 +860,9 @@ def export_qabfe_cluster_bundle(
             "scratch_dir": extra.get("scratch_dir"),
             "cli_command": params.get("cli_command"),
             "setup_params": qabfe_setup_params,
+            "scheduler_resources": dict(resources),
+            "legs": leg_rows,
+            "submit_script": submit_path.name if submit_path is not None else None,
             "partial": False,
         },
     )
@@ -850,9 +896,72 @@ def export_qabfe_cluster_bundle(
         "nb_precision": cfg.nb_precision,
         "manifest": manifest,
         "project_manifest_path": str(project_manifest_path),
+        "temperature": cfg.temperature,
+        "scheduler_resources": dict(resources),
+        "legs": leg_rows,
+        "submit_script": str(submit_path) if submit_path is not None else None,
         "transfer": transfer_info,
         "submit": submit_info,
     }
+
+
+def qabfe_stage_legs(
+    protocol: str,
+    mode: str,
+    cluster: str,
+    *,
+    prefix: str = "",
+    local: bool = False,
+) -> List[Any]:
+    """Stage launchers of one QABFE project (``prefix`` = ligand subdirectory in a batch).
+
+    Mirrors the dependency chain the setup writes: EQ ``water/1.elec -> 2.vdw`` and
+    ``complex/1.restr -> 2.elec -> 3.vdw`` (each stage restarts from the previous one).
+    NEQ: four end-state equilibria -> snapshot extraction -> forward/reverse switches; the
+    extraction launcher exists only for Slurm profiles, so local NEQ returns no legs.
+    """
+    from .run_config import LegLaunch
+
+    pre = prefix.strip("/") + "/" if prefix and prefix.strip("/") else ""
+    run_sh = f"run{cluster}.sh"
+
+    def leg(stage: str, after: Optional[Sequence[str]] = None) -> Any:
+        return LegLaunch(
+            name=pre + stage,
+            workdir=pre + stage,
+            launcher=run_sh,
+            after=",".join(pre + a for a in after) if after else None,
+        )
+
+    if str(protocol).lower() == "neq":
+        if local:
+            return []
+        eq = ["water/water_coupled_eq", "water/water_decoupled_eq"]
+        if mode == "abfe":
+            eq += ["complex/holo_eq", "complex/decoupled_eq"]
+        legs = [leg(s) for s in eq]
+        extract = LegLaunch(
+            name=pre + "extract_snapshots",
+            workdir=pre.rstrip("/") or ".",
+            launcher="run_extract_snapshots.sh",
+            after=",".join(pre + s for s in eq),
+        )
+        legs.append(extract)
+        switches = ["water/forward", "water/reverse"]
+        if mode == "abfe":
+            switches += ["complex/forward", "complex/reverse"]
+        legs += [
+            LegLaunch(name=pre + s, workdir=pre + s, launcher=run_sh, after=extract.name) for s in switches
+        ]
+        return legs
+    legs = [leg("water/1.elec"), leg("water/2.vdw", ["water/1.elec"])]
+    if mode == "abfe":
+        legs += [
+            leg("complex/1.restr"),
+            leg("complex/2.elec", ["complex/1.restr"]),
+            leg("complex/3.vdw", ["complex/2.elec"]),
+        ]
+    return legs
 
 
 def _collect_cache_sources(root: Path) -> List[Path]:
@@ -1034,7 +1143,7 @@ def load_qabfe_run(
 
     _emit_progress(progress_cb, 1, 4, f"Scanning Q-ABFE directory ({root.name})")
     sources = _collect_cache_sources(root)
-    cache_key = f"qabfe_run_v1_{int(recompute)}_{temperature}_{skip}_{stride}"
+    cache_key = f"qabfe_run_v2_{int(recompute)}_{temperature}_{skip}_{stride}"
     if cache and not recompute and sources:
         pcache = ProjectCache(root)
         cached = pcache.get(cache_key, sources)
@@ -1043,22 +1152,58 @@ def load_qabfe_run(
             return cached
 
     from QligFEP.project import discover_project
+    from QligFEP.qabfe.analysis import (
+        QABFEAnalysisContextError,
+        enforce_neq_cycle_completeness,
+        resolve_qabfe_analysis_context,
+        result_is_publishable,
+    )
 
     discovered = discover_project(root)
     manifest = _safe_read_json(root / "run_manifest.json") or {}
     boresch_params = _safe_read_json(root / "boresch_params.json")
-    temp_val = float(temperature if temperature is not None else manifest.get("temperature_K", 298.15))
-
-    protocol = str(discovered.get("protocol") or manifest.get("protocol") or "eq")
-    if (root / "neq_abfe_results.json").is_file() or manifest.get("protocol") == "neq":
-        protocol = "neq"
-    mode = str(discovered.get("mode") or manifest.get("mode") or "abfe")
-    expected_keys = _QABFE_HYD_STAGE_KEYS if mode == "hydration" else _QABFE_EQ_STAGE_KEYS
+    manifest_cfg = manifest.get("config") if isinstance(manifest.get("config"), Mapping) else {}
     warnings = list(discovered.get("warnings", []))
+
+    ctx: Optional[Dict[str, Any]] = None
+    context_error: Optional[str] = None
+    try:
+        ctx = resolve_qabfe_analysis_context(root, temperature=temperature)
+    except QABFEAnalysisContextError as exc:
+        context_error = str(exc)
+        warnings.append(context_error)
+    except (FileNotFoundError, ValueError):
+        ctx = None
+
+    if ctx is not None:
+        protocol = str(ctx["protocol"])
+        mode = str(ctx["mode"])
+        temp_val = float(ctx["temperature_K"])
+    else:
+        fallback_temp = (
+            temperature
+            if temperature is not None
+            else (
+                manifest.get("temperature_K")
+                or manifest.get("temperature")
+                or manifest_cfg.get("temperature")
+                or 298.15
+            )
+        )
+        temp_val = float(fallback_temp)
+        protocol = str(manifest.get("protocol") or discovered.get("protocol") or "eq")
+        if (root / "neq_abfe_results.json").is_file() or manifest.get("protocol") == "neq":
+            protocol = "neq"
+        mode = str(manifest.get("mode") or manifest_cfg.get("mode") or discovered.get("mode") or "abfe")
+
+    expected_keys = _QABFE_HYD_STAGE_KEYS if mode == "hydration" else _QABFE_EQ_STAGE_KEYS
 
     _emit_progress(progress_cb, 2, 4, f"Analyzing {protocol.upper()} Q-ABFE energies")
     results: Dict[str, Any] = {}
-    if protocol == "neq":
+    if context_error is not None:
+        # Do not silently fall back to 298.15 K or partial stages on a context conflict / ambiguity.
+        results = {"status": "incomplete", "complete": False, "qc_flags": ["CONTEXT_CONFLICT"]}
+    elif protocol == "neq":
         res_json = _safe_read_json(root / "neq_abfe_results.json")
         if recompute or res_json is None:
             try:
@@ -1068,23 +1213,39 @@ def load_qabfe_run(
                 results = analyze_neq_abfe(root, temperature=temp_val)
             except (FileNotFoundError, ValueError) as exc:
                 if res_json is not None:
-                    results = res_json
+                    results = dict(res_json)
                 else:
                     warnings.append(str(exc))
         else:
-            results = res_json
+            results = dict(res_json)
+        if results and ctx is not None:
+            # Gate NEQ results against resolved manifest mode & leg completeness without touching disk.
+            results = enforce_neq_cycle_completeness(dict(results), ctx, output_dir=None)
     else:
         res_json = _safe_read_json(root / "abfe_results.json")
         if recompute or res_json is None:
             try:
                 from QligFEP.qabfe.analysis import analyze_abfe
 
-                results = analyze_abfe(root, temperature=temp_val, skip=skip, stride=stride)
+                results = analyze_abfe(root, temperature=temperature, skip=skip, stride=stride)
+            except QABFEAnalysisContextError as exc:
+                context_error = str(exc)
+                warnings.append(context_error)
+                results = {"status": "incomplete", "complete": False, "qc_flags": ["CONTEXT_CONFLICT"]}
             except (FileNotFoundError, ValueError):
                 partial_res = _analyze_partial_eq_stages(root, manifest, mode, temp_val, skip, stride)
                 results = partial_res
         else:
-            results = res_json
+            results = dict(res_json)
+
+    if ctx is None and results.get("mode"):
+        mode = str(results["mode"])
+        expected_keys = _QABFE_HYD_STAGE_KEYS if mode == "hydration" else _QABFE_EQ_STAGE_KEYS
+    if ctx is None and results.get("temperature_K") is not None:
+        try:
+            temp_val = float(results["temperature_K"])
+        except (TypeError, ValueError):
+            pass
 
     dg_restr_bulk = float(
         results.get("dg_restr_on_bulk_kcal", manifest.get("dg_restr_on_bulk_kcal", 0.0)) or 0.0
@@ -1110,6 +1271,8 @@ def load_qabfe_run(
     stages_dict = results.get("stages", {}) if isinstance(results.get("stages"), dict) else {}
     legs_dict = results.get("legs", {}) if isinstance(results.get("legs"), dict) else {}
     missing_stages = list(results.get("missing_stages", []))
+    incomplete_stages = list(results.get("incomplete_stages", []))
+    incomplete_legs = list(results.get("incomplete_legs", []))
     qc_flags = sorted(set(results.get("qc_flags", [])))
 
     _emit_progress(progress_cb, 3, 4, "Reading Boresch restraint logs...")
@@ -1123,11 +1286,22 @@ def load_qabfe_run(
         expected_legs = ["water"] if mode == "hydration" else ["water", "complex"]
         present_count = len(legs_dict)
         expected_count = len(expected_legs)
-        has_result = dg_total is not None and len(legs_dict) == len(expected_legs)
+        has_result = (
+            dg_total is not None
+            and len(legs_dict) == len(expected_legs)
+            and not incomplete_legs
+            and result_is_publishable({**results, "mode": mode})
+        )
     else:
         expected_count = len(expected_keys)
         present_count = len(stages_dict)
-        has_result = dg_total is not None and not missing_stages and present_count == expected_count
+        has_result = (
+            dg_total is not None
+            and not missing_stages
+            and not incomplete_stages
+            and present_count == expected_count
+            and result_is_publishable({**results, "mode": mode})
+        )
 
     if has_result:
         status = "complete"
@@ -1138,8 +1312,12 @@ def load_qabfe_run(
     else:
         status = "empty"
 
-    if status != "complete" and "MISSING_STAGES" not in qc_flags and protocol == "eq":
-        qc_flags.append("MISSING_STAGES")
+    # Never display a final QABFE total that the analysis marks incomplete.
+    if status != "complete":
+        dg_total = None
+        sem_total = None
+        if protocol == "eq" and context_error is None and "MISSING_STAGES" not in qc_flags and not incomplete_stages:
+            qc_flags.append("MISSING_STAGES")
 
     payload: Dict[str, Any] = {
         "exists": True,
@@ -1148,10 +1326,14 @@ def load_qabfe_run(
         "protocol": protocol,
         "mode": mode,
         "status": status,
+        "complete": status == "complete",
         "temperature_K": temp_val,
         "result_label": result_label,
         "dg_total_kcal": float(dg_total) if dg_total is not None else None,
         "sem_kcal": float(sem_total) if sem_total is not None else None,
+        "uncertainty_status": results.get("uncertainty_status"),
+        "incomplete_stages": incomplete_stages,
+        "incomplete_legs": incomplete_legs,
         "dg_water_decouple_kcal": results.get("dg_water_decouple_kcal"),
         "dg_complex_restr_kcal": results.get("dg_complex_restr_kcal", 0.0),
         "dg_complex_decouple_kcal": results.get("dg_complex_decouple_kcal"),
@@ -1258,7 +1440,8 @@ def load_qabfe_batch(
     exp_map = _read_experimental_map(root, exp_data=exp_data)
 
     if discovered.get("workflow") == "qabfe":
-        candidate_dirs = [root]
+        resolved = Path(discovered["resolved_root"]) if discovered.get("resolved_root") else root
+        candidate_dirs = [resolved]
     else:
         seen = set()
         candidate_dirs = []
@@ -1291,7 +1474,8 @@ def load_qabfe_batch(
         exp_entry = exp_map.get(name)
         dg_exp = exp_entry[0] if exp_entry else None
         err_exp = exp_entry[1] if exp_entry else None
-        dg_calc = run_info.get("dg_total_kcal")
+        dg_calc = run_info.get("dg_total_kcal") if run_info.get("status") == "complete" else None
+        sem_val = run_info.get("sem_kcal") if run_info.get("status") == "complete" else None
         residual = (float(dg_calc) - float(dg_exp)) if (dg_calc is not None and dg_exp is not None) else None
         rows.append(
             {
@@ -1301,7 +1485,7 @@ def load_qabfe_batch(
                 "mode": run_info["mode"],
                 "status": run_info["status"],
                 "dg_calc_kcal": dg_calc,
-                "sem_kcal": run_info.get("sem_kcal"),
+                "sem_kcal": sem_val,
                 "dg_exp_kcal": dg_exp,
                 "err_exp_kcal": err_exp,
                 "residual_kcal": residual,
@@ -1601,22 +1785,26 @@ def build_cycle_component_table(run_data: Mapping[str, Any]) -> List[Dict[str, A
 
     mode = str(run_data.get("mode", "abfe"))
     total_label = "\u0394G_hyd" if mode == "hydration" else "\u0394G_bind\u00b0"
-    total_val = run_data.get("dg_total_kcal")
-    if total_val is None:
-        total_val = sum(float(r["signed_dg_kcal"]) for r in rows)
+    is_complete = run_data.get("status") == "complete" and run_data.get("dg_total_kcal") is not None
+    total_val = float(run_data["dg_total_kcal"]) if is_complete else None
+    total_sem_val = (
+        float(run_data["sem_kcal"])
+        if (is_complete and run_data.get("sem_kcal") is not None)
+        else None
+    )
     total_flags = list(run_data.get("qc_flags", []))
-    total_grade = _grade_from_flags(total_flags, present=(run_data.get("status") == "complete"))
+    total_grade = _grade_from_flags(total_flags, present=is_complete)
     rows.append(
         {
             "component": total_label,
             "cycle_label": f"Total {total_label}",
-            "raw_dg_kcal": float(total_val),
-            "signed_dg_kcal": float(total_val),
-            "sem_kcal": float(run_data.get("sem_kcal") or 0.0),
+            "raw_dg_kcal": total_val,
+            "signed_dg_kcal": total_val,
+            "sem_kcal": total_sem_val,
             "n_replicates": None,
             "min_adjacent_overlap": None,
             "qc_flags": total_flags,
-            "qc_badge": ", ".join(total_flags) if total_flags else "PASS",
+            "qc_badge": ", ".join(total_flags) if total_flags else ("PASS" if is_complete else "INCOMPLETE"),
             "grade": total_grade,
             "grade_color": GRADE_COLORS[total_grade],
             "grade_symbol": GRADE_SYMBOLS[total_grade],
@@ -1632,34 +1820,46 @@ def build_cycle_waterfall_figure(
     show_title: bool = True,
 ) -> go.Figure:
     """Build Figure 1: Thermodynamic Cycle Waterfall for ABFE or Hydration free energy."""
+    go, _, _ = _import_plotly()
     tok = _theme_tokens(theme)
     steps = _cycle_steps_for_run(run_data)
     mode = str(run_data.get("mode", "abfe"))
     total_label = "\u0394G_hyd" if mode == "hydration" else "\u0394G_bind\u00b0"
 
-    x_labels = [s["label"] for s in steps] + [total_label]
-    y_vals = [float(s["signed_kcal"]) for s in steps] + [0.0]
-    measures = ["relative"] * len(steps) + ["total"]
-
-    computed_total = run_data.get("dg_total_kcal")
-    if computed_total is None:
-        computed_total = sum(float(s["signed_kcal"]) for s in steps)
-    total_sem = float(run_data.get("sem_kcal") or 0.0)
-
+    is_complete = run_data.get("status") == "complete" and run_data.get("dg_total_kcal") is not None
+    x_labels = [s["label"] for s in steps]
+    y_vals = [float(s["signed_kcal"]) for s in steps]
+    measures = ["relative"] * len(steps)
     texts = [
         ("missing" if s["raw_kcal"] is None else _fmt_minus_kcal(s["signed_kcal"]))
         for s in steps
-    ] + [f"{_fmt_minus_kcal(float(computed_total))} \u00b1 {total_sem:.2f}"]
-
+    ]
     hover_texts = [
         (
             f"{s['key']}<br>Signed contribution: {_fmt_minus_kcal(s['signed_kcal'], 3)} \u00b1 {s['sem_kcal']:.3f} kcal/mol"
             f"<br>Flags: {', '.join(s['qc_flags']) or 'PASS'}"
         )
         for s in steps
-    ] + [
-        f"{total_label}: {_fmt_minus_kcal(float(computed_total), 3)} \u00b1 {total_sem:.3f} kcal/mol"
     ]
+
+    if is_complete:
+        computed_total = float(run_data["dg_total_kcal"])
+        raw_sem = run_data.get("sem_kcal")
+        sem_resolved = raw_sem is not None and math.isfinite(float(raw_sem))
+        x_labels.append(total_label)
+        y_vals.append(0.0)
+        measures.append("total")
+        if sem_resolved:
+            total_sem = float(raw_sem)
+            texts.append(f"{_fmt_minus_kcal(computed_total)} \u00b1 {total_sem:.2f}")
+            hover_texts.append(
+                f"{total_label}: {_fmt_minus_kcal(computed_total, 3)} \u00b1 {total_sem:.3f} kcal/mol"
+            )
+        else:
+            texts.append(f"{_fmt_minus_kcal(computed_total)} \u00b1 unresolved")
+            hover_texts.append(
+                f"{total_label}: {_fmt_minus_kcal(computed_total, 3)} \u00b1 unresolved kcal/mol"
+            )
 
     fig = go.Figure(
         go.Waterfall(
@@ -1679,9 +1879,14 @@ def build_cycle_waterfall_figure(
         )
     )
     status_tag = str(run_data.get("status", "complete")).upper()
+    title_str = (
+        f"Thermodynamic Cycle Waterfall ({total_label} = {float(computed_total):+.2f} kcal/mol, {status_tag})"
+        if is_complete
+        else f"Thermodynamic Cycle Waterfall ({total_label}: N/A, {status_tag})"
+    )
     return _apply_md3_layout(
         fig,
-        title=f"Thermodynamic Cycle Waterfall ({total_label} = {float(computed_total):+.2f} kcal/mol, {status_tag})" if show_title else "",
+        title=title_str if show_title else "",
         theme=theme,
         xaxis_title="Cycle Component",
         yaxis_title="\u0394G (kcal/mol)",
@@ -1745,6 +1950,7 @@ def build_mbar_overlap_figure(
     show_title: bool = True,
 ) -> go.Figure:
     """Build Figure 2: MBAR overlap matrix heatmap highlighting adjacent pairs ``< 0.03``."""
+    go, _, _ = _import_plotly()
     tok = _theme_tokens(theme)
     resolved_key, windows, mat = _extract_overlap_source(
         run_or_stage, stage_key=stage_key, replicate_idx=replicate_idx
@@ -1856,6 +2062,7 @@ def build_stage_convergence_figure(
     show_title: bool = True,
 ) -> go.Figure:
     """Build Figure 3: Eq cumulative ``ΔG(λ)`` convergence OR NEQ switching work distributions."""
+    go, _, make_subplots = _import_plotly()
     tok = _theme_tokens(theme)
     protocol = str(run_data.get("protocol", "eq"))
 
@@ -2067,6 +2274,7 @@ def build_boresch_diagnostics_figure(
     show_title: bool = True,
 ) -> go.Figure:
     """Build Figure 4: Boresch restraint coordinate time-series + histograms with ``<20°``/``>160°`` zones."""
+    go, _, make_subplots = _import_plotly()
     tok = _theme_tokens(theme)
     if isinstance(boresch_input, Mapping) and "logs" in boresch_input:
         logs = list(boresch_input["logs"])
@@ -2237,6 +2445,7 @@ def build_batch_dg_bar_figure(
     show_title: bool = True,
 ) -> go.Figure:
     """Build value-sorted horizontal dot-and-whisker ``ΔG<sub>bind</sub> ± SEM`` chart for Q-ABFE batch overview."""
+    go, _, _ = _import_plotly()
     tok = _theme_tokens(theme)
     excl_set = set(str(t) for t in (excluded_targets or ()))
     raw_rows = list(batch_data.get("targets") or [])
@@ -2370,6 +2579,7 @@ def build_batch_correlation_figure(
     show_stats_annotation: bool = True,
 ) -> go.Figure:
     """Build Figure 5: Multi-ligand batch ``ΔG_calc`` vs ``ΔG_exp`` correlation scatter plot."""
+    go, _, _ = _import_plotly()
     tok = _theme_tokens(theme)
     excl_set = set(str(t) for t in (excluded_targets or ()))
     rows = batch_data.get("targets", []) or []
@@ -2708,9 +2918,14 @@ def export_qabfe_batch_bundle(
     protocol = str(params.get("protocol") or "eq").strip().lower()
     mode = str(params.get("mode") or "abfe").strip().lower()
     cluster = str(params.get("cluster") or "ILF")
+    all_profiles = get_all_profiles(user_path=user_clusters_path)
+    if cluster not in CLUSTER_DICT and cluster in all_profiles:
+        CLUSTER_DICT[cluster] = dict(all_profiles[cluster])
     replicates = int(params.get("replicates") or 5)
+    temperature = float(params.get("temperature") or 298.15)
     sphere_radius = float(params.get("sphere_radius") or 25.0)
     charge_mode = str(params.get("charge_mode") or "auto")
+    softcore_method = params.get("softcore_method") or None
     timestep = str(params.get("timestep") or "2fs")
     hmr_mass = float(params.get("hmr_mass") or (3.024 if timestep == "4fs" else (2.5 if timestep == "3fs" else 0.0)))
     thermostat = params.get("thermostat") or ("csvr" if timestep == "4fs" else None)
@@ -2718,6 +2933,10 @@ def export_qabfe_batch_bundle(
     if tau_t in (None, "") and thermostat == "csvr":
         tau_t = 100.0
     dry_run = bool(params.get("dry_run", True))
+
+    from .run_config import render_submit_wrapper, scheduler_resources
+
+    resources = scheduler_resources(cluster)
 
     cli_tokens = [
         "qabfe_batch",
@@ -2739,6 +2958,8 @@ def export_qabfe_batch_bundle(
         cluster,
         "--replicates",
         str(replicates),
+        "--temperature",
+        f"{temperature:g}",
         "--sphere-radius",
         f"{sphere_radius:g}",
         "--charge-mode",
@@ -2746,6 +2967,8 @@ def export_qabfe_batch_bundle(
         "--timestep",
         timestep,
     ]
+    if softcore_method in ("beutler", "gapsys"):
+        cli_tokens += ["--softcore-method", str(softcore_method)]
     if prot_raw:
         cli_tokens += ["--protein", prot_raw]
     if hmr_mass > 0.0:
@@ -2783,8 +3006,10 @@ def export_qabfe_batch_bundle(
                 "mode": mode,
                 "cluster": cluster,
                 "replicates": replicates,
+                "temperature": temperature,
                 "sphere_radius": sphere_radius,
                 "charge_mode": charge_mode,
+                "softcore_method": softcore_method,
                 "timestep": timestep,
                 "hmr_mass": hmr_mass,
                 "thermostat": thermostat,
@@ -2794,16 +3019,62 @@ def export_qabfe_batch_bundle(
             filtered = {k: v for k, v in candidate_kwargs.items() if k in sig.parameters and v is not None}
             res = fn(**filtered)
             if isinstance(res, Mapping):
+                target_names = [
+                    str(t["name"])
+                    for t in (res.get("targets") or [])
+                    if isinstance(t, Mapping) and t.get("name") and t.get("status") in (None, "prepared", "resumed")
+                ]
+                legs = [
+                    leg
+                    for name in target_names
+                    for leg in qabfe_stage_legs(
+                        protocol, mode, cluster, prefix=name, local=resources["scheduler"] == "local"
+                    )
+                ]
+                if legs:
+                    submit_batch_path = out_dir / "submit_batch.sh"
+                    submit_batch_path.write_text(
+                        render_submit_wrapper(
+                            legs, resources, title=f"Q-ABFE batch {mode} {protocol} stages"
+                        ),
+                        encoding="utf-8",
+                    )
+                    os.chmod(submit_batch_path, os.stat(submit_batch_path).st_mode | stat.S_IEXEC)
                 return {
                     **dict(res),
                     "out_dir": str(out_dir),
                     "cli_command": cli_cmd,
+                    "temperature": temperature,
+                    "scheduler_resources": dict(resources),
                     "source": "qabfe_batch",
                 }
 
     ligands = _parse_batch_sdf_ligands(sdf_path, exp_key=exp_key)
     for lig in ligands:
         (out_dir / lig["name"]).mkdir(parents=True, exist_ok=True)
+
+    legs = [
+        leg
+        for lig in ligands
+        for leg in qabfe_stage_legs(
+            protocol, mode, cluster, prefix=lig["name"], local=resources["scheduler"] == "local"
+        )
+    ]
+    leg_rows = [
+        {"name": leg.name, "workdir": leg.workdir, "launcher": leg.launcher, "after": leg.after} for leg in legs
+    ]
+
+    setup_batch = out_dir / "setup_batch.sh"
+    setup_batch.write_text(
+        "#!/bin/bash\n"
+        "# Generated by Q-FEP GUI (Q-ABFE multi-ligand batch setup)\n"
+        "set -euo pipefail\n"
+        'cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1\n'
+        + cli_cmd
+        + "\n",
+        encoding="utf-8",
+    )
+    os.chmod(setup_batch, os.stat(setup_batch).st_mode | stat.S_IEXEC)
 
     manifest_path = out_dir / "batch_manifest.json"
     manifest_payload = {
@@ -2817,10 +3088,14 @@ def export_qabfe_batch_bundle(
         "protocol": protocol,
         "mode": mode,
         "cluster": cluster,
+        "temperature": temperature,
         "timestep": timestep,
         "hmr_mass": hmr_mass,
         "thermostat": thermostat,
         "tau_t": float(tau_t) if tau_t not in (None, "") else None,
+        "scheduler_resources": dict(resources),
+        "legs": leg_rows,
+        "cli_command": cli_cmd,
         "targets": [
             {
                 "name": lig["name"],
@@ -2833,15 +3108,14 @@ def export_qabfe_batch_bundle(
     manifest_path.write_text(json.dumps(manifest_payload, indent=2) + "\n", encoding="utf-8")
 
     submit_batch = out_dir / "submit_batch.sh"
-    submit_lines = [
-        "#!/bin/bash",
-        "set -euo pipefail",
-        "# Generated by Q-FEP GUI (Q-ABFE multi-ligand batch)",
-        cli_cmd,
-    ]
-    for lig in ligands:
-        submit_lines.append(f'(cd "{lig["name"]}" && [ -f submit_all.sh ] && bash submit_all.sh || true)')
-    submit_batch.write_text("\n".join(submit_lines) + "\n", encoding="utf-8")
+    submit_batch.write_text(
+        render_submit_wrapper(
+            legs,
+            resources,
+            title=f"Q-ABFE multi-ligand batch ({mode} {protocol})",
+        ),
+        encoding="utf-8",
+    )
     os.chmod(submit_batch, os.stat(submit_batch).st_mode | stat.S_IEXEC)
 
     from QligFEP.project import save_project_manifest
@@ -2853,10 +3127,16 @@ def export_qabfe_batch_bundle(
             "protocol": protocol,
             "mode": mode,
             "cluster": cluster,
+            "temperature": temperature,
             "timestep": timestep,
             "hmr_mass": hmr_mass,
             "thermostat": thermostat,
             "tau_t": float(tau_t) if tau_t not in (None, "") else None,
+            "scheduler_resources": dict(resources),
+            "legs": leg_rows,
+            "cli_command": cli_cmd,
+            "setup_script": setup_batch.name,
+            "submit_script": submit_batch.name,
             "batch_manifest": str(manifest_path),
         },
     )
@@ -2864,15 +3144,19 @@ def export_qabfe_batch_bundle(
     return {
         "out_dir": str(out_dir),
         "batch_manifest": str(manifest_path),
+        "setup_batch": str(setup_batch),
         "submit_batch": str(submit_batch),
         "project_manifest_path": str(proj_manifest),
         "cli_command": cli_cmd,
         "n_ligands": len(ligands),
         "ligands": ligands,
+        "temperature": temperature,
         "timestep": timestep,
         "hmr_mass": hmr_mass,
         "thermostat": thermostat,
         "tau_t": float(tau_t) if tau_t not in (None, "") else None,
+        "scheduler_resources": dict(resources),
+        "legs": leg_rows,
         "source": "qabfe_batch_cli" if batch_mod is not None else "fallback",
     }
 
@@ -2969,6 +3253,7 @@ def build_abfe_vs_rbfe_figure(
     theme: str = "light",
 ) -> go.Figure:
     """Build Plotly scatter comparing implied ``ddG_ABFE`` vs companion QligFEP RBFE ``ddG``."""
+    go, _, _ = _import_plotly()
     tok = _theme_tokens(theme)
     pairs = list((comparison or {}).get("pairs") or [])
     fig = go.Figure()

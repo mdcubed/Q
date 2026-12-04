@@ -23,10 +23,37 @@ from rdkit.Chem import (
 from rdkit.Chem.Draw import rdMolDraw2D
 from rdkit.Chem.Fingerprints import FingerprintMols
 
-# from QligFEP.settings import settings as s
-from Qgpu import metrics, plot
-
+from .benchmark_metrics import compute_point_metrics
 from .logger import logger
+
+
+def _linplot(x, y, *, d="ddG", error=None, storedir="."):
+    """Save a simple experimental-vs-calculated correlation scatter plot."""
+    try:
+        import matplotlib.pyplot as plt
+        import numpy as np
+    except ImportError:
+        return None
+    fig, ax = plt.subplots(figsize=(5, 5))
+    xa = np.asarray(x, dtype=float)
+    ya = np.asarray(y, dtype=float)
+    if error is not None:
+        ax.errorbar(xa, ya, yerr=np.asarray(error, dtype=float), fmt="o", capsize=3)
+    else:
+        ax.scatter(xa, ya)
+    if xa.size and ya.size:
+        lo = float(min(xa.min(), ya.min())) - 0.5
+        hi = float(max(xa.max(), ya.max())) + 0.5
+        ax.plot([lo, hi], [lo, hi], "--", color="gray", linewidth=1.0)
+        ax.set_xlim(lo, hi)
+        ax.set_ylim(lo, hi)
+    ax.set_xlabel(f"Experimental {d} (kcal/mol)")
+    ax.set_ylabel(f"Calculated {d} (kcal/mol)")
+    out_path = Path(storedir) / f"{d}_correlation.png"
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+    return str(out_path)
 
 rdDepictor.SetPreferCoordGen(True)
 
@@ -969,7 +996,7 @@ class Analyze:
             y.append(float(edge["payload"]["ddGpredccc"]))
             error.append(float(edge["payload"]["sem"]))
 
-        self.data["allmetrics"] = metrics.analysis(X=x, Y=y, Z=error)
+        self.data["allmetrics"] = compute_point_metrics(x, y)
 
     def set_hasCalculated(self):
         self.data["hasCalculated"] = True
@@ -1002,7 +1029,7 @@ class GenPlot:
             y.append(float(edge["payload"]["ddGpredccc"]))
             error.append(float(edge["payload"]["sem"]))
 
-        plot.linplot(x=x, y=y, d="ddG", error=error, storedir=self.wd)
+        _linplot(x=x, y=y, d="ddG", error=error, storedir=self.wd)
 
     def makeplot_dG(self):
         x = []
@@ -1014,7 +1041,7 @@ class GenPlot:
             y.append(float(node["payload"]["dG"]))
             error.append(float(node["payload"]["sem"]))
 
-        plot.linplot(x=x, y=y, d="dG", error=error, storedir=self.wd)
+        _linplot(x=x, y=y, d="dG", error=error, storedir=self.wd)
 
 
 class Init:

@@ -5,14 +5,19 @@ global ``md3-mode-switch`` changes, so each mode's callbacks only ever reference
 the same layout (plus the always-present ``md3-*`` shell stores).
 """
 
+from collections import OrderedDict
+import hashlib
 import json
 import math
+import os
 import re
 import shlex
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from QligFEP.CLI.parser_base import parse_sphere_center
 from QligFEP.settings.settings import CLUSTER_DICT
 
 from .. import get_dash_modules
@@ -166,7 +171,7 @@ EMPTY_NETWORK = {"method": "mcs", "nodes": [], "edges": []}  # type: Dict[str, A
 
 # (id, label, one-line help <= 60 chars, default ON)
 SIM_TOGGLES = (
-    ("qlig-hmr", "HMR 3.0 fs / 2.5 amu", "3 fs timestep with 2.5 amu hydrogens.", True),
+    ("qlig-hmr", "HMR 3.0 fs / 2.5 amu (experimental)", "Unqualified 3 fs HMR; off = qualified 2 fs.", False),
     ("qlig-fast-nonbond", "Fast Nonbonded SIMD", "Q6 vectorized nonbonded kernels (--fast-nonbond on).", True),
     ("qlig-compact-outputs", "Compact Outputs & Archive Logs", "Tar logs and prune trajectories after validation.", True),
     ("qlig-fire-min", "FIRE Minimization", "FIRE energy minimization before equilibration.", False),
@@ -198,6 +203,65 @@ def _estimator_options(payload: Optional[Dict[str, Any]]) -> Tuple[List[Dict[str
     if _is_neq_project(payload):
         return list(NEQ_ESTIMATORS), "NEQ-BAR"
     return list(EQ_ESTIMATORS), "CCC-BAR"
+
+
+def _modeb_estimator_controls(
+    payload: Optional[Mapping[str, Any]],
+) -> Tuple[List[Dict[str, Any]], str, List[Dict[str, Any]], List[str]]:
+    """Return ``(estimator_options, default_estimator, auto_equil_options, auto_equil_value)``.
+
+    MBAR and auto-equilibration are offered only when the shared ``compute_replicate_dg``
+    probe (stored in ``payload["estimator_support"]``) reports them supported for the
+    loaded project.
+    """
+    data = payload or {}
+    raw_edges = data.get("raw_edges") or {}
+    support = data.get("estimator_support")
+    if not support and raw_edges:
+        from ..services.qligfep_service import probe_estimator_support
+
+        support = probe_estimator_support(raw_edges)
+
+    if not raw_edges or not isinstance(support, Mapping):
+        opts = [
+            {"label": "BAR (stored)", "value": "bar_qfep"},
+            {"label": "BAR (Python)", "value": "bar_python"},
+            {"label": "MBAR", "value": "mbar"},
+        ]
+        return opts, "bar_qfep", [{"label": "", "value": "on"}], []
+
+    opts = [{"label": "BAR (stored)", "value": "bar_qfep"}]
+    if support.get("bar_python"):
+        opts.append({"label": "BAR (Python)", "value": "bar_python"})
+    if support.get("mbar"):
+        opts.append({"label": "MBAR", "value": "mbar"})
+    auto_ok = bool(support.get("auto_equil"))
+    auto_opts = [{"label": "", "value": "on", "disabled": not auto_ok}]
+    return opts, "bar_qfep", auto_opts, []
+
+
+def _format_estimator_badge(payload: Optional[Mapping[str, Any]]) -> str:
+    """Compact status string showing ``estimator_used`` and aggregate ``estimator_status``."""
+    data = payload or {}
+    used = data.get("estimator_used") or (data.get("ccc_summary") or {}).get("estimator_used")
+    statuses = data.get("estimator_status") or (data.get("ccc_summary") or {}).get("estimator_status") or {}
+    if not used and not statuses:
+        return ""
+    if isinstance(statuses, Mapping):
+        if statuses.get("unsupported"):
+            st = "unsupported"
+        elif statuses.get("no_overlap"):
+            st = "no_overlap"
+        elif statuses.get("incomplete") and not statuses.get("ok"):
+            st = "incomplete"
+        elif statuses.get("ok"):
+            st = "ok"
+        else:
+            st = next(iter(statuses), "")
+    else:
+        st = str(statuses)
+    parts = [p for p in (str(used) if used else "", st) if p]
+    return " · ".join(parts)
 
 
 def _estimator_calc_sem(edge: Dict[str, Any], estimator: str = "CCC-BAR") -> Tuple[Optional[float], Optional[float]]:
@@ -407,6 +471,8 @@ def format_edge_triage_rows(
                 "status_class": status_cls,
                 "color": e.get("color", "#8C97A9"),
                 "grade": e.get("grade", "MISSING"),
+                "estimator_used": e.get("estimator_used") or "\u2014",
+                "estimator_status": e.get("estimator_status") or "",
                 "needs_resubmit": bool(e.get("needs_resubmit")),
                 "active": bool(e.get("active", True)),
                 "excluded": not bool(e.get("active", True)),
@@ -598,7 +664,7 @@ def toggle_on(value: Any) -> bool:
 
 def resolve_md_settings(
     *,
-    hmr: Any = ("on",),
+    hmr: Any = (),
     fast_nonbond: Any = ("on",),
     compact: Any = ("on",),
     fire: Any = (),
@@ -1037,13 +1103,8 @@ def render_custom_intermediate_preview(result: Dict[str, Any], *, html: Any = No
 
 
 def _parse_sphere_center(raw: Optional[str]) -> Optional[List[float]]:
-    parts = [p.strip() for p in re.split(r"[,\s]+", str(raw or "").strip()) if p.strip()]
-    if len(parts) != 3:
-        return None
-    try:
-        return [float(x) for x in parts]
-    except ValueError:
-        return None
+    coords = parse_sphere_center(raw)
+    return [float(c) for c in coords] if coords is not None else None
 
 
 def build_ligand_overview_table(
@@ -1161,10 +1222,14 @@ def _render_setup_3d_viewer(
                 ],
             )
         ]
+    try:
+        parsed_center = _parse_sphere_center(sphere_center)
+    except ValueError:
+        parsed_center = None
     spec = build_mol_viewer_spec(
         theme=theme or "light",
         receptor_path=rec_clean,
-        sphere_center=_parse_sphere_center(sphere_center),
+        sphere_center=parsed_center,
         sphere_radius=float(sphere_radius) if sphere_radius else 25.0,
     )
     if reset_clicks:
@@ -1221,7 +1286,7 @@ def compute_qlig_setup_summary(
     temperature: Optional[float] = 300.0,
     sampling: Optional[str] = "sigmoidal",
     timestep: Optional[str] = "auto",
-    hmr: Any = ("on",),
+    hmr: Any = (),
     fast_nonbond: Any = ("on",),
     compact: Any = ("on",),
     fire: Any = (),
@@ -1325,6 +1390,7 @@ def compute_qlig_setup_summary(
             sampling=str(sampling or "sigmoidal"),
             sphere_radius=float(sphere_radius) if sphere_radius else 25.0,
             scratch_dir=(scratch_dir or "").strip() or None,
+            temperature=temp_f,
             **md_cfg,
         )
         cmds = list(plan.get("cli_commands") or [])
@@ -1749,9 +1815,9 @@ def _build_extend_plan_data(
         wins = int((fields.get("windows") or {}).get("value") or 11)
     except (TypeError, ValueError):
         wins = 11
-    ts = str((fields.get("timestep") or {}).get("value") or "3fs")
+    ts = str((fields.get("timestep") or {}).get("value") or "2fs")
     if ts not in ("1fs", "2fs", "3fs", "4fs"):
-        ts = "3fs"
+        ts = "2fs"
     samp = str((fields.get("sampling") or {}).get("value") or "sigmoidal")
     start = str((fields.get("start") or {}).get("value") or "1")
     cl = str((fields.get("cluster") or {}).get("value") or default_cluster)
@@ -1763,9 +1829,9 @@ def _build_extend_plan_data(
         rad = 25.0
     hmr_raw = (fields.get("hmr_mass") or {}).get("value")
     try:
-        hmr_mass = float(hmr_raw) if hmr_raw is not None else (2.5 if ts == "3fs" else 0.0)
+        hmr_mass = float(hmr_raw) if hmr_raw is not None else (2.5 if ts == "3fs" else (3.024 if ts == "4fs" else 0.0))
     except (TypeError, ValueError):
-        hmr_mass = 2.5
+        hmr_mass = 2.5 if ts == "3fs" else (3.024 if ts == "4fs" else 0.0)
     fast_nb = (fields.get("fast_nonbond") or {}).get("value")
     if fast_nb is None:
         fast_nb = True
@@ -1791,6 +1857,11 @@ def _build_extend_plan_data(
         "minimize": minimize,
         "production": production,
     }
+    # Carry the original run's temperature and method controls into the extension commands.
+    for prov_key in ("temperature", "softcore_method", "charge_method"):
+        prov_val = (fields.get(prov_key) or {}).get("value")
+        if prov_val not in (None, ""):
+            setup_params[prov_key] = prov_val
     plan = build_qligfep_setup_plan(
         project_dir or ".",
         {"nodes": network.get("nodes") or [], "edges": setup_edges},
@@ -2350,7 +2421,7 @@ def _render_mode_a(
         pf_cl = default_cluster
     pf_rad = float(_prov_scalar(pf, "sphere_radius", 25.0))
     pf_rec = str(_prov_scalar(pf, "receptor_pdb", "") or "")
-    pf_hmr = bool(_prov_scalar(pf, "hmr_mass", 2.5 if pf_ts in ("auto", "3fs") else 0.0))
+    pf_hmr = bool(_prov_scalar(pf, "hmr_mass", 2.5 if pf_ts == "3fs" else (3.024 if pf_ts == "4fs" else 0.0)))
     pf_fast = bool(_prov_scalar(pf, "fast_nonbond", True))
     pf_comp = bool(_prov_scalar(pf, "compact_outputs", True))
     pf_fire = bool(_prov_scalar(pf, "minimize", False))
@@ -2718,9 +2789,9 @@ def _render_mode_a(
                             options=[
                                 {"label": "Auto (from HMR)", "value": "auto"},
                                 {"label": "1.0 fs", "value": "1fs"},
-                                {"label": "2.0 fs", "value": "2fs"},
-                                {"label": "3.0 fs HMR", "value": "3fs"},
-                                {"label": "4.0 fs HMR (CSVR + skin 1.5 A)", "value": "4fs"},
+                                {"label": "2.0 fs (qualified default)", "value": "2fs"},
+                                {"label": "3.0 fs HMR (experimental / unqualified)", "value": "3fs"},
+                                {"label": "4.0 fs HMR (experimental / unqualified \u2014 CSVR)", "value": "4fs"},
                             ],
                             value=pf_ts,
                             clearable=False,
@@ -2732,14 +2803,14 @@ def _render_mode_a(
                     _setting_row(
                         html,
                         "Thermostat",
-                        "Temperature coupling algorithm (auto CSVR for 4.0 fs HMR).",
+                        "Temperature coupling algorithm (CSVR default for production).",
                         dcc.Dropdown(
                             id="qlig-thermostat",
                             options=[
                                 {"label": "berendsen", "value": "berendsen"},
                                 {"label": "csvr", "value": "csvr"},
                             ],
-                            value="berendsen",
+                            value="csvr",
                             clearable=False,
                             searchable=False,
                             style={"width": "140px"},
@@ -2828,13 +2899,6 @@ def _render_mode_a(
                         "Run forward & reverse chains concurrently after mid-lambda.",
                         _toggle(dcc, "qlig-parallel-chains", False),
                         hint_key="qlig.setup.parallel_chains",
-                    ),
-                    _setting_row(
-                        html,
-                        "HREX (--hrex)",
-                        "Enable Hamiltonian replica exchange driver across windows.",
-                        _toggle(dcc, "qlig-hrex", False),
-                        hint_key="qlig.setup.hrex",
                     ),
                 ],
             )
@@ -2941,7 +3005,7 @@ def _render_mode_a(
                 _setting_row(
                     html,
                     "Cluster profile",
-                    "Slurm template used for run wrappers.",
+                    "Scheduler / local preset used for run wrappers.",
                     dcc.Dropdown(
                         id="qlig-cluster",
                         options=cluster_opts,
@@ -2954,7 +3018,7 @@ def _render_mode_a(
                 _setting_row(
                     html,
                     "Output directory",
-                    "Folder receiving mapping.json and Slurm wrappers.",
+                    "Folder receiving mapping.json and run wrappers.",
                     dcc.Input(
                         id="qlig-output-dir",
                         type="text",
@@ -3356,6 +3420,7 @@ def _render_mode_b(
     )
     has_experimental = has_ddg_exp or has_dg_exp
 
+    modeb_opts, modeb_val, auto_opts, auto_val = _modeb_estimator_controls(project_payload)
     extra_controls = [
         with_hint(
             html.Div(
@@ -3363,12 +3428,8 @@ def _render_mode_b(
                 children=[
                     dcc.Dropdown(
                         id="qlig-modeb-estimator",
-                        options=[
-                            {"label": "BAR (qfep)", "value": "bar_qfep"},
-                            {"label": "MBAR", "value": "mbar"},
-                            {"label": "BAR (Python)", "value": "bar_python"},
-                        ],
-                        value="bar_qfep",
+                        options=modeb_opts,
+                        value=modeb_val,
                         clearable=False,
                     )
                 ],
@@ -3381,10 +3442,20 @@ def _render_mode_b(
                 style={"display": "inline-flex", "alignItems": "center", "gap": "6px"},
                 children=[
                     html.Span("Auto-equil", className="md3-caption"),
-                    _toggle(dcc, "qlig-auto-equil", False),
+                    dcc.Checklist(
+                        id="qlig-auto-equil",
+                        className="md3-toggle-switch",
+                        options=auto_opts,
+                        value=auto_val,
+                    ),
                 ],
             ),
             "qlig.results.auto_equil",
+        ),
+        html.Span(
+            id="qlig-estimator-status",
+            className="md3-caption",
+            children=_format_estimator_badge(project_payload),
         ),
         with_hint(
             dcc.RadioItems(
@@ -3755,6 +3826,7 @@ def build_qligfep_tab(
         className="md3-qlig-analyze",
         children=[
             dcc.Store(id="qlig-project-data-store", data=project_payload),
+            dcc.Store(id="qlig-result-key-store", data=None),
             dcc.Store(id="qlig-active-mode-store", data="analyze"),
             dcc.Store(id=SELECTED_EDGE_STORE, data=None),
             dcc.Store(id="qlig-exclusions-store", data={"edges": [], "nodes": [], "show_only_excluded": False}),
@@ -3813,6 +3885,17 @@ def _register_reset_view_callback(app: Any, *, prefix: str, graph_id: str, Input
     _reset_plotly_view.__name__ = "_reset_view_" + prefix.replace("-", "_")
 
 
+_RECOMPUTED_RESULTS_LRU = OrderedDict()  # type: OrderedDict[str, Dict[str, Any]]
+_RECOMPUTED_RESULTS_LOCK = threading.Lock()
+_RECOMPUTED_RESULTS_MAXSIZE = 32
+
+
+def clear_recomputed_results_cache() -> None:
+    """Clear the server-side recomputed QligFEP results LRU cache."""
+    with _RECOMPUTED_RESULTS_LOCK:
+        _RECOMPUTED_RESULTS_LRU.clear()
+
+
 def _recompute(
     payload: Optional[Dict[str, Any]],
     excl_state: Any,
@@ -3835,6 +3918,154 @@ def _recompute(
         auto_equil=toggle_on(auto_equil),
         cycle_closure=str(cycle_closure or "mle"),
     )
+
+
+_RAW_ENERGY_EXACT_NAMES = frozenset(
+    {"energy_table.csv", "energies.npz", "qfep.out", "foreign_bar.json", "FAILED.log"}
+)
+_RAW_ENERGY_SUFFIXES = (".en", ".fhe")
+
+
+def _raw_energy_fingerprint(payload: Optional[Mapping[str, Any]]) -> List[Tuple[str, int, int]]:
+    """Collect deterministic ``(relpath, mtime_ns, size)`` fingerprints for raw energy files on disk."""
+    if not isinstance(payload, Mapping):
+        return []
+    root_raw = str(payload.get("project_root") or "").strip()
+    root_path = Path(root_raw) if root_raw else None
+    root_str = str(root_path) if (root_path is not None and root_path.is_dir()) else None
+
+    rep_dirs = []  # type: List[Path]
+    seen_dirs = set()
+    raw_edges = payload.get("raw_edges")
+    if isinstance(raw_edges, Mapping):
+        for edge in raw_edges.values():
+            if not isinstance(edge, Mapping):
+                continue
+            for leg_key in ("1.water", "2.protein"):
+                leg = edge.get(leg_key)
+                if not isinstance(leg, Mapping):
+                    continue
+                for rep in leg.get("replicates") or ():
+                    if not isinstance(rep, Mapping):
+                        continue
+                    rdir_raw = str(rep.get("rep_dir") or "").strip()
+                    if not rdir_raw or rdir_raw in seen_dirs:
+                        continue
+                    seen_dirs.add(rdir_raw)
+                    rdir = Path(rdir_raw)
+                    if rdir.is_dir():
+                        rep_dirs.append(rdir)
+
+    fingerprints = []  # type: List[Tuple[str, int, int]]
+    if rep_dirs:
+        for rdir in rep_dirs:
+            try:
+                with os.scandir(rdir) as it:
+                    for entry in it:
+                        name = entry.name
+                        if name not in _RAW_ENERGY_EXACT_NAMES and not name.endswith(_RAW_ENERGY_SUFFIXES):
+                            continue
+                        try:
+                            if not entry.is_file():
+                                continue
+                            st = entry.stat()
+                        except OSError:
+                            continue
+                        rel = os.path.relpath(entry.path, root_str) if root_str else entry.path
+                        fingerprints.append((rel, int(st.st_mtime_ns), int(st.st_size)))
+            except OSError:
+                continue
+    elif root_str is not None and root_path is not None:
+        for leg_name in ("1.water", "2.protein"):
+            leg_dir = root_path / leg_name
+            if not leg_dir.is_dir():
+                continue
+            for pattern in (
+                "**/energy_table.csv",
+                "**/*.en",
+                "**/*.fhe",
+                "**/energies.npz",
+                "**/qfep.out",
+                "**/foreign_bar.json",
+                "**/FAILED.log",
+            ):
+                for p in leg_dir.glob(pattern):
+                    try:
+                        if not p.is_file():
+                            continue
+                        st = p.stat()
+                    except OSError:
+                        continue
+                    rel = os.path.relpath(str(p), root_str)
+                    fingerprints.append((rel, int(st.st_mtime_ns), int(st.st_size)))
+
+    fingerprints.sort()
+    return fingerprints
+
+
+def _recompute_cache_key(
+    payload: Optional[Dict[str, Any]],
+    excl_state: Any,
+    *,
+    estimator: Optional[str] = None,
+    auto_equil: Any = None,
+    cycle_closure: Optional[str] = None,
+) -> str:
+    st = excl_state if isinstance(excl_state, dict) else {}
+    key_obj = {
+        "payload": payload or _empty_project_payload(),
+        "raw_fingerprint": _raw_energy_fingerprint(payload),
+        "excl_edges": sorted(str(x) for x in (st.get("edges") or ())),
+        "excl_nodes": sorted(str(x) for x in (st.get("nodes") or ())),
+        "estimator": str(estimator or "bar_qfep"),
+        "auto_equil": toggle_on(auto_equil),
+        "cycle_closure": str(cycle_closure or "mle"),
+    }
+    return hashlib.sha256(
+        json.dumps(key_obj, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()[:16]
+
+
+def _compute_or_get_recomputed(
+    payload: Optional[Dict[str, Any]],
+    excl_state: Any,
+    *,
+    estimator: Optional[str] = None,
+    auto_equil: Any = None,
+    cycle_closure: Optional[str] = None,
+) -> Tuple[str, Dict[str, Any]]:
+    key = _recompute_cache_key(
+        payload, excl_state, estimator=estimator, auto_equil=auto_equil, cycle_closure=cycle_closure
+    )
+    with _RECOMPUTED_RESULTS_LOCK:
+        cached = _RECOMPUTED_RESULTS_LRU.get(key)
+        if cached is not None:
+            _RECOMPUTED_RESULTS_LRU.move_to_end(key)
+            return key, cached
+    recomputed = _recompute(
+        payload, excl_state, estimator=estimator, auto_equil=auto_equil, cycle_closure=cycle_closure
+    )
+    with _RECOMPUTED_RESULTS_LOCK:
+        _RECOMPUTED_RESULTS_LRU[key] = recomputed
+        _RECOMPUTED_RESULTS_LRU.move_to_end(key)
+        while len(_RECOMPUTED_RESULTS_LRU) > _RECOMPUTED_RESULTS_MAXSIZE:
+            _RECOMPUTED_RESULTS_LRU.popitem(last=False)
+    return key, recomputed
+
+
+def _get_recomputed_by_key(
+    result_key: Any,
+    fallback_payload: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    token = str(result_key or "").split(":", 1)[0].strip()
+    if token:
+        with _RECOMPUTED_RESULTS_LOCK:
+            cached = _RECOMPUTED_RESULTS_LRU.get(token)
+            if cached is not None:
+                _RECOMPUTED_RESULTS_LRU.move_to_end(token)
+                return cached
+    base = fallback_payload or _empty_project_payload()
+    return dict(base)
 
 
 _CORR_SUPPORTS_SELECTION = None  # type: Optional[bool]
@@ -3958,6 +4189,57 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
         return est_opts, default_est, cycle_items
 
     @app.callback(
+        [
+            Output("qlig-modeb-estimator", "options"),
+            Output("qlig-modeb-estimator", "value"),
+            Output("qlig-auto-equil", "options"),
+            Output("qlig-auto-equil", "value"),
+        ],
+        [Input("qlig-project-data-store", "data")],
+    )
+    def _sync_modeb_estimator_support(project_payload: Optional[Dict[str, Any]]) -> Tuple[Any, Any, Any, Any]:
+        return _modeb_estimator_controls(project_payload)
+
+    @app.callback(
+        Output("qlig-result-key-store", "data"),
+        [
+            Input("qlig-project-data-store", "data"),
+            Input("qlig-exclusions-store", "data"),
+            Input("qlig-modeb-estimator", "value"),
+            Input("qlig-auto-equil", "value"),
+            Input("qlig-cycle-closure", "value"),
+        ],
+    )
+    def _compute_qlig_result_key(
+        project_payload: Optional[Dict[str, Any]],
+        excl_state: Optional[Dict[str, Any]] = None,
+        modeb_estimator: Optional[str] = None,
+        auto_equil: Any = None,
+        cycle_closure: Optional[str] = None,
+    ) -> str:
+        key, _ = _compute_or_get_recomputed(
+            project_payload,
+            excl_state,
+            estimator=modeb_estimator,
+            auto_equil=auto_equil,
+            cycle_closure=cycle_closure,
+        )
+        show_only = 1 if bool((excl_state or {}).get("show_only_excluded")) else 0
+        return f"{key}:{show_only}"
+
+    @app.callback(
+        Output("qlig-estimator-status", "children"),
+        [Input("qlig-result-key-store", "data")],
+        [State("qlig-project-data-store", "data")],
+    )
+    def _update_estimator_status_badge(
+        result_key: Optional[str],
+        project_payload: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        recomputed = _get_recomputed_by_key(result_key, project_payload)
+        return _format_estimator_badge(recomputed)
+
+    @app.callback(
         Output("qlig-highlighted-cycle-store", "data"),
         [
             Input({"type": "qlig-cycle-pick", "index": ALL}, "n_clicks"),
@@ -4054,18 +4336,14 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
             return {"edges": cur_edges, "nodes": cur_nodes, "show_only_excluded": show_only}
         return no_update
 
-    # --- Perturbation map (updated on data / estimator / label / cycle / exclusions)
+    # --- Perturbation map (updated on computed result key / estimator / label / cycle)
     map_inputs = [
         Input("qlig-estimator-select", "value"),
         Input("qlig-primary-label-select", "value"),
         Input("qlig-highlighted-cycle-store", "data"),
-        Input("qlig-exclusions-store", "data"),
-        Input("qlig-project-data-store", "data"),
-        Input("qlig-modeb-estimator", "value"),
-        Input("qlig-auto-equil", "value"),
-        Input("qlig-cycle-closure", "value"),
+        Input("qlig-result-key-store", "data"),
     ]
-    map_states = [State("qlig-layout-select", "value")]
+    map_states = [State("qlig-layout-select", "value"), State("qlig-project-data-store", "data")]
     if cyto is None:
         map_inputs.extend([Input(SELECTED_EDGE_STORE, "data"), Input("qlig-reset-view-btn", "n_clicks")])
     else:
@@ -4080,25 +4358,15 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
         estimator: Optional[str],
         label_mode: Optional[str],
         cycle_idx: Optional[int],
-        excl_state: Optional[Dict[str, Any]],
-        project_payload: Optional[Dict[str, Any]],
-        modeb_estimator: Optional[str],
-        auto_equil: Any,
-        cycle_closure: Optional[str],
+        result_key: Optional[str],
         *rest: Any
     ) -> Any:
         if cyto is None:
-            selected, reset_clicks, layout_name = rest[0], rest[1], rest[2]
+            selected, reset_clicks, layout_name, project_payload = rest[0], rest[1], rest[2], rest[3]
         else:
-            layout_name, selected = rest[0], rest[1]
+            layout_name, project_payload, selected = rest[0], rest[1], rest[2]
             reset_clicks = 0
-        recomputed = _recompute(
-            project_payload,
-            excl_state,
-            estimator=modeb_estimator,
-            auto_equil=auto_equil,
-            cycle_closure=cycle_closure,
-        )
+        recomputed = _get_recomputed_by_key(result_key, project_payload)
         cycles = recomputed.get("cycles", [])
         highlighted_cycle = (
             cycles[int(cycle_idx)]["cycle"]
@@ -4157,28 +4425,14 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
     # --- Replicate Allocation Advisor (WP-08)
     @app.callback(
         Output("qlig-allocation-advisor-wrap", "children"),
-        [
-            Input("qlig-exclusions-store", "data"),
-            Input("qlig-project-data-store", "data"),
-            Input("qlig-modeb-estimator", "value"),
-            Input("qlig-auto-equil", "value"),
-            Input("qlig-cycle-closure", "value"),
-        ],
+        [Input("qlig-result-key-store", "data")],
+        [State("qlig-project-data-store", "data")],
     )
     def _update_allocation_advisor(
-        excl_state: Optional[Dict[str, Any]],
-        project_payload: Optional[Dict[str, Any]],
-        modeb_estimator: Optional[str] = None,
-        auto_equil: Any = None,
-        cycle_closure: Optional[str] = None,
+        result_key: Optional[str],
+        project_payload: Optional[Dict[str, Any]] = None,
     ) -> Any:
-        recomputed = _recompute(
-            project_payload,
-            excl_state,
-            estimator=modeb_estimator,
-            auto_equil=auto_equil,
-            cycle_closure=cycle_closure,
-        )
+        recomputed = _get_recomputed_by_key(result_key, project_payload)
         advisor = _render_allocation_advisor(recomputed, html=html)
         return getattr(advisor, "children", advisor)
 
@@ -4194,29 +4448,21 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
         [
             Input("qlig-estimator-select", "value"),
             Input("qlig-corr-mode", "value"),
-            Input("qlig-exclusions-store", "data"),
-            Input("qlig-project-data-store", "data"),
-            Input("qlig-modeb-estimator", "value"),
-            Input("qlig-auto-equil", "value"),
-            Input("qlig-cycle-closure", "value"),
+            Input("qlig-result-key-store", "data"),
+        ],
+        [
+            State("qlig-exclusions-store", "data"),
+            State("qlig-project-data-store", "data"),
         ],
     )
     def _update_summary_strip(
         estimator: Optional[str],
         corr_mode: Optional[str],
-        excl_state: Optional[Dict[str, Any]],
-        project_payload: Optional[Dict[str, Any]],
-        modeb_estimator: Optional[str] = None,
-        auto_equil: Any = None,
-        cycle_closure: Optional[str] = None,
+        result_key: Optional[str],
+        excl_state: Optional[Dict[str, Any]] = None,
+        project_payload: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Any, Any, Dict[str, str], str, str]:
-        recomputed = _recompute(
-            project_payload,
-            excl_state,
-            estimator=modeb_estimator,
-            auto_equil=auto_equil,
-            cycle_closure=cycle_closure,
-        )
+        recomputed = _get_recomputed_by_key(result_key, project_payload)
         edges = recomputed.get("edges", [])
         cnt = _status_counts(edges)
         counts_children = build_summary_count_children(cnt, item_label="edges", prefix="qlig")
@@ -4242,14 +4488,14 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
         Input("qlig-status-filter", "value"),
         Input("qlig-flags-store", "data"),
         Input("qlig-search-input", "value"),
-        Input("qlig-exclusions-store", "data"),
-        Input("qlig-project-data-store", "data"),
+        Input("qlig-result-key-store", "data"),
         Input("qlig-bulk-clear-btn", "n_clicks"),
-        Input("qlig-modeb-estimator", "value"),
-        Input("qlig-auto-equil", "value"),
-        Input("qlig-cycle-closure", "value"),
     ]
-    table_states = [State("qlig-selected-rows-store", "data")]
+    table_states = [
+        State("qlig-selected-rows-store", "data"),
+        State("qlig-exclusions-store", "data"),
+        State("qlig-project-data-store", "data"),
+    ]
     if dag is None:
         table_inputs.extend([Input(SELECTED_EDGE_STORE, "data"), Input("qlig-selected-rows-store", "data")])
     else:
@@ -4269,27 +4515,22 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
         status_filter: Optional[str],
         flags: Optional[List[str]],
         search_val: Optional[str],
-        excl_state: Optional[Dict[str, Any]],
-        project_payload: Optional[Dict[str, Any]],
+        result_key: Optional[str],
         _clear_clicks: Optional[int],
-        modeb_estimator: Optional[str],
-        auto_equil: Any,
-        cycle_closure: Optional[str],
         *rest: Any
     ) -> Tuple[Any, List[Dict[str, str]], List[str]]:
         if dag is None:
-            selected_rows_state, selected_edge, selected_rows_in = rest[0], rest[1], rest[2]
+            selected_rows_state, excl_state, project_payload, selected_edge, selected_rows_in = (
+                rest[0], rest[1], rest[2], rest[3], rest[4]
+            )
             sel_rows = selected_rows_in or selected_rows_state or []
         else:
-            sel_rows, selected_edge = rest[0], rest[1]
+            selected_rows_state, excl_state, project_payload, selected_edge = (
+                rest[0], rest[1], rest[2], rest[3]
+            )
+            sel_rows = selected_rows_state
 
-        recomputed = _recompute(
-            project_payload,
-            excl_state,
-            estimator=modeb_estimator,
-            auto_equil=auto_equil,
-            cycle_closure=cycle_closure,
-        )
+        recomputed = _get_recomputed_by_key(result_key, project_payload)
         edges = recomputed.get("edges", [])
         show_only_excl = bool((excl_state or {}).get("show_only_excluded"))
         filtered = _filter_edges_combined(
@@ -4386,32 +4627,24 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
             Input("qlig-estimator-select", "value"),
             Input("qlig-corr-mode", "value"),
             Input("qlig-corr-options", "value"),
-            Input("qlig-exclusions-store", "data"),
-            Input("qlig-project-data-store", "data"),
+            Input("qlig-result-key-store", "data"),
             Input(SELECTED_EDGE_STORE, "data"),
-            Input("qlig-modeb-estimator", "value"),
-            Input("qlig-auto-equil", "value"),
-            Input("qlig-cycle-closure", "value"),
+        ],
+        [
+            State("qlig-exclusions-store", "data"),
+            State("qlig-project-data-store", "data"),
         ],
     )
     def _update_mode_b_correlation(
         estimator: Optional[str],
         corr_mode: Optional[str],
         corr_options: Optional[List[str]],
-        excl_state: Optional[Dict[str, Any]],
-        project_payload: Optional[Dict[str, Any]],
+        result_key: Optional[str],
         selected: Optional[str],
-        modeb_estimator: Optional[str] = None,
-        auto_equil: Any = None,
-        cycle_closure: Optional[str] = None,
+        excl_state: Optional[Dict[str, Any]] = None,
+        project_payload: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Any, Any, Any, Any]:
-        recomputed = _recompute(
-            project_payload,
-            excl_state,
-            estimator=modeb_estimator,
-            auto_equil=auto_equil,
-            cycle_closure=cycle_closure,
-        )
+        recomputed = _get_recomputed_by_key(result_key, project_payload)
         _, has_ddg, has_dg = _active_corr_kpis(
             recomputed, estimator=estimator or "CCC-BAR", corr_mode=corr_mode or "both"
         )
@@ -4563,32 +4796,20 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
         ],
         [
             Input(SELECTED_EDGE_STORE, "data"),
-            Input("qlig-exclusions-store", "data"),
-            Input("qlig-project-data-store", "data"),
+            Input("qlig-result-key-store", "data"),
             Input("qlig-estimator-select", "value"),
-            Input("qlig-modeb-estimator", "value"),
-            Input("qlig-auto-equil", "value"),
-            Input("qlig-cycle-closure", "value"),
         ],
+        [State("qlig-project-data-store", "data")],
     )
     def _update_detail_drawer_shell(
         selected_edge: Optional[str],
-        excl_state: Optional[Dict[str, Any]],
-        project_payload: Optional[Dict[str, Any]],
+        result_key: Optional[str],
         estimator: Optional[str],
-        modeb_estimator: Optional[str] = None,
-        auto_equil: Any = None,
-        cycle_closure: Optional[str] = None,
+        project_payload: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Any, ...]:
         if not selected_edge:
             return "md3-drawer md3-detail-drawer", "Selection Details", [], "", [], "Exclude", {"display": "none"}
-        recomputed = _recompute(
-            project_payload,
-            excl_state,
-            estimator=modeb_estimator,
-            auto_equil=auto_equil,
-            cycle_closure=cycle_closure,
-        )
+        recomputed = _get_recomputed_by_key(result_key, project_payload)
         edge = next((e for e in recomputed.get("edges", []) if e.get("edge_id") == selected_edge), None)
         if edge is None:
             return "md3-drawer md3-detail-drawer", "Selection Details", [], "", [], "Exclude", {"display": "none"}
@@ -4605,6 +4826,9 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
             if calc_val is not None and math.isfinite(float(calc_val))
             else "\u2014"
         )
+        bar_sem_val = edge.get("ddg_bar_analytical_sem")
+        if bar_sem_val is not None and math.isfinite(float(bar_sem_val)):
+            calc_txt = "{0} (BAR \u03c3 {1:.2f})".format(calc_txt, float(bar_sem_val))
         exp_txt = format_signed_kcal(exp_val)
         err_txt = (
             format_signed_kcal(float(calc_val) - float(exp_val))
@@ -4622,11 +4846,17 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
             edge.get("protein_n_valid", 0),
             edge.get("protein_n_expected", 0),
         )
+        est_used = edge.get("estimator_used") or "\u2014"
+        est_stat = edge.get("estimator_status") or ""
+        est_txt = "{0} ({1})".format(est_used, est_stat) if est_stat else str(est_used)
+        if est_stat in ("unsupported", "no_overlap") and edge.get("estimator_reason"):
+            reason = "{0} | {1}".format(reason, edge["estimator_reason"]) if reason else str(edge["estimator_reason"])
         metrics = [
             ("\u0394\u0394G calc", calc_txt),
             ("Exp", exp_txt),
             ("Error", err_txt),
             ("Replicates", reps_txt),
+            ("Estimator", est_txt),
         ]
         summary_nodes = [
             html.Div(
@@ -4866,6 +5096,7 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
         Output("qlig-report-status", "children"),
         [Input("qlig-export-csv-btn", "n_clicks")],
         [
+            State("qlig-result-key-store", "data"),
             State("qlig-project-data-store", "data"),
             State("qlig-exclusions-store", "data"),
             State("qlig-modeb-estimator", "value"),
@@ -4875,6 +5106,7 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
     )
     def _export_qlig_benchmark_csv(
         n_csv: Optional[int],
+        result_key: Optional[str] = None,
         project_payload: Optional[Dict[str, Any]] = None,
         excl_state: Optional[Dict[str, Any]] = None,
         modeb_estimator: Optional[str] = None,
@@ -4883,13 +5115,16 @@ def _register_mode_b_callbacks(app: Any, dash_mods: Dict[str, Any]) -> None:
     ) -> Any:
         if not n_csv:
             return no_update
-        recomputed = _recompute(
-            project_payload,
-            excl_state,
-            estimator=modeb_estimator,
-            auto_equil=auto_equil,
-            cycle_closure=cycle_closure,
-        )
+        if result_key:
+            recomputed = _get_recomputed_by_key(result_key, project_payload)
+        else:
+            _, recomputed = _compute_or_get_recomputed(
+                project_payload,
+                excl_state,
+                estimator=modeb_estimator,
+                auto_equil=auto_equil,
+                cycle_closure=cycle_closure,
+            )
         root = Path(str(recomputed.get("project_root") or Path.cwd()))
         out_path = root / "reports" / "qligfep_benchmark_metrics.csv"
         export_benchmark_csv("qligfep", recomputed, output_path=out_path)
@@ -5297,7 +5532,6 @@ def register_qligfep_callbacks(app: Any) -> None:
             Input("qlig-water-radius", "value"),
             Input("qlig-parallel-chains", "value"),
             Input("qlig-lambda-file", "value"),
-            Input("qlig-hrex", "value"),
             Input("qlig-softcore", "value"),
             Input("qlig-include-intermediates", "value"),
             Input("qlig-scratch-dir", "value"),
@@ -5327,7 +5561,6 @@ def register_qligfep_callbacks(app: Any) -> None:
         water_radius: Optional[float],
         parallel_chains: Any,
         lambda_file: Optional[str],
-        hrex: Any,
         softcore: Optional[str],
         include_intermediates: Any,
         scratch_dir: Optional[str],
@@ -5361,7 +5594,6 @@ def register_qligfep_callbacks(app: Any) -> None:
             water_radius=water_radius,
             parallel_chains=parallel_chains,
             lambda_file=lambda_file,
-            hrex=hrex,
             softcore_method=softcore,
             include_intermediates=include_intermediates,
             scratch_dir=scratch_dir,
@@ -5455,7 +5687,6 @@ def register_qligfep_callbacks(app: Any) -> None:
             State("qlig-water-radius", "value"),
             State("qlig-parallel-chains", "value"),
             State("qlig-lambda-file", "value"),
-            State("qlig-hrex", "value"),
             State("qlig-softcore", "value"),
             State("qlig-include-intermediates", "value"),
             State("qlig-temperature", "value"),
@@ -5492,7 +5723,6 @@ def register_qligfep_callbacks(app: Any) -> None:
         water_radius: Optional[float] = None,
         parallel_chains: Any = (),
         lambda_file: Optional[str] = None,
-        hrex: Any = (),
         softcore: Optional[str] = None,
         include_intermediates: Any = (),
         temperature: Optional[float] = 300.0,
@@ -5516,6 +5746,10 @@ def register_qligfep_callbacks(app: Any) -> None:
         net = network or dict(EMPTY_NETWORK)
         if not net.get("edges"):
             return [html.P("\u26a0 Perturbation map has no edges yet.", className="md3-caption is-warning")], no_update
+        try:
+            parsed_center = _parse_sphere_center(sphere_center)
+        except ValueError as exc:
+            return [html.P("\u26a0 Export failed: {0}".format(exc), className="md3-caption is-warning")], no_update
         params = {
             "force_field": ff or QLIGFEP_FORCE_FIELD,
             "protocol": protocol or "eq",
@@ -5526,7 +5760,7 @@ def register_qligfep_callbacks(app: Any) -> None:
             "cluster": cluster or "ILF_SERIAL",
             "scratch_dir": (scratch_dir or "").strip() or None,
             "sphere_radius": float(sphere_radius) if sphere_radius else 25.0,
-            "sphere_center": _parse_sphere_center(sphere_center),
+            "sphere_center": parsed_center,
             "receptor_pdb": (receptor_pdb or "").strip() or None,
             "param_dir": (param_dir or "").strip() or None,
             "map_method": map_method or None,
@@ -5546,7 +5780,6 @@ def register_qligfep_callbacks(app: Any) -> None:
                 water_radius=water_radius,
                 parallel_chains=parallel_chains,
                 lambda_file=lambda_file,
-                hrex=hrex,
                 softcore_method=softcore,
                 include_intermediates=include_intermediates,
             )
@@ -5562,7 +5795,13 @@ def register_qligfep_callbacks(app: Any) -> None:
             if job_runner is not None and hasattr(job_runner, "submit_callable"):
                 first_cmd = ""
                 try:
-                    _plan_skip = {"temperature", "receptor_pdb", "water_pdb", "ligand_files", "param_dir", "map_method", "cysbonds", "wath"}
+                    _plan_skip = {
+                        "receptor_pdb",
+                        "water_pdb",
+                        "ligand_files",
+                        "param_dir",
+                        "map_method",
+                    }
                     preview = build_qligfep_setup_plan(project_dir, net, **{k: v for k, v in params.items() if k not in _plan_skip})
                     first_cmd = "; ".join(preview.get("cli_commands") or [])
                 except ValueError:

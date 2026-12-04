@@ -155,6 +155,7 @@ EQ5_3FS_PARAMS = dict(
     constrain_hydrogens=True,
     interval_output=25,
     interval_non_bond=16,
+    polarization_window_steps=67,
 )
 
 # eq5 before 4.0 fs production stays at 2.0 fs (matching GROMACS 2 fs equilibration)
@@ -303,8 +304,6 @@ def _validate_perf_options(
         tau_t = float(tau_t)
         if not math.isfinite(tau_t) or tau_t <= 0.0:
             raise ValueError(f"tau_t must be positive and finite, got {tau_t!r}")
-    if fast_nonbond != "off" and nb_precision is None:
-        return "double", thermostat, tau_t
     return nb_precision, thermostat, tau_t
 
 
@@ -314,10 +313,12 @@ def get_resfep_equilibration_configs(
     eq5_steps: int | None = None,
     separate_scaling: bool = True,
     hmr_mass: float = 0.0,
+    hmr_qatoms: bool = False,
     fast_nonbond: Literal["on", "off"] | None = None,
     nb_precision: Literal["double", "mixed"] | None = None,
     thermostat: Literal["berendsen", "csvr"] | None = None,
     tau_t: float | None = None,
+    polarization_window_steps: int | None = None,
 ) -> list[EquilibrationConfig]:
     """Return the QresFEP equilibration configurations.
 
@@ -328,12 +329,12 @@ def get_resfep_equilibration_configs(
         separate_scaling: Scale solute and solvent independently.
         hmr_mass: Target hydrogen mass (amu) for HMR (0.0 disables).
         fast_nonbond: Q6 [MD] fast_nonbond ("on"/"off", or None to omit).
-        nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None; defaults to
-            "double" unless fast_nonbond="off").
+        nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None to omit).
         thermostat: Thermostat for eq5 ("berendsen"/"csvr", or None to omit); eq1-eq4
             heating always stays Berendsen.
         tau_t: Thermostat relaxation time tau_T (fs) for eq5 (defaults to 100.0 for csvr,
             10.0 for berendsen/None).
+        polarization_window_steps: Optional override for [solvent] dipole averaging window.
 
     Returns:
         List of EquilibrationConfig for eq1 through eq5.
@@ -355,6 +356,12 @@ def get_resfep_equilibration_configs(
         interval_non_bond=eq5_non_bond,
         **_RESFEP_SHARED,
     )
+    if timestep == "3fs":
+        eq5_params["polarization_window_steps"] = (
+            polarization_window_steps if polarization_window_steps is not None else 67
+        )
+    elif polarization_window_steps is not None:
+        eq5_params["polarization_window_steps"] = polarization_window_steps
 
     # (name, params, sequence restraint force). The hybrid residue is held by distance
     # restraints throughout, so the whole-solute sequence restraint is released at eq5,
@@ -368,29 +375,32 @@ def get_resfep_equilibration_configs(
     ]
 
     # Override on a copy because the module-level dictionaries are shared constants.
-    return [
-        EquilibrationConfig(
-            name=name,
-            params=MDParameters(
-                **{
-                    **params,
-                    "separate_scaling": separate_scaling,
-                    "hmr_mass": hmr_mass,
-                    "hmr_qatoms": hmr_mass > 0.0,
-                    "fast_nonbond": fast_nonbond,
-                    "nb_precision": nb_precision,
-                    "thermostat": (
-                        thermostat if name == "eq5" else ("berendsen" if thermostat is not None else None)
-                    ),
-                },
-                shell_radius=shell_radius,
-            ),
-            sequence_restraint_force=seq_force,
-            distance_restraint_force=None,
-            use_water_restraint=(name == "eq5"),
+    configs = []
+    for name, params, seq_force in raw_configs:
+        stage_thermo = thermostat if name == "eq5" else ("berendsen" if thermostat is not None else None)
+        stage_kwargs = {
+            **params,
+            "separate_scaling": separate_scaling,
+            "hmr_mass": hmr_mass,
+            "hmr_qatoms": bool(hmr_qatoms and hmr_mass > 0.0),
+            "fast_nonbond": fast_nonbond,
+            "nb_precision": nb_precision,
+            "thermostat": stage_thermo,
+        }
+        if float(stage_kwargs["stepsize"]) > 2.0:
+            stage_kwargs["excluded_thermostat"] = (
+                "separate" if stage_thermo == "csvr" else "none"
+            )
+        configs.append(
+            EquilibrationConfig(
+                name=name,
+                params=MDParameters(**stage_kwargs, shell_radius=shell_radius),
+                sequence_restraint_force=seq_force,
+                distance_restraint_force=None,
+                use_water_restraint=(name == "eq5"),
+            )
         )
-        for name, params, seq_force in raw_configs
-    ]
+    return configs
 
 
 def get_equilibration_configs(
@@ -398,10 +408,12 @@ def get_equilibration_configs(
     shell_radius: int,
     minimize: bool = False,
     hmr_mass: float = 0.0,
+    hmr_qatoms: bool = False,
     fast_nonbond: Literal["on", "off"] | None = None,
     nb_precision: Literal["double", "mixed"] | None = None,
     thermostat: Literal["berendsen", "csvr"] | None = None,
     tau_t: float | None = None,
+    polarization_window_steps: int | None = None,
 ) -> list[EquilibrationConfig]:
     """Return equilibration configurations for the given timestep.
 
@@ -418,12 +430,12 @@ def get_equilibration_configs(
         minimize: Run FIRE minimization before eq1. Disabled by default.
         hmr_mass: Target hydrogen mass (amu) for HMR (0.0 disables).
         fast_nonbond: Q6 [MD] fast_nonbond ("on"/"off", or None to omit).
-        nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None; defaults to
-            "double" unless fast_nonbond="off").
+        nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None to omit).
         thermostat: Thermostat for eq5 ("berendsen"/"csvr", or None to omit); eq1-eq4
             heating always stays Berendsen.
         tau_t: Thermostat relaxation time tau_T (fs) for eq5 (defaults to 100.0 for csvr,
             10.0 for berendsen/None).
+        polarization_window_steps: Optional override for [solvent] dipole averaging window.
 
     Returns:
         List of EquilibrationConfig for eq1 through eq5
@@ -437,7 +449,7 @@ def get_equilibration_configs(
     for name, params, seq_force, dr_force, use_water in raw_configs:
         stage_params = dict(params)
         stage_params["hmr_mass"] = hmr_mass
-        stage_params["hmr_qatoms"] = hmr_mass > 0.0
+        stage_params["hmr_qatoms"] = bool(hmr_qatoms and hmr_mass > 0.0)
         stage_params["fast_nonbond"] = fast_nonbond
         stage_params["nb_precision"] = nb_precision
         if name == "eq5":
@@ -446,8 +458,14 @@ def get_equilibration_configs(
                 stage_params["bath_coupling"] = tau_t
             elif thermostat == "csvr":
                 stage_params["bath_coupling"] = 100.0
+            if polarization_window_steps is not None:
+                stage_params["polarization_window_steps"] = polarization_window_steps
         elif thermostat is not None:
             stage_params["thermostat"] = "berendsen"
+        if float(stage_params["stepsize"]) > 2.0:
+            stage_params["excluded_thermostat"] = (
+                "separate" if stage_params.get("thermostat") == "csvr" else "none"
+            )
         if name == "eq1":
             stage_params["minimize"] = minimize
             # FIRE always constrains hydrogen bonds internally. Match the

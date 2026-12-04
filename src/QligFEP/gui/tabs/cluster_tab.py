@@ -15,6 +15,7 @@ USER_CLUSTERS_PATH = Path.home() / ".qgui" / "clusters.json"
 PROFILE_FIELDS = (
     "NODES",
     "NTASKS",
+    "CPUS_PER_TASK",
     "TIME",
     "ACCOUNT",
     "MODULES",

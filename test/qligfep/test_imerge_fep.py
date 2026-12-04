@@ -292,22 +292,32 @@ class TestKonnektorCliImerge:
                     w.write(m)
                     w.close()
 
+        class _FakeOffMol:
+            def __init__(self, rdmol):
+                self._rdmol = rdmol
+
+            def to_rdkit(self):
+                return self._rdmol
+
         class _FakeConformerGen:
             def __init__(self, refs, **kw):
-                self._refs = [m for r in refs for m in Chem.SDMolSupplier(str(r), removeHs=False) if m is not None]
+                assert not isinstance(refs, (list, tuple)), "BiasedConformerGenerator expects a single SDF/MoleculeIO"
+                self._refs = [m for m in Chem.SDMolSupplier(str(refs), removeHs=False) if m is not None]
                 self._items = []
+                self.molecules = []
+                self.lig_names = []
 
             def add(self, name, smiles, **props):
                 self._items.append((name, smiles))
 
             def generate(self):
-                out = {}
                 for nm, smi in self._items:
                     m = Chem.AddHs(Chem.MolFromSmiles(smi))
                     AllChem.EmbedMolecule(m, randomSeed=42)
                     m.SetProp("_Name", nm)
-                    out[nm] = m
-                return out
+                    self.molecules.append(_FakeOffMol(m))
+                    self.lig_names.append(nm)
+                return None
 
         _ensure_stub("QligFEP.chemIO", {"MoleculeIO": _FakeMoleculeIO})
         try:
@@ -378,6 +388,126 @@ class TestKonnektorCliImerge:
         assert ("ligA", int_name) in edge_pairs
         assert (int_name, "ligB") in edge_pairs
         assert (out_dir / f"{int_name}.sdf").is_file()
+
+    def test_c24_biased_conformer_generator_contract_and_loud_failure(self, tmp_path, monkeypatch):
+        from QligFEP.pipeline import qligfep_setup
+
+        class _StubOffMol:
+            def __init__(self, rdmol):
+                self._rdmol = rdmol
+
+            def to_rdkit(self):
+                return self._rdmol
+
+        class _ContractConformerGen:
+            calls = []
+
+            def __init__(self, refs, random_seed=42, **kw):
+                if isinstance(refs, (list, tuple)):
+                    raise TypeError("Expected single SDF path, not list")
+                sup = [m for m in Chem.SDMolSupplier(str(refs), removeHs=False) if m is not None]
+                self._refs = sup
+                self._items = []
+                self.molecules = []
+                self.lig_names = []
+                _ContractConformerGen.calls.append((str(refs), len(sup), random_seed))
+
+            def add(self, name, smiles, **props):
+                self._items.append((name, smiles))
+
+            def generate(self):
+                for nm, smi in self._items:
+                    m = Chem.AddHs(Chem.MolFromSmiles(smi))
+                    AllChem.EmbedMolecule(m, randomSeed=42)
+                    m.SetProp("_Name", nm)
+                    self.molecules.append(_StubOffMol(m))
+                    self.lig_names.append(nm)
+                return None
+
+        # 1. qligfep_setup.load_and_align_intermediates uses BiasedConformerGenerator contract cleanly
+        mol_a = Chem.AddHs(Chem.MolFromSmiles("COc1ccc(CCC)cc1"))
+        AllChem.EmbedMolecule(mol_a, randomSeed=11)
+        mol_a.SetProp("_Name", "ligA")
+        mol_b = Chem.AddHs(Chem.MolFromSmiles("FC(F)(F)Oc1ccc(C(=O)N)cc1"))
+        AllChem.EmbedMolecule(mol_b, randomSeed=12)
+        mol_b.SetProp("_Name", "ligB")
+
+        smi_path = tmp_path / "ints.smi"
+        write_intermediates_smi(
+            [{"smiles": "COc1ccc(C(=O)N)cc1", "name": "INT_C24", "parent_a": "ligA", "parent_b": "ligB"}],
+            smi_path,
+        )
+
+        monkeypatch.setitem(
+            sys.modules,
+            "QligFEP.conformer_generator",
+            types.SimpleNamespace(BiasedConformerGenerator=_ContractConformerGen),
+        )
+        ligands = [
+            {"name": "ligA", "mol": mol_a, "charge": 0, "smiles": "COc1ccc(CCC)cc1", "dg_exp": None},
+            {"name": "ligB", "mol": mol_b, "charge": 0, "smiles": "FC(F)(F)Oc1ccc(C(=O)N)cc1", "dg_exp": None},
+        ]
+        added = qligfep_setup.load_and_align_intermediates(smi_path, ligands, seed=77)
+        assert len(added) == 1
+        assert added[0]["name"] == "INT_C24"
+        assert _ContractConformerGen.calls and _ContractConformerGen.calls[0][1] == 2
+        assert _ContractConformerGen.calls[0][2] == 77
+
+        # 2. konnektor_cli._apply_imerge fails loud on programming errors (e.g. AttributeError/TypeError)
+        def _ensure_stub(name, attrs):
+            if name in sys.modules:
+                return
+            mod = types.ModuleType(name)
+            for k, v in attrs.items():
+                setattr(mod, k, v)
+            monkeypatch.setitem(sys.modules, name, mod)
+
+        _ensure_stub("gufe", {"LigandNetwork": type("LigandNetwork", (), {})})
+        _ensure_stub(
+            "kartograf",
+            {
+                "KartografAtomMapper": lambda **kw: object(),
+                "SmallMoleculeComponent": object,
+            },
+        )
+        _ensure_stub(
+            "QligFEP.scoring",
+            {
+                "RestraintLomapScorer": type("RestraintLomapScorer", (), {"__init__": lambda self, **kw: None}),
+                "RestraintScorer": type("RestraintScorer", (), {"__init__": lambda self, **kw: None}),
+            },
+        )
+        _ensure_stub("QligFEP.chemIO", {"MoleculeIO": object})
+        _ensure_stub("QligFEP.CLI.lomap_wrap_cli", {"LomapWrap": object})
+
+        konnektor_cli = importlib.import_module("QligFEP.CLI.konnektor_cli")
+        out_dir = tmp_path / "kwrap_out"
+        out_dir.mkdir()
+        for nm, m in (("ligA", mol_a), ("ligB", mol_b)):
+            w = Chem.SDWriter(str(out_dir / f"{nm}.sdf"))
+            w.write(m)
+            w.close()
+
+        class _BuggyConformerGen:
+            def __init__(self, *a, **kw):
+                raise AttributeError("simulated programming bug")
+
+        monkeypatch.setattr(konnektor_cli, "BiasedConformerGenerator", _BuggyConformerGen)
+        kw_inst = object.__new__(konnektor_cli.KonnektorWrap)
+        kw_inst.out = str(out_dir)
+        kw_inst._sdf_dir = str(out_dir)
+        kw_inst.imerge_threshold = 0.99
+        kw_inst.imerge_max_intermediates = 1
+        sim_ab, _ = compute_pair_similarity("COc1ccc(CCC)cc1", "FC(F)(F)Oc1ccc(C(=O)Nc2ccccc2)cc1")
+        net = {
+            "nodes": {
+                "ligA": {"smiles": "COc1ccc(CCC)cc1", "formal_charge": 0},
+                "ligB": {"smiles": "FC(F)(F)Oc1ccc(C(=O)Nc2ccccc2)cc1", "formal_charge": 0},
+            },
+            "edges": [{"from": "ligA", "to": "ligB", "weight": sim_ab, "same_charge": True}],
+        }
+        with pytest.raises(AttributeError, match="simulated programming bug"):
+            kw_inst._apply_imerge(net, out_dir / "mapping.json")
 
 
 class TestQligfepSetupIntermediates:

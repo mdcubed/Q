@@ -20,7 +20,7 @@ from ..forcefields.water_models import get_water_model
 from ..IO import get_force_field_paths
 from ..logger import logger
 from ..pdb_utils import pdb_parse_in, pdb_parse_out
-from ..settings.settings import CLUSTER_DICT, resolve_io_options
+from ..settings.settings import CLUSTER_DICT, format_slurm_time_block, resolve_io_options
 from ..templates.md_template import (
     derive_window_seed,
     format_lincs_and_verlet_lines,
@@ -34,16 +34,29 @@ from .charge_correction import (
     _fmt_cwt_float,
     analytical_born_sphere,
     build_coion_water_leg_position,
+    compute_coion_shell_water_fraction,
+    compute_interior_env_charge,
     compute_pb_outer_sphere_correction,
+    count_lipid_atoms_in_sphere,
     detect_cysbonds,
     detect_membrane_slab,
     extract_engine_born_params,
+    extract_interior_solute_pqr,
     extract_offxml_sha256,
+    extract_protein_and_lipid_coords,
+    has_membrane_lipids,
     is_heavy_atom_record,
+    neutralize_sphere_boundary_titrate,
+    parse_ff_lib_residues,
+    parse_ff_prm_switch_atoms,
+    parse_membrane_slab_override,
+    place_sphere_counterions,
+    resolve_apbs_bin,
     resolve_born_dielectric,
+    select_coion_env_restraint_atoms,
     select_coion_water,
-    split_receptor_heavy_coords,
-    validate_membrane_slab,
+    select_shell_safe_coion_water,
+    validate_coion_shell_water_fraction,
     write_cwt_parameters,
 )
 from .restraint_math import (
@@ -86,7 +99,7 @@ def validate_timestep_and_perf(
         raise ValueError(f"Unsupported fast_nonbond: {fast_nonbond!r}")
     if nb_precision is not None and nb_precision not in {"double", "mixed"}:
         raise ValueError(f"Unsupported nb_precision: {nb_precision!r}")
-    resolved_precision = "double" if (fast_nonbond != "off" and nb_precision is None) else nb_precision
+    resolved_precision = nb_precision
     if interval_non_bond is None:
         resolved_nonbond = DEFAULT_NONBOND_INTERVAL[timestep]
     elif interval_non_bond < 1:
@@ -110,6 +123,27 @@ def validate_thermostat_options(
         if not math.isfinite(tau_t) or tau_t <= 0.0:
             raise ValueError(f"tau_t must be positive and finite, got {tau_t!r}")
     return thermostat, tau_t
+
+
+def default_polarization_window_steps(stepsize_fs: float) -> int | None:
+    """Return the ~200 fs water-polarization averaging window in steps for >2 fs timesteps."""
+    dt = float(stepsize_fs)
+    if dt <= 2.0 + 1e-6:
+        return None
+    if abs(dt - 3.0) <= 1e-6:
+        return 67
+    if abs(dt - 4.0) <= 1e-6:
+        return 50
+    return max(1, int(round(200.0 / dt)))
+
+
+def validate_polarization_window_steps(val: int | None) -> int | None:
+    """Validate optional [solvent] polarization_window_steps (>= 1 integer)."""
+    if val is None:
+        return None
+    if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+        raise ValueError(f"polarization_window_steps must be a positive integer, got {val!r}")
+    return int(val)
 
 
 def resolve_eq_stage_md_params(
@@ -184,7 +218,8 @@ def render_scratch_preamble(
         '    if [ "$rc" -ne 0 ] && [ -n "${active_scratch_dir:-}" ] && [ -d "$active_scratch_dir" ] && [ -n "${active_rundir:-}" ] && [ "$active_scratch_dir" != "$active_rundir" ]; then',
         '        mkdir -p "$active_rundir"',
         '        for diag in "$active_scratch_dir"/*.log "$active_scratch_dir"/*.tar.gz "$active_scratch_dir"/*.gz \\',
-        '                    "$active_scratch_dir"/qfep.out "$active_scratch_dir"/*.status \\',
+        '                    "$active_scratch_dir"/qfep.out "$active_scratch_dir"/foreign_bar.* \\',
+        '                    "$active_scratch_dir"/*.status \\',
         '                    "$active_scratch_dir"/*.work "$active_scratch_dir"/*.done; do',
         '            if [ -f "$diag" ]; then cp -f -- "$diag" "$active_rundir/" 2>/dev/null || true; fi',
         "        done",
@@ -247,6 +282,11 @@ def render_scratch_sync() -> list[str]:
     ]
 
 
+VALID_HREX_STAGES: frozenset[str] = frozenset(
+    {"complex/1.restr", "complex/2.elec", "complex/3.vdw", "water/1.elec", "water/2.vdw"}
+)
+
+
 @dataclass
 class QABFEConfig:
     """Configuration for staged equilibrium ABFE or hydration free energy setup."""
@@ -265,18 +305,27 @@ class QABFEConfig:
     charge_mode: Literal["auto", "coion", "pb", "none"] = "auto"
     softcore_method: Literal["beutler", "gapsys"] = "beutler"
     foreign_targets: Literal["all", "adjacent"] = "all"
-    sphere_radius: float = 25.0
+    sphere_radius: float | None = None
     center: tuple[float, float, float] | None = None
     membrane_slab: tuple[float, float] | None = None
+    membrane_preset: Literal["auto", "on", "off"] = "off"
+    membrane: bool = False
+    env_charge_mode: Literal["none", "distributed"] = "none"
+    neutralize_sphere: Literal["off", "boundary_titrate", "counterions"] = "off"
+    neutralize_protect_radius_A: float = 16.0
+    coion_env_restraint_k: float = 0.0
+    hrex_stages: tuple[str, ...] = ()
+    hrex_swap_ps: float = 2.5
+    hrex_workers: int | None = None
 
     cluster: str = "ILF"
     q_bin: Path | None = None
-    apbs_bin: Path = Path(APBS_BIN)
+    apbs_bin: Path = field(default_factory=lambda: Path(resolve_apbs_bin()))
     replicates: int = 5
     temperature: float = 298.15
     timestep: Literal["1fs", "2fs", "3fs", "4fs"] = "2fs"
     hmr_mass: float = 0.0
-    hmr_qatoms: bool = True
+    hmr_qatoms: bool = False
     fast_nonbond: Literal["on", "off"] | None = None
     nb_precision: Literal["double", "mixed"] | None = None
     thermostat: Literal["berendsen", "csvr"] | None = None
@@ -286,6 +335,8 @@ class QABFEConfig:
     lincs_max_iter: int | None = None
     lincs_tol: float | None = None
     verlet_skin: float | None = None
+    polarization_adaptation: bool = False
+    polarization_window_steps: int | None = None
     compact_outputs: bool | None = None
     scratch_dir: str | None = None
     random_seed: int = 42
@@ -308,6 +359,7 @@ class QABFEConfig:
     eq_steps: int = 5000
     eq_final_steps: int = 25000
     prod_steps: int = 50000
+    vdw_complex_ns: float | None = None
     interval_output: int = 25
     interval_energy: int = 10
     interval_trajectory: int = 500
@@ -327,6 +379,55 @@ class QABFEConfig:
     run_pb: bool = True
 
     def __post_init__(self) -> None:
+        if self.membrane and self.membrane_preset == "off":
+            self.membrane_preset = "on"
+        if self.membrane_preset not in {"auto", "on", "off"}:
+            raise ValueError(
+                f"Unsupported membrane_preset: {self.membrane_preset!r}; expected 'auto', 'on', or 'off'"
+            )
+        sphere_radius_explicit = self.sphere_radius is not None
+        object.__setattr__(self, "_sphere_radius_explicit", sphere_radius_explicit)
+        if self.sphere_radius is None:
+            self.sphere_radius = 28.0 if self.membrane_preset == "on" else 25.0
+        else:
+            self.sphere_radius = float(self.sphere_radius)
+        if not np.isfinite(self.sphere_radius) or self.sphere_radius <= 0.0:
+            raise ValueError(f"sphere_radius must be positive, got {self.sphere_radius!r}")
+
+        if self.neutralize_sphere not in {"off", "boundary_titrate", "counterions"}:
+            raise ValueError(
+                f"Unsupported neutralize_sphere: {self.neutralize_sphere!r}; "
+                "expected 'off', 'boundary_titrate', or 'counterions'"
+            )
+        self.neutralize_protect_radius_A = float(self.neutralize_protect_radius_A)
+        if not np.isfinite(self.neutralize_protect_radius_A) or self.neutralize_protect_radius_A < 0.0:
+            raise ValueError(
+                f"neutralize_protect_radius_A must be >= 0, got {self.neutralize_protect_radius_A!r}"
+            )
+        self.coion_env_restraint_k = float(self.coion_env_restraint_k)
+        if not np.isfinite(self.coion_env_restraint_k) or self.coion_env_restraint_k < 0.0:
+            raise ValueError(
+                f"coion_env_restraint_k must be >= 0, got {self.coion_env_restraint_k!r}"
+            )
+
+        if isinstance(self.hrex_stages, str):
+            raw_hrex = [s.strip() for s in self.hrex_stages.split(",") if s.strip()]
+        else:
+            raw_hrex = [str(s).strip() for s in self.hrex_stages if str(s).strip()]
+        bad_hrex = [s for s in raw_hrex if s not in VALID_HREX_STAGES]
+        if bad_hrex:
+            raise ValueError(
+                f"Unsupported hrex_stages {bad_hrex!r}; expected subset of {sorted(VALID_HREX_STAGES)}"
+            )
+        self.hrex_stages = tuple(dict.fromkeys(raw_hrex))
+        self.hrex_swap_ps = float(self.hrex_swap_ps)
+        if not np.isfinite(self.hrex_swap_ps) or self.hrex_swap_ps <= 0.0:
+            raise ValueError(f"hrex_swap_ps must be > 0, got {self.hrex_swap_ps!r}")
+        if self.hrex_workers is not None:
+            self.hrex_workers = int(self.hrex_workers)
+            if self.hrex_workers < 1:
+                raise ValueError(f"hrex_workers must be >= 1, got {self.hrex_workers!r}")
+
         if self.born_dielectric is None:
             self.born_dielectric = resolve_born_dielectric(self.forcefield)
         else:
@@ -347,6 +448,16 @@ class QABFEConfig:
             raise ValueError(f"ligand_sigma must be an integer >= 1, got {self.ligand_sigma!r}")
         if self.born_dielectric <= 1.0 or not np.isfinite(self.born_dielectric):
             raise ValueError(f"born_dielectric must be > 1.0, got {self.born_dielectric!r}")
+        if self.env_charge_mode not in {"none", "distributed"}:
+            raise ValueError(
+                f"Unsupported env_charge_mode: {self.env_charge_mode!r}; expected 'none' or 'distributed'"
+            )
+        if self.membrane_slab is not None:
+            self.membrane_slab = parse_membrane_slab_override(self.membrane_slab)
+        if self.vdw_complex_ns is not None:
+            self.vdw_complex_ns = float(self.vdw_complex_ns)
+            if not np.isfinite(self.vdw_complex_ns) or self.vdw_complex_ns <= 0.0:
+                raise ValueError(f"vdw_complex_ns must be > 0, got {self.vdw_complex_ns!r}")
         self.nb_precision, self.interval_non_bond = validate_timestep_and_perf(
             self.timestep,
             self.hmr_mass,
@@ -354,8 +465,9 @@ class QABFEConfig:
             self.nb_precision,
             self.interval_non_bond,
         )
-        self.membrane_slab = validate_membrane_slab(self.membrane_slab)
         self.thermostat, self.tau_t = validate_thermostat_options(self.thermostat, self.tau_t)
+        self.polarization_adaptation = bool(self.polarization_adaptation)
+        self.polarization_window_steps = validate_polarization_window_steps(self.polarization_window_steps)
         self.lincs_tol, self.verlet_skin = validate_lincs_and_verlet(
             lincs_order=self.lincs_order,
             lincs_iter=self.lincs_iter,
@@ -564,16 +676,25 @@ class QABFESetup:
         fep_vdw_lines: list[str],
         cwt_serials: list[list[int]] | None = None,
         cwt_info: dict[str, Any] | None = None,
+        linear_hrex: bool = False,
     ) -> None:
+        eff_softcore = "standard" if (stage_kind == "vdw" and linear_hrex) else self.cfg.softcore_method
         lines = [
-            f"! QABFE stage={stage_kind} softcore={self.cfg.softcore_method}",
+            f"! QABFE stage={stage_kind} softcore={eff_softcore}",
             "[FEP]",
             "states 2",
             "decouple_only on",
         ]
         if stage_kind == "vdw":
             lines.append("softcore_use_max_potential off")
-            lines.append(f"softcore_method {self.cfg.softcore_method}")
+            if linear_hrex:
+                logger.info(
+                    f"Using linear-lambda standard softcore in {out_path} for HREX compatibility "
+                    f"(overriding nonlinear softcore_method={self.cfg.softcore_method!r})."
+                )
+                lines.append("softcore_method standard")
+            else:
+                lines.append(f"softcore_method {self.cfg.softcore_method}")
         else:
             lines.append("softcore_use_max_potential off")
         lines.append("")
@@ -697,6 +818,8 @@ class QABFESetup:
         lincs_max_iter: int | None = None,
         lincs_tol: float | None = None,
         verlet_skin: float | None = None,
+        polarization_adaptation: bool | None = None,
+        polarization_window_steps: int | None = None,
     ) -> str:
         constrain_h = "on" if self.cfg.timestep != "1fs" and not is_eq1 else "off"
         if is_eq1:
@@ -712,10 +835,9 @@ class QABFESetup:
             excl_thermo_line = f"excluded_thermostat       {excl_mode}\n"
         else:
             excl_thermo_line = ""
-        hmr_qatoms_line = "hmr_qatoms                on\n" if self.cfg.hmr_qatoms else ""
         hmr_line = (
             f"hmr_mass                  {self.cfg.hmr_mass}\n"
-            f"{hmr_qatoms_line}"
+            + ("hmr_qatoms                on\n" if self.cfg.hmr_qatoms else "")
             if self.cfg.hmr_mass > 0.0
             else ""
         )
@@ -754,15 +876,34 @@ class QABFESetup:
             if charge_changing_solvent and emit_born_eps
             else ""
         )
-        solvent_extra = (
-            "charge_correction         off\n"
-            "perstate_born_correction  on\n"
-            f"{born_eps_line}"
-            "polarization_adaptation   off\n"
-            "polarization_zero_offsets on\n"
-            if charge_changing_solvent
-            else ""
+        pol_adapt = (
+            self.cfg.polarization_adaptation
+            if polarization_adaptation is None
+            else bool(polarization_adaptation)
         )
+        pol_win = (
+            self.cfg.polarization_window_steps
+            if polarization_window_steps is None
+            else validate_polarization_window_steps(polarization_window_steps)
+        )
+        if pol_win is None and pol_adapt:
+            pol_win = default_polarization_window_steps(stepsize)
+        pol_win_line = f"polarization_window_steps {pol_win}\n" if pol_win is not None else ""
+        pol_adapt_str = "on" if pol_adapt else "off"
+        if charge_changing_solvent:
+            solvent_extra = (
+                "charge_correction         off\n"
+                "perstate_born_correction  on\n"
+                f"{born_eps_line}"
+                f"polarization_adaptation   {pol_adapt_str}\n"
+                f"{pol_win_line}"
+                "polarization_zero_offsets on\n"
+            )
+        else:
+            solvent_extra = (
+                ("polarization_adaptation   on\n" if pol_adapt else "")
+                + pol_win_line
+            )
 
         return (
             f"[MD]\n"
@@ -833,7 +974,12 @@ class QABFESetup:
         water_pdb_src: Path | None = None,
         prev_stage_dir: Path | None = None,
         prev_final_re: str | None = None,
+        prod_steps_override: int | None = None,
+        extra_seq_restraints: list[tuple[int, float]] | None = None,
     ) -> dict[str, Any]:
+        stage_key = f"{leg_name}/{stage_dir.name}"
+        is_hrex = stage_key in self.cfg.hrex_stages
+        resolved_extra_seq = list(extra_seq_restraints) if extra_seq_restraints else []
         inputdir = stage_dir / "inputfiles"
         inputdir.mkdir(parents=True, exist_ok=True)
 
@@ -902,10 +1048,11 @@ class QABFESetup:
                 if cwt_serials is not None:
                     cwt_atoms_top = [int(r[1]) for r in recs if r[4] == "CWT"]
                     cwt_serials = [cwt_atoms_top[i : i + 3] for i in range(0, len(cwt_atoms_top), 3)]
-                if boresch_params is not None:
-                    # Remap Boresch 1-based anchor indices from merged PDB to qprep topology order
+                if boresch_params is not None or resolved_extra_seq:
                     merged_recs, merged_coords = _parse_pdb_coords(merged_pdb_path)
                     merged_serial_to_xyz = {int(r[1]): xyz for r, xyz in zip(merged_recs, merged_coords)}
+                if boresch_params is not None:
+                    # Remap Boresch 1-based anchor indices from merged PDB to qprep topology order
                     remapped: list[int] = []
                     for old_idx in (
                         boresch_params.iA,
@@ -943,6 +1090,15 @@ class QABFESetup:
                         kphB=boresch_params.kphB,
                         kphC=boresch_params.kphC,
                     )
+                if resolved_extra_seq:
+                    remapped_seq: list[tuple[int, float]] = []
+                    for old_idx, k_val in resolved_extra_seq:
+                        target_xyz = merged_serial_to_xyz[old_idx]
+                        dists = np.linalg.norm(top_coords - target_xyz[None, :], axis=1)
+                        best = int(np.argmin(dists))
+                        if dists[best] <= 0.05:
+                            remapped_seq.append((int(recs[best][1]), float(k_val)))
+                    resolved_extra_seq = remapped_seq
 
         self._write_fep_file(
             inputdir / "FEP1.fep",
@@ -952,9 +1108,10 @@ class QABFESetup:
             fep_vdw_lines=fep_vdw_lines,
             cwt_serials=cwt_serials,
             cwt_info=cwt_info,
+            linear_hrex=is_hrex,
         )
 
-        # Sequence restraints (water leg center restraint + CWT oxygen restraint)
+        # Sequence restraints (water leg center restraint + CWT oxygen + counterions / coion env)
         seq_lines: list[str] = []
         if leg_name == "water":
             seq_lines.append(f"{lig_serials[0]:<7d}{lig_serials[-1]:<7d} 1.0 0 1")
@@ -962,6 +1119,8 @@ class QABFESetup:
             k_cwt = cwt_info["restraint_force_kcal_A2"]
             for grp in cwt_serials:
                 seq_lines.append(f"{grp[0]:<6d} {grp[0]:<6d} {k_cwt:>4.1f} 0  0")
+        for s_idx, k_val in resolved_extra_seq:
+            seq_lines.append(f"{s_idx:<6d} {s_idx:<6d} {k_val:>5.2f} 0  0")
         prod_seq = "\n".join(seq_lines)
 
         # Write eq1..eq5 (first stage only, or self-contained)
@@ -1048,7 +1207,7 @@ class QABFESetup:
             prod_thermo = (
                 self.cfg.thermostat
                 if self.cfg.thermostat is not None
-                else ("csvr" if self.cfg.timestep == "4fs" else None)
+                else "csvr"
             )
             prod_bc = (
                 self.cfg.tau_t
@@ -1065,13 +1224,12 @@ class QABFESetup:
                 if self.cfg.lincs_tol is not None
                 else (1e-4 if self.cfg.timestep == "4fs" else None)
             )
-            prod_verlet_skin = (
-                self.cfg.verlet_skin
-                if self.cfg.verlet_skin is not None
-                else (1.5 if self.cfg.timestep == "4fs" else None)
+            prod_verlet_skin = self.cfg.verlet_skin
+            stage_prod_steps = (
+                int(prod_steps_override) if prod_steps_override is not None else int(self.cfg.prod_steps)
             )
             inp_txt = self._render_inp(
-                steps=self.cfg.prod_steps,
+                steps=stage_prod_steps,
                 stepsize=stepsize,
                 temperature="T_VAR",
                 bath_coupling=prod_bc,
@@ -1095,6 +1253,9 @@ class QABFESetup:
             prev_re = f"{stem}.re"
 
         # Write SLURM run script (ILFGrid --cpus-per-task=2 aware via CLUSTER_DICT)
+        stage_prod_steps_eff = (
+            int(prod_steps_override) if prod_steps_override is not None else int(self.cfg.prod_steps)
+        )
         self._write_run_script(
             stage_dir,
             leg_name,
@@ -1104,9 +1265,11 @@ class QABFESetup:
             bins,
             prev_stage_dir,
             prev_final_re=prev_final_re,
+            is_hrex=is_hrex,
+            prod_steps=stage_prod_steps_eff,
         )
 
-        return {
+        stage_res: dict[str, Any] = {
             "stage_dir": str(stage_dir),
             "stage_kind": stage_kind,
             "n_windows": len(lambdas),
@@ -1114,6 +1277,9 @@ class QABFESetup:
             "md_files": md_files,
             "final_re": f"{md_files[-1]}.re" if md_files else "eq5.re",
         }
+        if is_hrex:
+            stage_res["hrex"] = True
+        return stage_res
 
     def _write_run_script(
         self,
@@ -1125,6 +1291,8 @@ class QABFESetup:
         bins: dict[str, str],
         prev_stage_dir: Path | None,
         prev_final_re: str | None = None,
+        is_hrex: bool = False,
+        prod_steps: int | None = None,
     ) -> None:
         cluster_cfg = dict(CLUSTER_DICT[self.cfg.cluster])
         rng = np.random.default_rng(self.cfg.random_seed)
@@ -1148,7 +1316,7 @@ class QABFESetup:
                     f"#SBATCH --nodes={cluster_cfg['NODES']}",
                     f"#SBATCH --ntasks-per-node={cluster_cfg['NTASKS']}",
                     "#SBATCH --mem-per-cpu=512",
-                    f"#SBATCH --time={cluster_cfg['TIME']}",
+                    f"#SBATCH --time={format_slurm_time_block(cluster_cfg)}",
                     f"#SBATCH -J qabfe_{leg_name}_{stage_kind}",
                     f"#SBATCH --array=1-{self.cfg.replicates}",
                     "#SBATCH -o slurm.run%a.%N.%j.out",
@@ -1204,49 +1372,107 @@ class QABFESetup:
             )
         lines.append("  touch eq5.done")
         lines.append("fi")
-        for mdf in md_files:
-            lines.append(f"{mpirun} {mdf}.inp > {mdf}.log")
-        lines.extend(
-            [
-                "",
-                "incomplete_md=()",
-                f"for mdf in {' '.join(md_files)}; do",
-                '    if ! grep -q "terminated normally" "${mdf}.log" 2>/dev/null; then incomplete_md+=("${mdf}.log"); fi',
-                "done",
-                'if [ ${#incomplete_md[@]} -gt 0 ]; then',
-                '    echo "ERROR: QABFE logs incomplete: ${incomplete_md[*]}" >&2',
-                "    exit 1",
-                "fi",
-            ]
-        )
+
         final_re_name = f"{md_files[-1]}.re" if md_files else "eq5.re"
-        lines.extend(
-            [
-                f'final_re_keep="{final_re_name}"',
-                'if [ "${COMPACT_OUTPUTS:-0}" -eq 1 ]; then',
-                '    if [ "${ARCHIVE_LOGS:-0}" -eq 1 ]; then',
-                "        log_files=()",
-                "        for lf in eq*.log md*.log; do",
-                '            if [ -f "$lf" ]; then log_files+=("$lf"); fi',
-                "        done",
-                '        if [ ${#log_files[@]} -gt 0 ]; then',
-                '            tar -czf "logs_rep${run_num}.tar.gz" "${log_files[@]}"',
-                '            rm -f -- "${log_files[@]}"',
-                "        fi",
-                "    fi",
-                "    for gf in *.dcd *.en *.top *.inp *.fep; do",
-                '        if [ -e "$gf" ]; then rm -f -- "$gf"; fi',
-                "    done",
-                "    for rf in *.re; do",
-                '        if [ ! -e "$rf" ]; then continue; fi',
-                '        if [ "$rf" = "$final_re_keep" ]; then continue; fi',
-                '        rm -f -- "$rf"',
-                "    done",
-                "fi",
-                *render_scratch_sync(),
-                "",
-            ]
-        )
+        if is_hrex:
+            stepsize_fs = TIMESTEP_FS[self.cfg.timestep]
+            total_steps = int(prod_steps) if prod_steps is not None else int(self.cfg.prod_steps)
+            seg_steps = max(1, int(round(float(self.cfg.hrex_swap_ps) * 1000.0 / stepsize_fs)))
+            n_segments = max(1, int(math.ceil(total_steps / seg_steps)))
+            prod_thermo = self.cfg.thermostat if self.cfg.thermostat is not None else "csvr"
+            prod_bc = (
+                self.cfg.tau_t
+                if self.cfg.tau_t is not None
+                else (100.0 if prod_thermo == "csvr" else 10.0)
+            )
+            last_win_dir = f"hrex_win_{max(0, len(md_files) - 1):02d}"
+            lines.extend(
+                [
+                    "",
+                    'py_cmd="$(command -v python3 || command -v python)"',
+                    'qdyn_hrex="${qdyn%p}"',
+                    "hrex_args=(",
+                    '    -m QligFEP.pipeline.hrex_driver',
+                    '    --workdir .',
+                    '    --qdyn "$qdyn_hrex"',
+                    f"    --segments {n_segments}",
+                    f"    --segment-steps {seg_steps}",
+                    f"    --energy-interval {int(self.cfg.interval_energy)}",
+                    '    --temperature "$temperature"',
+                    f"    --thermostat {prod_thermo}",
+                    f"    --tau-t {prod_bc:g}",
+                    '    --replicate "$run_num"',
+                    '    --base-seed "$seed"',
+                    '    --eq-restart eq5.re',
+                    ")",
+                ]
+            )
+            if self.cfg.hrex_workers is not None:
+                lines.append(f"hrex_args+=(--workers {int(self.cfg.hrex_workers)})")
+            elif not is_local:
+                lines.append('[ -n "${SLURM_NTASKS:-}" ] && hrex_args+=(--workers "$SLURM_NTASKS")')
+            lines.extend(
+                [
+                    '"$py_cmd" "${hrex_args[@]}"',
+                    '[ -f energies.npz ] || { echo "ERROR: QABFE HREX failed to produce energies.npz" >&2; exit 1; }',
+                    f'[ -f "{last_win_dir}/current.re" ] && cp -f -- "{last_win_dir}/current.re" "{final_re_name}" || true',
+                    f'final_re_keep="{final_re_name}"',
+                    'if [ "${COMPACT_OUTPUTS:-0}" -eq 1 ]; then',
+                    '    if [ "${ARCHIVE_LOGS:-0}" -eq 1 ]; then',
+                    '        tar -czf "logs_rep${run_num}.tar.gz" eq*.log hrex_win_*/seg_*.log 2>/dev/null || true',
+                    "    fi",
+                    "    rm -rf -- hrex_win_*/seg_*.dcd hrex_win_*/seg_*.en hrex_win_*/seg_*.inp hrex_win_*/seg_*.log 2>/dev/null || true",
+                    "    for gf in *.dcd *.en *.top *.inp *.fep; do",
+                    '        if [ -e "$gf" ]; then rm -f -- "$gf"; fi',
+                    "    done",
+                    "fi",
+                    *render_scratch_sync(),
+                    "",
+                ]
+            )
+        else:
+            for mdf in md_files:
+                lines.append(f"{mpirun} {mdf}.inp > {mdf}.log")
+            lines.extend(
+                [
+                    "",
+                    "incomplete_md=()",
+                    f"for mdf in {' '.join(md_files)}; do",
+                    '    if ! grep -q "terminated normally" "${mdf}.log" 2>/dev/null; then incomplete_md+=("${mdf}.log"); fi',
+                    "done",
+                    'if [ ${#incomplete_md[@]} -gt 0 ]; then',
+                    '    echo "ERROR: QABFE logs incomplete: ${incomplete_md[*]}" >&2',
+                    "    exit 1",
+                    "fi",
+                ]
+            )
+            lines.extend(
+                [
+                    f'final_re_keep="{final_re_name}"',
+                    'if [ "${COMPACT_OUTPUTS:-0}" -eq 1 ]; then',
+                    '    if [ "${ARCHIVE_LOGS:-0}" -eq 1 ]; then',
+                    "        log_files=()",
+                    "        for lf in eq*.log md*.log; do",
+                    '            if [ -f "$lf" ]; then log_files+=("$lf"); fi',
+                    "        done",
+                    '        if [ ${#log_files[@]} -gt 0 ]; then',
+                    '            tar -czf "logs_rep${run_num}.tar.gz" "${log_files[@]}"',
+                    '            rm -f -- "${log_files[@]}"',
+                    "        fi",
+                    "    fi",
+                    "    for gf in *.dcd *.en *.top *.inp *.fep; do",
+                    '        if [ -e "$gf" ]; then rm -f -- "$gf"; fi',
+                    "    done",
+                    "    for rf in *.re; do",
+                    '        if [ ! -e "$rf" ]; then continue; fi',
+                    '        if [ "$rf" = "$final_re_keep" ]; then continue; fi',
+                    '        rm -f -- "$rf"',
+                    "    done",
+                    "fi",
+                    *render_scratch_sync(),
+                    "",
+                ]
+            )
 
         script_path = stage_dir / f"run{self.cfg.cluster}.sh"
         script_path.write_text("\n".join(lines))
@@ -1265,6 +1491,17 @@ class QABFESetup:
             if self.cfg.center is not None
             else lig_coords.mean(axis=0)
         )
+
+        # Resolve membrane preset & adaptive defaults before manifest/stage generation
+        has_lipids = self.cfg.mode == "abfe" and has_membrane_lipids(self.cfg.protein_pdb)
+        membrane_active = (
+            self.cfg.membrane_preset == "on"
+            or (self.cfg.membrane_preset == "auto" and has_lipids)
+        )
+        if membrane_active and not getattr(self.cfg, "_sphere_radius_explicit", False):
+            self.cfg.sphere_radius = 28.0
+        if membrane_active and self.cfg.vdw_complex_ns is None:
+            self.cfg.vdw_complex_ns = 0.5
 
         # Resolve charge mode
         effective_charge_mode = self.cfg.charge_mode
@@ -1293,16 +1530,44 @@ class QABFESetup:
             temperature=self.cfg.temperature,
         )
 
+        vdw_complex_steps: int | None = None
+        if self.cfg.vdw_complex_ns is not None:
+            vdw_complex_steps = max(
+                1,
+                int(round(float(self.cfg.vdw_complex_ns) * 1_000_000.0 / float(TIMESTEP_FS[self.cfg.timestep]))),
+            )
+
+        neutralization_report: dict[str, Any] = {
+            "mode": self.cfg.neutralize_sphere,
+            "protect_radius_A": float(self.cfg.neutralize_protect_radius_A),
+            "initial_env_net_charge": 0.0,
+            "final_env_net_charge": 0.0,
+            "neutralized_residues": [],
+            "neutralizing_ions": [],
+        }
+        if self.cfg.mode == "hydration":
+            neutralization_report["skipped_reason"] = "hydration_mode"
+
         manifest: dict[str, Any] = {
             "mode": self.cfg.mode,
             "forcefield": self.cfg.forcefield,
             "charge_mode": effective_charge_mode,
+            "env_charge_mode": self.cfg.env_charge_mode,
             "softcore_method": self.cfg.softcore_method,
             "foreign_targets": self.cfg.foreign_targets,
             "sphere_radius_A": float(self.cfg.sphere_radius),
             "apbs_sphere_radius_A": float(self.cfg.sphere_radius),
             "apbs_eps_water": float(self.cfg.born_dielectric),
+            "eps_water": float(self.cfg.born_dielectric),
             "center": center.tolist(),
+            "sphere_center": center.tolist(),
+            "membrane_slab_A": list(self.cfg.membrane_slab) if self.cfg.membrane_slab is not None else None,
+            "membrane_core_slab_A": list(self.cfg.membrane_slab) if self.cfg.membrane_slab is not None else None,
+            "lipid_atom_count_in_sphere": 0,
+            "coion_xyz": None,
+            "min_coion_lipid_dist_A": None,
+            "vdw_complex_ns": self.cfg.vdw_complex_ns,
+            "vdw_complex_steps": vdw_complex_steps,
             "ligand_charge": lig_charge,
             "ligand_sigma": int(sigma_lig),
             "sigma_lig": int(sigma_lig),
@@ -1318,6 +1583,19 @@ class QABFESetup:
             "dg_charge_kcal": 0.0,
             "stages": {},
         }
+        if self.cfg.membrane_preset != "off" or membrane_active:
+            manifest["membrane_preset"] = self.cfg.membrane_preset
+            manifest["membrane_preset_active"] = bool(membrane_active)
+        if self.cfg.coion_env_restraint_k > 0.0:
+            manifest["coion_env_restraint_k"] = float(self.cfg.coion_env_restraint_k)
+        if self.cfg.neutralize_sphere != "off":
+            manifest["neutralize_sphere"] = self.cfg.neutralize_sphere
+            manifest["neutralization_report"] = neutralization_report
+        if self.cfg.hrex_stages:
+            manifest["hrex_stages"] = list(self.cfg.hrex_stages)
+            manifest["hrex_swap_ps"] = float(self.cfg.hrex_swap_ps)
+            if self.cfg.hrex_workers is not None:
+                manifest["hrex_workers"] = int(self.cfg.hrex_workers)
 
         # Build water leg PDB (ligand + optional coion water at matched r_ion)
         water_leg_dir = out_dir / "water"
@@ -1341,6 +1619,12 @@ class QABFESetup:
                 else detect_membrane_slab(self.cfg.protein_pdb)
             )
             manifest["membrane_slab_A"] = list(membrane_slab) if membrane_slab else None
+            manifest["membrane_core_slab_A"] = list(membrane_slab) if membrane_slab else None
+            manifest["lipid_atom_count_in_sphere"] = count_lipid_atoms_in_sphere(
+                self.cfg.protein_pdb,
+                center=center,
+                sphere_radius=self.cfg.sphere_radius,
+            )
 
             # Separate solute vs embedded water records so waters are NEVER placed before LIG
             # (Q6 qprep treats any HOH appearing before the last solute residue as solute,
@@ -1348,12 +1632,88 @@ class QABFESetup:
             prot_solute_records = [r for r in prot_records if str(r[4]).strip() not in WATER_RESNAMES]
             prot_water_records = [r for r in prot_records if str(r[4]).strip() in WATER_RESNAMES]
 
+            # Auto-detect CYX disulfide bonds (SG-SG < 2.5 A) or parse explicit cysbond list
+            cysbond_cmds = detect_cysbonds(prot_records, self.cfg.cysbond)
+            cysbond_str = "\n".join(cysbond_cmds)
+            protected_resseqs: set[int] = set()
+            for cmd in cysbond_cmds:
+                for tok in cmd.split():
+                    if ":SG" in tok:
+                        try:
+                            protected_resseqs.add(int(tok.split(":", 1)[0]))
+                        except ValueError:
+                            pass
+
+            lib_defs = parse_ff_lib_residues(self.ff_lib)
+            use_switch_atom = parse_ff_prm_switch_atoms(self.ff_prm)
+            lig_heavy_coords = np.asarray(
+                [
+                    [float(r[8]), float(r[9]), float(r[10])]
+                    for r in lig_records
+                    if is_heavy_atom_record(r)
+                ],
+                dtype=float,
+            )
+
+            # WP-P2: boundary_titrate sphere neutralization before topology build & co-ion selection
+            if self.cfg.neutralize_sphere == "boundary_titrate":
+                prot_solute_records, neutralization_report = neutralize_sphere_boundary_titrate(
+                    prot_solute_records,
+                    lig_heavy_coords,
+                    lib_defs,
+                    center,
+                    self.cfg.sphere_radius,
+                    protect_radius_A=self.cfg.neutralize_protect_radius_A,
+                    min_lig_dist_A=12.0,
+                    protected_resseqs=protected_resseqs,
+                    use_switch_atom=use_switch_atom,
+                )
+                manifest["neutralization_report"] = neutralization_report
+
             water_pdb_for_stages = self.cfg.water_pdb
             cwt_from_water_pdb: list[list[Any]] = []
+            coion_relaxed_clearance = False
             if cwt_info is not None:
+                min_sol_dist = 7.0 if membrane_active else 5.0
+                min_lip_dist = 7.0 if membrane_active else 5.0
                 if self.cfg.water_pdb is None:
-                    coion_sel = select_coion_water(
-                        self.cfg.protein_pdb,
+                    search_pdb_path = self.cfg.protein_pdb
+                    if membrane_active:
+                        try:
+                            coion_sel = select_shell_safe_coion_water(
+                                search_pdb_path,
+                                center=center,
+                                sphere_radius=self.cfg.sphere_radius,
+                                lig_resname=self.cfg.lig_resname,
+                                min_solute_dist=min_sol_dist,
+                                min_lipid_dist=min_lip_dist,
+                                allow_fallback=False,
+                            )
+                        except ValueError as exc:
+                            logger.warning(
+                                f"Membrane preset co-ion 7.0 A clearance could not be met ({exc}); "
+                                "falling back to 5.0 A clearance."
+                            )
+                            coion_relaxed_clearance = True
+                            coion_sel = select_shell_safe_coion_water(
+                                search_pdb_path,
+                                center=center,
+                                sphere_radius=self.cfg.sphere_radius,
+                                lig_resname=self.cfg.lig_resname,
+                                min_solute_dist=5.0,
+                                min_lipid_dist=5.0,
+                                allow_fallback=True,
+                            )
+                    else:
+                        coion_sel = select_shell_safe_coion_water(
+                            search_pdb_path,
+                            center=center,
+                            sphere_radius=self.cfg.sphere_radius,
+                            lig_resname=self.cfg.lig_resname,
+                        )
+                    coion_shell_frac = compute_coion_shell_water_fraction(
+                        search_pdb_path,
+                        coion_sel["xyz"],
                         center=center,
                         sphere_radius=self.cfg.sphere_radius,
                         lig_resname=self.cfg.lig_resname,
@@ -1385,8 +1745,42 @@ class QABFESetup:
                         wat_map[ser_tmp] = r
                         comb_lines.append(pdb_parse_out(rc))
                     comb_pdb.write_text("\n".join(comb_lines) + "\n")
-                    coion_sel = select_coion_water(
+                    if membrane_active:
+                        try:
+                            coion_sel = select_shell_safe_coion_water(
+                                comb_pdb,
+                                center=center,
+                                sphere_radius=self.cfg.sphere_radius,
+                                lig_resname=self.cfg.lig_resname,
+                                min_solute_dist=min_sol_dist,
+                                min_lipid_dist=min_lip_dist,
+                                allow_fallback=False,
+                            )
+                        except ValueError as exc:
+                            logger.warning(
+                                f"Membrane preset co-ion 7.0 A clearance could not be met ({exc}); "
+                                "falling back to 5.0 A clearance."
+                            )
+                            coion_relaxed_clearance = True
+                            coion_sel = select_shell_safe_coion_water(
+                                comb_pdb,
+                                center=center,
+                                sphere_radius=self.cfg.sphere_radius,
+                                lig_resname=self.cfg.lig_resname,
+                                min_solute_dist=5.0,
+                                min_lipid_dist=5.0,
+                                allow_fallback=True,
+                            )
+                    else:
+                        coion_sel = select_shell_safe_coion_water(
+                            comb_pdb,
+                            center=center,
+                            sphere_radius=self.cfg.sphere_radius,
+                            lig_resname=self.cfg.lig_resname,
+                        )
+                    coion_shell_frac = compute_coion_shell_water_fraction(
                         comb_pdb,
+                        coion_sel["xyz"],
                         center=center,
                         sphere_radius=self.cfg.sphere_radius,
                         lig_resname=self.cfg.lig_resname,
@@ -1408,25 +1802,76 @@ class QABFESetup:
                     filtered_wat_pdb.write_text("\n".join(filt_lines) + "\n")
                     water_pdb_for_stages = filtered_wat_pdb
                     comb_pdb.unlink(missing_ok=True)
+                validate_coion_shell_water_fraction(coion_shell_frac, min_fraction=0.95, strict=False)
                 r_ion_matched = float(coion_sel["r_ion"])
                 manifest["complex_coion_water"] = coion_sel
+                manifest["coion_xyz"] = [float(v) for v in coion_sel["xyz"]]
+                manifest["min_coion_lipid_dist_A"] = coion_sel.get("clearances", {}).get("min_lipid_dist_A")
+                if coion_relaxed_clearance:
+                    manifest["coion_relaxed_clearance"] = True
+                if membrane_active or float(coion_shell_frac) < 0.95:
+                    manifest["coion_shell_water_fraction"] = float(coion_shell_frac)
                 complex_cwt_info = cwt_info
 
-            # Merge in strict Q6 qprep order: protein/lipid solute -> LIG -> CWT -> solvent waters (only if water_pdb is None)
-            complex_merged_pdb = complex_dir / "complex_merged.pdb"
-            serial = 0
-            resseq = 0
-            out_lines: list[str] = []
+            # WP-P2: counterions sphere neutralization (placed in 0.78-0.88 R aqueous cap)
             cwt_target_serials = (
                 set(manifest["complex_coion_water"]["atom_indices"])
                 if ("complex_coion_water" in manifest and not cwt_from_water_pdb)
                 else set()
             )
+            placed_counterions: list[dict[str, Any]] = []
+            counterion_replaced_wat_serials: set[int] = set()
+            if self.cfg.neutralize_sphere == "counterions":
+                wat_recs_ci = (
+                    _parse_pdb_coords(water_pdb_for_stages)[0]
+                    if water_pdb_for_stages is not None and water_pdb_for_stages.exists()
+                    else prot_water_records
+                )
+                ci_res = place_sphere_counterions(
+                    prot_solute_records,
+                    lig_coords,
+                    lib_defs,
+                    center,
+                    self.cfg.sphere_radius,
+                    water_records=wat_recs_ci,
+                    coion_xyz=manifest.get("coion_xyz"),
+                    exclude_water_serials=cwt_target_serials if water_pdb_for_stages is None else None,
+                    min_clearance_A=6.0,
+                    restraint_k=2.0,
+                    use_switch_atom=use_switch_atom,
+                )
+                placed_counterions = ci_res["ions"]
+                counterion_replaced_wat_serials = set(ci_res["replaced_water_serials"])
+                neutralization_report = ci_res["report"]
+                manifest["neutralization_report"] = neutralization_report
+                if water_pdb_for_stages is not None and counterion_replaced_wat_serials:
+                    filtered_ci_wat = complex_dir / "water_without_counterions.pdb"
+                    filt_ci_lines: list[str] = []
+                    for raw_w in water_pdb_for_stages.read_text().splitlines():
+                        if raw_w.startswith(("ATOM  ", "HETATM")):
+                            try:
+                                ser_w = int(raw_w[6:11].strip())
+                            except ValueError:
+                                ser_w = -1
+                            if ser_w in counterion_replaced_wat_serials:
+                                continue
+                        filt_ci_lines.append(raw_w)
+                    filtered_ci_wat.write_text("\n".join(filt_ci_lines) + "\n")
+                    water_pdb_for_stages = filtered_ci_wat
+
+            # Merge in strict Q6 qprep order: protein/lipid solute -> LIG -> CWT -> counterions -> solvent waters (only if water_pdb is None)
+            complex_merged_pdb = complex_dir / "complex_merged.pdb"
+            serial = 0
+            resseq = 0
+            out_lines: list[str] = []
+            merged_prot_records: list[list[Any]] = []
             complex_cwt_serials_list: list[int] = []
+            extra_seq_restraints: list[tuple[int, float]] = []
             for rec in prot_solute_records:
                 serial += 1
                 rec_copy = list(rec)
                 rec_copy[1] = serial
+                merged_prot_records.append(rec_copy)
                 out_lines.append(pdb_parse_out(rec_copy))
                 resseq = max(resseq, int(rec[6]))
 
@@ -1460,10 +1905,50 @@ class QABFESetup:
                     complex_cwt_serials_list.append(serial)
                     out_lines.append(pdb_parse_out(rec_copy))
 
-            # Append remaining embedded solvent waters ONLY after LIG & CWT (and only when water_pdb is not supplied)
+            # Append neutralizing counterions as restrained solute residues
+            for ci in placed_counterions:
+                resseq += 1
+                serial += 1
+                ci_elem = "Na" if "NA" in ci["resname"].upper() or "SOD" in ci["resname"].upper() else "Cl"
+                ci_rec = [
+                    "ATOM  ",
+                    serial,
+                    ci["atom_name"],
+                    " ",
+                    ci["resname"],
+                    " ",
+                    resseq,
+                    " ",
+                    ci["xyz"][0],
+                    ci["xyz"][1],
+                    ci["xyz"][2],
+                    1.0,
+                    0.0,
+                    f"{ci_elem:>2s}",
+                    "  ",
+                ]
+                ci["resseq"] = resseq
+                ci["serial"] = serial
+                extra_seq_restraints.append((serial, float(ci.get("restraint_k", 2.0))))
+                out_lines.append(pdb_parse_out(ci_rec))
+
+            # WP-P3: optional soft restraints on heavy lipid headgroup / protein sidechain atoms within 8 A of coion_xyz
+            if self.cfg.coion_env_restraint_k > 0.0 and manifest.get("coion_xyz") is not None:
+                env_restr_serials = select_coion_env_restraint_atoms(
+                    merged_prot_records,
+                    manifest["coion_xyz"],
+                    radius_A=8.0,
+                    lig_resname=self.cfg.lig_resname,
+                )
+                for s_env in env_restr_serials:
+                    extra_seq_restraints.append((s_env, float(self.cfg.coion_env_restraint_k)))
+                manifest["coion_env_restraint_atom_count"] = len(env_restr_serials)
+
+            # Append remaining embedded solvent waters ONLY after LIG, CWT & counterions (and only when water_pdb is not supplied)
+            skip_wat_serials = cwt_target_serials | counterion_replaced_wat_serials
             if self.cfg.water_pdb is None:
                 for rec in prot_water_records:
-                    if rec[1] in cwt_target_serials:
+                    if rec[1] in skip_wat_serials:
                         continue
                     serial += 1
                     rec_copy = list(rec)
@@ -1517,10 +2002,6 @@ class QABFESetup:
             )
             solute_density = 0.045 if membrane_slab is not None else 0.05794
 
-            # Auto-detect CYX disulfide bonds (SG-SG < 2.5 A) or parse explicit cysbond list
-            cysbond_cmds = detect_cysbonds(prot_records, self.cfg.cysbond)
-            cysbond_str = "\n".join(cysbond_cmds)
-
             s_restr = self._write_stage_files(
                 complex_dir / "1.restr",
                 stage_kind="restr",
@@ -1539,6 +2020,7 @@ class QABFESetup:
                 boresch_params=boresch_params,
                 cysbonds=cysbond_str,
                 water_pdb_src=water_pdb_for_stages,
+                extra_seq_restraints=extra_seq_restraints,
             )
             s_celec = self._write_stage_files(
                 complex_dir / "2.elec",
@@ -1560,6 +2042,7 @@ class QABFESetup:
                 water_pdb_src=water_pdb_for_stages,
                 prev_stage_dir=complex_dir / "1.restr",
                 prev_final_re=s_restr["final_re"],
+                extra_seq_restraints=extra_seq_restraints,
             )
             s_cvdw = self._write_stage_files(
                 complex_dir / "3.vdw",
@@ -1581,6 +2064,8 @@ class QABFESetup:
                 water_pdb_src=water_pdb_for_stages,
                 prev_stage_dir=complex_dir / "2.elec",
                 prev_final_re=s_celec["final_re"],
+                prod_steps_override=vdw_complex_steps,
+                extra_seq_restraints=extra_seq_restraints,
             )
             manifest["stages"]["complex/1.restr"] = s_restr
             manifest["stages"]["complex/2.elec"] = s_celec
@@ -1626,6 +2111,8 @@ class QABFESetup:
                     )
                 water_cwt_serials.append(grp_serials)
             manifest["water_coion_r_ion_A"] = float(r_ion)
+            if manifest["coion_xyz"] is None and water_cwt_o_xyz is not None:
+                manifest["coion_xyz"] = list(water_cwt_o_xyz)
 
         water_merged_pdb.write_text("\n".join(water_lines) + "\n")
 
@@ -1696,14 +2183,15 @@ class QABFESetup:
             manifest["apbs_sphere_radius_complex_A"] = apbs_r_complex
             manifest["apbs_sphere_radius_A"] = apbs_r_complex
             manifest["apbs_eps_water"] = apbs_eps_complex
+            manifest["eps_water"] = apbs_eps_complex
         else:
             manifest["apbs_sphere_radius_A"] = apbs_r_water
             manifest["apbs_eps_water"] = apbs_eps_water
+            manifest["eps_water"] = apbs_eps_water
         if (
             self.ff_spec.ligand_offxml is not None
             or abs(float(manifest["apbs_eps_water"]) - BORN_DIELECTRIC_DEFAULT) > 1e-6
         ):
-            manifest["eps_water"] = float(manifest["apbs_eps_water"])
             manifest["forcefield_id"] = self.ff_spec.id
             manifest["offxml_sha256"] = extract_offxml_sha256(self.cfg.ligand_prm, self.ff_prm)
 
@@ -1716,6 +2204,11 @@ class QABFESetup:
                 m_q = _re.search(r"total charge of not excluded:\s*([-+0-9.]+)", complex_qprep_out.read_text())
                 if m_q:
                     complex_env_charge = float(m_q.group(1)) - lig_charge
+                    if self.cfg.neutralize_sphere != "off":
+                        neutralization_report["final_env_net_charge"] = float(complex_env_charge)
+                        manifest["neutralization_report"] = neutralization_report
+        elif self.cfg.mode == "abfe" and self.cfg.neutralize_sphere != "off":
+            complex_env_charge = float(neutralization_report.get("final_env_net_charge", 0.0))
         manifest["complex_env_net_charge"] = float(complex_env_charge)
 
         if abs(lig_charge) > 0.01:
@@ -1748,15 +2241,18 @@ class QABFESetup:
                     manifest["pb_water"] = pb_wat
                     manifest["dg_charge_water_kcal"] = pb_wat["dg_pb_outer_kcal"]
                     if self.cfg.mode == "abfe":
-                        prot_heavy, _ = split_receptor_heavy_coords(self.cfg.protein_pdb)
+                        prot_heavy, lipid_hydro, _ = extract_protein_and_lipid_coords(self.cfg.protein_pdb)
                         pb_cpx = compute_pb_outer_sphere_correction(
                             pqr_rows,
                             center=center,
                             sphere_radius=apbs_r_complex,
                             eps_water=apbs_eps_complex,
+                            eps_protein=4.0,
                             membrane_slab=membrane_slab,
                             exterior_protein_coords=prot_heavy,
+                            interior_lipid_coords=lipid_hydro,
                             env_net_charge=complex_env_charge,
+                            env_charge_mode=self.cfg.env_charge_mode,
                             subtract_isotropic_born=True,
                             temperature=self.cfg.temperature,
                             apbs_bin=self.cfg.apbs_bin,
@@ -1797,23 +2293,36 @@ class QABFESetup:
                     if self.cfg.mode == "abfe" and "complex_coion_water" in manifest:
                         cpx_ion_xyz = manifest["complex_coion_water"]["xyz"]
                         pqr_cpx = [*pqr_lig, [float(cpx_ion_xyz[0]), float(cpx_ion_xyz[1]), float(cpx_ion_xyz[2]), 0.0, 2.0]]
-                        prot_heavy, lipid_heavy = split_receptor_heavy_coords(self.cfg.protein_pdb)
+                        prot_heavy, lipid_hydro, _ = extract_protein_and_lipid_coords(self.cfg.protein_pdb)
+                        env_dist_pqr = (
+                            extract_interior_solute_pqr(
+                                complex_qprep_out.parent / "dualtop.top",
+                                complex_qprep_out.parent / "top_p.pdb",
+                                center=center,
+                                sphere_radius=apbs_r_complex,
+                                exclude_resnames=(self.cfg.lig_resname, "LID", "CWT"),
+                            )
+                            if self.cfg.env_charge_mode == "distributed"
+                            else None
+                        )
                         pb_cpx = compute_pb_outer_sphere_correction(
                             pqr_cpx,
                             center=center,
                             sphere_radius=apbs_r_complex,
                             eps_water=apbs_eps_complex,
+                            eps_protein=4.0,
                             membrane_slab=membrane_slab,
                             exterior_protein_coords=prot_heavy,
+                            interior_lipid_coords=lipid_hydro,
                             coion_atom_index=coion_idx,
                             coion_charge=lig_charge,
-                            env_net_charge=0.0,
+                            env_net_charge=0.0 if self.cfg.env_charge_mode == "none" else complex_env_charge,
+                            env_charge_mode=self.cfg.env_charge_mode,
+                            env_distributed_pqr=env_dist_pqr,
                             subtract_isotropic_born=True,
                             temperature=self.cfg.temperature,
                             apbs_bin=self.cfg.apbs_bin,
-                            lipid_coords=lipid_heavy if len(lipid_heavy) > 0 else None,
                         )
-                        manifest["pb_env_net_charge_mode"] = "coion_conserved_zero"
                         manifest["pb_complex"] = pb_cpx
                         manifest["dg_charge_complex_kcal"] = float(pb_cpx["dg_pb_outer_kcal"])
                         manifest["dg_charge_kcal"] = float(
@@ -1844,9 +2353,25 @@ class QABFESetup:
             os.chmod(sub_path, os.stat(sub_path).st_mode | stat.S_IEXEC)
             manifest["submit_script"] = str(sub_path)
 
-        manifest["config"] = {
-            k: str(v) if isinstance(v, Path) else v
-            for k, v in asdict(self.cfg).items()
-        }
+        cfg_dict: dict[str, Any] = {}
+        for k, v in asdict(self.cfg).items():
+            if k == "membrane_preset" and v == "off":
+                continue
+            if k == "membrane" and not v:
+                continue
+            if k == "neutralize_sphere" and v == "off":
+                continue
+            if k == "neutralize_protect_radius_A" and self.cfg.neutralize_sphere == "off" and v == 16.0:
+                continue
+            if k == "coion_env_restraint_k" and v == 0.0:
+                continue
+            if k == "hrex_stages" and not v:
+                continue
+            if k == "hrex_swap_ps" and not self.cfg.hrex_stages and v == 2.5:
+                continue
+            if k == "hrex_workers" and not self.cfg.hrex_stages and v is None:
+                continue
+            cfg_dict[k] = str(v) if isinstance(v, Path) else v
+        manifest["config"] = cfg_dict
         (out_dir / "run_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         return manifest

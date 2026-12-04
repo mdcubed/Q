@@ -782,11 +782,13 @@ def _compute_qabfe_review_and_steps(
             issues.append({"message": "Protein Complex PDB is required for ABFE", "target_id": "md3-qabfe-protein-pdb"})
         elif not Path(prot_clean).exists() and "dry_run" not in flags:
             issues.append({"message": f"Protein PDB not found: {prot_clean}", "target_id": "md3-qabfe-protein-pdb"})
+    center_parts: Optional[List[str]] = None
     if center_str and str(center_str).strip():
         parts = str(center_str).replace(",", " ").split()
         try:
             if len(parts) != 3 or any(not math.isfinite(float(p)) for p in parts):
                 raise ValueError("invalid")
+            center_parts = [f"{float(p):g}" for p in parts]
         except ValueError:
             issues.append({"message": "Sphere center must be 3 numbers (X Y Z)", "target_id": "md3-qabfe-center"})
     if hmr_on and mass_val <= 0:
@@ -798,7 +800,7 @@ def _compute_qabfe_review_and_steps(
         mode_clean,
         "--protocol",
         proto_clean,
-        "--forcefield",
+        "--ff",
         ff_clean,
         "--cluster",
         cluster_clean,
@@ -808,7 +810,7 @@ def _compute_qabfe_review_and_steps(
         f"{temp_val:g}",
         "--sphere-radius",
         f"{radius_val:g}",
-        "--out-dir",
+        "--out",
         out_clean,
     ]
     if lig_clean:
@@ -817,6 +819,8 @@ def _compute_qabfe_review_and_steps(
         cli_tokens.extend(["--protein", prot_clean])
     if lig_resname and str(lig_resname).strip() != "LIG":
         cli_tokens.extend(["--lig-resname", str(lig_resname).strip()])
+    if center_parts is not None:
+        cli_tokens.extend(["--center", *center_parts])
     cli_tokens.extend(["--timestep", ts_val])
     eff_thermostat = "csvr" if (ts_val == "4fs" and not thermostat) else (thermostat or None)
     eff_tau_t = float(tau_t) if tau_t not in (None, "") else (100.0 if eff_thermostat == "csvr" else None)
@@ -835,13 +839,13 @@ def _compute_qabfe_review_and_steps(
     if charge_mode and charge_mode != "auto":
         cli_tokens.extend(["--charge-mode", str(charge_mode)])
     if softcore:
-        cli_tokens.extend(["--softcore", str(softcore)])
+        cli_tokens.extend(["--softcore-method", str(softcore)])
     if n_restr not in (None, ""):
-        cli_tokens.extend(["--n-restr", str(n_restr)])
+        cli_tokens.extend(["--n-restr-windows", str(n_restr)])
     if n_elec not in (None, ""):
-        cli_tokens.extend(["--n-elec", str(n_elec)])
+        cli_tokens.extend(["--n-elec-windows", str(n_elec)])
     if n_vdw not in (None, ""):
-        cli_tokens.extend(["--n-vdw", str(n_vdw)])
+        cli_tokens.extend(["--n-vdw-windows", str(n_vdw)])
     if proto_clean == "neq":
         cli_tokens.extend(["--n-switches", str(int(n_switches or 100)), "--switch-steps", str(int(switch_steps or 250000))])
     else:
@@ -852,6 +856,8 @@ def _compute_qabfe_review_and_steps(
         cli_tokens.append("--dry-run")
     if "skip_pb" in flags:
         cli_tokens.append("--skip-pb")
+    if "smoke" in flags:
+        cli_tokens.append("--smoke")
 
     lig_lbl = Path(lig_clean).name if lig_clean else ""
     prot_lbl = Path(prot_clean).name if prot_clean else ("Not used" if mode_clean == "hydration" else "")
@@ -1150,13 +1156,13 @@ def _build_qabfe_setup_children(
     pf_ts = str(_qabfe_prov_val(pf, "timestep", "auto") or "auto")
     if pf_ts not in ("auto", "1fs", "2fs", "3fs", "4fs"):
         pf_ts = "auto"
-    pf_thermostat = str(_qabfe_prov_val(pf, "thermostat", "berendsen") or "berendsen")
+    pf_thermostat = str(_qabfe_prov_val(pf, "thermostat", "csvr") or "csvr")
     if pf_thermostat not in ("berendsen", "csvr"):
-        pf_thermostat = "berendsen"
+        pf_thermostat = "csvr"
     pf_tau_t = _qabfe_prov_val(pf, "tau_t", None)
     pf_hmr = _qabfe_prov_val(pf, "hmr_mass", "")
-    pf_hmr_on = bool(pf_hmr) if pf else True
-    pf_hmr_q = bool(_qabfe_prov_val(pf, "hmr_qatoms", True)) if pf else True
+    pf_hmr_on = bool(pf_hmr) if pf else False
+    pf_hmr_q = bool(_qabfe_prov_val(pf, "hmr_qatoms", False)) if pf else False
     pf_fast = bool(_qabfe_prov_val(pf, "fast_nonbond", True)) if pf else True
     pf_comp = bool(_qabfe_prov_val(pf, "compact_outputs", default_compact)) if pf else default_compact
     pf_scratch = str(_qabfe_prov_val(pf, "scratch_dir", "") or "")
@@ -1484,8 +1490,8 @@ def _build_qabfe_setup_children(
                         className="md3-sim-grid",
                         children=[
                             build_setting_row(
-                                "HMR (3.0 fs / 2.5 amu)",
-                                "Hydrogen mass repartitioning for 3 fs step.",
+                                "HMR (3.0 fs / 2.5 amu, experimental)",
+                                "Unqualified 3 fs HMR; off = qualified 2 fs.",
                                 build_toggle_switch("md3-qabfe-hmr-toggle", value=pf_hmr_on),
                                 hint_key="qabfe.setup.hmr",
                             ),
@@ -1542,9 +1548,9 @@ def _build_qabfe_setup_children(
                                 [
                                     {"label": "Auto (from HMR)", "value": "auto"},
                                     {"label": "1.0 fs", "value": "1fs"},
-                                    {"label": "2.0 fs", "value": "2fs"},
-                                    {"label": "3.0 fs HMR", "value": "3fs"},
-                                    {"label": "4.0 fs HMR (CSVR + skin 1.5 A)", "value": "4fs"},
+                                    {"label": "2.0 fs (qualified default)", "value": "2fs"},
+                                    {"label": "3.0 fs HMR (experimental / unqualified)", "value": "3fs"},
+                                    {"label": "4.0 fs HMR (experimental / unqualified \u2014 CSVR)", "value": "4fs"},
                                 ],
                                 value=pf_ts,
                             ),
@@ -3502,10 +3508,34 @@ def register_qabfe_callbacks(
         else:
             combined_script = "#!/bin/bash\n# Select a Q-ABFE target and stages to preview resubmission.\n"
 
-        cli_txt = (
-            f"qfep_resubmit --workflow qabfe --strategy {strat} --mode {exec_mode} "
-            f"--stages {','.join(chosen_legs) if chosen_legs else 'none'} --out {out_clean}"
+        cmd_parts = [
+            "qfep_resubmit",
+            "--workflow",
+            "qabfe",
+        ]
+        if proj_root:
+            cmd_parts.extend(["--project", shlex.quote(proj_root)])
+        cmd_parts.extend(
+            [
+                "--strategy",
+                shlex.quote(strat),
+                "--mode",
+                shlex.quote(exec_mode),
+                "--output",
+                shlex.quote(out_clean),
+            ]
         )
+        if chosen_legs:
+            cmd_parts.extend(["--stages", shlex.quote(",".join(chosen_legs))])
+        if target_names:
+            cmd_parts.extend(["--targets", shlex.quote(",".join(str(t) for t in target_names))])
+        if strat == "extend_reps" and reps_val:
+            cmd_parts.extend(["--extra-reps", str(int(reps_val))])
+        if strat == "extend_md" and step_mult is not None:
+            cmd_parts.extend(["--step-multiplier", f"{step_mult:g}"])
+        if walltime and str(walltime).strip():
+            cmd_parts.extend(["--walltime", shlex.quote(str(walltime).strip())])
+        cli_txt = " ".join(cmd_parts)
         files_txt = f"# Written to {out_clean}\n\n{combined_script}" if do_write else combined_script
         if do_write and job_runner is not None:
             try:

@@ -69,6 +69,26 @@ class TestRunQprep:
                     ff_name="AMBER14sb",
                 )
 
+    def test_run_qprep_raises_on_nonzero_exit(self, tmp_path):
+        """run_qprep should raise QprepError if subprocess exits non-zero even without ERROR text."""
+        from QligFEP.IO import QprepError, run_qprep
+
+        output_file = tmp_path / "qprep.out"
+        input_file = tmp_path / "qprep.inp"
+        input_file.write_text("test input")
+        output_file.write_text("Usage: qprep\n")
+
+        with patch("QligFEP.IO.subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=2)
+
+            with pytest.raises(QprepError, match="exited with status 2"):
+                run_qprep(
+                    qprep_path="/path/to/qprep",
+                    input_file=str(input_file),
+                    output_file=str(output_file),
+                    ff_name="AMBER14sb",
+                )
+
     def test_run_qprep_raises_on_atom_lib_missing(self, tmp_path):
         """run_qprep should raise QprepAtomLibMissingError on missing atom/lib errors."""
         from QligFEP.IO import QprepAtomLibMissingError, run_qprep

@@ -302,7 +302,7 @@ def test_bidirectional_neq_switching_completes(tmp_path, method, direction, scal
     stdout = _run_qdyn(tmp_path)
     rows = _parse_neq_steps(stdout)
     final_step, final_work, final_du, final_dlam = rows[-1]
-    assert final_step == 6
+    assert final_step == 5  # C4 suppresses redundant trailing dlambda=0 line at istep=nsteps (6) when output=1
     assert np.isfinite(final_work) and abs(final_work) > 0.0
     assert np.isfinite(final_du)
     if lam1 > lam2:

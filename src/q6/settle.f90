@@ -79,7 +79,7 @@ logical function settle_is_active()
 end function settle_is_active
 
 
-logical function settle_positions(x_old, x_new, failed_oxygen) result(success)
+logical function settle_positions(x_old, x_new, failed_oxygen, active_mask) result(success)
 !!-------------------------------------------------------------------------------
 !!  Apply SETTLE to all configured HOH molecules.
 !!
@@ -90,6 +90,7 @@ logical function settle_positions(x_old, x_new, failed_oxygen) result(success)
   real(8), intent(in) :: x_old(:)
   real(8), intent(inout) :: x_new(:)
   integer, intent(out), optional :: failed_oxygen
+  logical, intent(in), optional :: active_mask(:)
 
   integer :: water, atom_o, atom_h1, atom_h2
   integer :: coordinate_o, coordinate_h1, coordinate_h2
@@ -113,6 +114,9 @@ logical function settle_positions(x_old, x_new, failed_oxygen) result(success)
   if (.not. settle_is_active()) return
 
   do water = 1, size(oxygen_atoms)
+    if (present(active_mask)) then
+      if (.not. active_mask(water)) cycle
+    end if
     atom_o = oxygen_atoms(water)
     atom_h1 = atom_o + 1
     atom_h2 = atom_o + 2

@@ -167,6 +167,13 @@ def parse_arguments() -> argparse.Namespace:
         help="Target hydrogen mass (amu) for HMR (0.0 disables; e.g. 3.024 for 4fs).",
     )
     optional.add_argument(
+        "--hmr-qatoms",
+        dest="hmr_qatoms",
+        action="store_true",
+        default=False,
+        help="Apply HMR mass repartitioning to Q-atoms as well (disabled by default for alchemical stability).",
+    )
+    optional.add_argument(
         "--fast-nonbond",
         dest="fast_nonbond",
         choices=["on", "off"],
@@ -411,6 +418,8 @@ def _qresfep_options(args: argparse.Namespace) -> list[str]:
     hmr_mass = getattr(args, "hmr_mass", 0.0)
     if hmr_mass > 0.0:
         options += ["--hmr-mass", str(hmr_mass)]
+    if getattr(args, "hmr_qatoms", False):
+        options += ["--hmr-qatoms"]
     fast_nonbond = getattr(args, "fast_nonbond", None)
     if fast_nonbond is not None:
         options += ["--fast-nonbond", fast_nonbond]

@@ -188,7 +188,7 @@ def qprep_error_check(
 
 
 def run_qprep(
-    qprep_path: str,
+    qprep_path: Optional[str] = None,
     input_file: str = "qprep.inp",
     output_file: str = "qprep.out",
     ff_name: str = _DEFAULT_FF,
@@ -197,7 +197,7 @@ def run_qprep(
     """Run qprep and check for errors.
 
     Args:
-        qprep_path: Path to qprep executable.
+        qprep_path: Path or command to qprep executable (defaults to ``CONFIGS["QPREP"]``).
         input_file: Input file name (default: qprep.inp).
         output_file: Output file name for inspection (default: qprep.out).
         ff_name: Force field name for error messages.
@@ -209,11 +209,17 @@ def run_qprep(
         QprepError: On general qprep errors.
         QprepAtomLibMissingError: On atom/residue library mismatches.
     """
-    cmd = f"{qprep_path} {input_file} > {output_file}"
+    exe = str(qprep_path or CONFIGS["QPREP"]).strip()
+    if not exe:
+        raise QprepError("qprep executable path is empty")
+    tokens = shlex.split(exe)
+    cmd = f"{shlex.join(tokens)} {shlex.quote(str(input_file))} > {shlex.quote(str(output_file))}"
     result = subprocess.run(cmd, shell=True, text=True)
 
     # Always check for errors in output file
     qprep_error_check(Path(output_file), ff_name, allow_fractional_charge=allow_fractional_charge)
+    if result.returncode != 0:
+        raise QprepError(f"qprep command exited with status {result.returncode}: {cmd}")
 
     return result
 

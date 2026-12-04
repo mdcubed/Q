@@ -1,9 +1,12 @@
 """Interactive perturbation network map (Cytoscape + Plotly fallback) with MD³ styles."""
 
-import math
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from __future__ import annotations
 
-import plotly.graph_objects as go
+import math
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+if TYPE_CHECKING:
+    import plotly.graph_objects as go
 
 try:
     from QligFEP.analysis_qc import CONVERGENCE_STYLES
@@ -61,8 +64,10 @@ QFEP_GRAPH_CONFIG = {
 }
 
 
-def build_qfep_template() -> go.layout.Template:
+def build_qfep_template() -> "go.layout.Template":
     """The single ``qfep`` Plotly template: MD³ palette, Arial 12 px, #E5E9F0 grid, #4D5B78 axes, white plot."""
+    import plotly.graph_objects as go
+
     axis = {
         "gridcolor": QFEP_GRID_COLOR,
         "zerolinecolor": QFEP_GRID_COLOR,
@@ -113,7 +118,10 @@ def register_qfep_template(set_default: bool = True) -> str:
     return QFEP_TEMPLATE_NAME
 
 
-register_qfep_template(set_default=True)
+try:
+    register_qfep_template(set_default=True)
+except ImportError:
+    pass
 
 
 def format_signed_kcal(value: Optional[float], decimals: int = 2) -> str:
@@ -726,7 +734,7 @@ def build_graph_toolbar(
 def reset_network_figure(figure: Any, n_clicks: Optional[int] = 0) -> Any:
     """Reset a Plotly fallback map view by bumping ``layout.uirevision`` (discarding user zoom/pan)."""
     revision = "qfep-network-reset-{0}".format(int(n_clicks or 0))
-    if isinstance(figure, go.Figure):
+    if hasattr(figure, "update_layout"):
         figure.update_layout(uirevision=revision, xaxis={"autorange": False}, yaxis={"autorange": False})
         return figure
     fig = dict(figure or {})
@@ -760,6 +768,8 @@ def build_network_fallback_figure(
     ``uirevision`` is stamped on the layout so ``↺ Reset View`` (see :func:`reset_network_figure`)
     can discard user zoom/pan by changing it.
     """
+    import plotly.graph_objects as go
+
     setup = str(mode or "analyze").lower() == "setup"
     elements = build_cytoscape_elements(
         project_payload,

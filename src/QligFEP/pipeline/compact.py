@@ -13,6 +13,7 @@ from typing import Any
 _FEP_STAGE_DIR_RE = re.compile(r"^FEP\d+$")
 _NEQ_SWITCH_LOG_RE = re.compile(r"^neq_[01]_\d+\.log$")
 _ARCHIVE_NAME_RE = re.compile(r"^(?:eq_)?logs_rep\d+\.tar\.gz$")
+_NAN_TOKEN_RE = re.compile(r"\b(?:nan|NaN|NAN)\b")
 
 
 @dataclass
@@ -62,8 +63,21 @@ def _read_tail_text(path: Path, size: int = 32768) -> str:
         return ""
 
 
+def _log_text_completed_normally(text: str) -> bool:
+    """Return True if a Q6 log text completed normally without abort or NaN tokens."""
+    if not text or not text.strip():
+        return False
+    if "terminated abnormally" in text or "ABNORMAL" in text:
+        return False
+    if _NAN_TOKEN_RE.search(text):
+        return False
+    return "terminated normally" in text
+
+
 def _log_terminated_normally(path: Path) -> bool:
-    return "terminated normally" in _read_tail_text(path, 32768)
+    if not path.is_file() or path.stat().st_size == 0:
+        return False
+    return _log_text_completed_normally(_read_tail_text(path, 32768))
 
 
 def _archive_has_terminated_log(archive_path: Path) -> bool:
@@ -73,11 +87,72 @@ def _archive_has_terminated_log(archive_path: Path) -> bool:
                 if not member.isfile() or not member.name.endswith(".log"):
                     continue
                 fh = tf.extractfile(member)
-                if fh is not None and b"terminated normally" in fh.read():
+                if fh is not None and _log_text_completed_normally(fh.read().decode("utf-8", "replace")):
                     return True
     except (tarfile.TarError, OSError):
         return False
     return False
+
+
+def _energies_npz_valid(rep_dir: Path) -> bool:
+    """Return True if ``rep_dir/energies.npz`` exists, reads back cleanly, and has finite arrays."""
+    npz_path = rep_dir / "energies.npz"
+    if not npz_path.is_file() or npz_path.stat().st_size == 0:
+        return False
+    try:
+        import numpy as np
+
+        with np.load(npz_path, allow_pickle=False) as archive:
+            keys = set(archive.files)
+            if not keys:
+                return False
+            nk = np.asarray(archive["N_k"], dtype=int) if "N_k" in keys else None
+            if nk is not None and (nk.size == 0 or int(nk.sum()) <= 0):
+                return False
+            has_array_data = False
+            for k in ("EQtot", "energies", "U", "dH"):
+                if k in keys:
+                    arr = np.asarray(archive[k], dtype=float)
+                    if arr.size == 0:
+                        return False
+                    if k == "EQtot" and nk is not None and arr.ndim == 3 and arr.shape[0] == len(nk):
+                        for idx, nf in enumerate(nk):
+                            if int(nf) <= 0 or not np.all(np.isfinite(arr[idx, : int(nf), :])):
+                                return False
+                    elif not np.all(np.isfinite(arr)):
+                        return False
+                    has_array_data = True
+            win_keys = [k for k in keys if k.startswith("win_")]
+            if not has_array_data and win_keys:
+                for k in win_keys:
+                    arr = np.asarray(archive[k], dtype=float)
+                    if arr.size == 0 or not np.all(np.isfinite(arr)):
+                        return False
+                has_array_data = True
+            if not has_array_data:
+                return False
+            qfep_inp = rep_dir / "qfep.inp"
+            if qfep_inp.is_file() and "files" in keys:
+                from ..estimators import parse_qfep_inp
+
+                try:
+                    _, _, _, qfiles = parse_qfep_inp(qfep_inp)
+                except (OSError, ValueError, IndexError):
+                    qfiles = []
+                if qfiles and len(archive["files"]) < len(qfiles):
+                    return False
+            return True
+    except Exception:
+        return False
+
+
+def _has_verified_energy_archive(rep_dir: Path) -> bool:
+    """Return True only when ``energies.npz`` passes readback or non-empty ``*.fhe`` exists (C12)."""
+    if _energies_npz_valid(rep_dir):
+        return True
+    return any(p.is_file() and p.stat().st_size > 0 for p in rep_dir.glob("*.en.fhe")) or any(
+        p.is_file() and p.stat().st_size > 0 for p in rep_dir.glob("*.fhe")
+    )
 
 
 def _qfep_out_complete(qfep_out: Path) -> bool:
@@ -232,7 +307,7 @@ def _is_qabfe_neq_switch_complete(rep_dir: Path) -> tuple[bool, str]:
     elif sw_gz.is_file():
         try:
             with gzip.open(sw_gz, "rb") as fh:
-                if b"terminated normally" not in fh.read():
+                if not _log_text_completed_normally(fh.read().decode("utf-8", "replace")):
                     return False, "switch.log.gz did not terminate normally"
         except OSError:
             return False, "unreadable switch.log.gz"
@@ -339,7 +414,7 @@ def _compact_one_replicate(
 
         to_delete: list[Path] = []
         to_delete.extend(sorted(rep_dir.glob("*.dcd")))
-        if not keep_en:
+        if not keep_en and _has_verified_energy_archive(rep_dir):
             to_delete.extend(sorted(p for p in rep_dir.glob("*.en") if p.name.endswith(".en")))
         if include_re:
             to_delete.extend(sorted(rep_dir.glob("*.re")))
@@ -366,7 +441,7 @@ def _compact_one_replicate(
 
         to_delete = []
         to_delete.extend(sorted(rep_dir.glob("*.dcd")))
-        if not keep_en:
+        if not keep_en and _has_verified_energy_archive(rep_dir):
             to_delete.extend(sorted(p for p in rep_dir.glob("*.en") if p.name.endswith(".en")))
         if include_re:
             to_delete.extend(sorted(rep_dir.glob("*.re")))
@@ -392,7 +467,7 @@ def _compact_one_replicate(
             inodes_reclaimed += max(0, r_cnt - a_cnt)
 
         to_delete = []
-        if not keep_en:
+        if not keep_en and _has_verified_energy_archive(rep_dir):
             to_delete.extend(sorted(p for p in rep_dir.glob("*.en") if p.name.endswith(".en")))
         # Only prune intermediate eq[1-5].dcd; retain eq_prod.dcd / prod.dcd unless snapshots already exist & --include-re was given
         for dcd in sorted(rep_dir.glob("*.dcd")):
@@ -421,7 +496,7 @@ def _compact_one_replicate(
         # gzip replaces 1 file with 1 .gz file -> 0 net inode delta for switch.log
         to_delete = []
         to_delete.extend(sorted(rep_dir.glob("*.dcd")))
-        if not keep_en:
+        if not keep_en and _has_verified_energy_archive(rep_dir):
             to_delete.extend(sorted(p for p in rep_dir.glob("*.en") if p.name.endswith(".en")))
         if include_re:
             to_delete.extend(sorted(rep_dir.glob("*.re")))

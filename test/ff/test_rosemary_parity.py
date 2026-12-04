@@ -537,12 +537,37 @@ def test_off300rc1_registry_and_popc_charge_group_fix() -> None:
     assert abs(float(opts["scale_14"]) - 0.833333) < 1e-9
     assert abs(float(opts["coulomb_constant"]) - 332.0637) < 1e-6
 
-    # {POP} must NOT emit fractional-charge sub-group [charge_groups] from AMBER14sb.lib
+    # {POP} must define 3 integer-neutral [charge_groups] covering all 134 atoms (WP-P1)
     lib_txt = OFF300_LIB.read_text(encoding="utf-8")
     pop_start = lib_txt.index("{POP}")
     pop_end = lib_txt.index("{HOH}", pop_start)
     pop_block = lib_txt[pop_start:pop_end]
-    assert "[charge_groups]" not in pop_block
+    assert "[charge_groups]" in pop_block
+    pop_atoms: dict[str, float] = {}
+    pop_cgs: list[list[str]] = []
+    pop_sec: str | None = None
+    for raw in pop_block.splitlines():
+        s = raw.strip()
+        if not s or s.startswith("*") or s.startswith("!"):
+            continue
+        if s.startswith("["):
+            pop_sec = s.split("!", 1)[0].strip().lower()
+            continue
+        c = s.split("!", 1)[0].strip()
+        if not c:
+            continue
+        if pop_sec == "[atoms]":
+            parts = c.split()
+            pop_atoms[parts[1]] = float(parts[3])
+        elif pop_sec == "[charge_groups]":
+            pop_cgs.append(c.split())
+    assert len(pop_atoms) == 134
+    assert [len(g) for g in pop_cgs] == [44, 43, 47]
+    flat_pop_cg = [a for g in pop_cgs for a in g]
+    assert len(flat_pop_cg) == 134 and set(flat_pop_cg) == set(pop_atoms)
+    for g in pop_cgs:
+        g_sum = sum(pop_atoms[a] for a in g)
+        assert abs(g_sum - round(g_sum)) <= 1e-5
 
 
 # ---------------------------------------------------------------------------
@@ -1159,6 +1184,14 @@ def test_openff_rosemary_popc_16_lipid_patch_parity(tmp_path: Path | None = None
     tc = compare_topology(top, omm_chg)
     assert tc.passed, f"POP16 topology mismatch: {tc.details}"
     assert tc.max_abs_charge_diff <= 1e-6
+    from openff.units import unit as off_unit
+
+    elec_charges = np.zeros(134, dtype=float)
+    for top_key, q_val in ic["Electrostatics"].charges.items():
+        idx = top_key.atom_indices[0]
+        if idx < 134:
+            elec_charges[idx] = float(q_val.m_as(off_unit.elementary_charge))
+    assert float(np.max(np.abs(top.charges[:134] - elec_charges))) <= 0.0025
     _assert_ff03_energy_force_tolerances("POP16", q_energies, q_forces, omm_top, omm_chg)
 
 

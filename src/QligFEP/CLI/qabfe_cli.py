@@ -10,10 +10,34 @@ from typing import Any
 from ..forcefields.registry import default_forcefield, list_forcefields
 from ..logger import logger, setup_logger
 from ..pipeline.qabfe_batch import analyze_qabfe_batch, run_qabfe_batch
-from ..qabfe.analysis import analyze_abfe
+from ..qabfe.analysis import (
+    QABFEAnalysisContextError,
+    analyze_abfe,
+    enforce_neq_cycle_completeness,
+    resolve_qabfe_analysis_context,
+)
+from ..qabfe.charge_correction import parse_membrane_slab_override, resolve_apbs_bin
 from ..qabfe.neq import QNEQABFEConfig, QNEQABFESetup, analyze_neq_abfe
 from ..qabfe.setup import QABFEConfig, QABFESetup, _default_windows
 from ..settings.settings import CLUSTER_DICT
+
+
+def _parse_sphere_center(
+    center_args: list[float] | None,
+    sphere_center_str: str | None,
+) -> tuple[float, float, float] | None:
+    if center_args is not None and sphere_center_str is not None:
+        raise ValueError("Specify either --center X Y Z or --sphere-center x,y,z, not both")
+    if sphere_center_str is not None:
+        parts = [p.strip() for p in sphere_center_str.split(",") if p.strip()]
+        if len(parts) != 3:
+            raise ValueError(
+                f"Invalid --sphere-center {sphere_center_str!r}; expected comma-separated 'x,y,z'"
+            )
+        return (float(parts[0]), float(parts[1]), float(parts[2]))
+    if center_args is not None:
+        return (float(center_args[0]), float(center_args[1]), float(center_args[2]))
+    return None
 
 
 def _add_common_abfe_options(parser: argparse.ArgumentParser) -> None:
@@ -46,7 +70,12 @@ def _add_common_abfe_options(parser: argparse.ArgumentParser) -> None:
         default="all",
         help="Foreign-lambda targets written per equilibrium window: 'all' (MBAR+BAR, default) or 'adjacent' (k+/-1 BAR-only)",
     )
-    parser.add_argument("--sphere-radius", type=float, default=25.0, help="Spherical boundary radius in Angstrom")
+    parser.add_argument(
+        "--sphere-radius",
+        type=float,
+        default=None,
+        help="Spherical boundary radius in Angstrom (default: 25.0, or 28.0 when --membrane preset is active)",
+    )
     parser.add_argument(
         "--water-radius",
         type=float,
@@ -55,16 +84,78 @@ def _add_common_abfe_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--center", type=float, nargs=3, metavar=("X", "Y", "Z"), default=None)
     parser.add_argument(
-        "--membrane-slab",
-        type=float,
-        nargs=2,
-        metavar=("ZMIN", "ZMAX"),
+        "--sphere-center",
+        type=str,
         default=None,
-        help="Override membrane hydrocarbon slab Z bounds in Angstrom (ZMIN ZMAX)",
+        metavar="X,Y,Z",
+        help="Shared receptor-frame sphere center as comma-separated 'x,y,z' (recommended across congeneric series)",
+    )
+    parser.add_argument(
+        "--membrane",
+        nargs="?",
+        const="on",
+        default="off",
+        choices=["auto", "on", "off"],
+        help="Membrane ABFE preset (sphere_radius=28 A, co-ion clearance=7 A, vdw_complex_ns=0.5); pass --membrane or --membrane auto/on/off",
+    )
+    parser.add_argument(
+        "--membrane-slab",
+        type=str,
+        default=None,
+        metavar="Z_MIN,Z_MAX",
+        help="Explicit hydrophobic membrane core z-bounds 'z_min,z_max' in Angstrom (overrides auto-detection)",
+    )
+    parser.add_argument(
+        "--env-charge-mode",
+        choices=["none", "distributed"],
+        default="none",
+        help="Environment charge treatment in APBS coion_residual mode (default: none; optional: distributed)",
+    )
+    parser.add_argument(
+        "--neutralize-sphere",
+        choices=["off", "boundary_titrate", "counterions"],
+        default="off",
+        help="Neutralize interior non-ligand environment net charge in complex sphere",
+    )
+    parser.add_argument(
+        "--neutralize-protect-radius",
+        type=float,
+        default=16.0,
+        help="Minimum radius (A) from sphere center for boundary_titrate residue titration (default: 16.0)",
+    )
+    parser.add_argument(
+        "--coion-env-restraint-k",
+        type=float,
+        default=0.0,
+        help="Optional harmonic restraint force constant (kcal/mol/A^2) on mobile lipid headgroups/sidechains within 8 A of coion_xyz",
+    )
+    parser.add_argument(
+        "--hrex",
+        action="store_true",
+        default=False,
+        help="Enable file-based HREX on complex/3.vdw (shorthand for --hrex-stages complex/3.vdw)",
+    )
+    parser.add_argument(
+        "--hrex-stages",
+        nargs="+",
+        default=None,
+        help="Explicit stage keys to run with HREX (e.g. complex/3.vdw)",
+    )
+    parser.add_argument(
+        "--hrex-swap-ps",
+        type=float,
+        default=2.5,
+        help="HREX exchange interval in ps (default: 2.5)",
+    )
+    parser.add_argument(
+        "--hrex-workers",
+        type=int,
+        default=None,
+        help="Worker count passed to hrex_driver (--workers)",
     )
     parser.add_argument("-c", "--cluster", choices=sorted(CLUSTER_DICT.keys()), default="ILF")
     parser.add_argument("--q-bin", type=Path, default=None, help="Path to directory with qdyn/qdynp/qprep/qfep")
-    parser.add_argument("--apbs-bin", type=Path, default=Path("/projects/ilfgrid/apps/pymol/bin/apbs"))
+    parser.add_argument("--apbs-bin", type=Path, default=Path(resolve_apbs_bin()))
     parser.add_argument("-r", "--replicates", type=int, default=5)
     parser.add_argument("-T", "--temperature", type=float, default=298.15)
     parser.add_argument("--timestep", choices=["1fs", "2fs", "3fs", "4fs"], default="2fs")
@@ -76,9 +167,9 @@ def _add_common_abfe_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--hmr-qatoms",
-        choices=["on", "off"],
-        default="on",
-        help="Apply HMR to Q-atoms when --hmr-mass > 0 (default: on; use 'off' to exclude Q-atoms)",
+        action="store_true",
+        default=False,
+        help="Opt-in: apply HMR to perturbed Q-atoms as well (default: off to avoid water/2.vdw shift)",
     )
     parser.add_argument(
         "--fast-nonbond",
@@ -133,6 +224,12 @@ def _add_common_abfe_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--eq-steps", type=int, default=None, help="Steps per eq1..eq4 stage")
     parser.add_argument("--eq-final-steps", type=int, default=None, help="Steps for eq5 stage")
     parser.add_argument("--prod-steps", type=int, default=None, help="MD steps per equilibrium window (--protocol eq)")
+    parser.add_argument(
+        "--vdw-complex-ns",
+        type=float,
+        default=None,
+        help="Independent per-window duration in ns for complex/3.vdw (recommended >= 0.5-1.0 ns for POPC GPCRs)",
+    )
     parser.add_argument("--eq-prod-steps", type=int, default=None, help="End-state equilibrium steps (--protocol neq)")
     parser.add_argument("--n-restr-windows", type=int, default=None)
     parser.add_argument("--n-elec-windows", type=int, default=None)
@@ -155,6 +252,12 @@ def _add_batch_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--am1bcc", action="store_true", help="Use AM1-BCC instead of NAGL partial charges in OpenFF")
     parser.add_argument("--openff-ff", default="openff-2.3.0.offxml", help="OpenFF force field XML name")
     parser.add_argument("--nagl-model", default="openff-gnn-am1bcc-1.0.0.pt", help="OpenFF NAGL charge model name")
+    parser.add_argument(
+        "--per-ligand-center",
+        action="store_true",
+        default=False,
+        help="Disable shared batch centroid and center each ligand on its own COM (warns; not recommended for series)",
+    )
     parser.add_argument("--fail-fast", action="store_true", help="Abort batch immediately on the first ligand error")
     parser.add_argument("--json", action="store_true", help="Print JSON batch manifest summary")
 
@@ -199,7 +302,24 @@ def build_batch_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_hrex_stages(args: argparse.Namespace) -> tuple[str, ...]:
+    raw_stages = getattr(args, "hrex_stages", None)
+    if raw_stages:
+        out: list[str] = []
+        for item in raw_stages:
+            for tok in str(item).split(","):
+                tok_s = tok.strip()
+                if tok_s:
+                    out.append(tok_s)
+        return tuple(dict.fromkeys(out))
+    if getattr(args, "hrex", False):
+        return ("complex/3.vdw",)
+    return ()
+
+
 def _run_batch_from_args(args: argparse.Namespace, ligand_source: Path) -> dict[str, Any]:
+    resolved_center = _parse_sphere_center(args.center, getattr(args, "sphere_center", None))
+    resolved_slab = parse_membrane_slab_override(getattr(args, "membrane_slab", None))
     manifest = run_qabfe_batch(
         ligands=ligand_source,
         out_dir=args.out,
@@ -215,8 +335,17 @@ def _run_batch_from_args(args: argparse.Namespace, ligand_source: Path) -> dict[
         foreign_targets=args.foreign_targets,
         sphere_radius=args.sphere_radius,
         water_radius=args.water_radius,
-        center=tuple(args.center) if args.center is not None else None,
-        membrane_slab=tuple(args.membrane_slab) if args.membrane_slab is not None else None,
+        center=resolved_center,
+        per_ligand_center=bool(getattr(args, "per_ligand_center", False)),
+        membrane_slab=resolved_slab,
+        membrane_preset=getattr(args, "membrane", "off"),
+        env_charge_mode=getattr(args, "env_charge_mode", "none"),
+        neutralize_sphere=getattr(args, "neutralize_sphere", "off"),
+        neutralize_protect_radius_A=float(getattr(args, "neutralize_protect_radius", 16.0)),
+        coion_env_restraint_k=float(getattr(args, "coion_env_restraint_k", 0.0)),
+        hrex_stages=_resolve_hrex_stages(args),
+        hrex_swap_ps=float(getattr(args, "hrex_swap_ps", 2.5)),
+        hrex_workers=getattr(args, "hrex_workers", None),
         cluster=args.cluster,
         q_bin=args.q_bin,
         apbs_bin=args.apbs_bin,
@@ -224,7 +353,7 @@ def _run_batch_from_args(args: argparse.Namespace, ligand_source: Path) -> dict[
         temperature=args.temperature,
         timestep=args.timestep,
         hmr_mass=args.hmr_mass,
-        hmr_qatoms=(args.hmr_qatoms == "on"),
+        hmr_qatoms=bool(getattr(args, "hmr_qatoms", False)),
         fast_nonbond=args.fast_nonbond,
         nb_precision=args.nb_precision,
         thermostat=args.thermostat,
@@ -238,6 +367,7 @@ def _run_batch_from_args(args: argparse.Namespace, ligand_source: Path) -> dict[
         eq_steps=args.eq_steps,
         eq_final_steps=args.eq_final_steps,
         prod_steps=args.prod_steps,
+        vdw_complex_ns=getattr(args, "vdw_complex_ns", None),
         eq_prod_steps=args.eq_prod_steps,
         n_restr_windows=args.n_restr_windows,
         n_elec_windows=args.n_elec_windows,
@@ -270,9 +400,31 @@ def _run_batch_from_args(args: argparse.Namespace, ligand_source: Path) -> dict[
     return manifest
 
 
+def _normalize_negative_csv_argv(argv: list[str] | None) -> list[str] | None:
+    """Convert `['--membrane-slab', '-15.5,15.5']` into `['--membrane-slab=-15.5,15.5']`
+    (and likewise for `--sphere-center`) so argparse does not mistake negative CSV values for flags.
+    """
+    if argv is None:
+        import sys
+        raw = list(sys.argv[1:])
+    else:
+        raw = list(argv)
+    out: list[str] = []
+    i = 0
+    while i < len(raw):
+        tok = raw[i]
+        if tok in {"--membrane-slab", "--sphere-center"} and i + 1 < len(raw) and raw[i + 1].startswith("-"):
+            out.append(f"{tok}={raw[i + 1]}")
+            i += 2
+        else:
+            out.append(tok)
+            i += 1
+    return out
+
+
 def main_setup(argv: list[str] | None = None) -> None:
     parser = build_setup_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_normalize_negative_csv_argv(argv))
     setup_logger(level=args.log.upper())
 
     if args.sdf_batch is not None:
@@ -288,6 +440,9 @@ def main_setup(argv: list[str] | None = None) -> None:
     lig_sdf = args.ligand if args.ligand.suffix.lower() in {".sdf", ".mol"} else None
     lig_pdb = args.ligand_pdb or (args.ligand if args.ligand.suffix.lower() == ".pdb" else args.ligand.with_suffix(".pdb"))
 
+    resolved_center = _parse_sphere_center(args.center, getattr(args, "sphere_center", None))
+    resolved_slab = parse_membrane_slab_override(getattr(args, "membrane_slab", None))
+
     if args.protocol == "neq":
         neq_cfg = QNEQABFEConfig(
             ligand_sdf=lig_sdf,
@@ -302,9 +457,10 @@ def main_setup(argv: list[str] | None = None) -> None:
             forcefield=args.ff,
             charge_mode=args.charge_mode,
             softcore_method=args.softcore_method,
-            sphere_radius=args.sphere_radius,
-            center=tuple(args.center) if args.center is not None else None,
-            membrane_slab=tuple(args.membrane_slab) if args.membrane_slab is not None else None,
+            sphere_radius=args.sphere_radius if args.sphere_radius is not None else 25.0,
+            center=resolved_center,
+            membrane_slab=resolved_slab,
+            env_charge_mode=getattr(args, "env_charge_mode", "none"),
             cluster=args.cluster,
             q_bin=args.q_bin,
             apbs_bin=args.apbs_bin,
@@ -312,7 +468,7 @@ def main_setup(argv: list[str] | None = None) -> None:
             temperature=args.temperature,
             timestep=args.timestep,
             hmr_mass=args.hmr_mass,
-            hmr_qatoms=(args.hmr_qatoms == "on"),
+            hmr_qatoms=bool(getattr(args, "hmr_qatoms", False)),
             fast_nonbond=args.fast_nonbond,
             nb_precision=args.nb_precision,
             thermostat=getattr(args, "thermostat", None),
@@ -358,8 +514,16 @@ def main_setup(argv: list[str] | None = None) -> None:
         softcore_method=args.softcore_method,
         foreign_targets=args.foreign_targets,
         sphere_radius=args.sphere_radius,
-        center=tuple(args.center) if args.center is not None else None,
-        membrane_slab=tuple(args.membrane_slab) if args.membrane_slab is not None else None,
+        center=resolved_center,
+        membrane_slab=resolved_slab,
+        membrane_preset=getattr(args, "membrane", "off"),
+        env_charge_mode=getattr(args, "env_charge_mode", "none"),
+        neutralize_sphere=getattr(args, "neutralize_sphere", "off"),
+        neutralize_protect_radius_A=float(getattr(args, "neutralize_protect_radius", 16.0)),
+        coion_env_restraint_k=float(getattr(args, "coion_env_restraint_k", 0.0)),
+        hrex_stages=_resolve_hrex_stages(args),
+        hrex_swap_ps=float(getattr(args, "hrex_swap_ps", 2.5)),
+        hrex_workers=getattr(args, "hrex_workers", None),
         cluster=args.cluster,
         q_bin=args.q_bin,
         apbs_bin=args.apbs_bin,
@@ -367,7 +531,8 @@ def main_setup(argv: list[str] | None = None) -> None:
         temperature=args.temperature,
         timestep=args.timestep,
         hmr_mass=args.hmr_mass,
-        hmr_qatoms=(args.hmr_qatoms == "on"),
+        hmr_qatoms=bool(getattr(args, "hmr_qatoms", False)),
+        vdw_complex_ns=getattr(args, "vdw_complex_ns", None),
         fast_nonbond=args.fast_nonbond,
         nb_precision=args.nb_precision,
         thermostat=getattr(args, "thermostat", None),
@@ -406,7 +571,7 @@ def main_setup(argv: list[str] | None = None) -> None:
 
 def main_batch(argv: list[str] | None = None) -> None:
     parser = build_batch_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_normalize_negative_csv_argv(argv))
     setup_logger(level=args.log.upper())
     _run_batch_from_args(args, args.ligands)
 
@@ -424,8 +589,22 @@ def build_analyze_parser() -> argparse.ArgumentParser:
         default=None,
         help="Analyze a multi-ligand QABFE batch directory and write abfe_benchmark_summary.{csv,json}",
     )
-    parser.add_argument("--protocol", choices=["eq", "neq"], default=None, help="ABFE protocol: eq or neq")
-    parser.add_argument("-T", "--temperature", type=float, default=298.15)
+    parser.add_argument(
+        "--protocol",
+        choices=["eq", "neq"],
+        default=None,
+        help="ABFE protocol: eq or neq (default: from run_manifest.json / project tree; a conflicting value is an error)",
+    )
+    parser.add_argument(
+        "-T",
+        "--temperature",
+        type=float,
+        default=None,
+        help=(
+            "Analysis temperature in K (default: run_manifest.json temperature_K, else the single FEP1/<T> "
+            "folder, else 298.15). Must match the manifest when both are given."
+        ),
+    )
     parser.add_argument("--skip", type=int, default=0, help="Initial samples to discard per window (eq)")
     parser.add_argument("--stride", type=int, default=1, help="Sample stride (eq)")
     parser.add_argument("--n-boot", type=int, default=200, help="Bootstrap resamples (neq)")
@@ -486,25 +665,41 @@ def main_analyze(argv: list[str] | None = None) -> None:
     if args.project_dir is None:
         parser.error("project_dir is required unless --batch <dir> is provided")
 
-    protocol = args.protocol or "eq"
-    if protocol == "neq":
+    try:
+        ctx = resolve_qabfe_analysis_context(args.project_dir, protocol=args.protocol, temperature=args.temperature)
+    except QABFEAnalysisContextError as exc:
+        parser.error(str(exc))
+    if ctx["protocol"] == "neq":
         res = analyze_neq_abfe(
             args.project_dir,
-            temperature=args.temperature,
+            temperature=ctx["temperature_K"],
             n_boot=args.n_boot,
             output_dir=args.output_dir,
             symmetry_correction=args.symmetry_correction,
             ligand_sigma=args.ligand_sigma,
         )
+        res = enforce_neq_cycle_completeness(
+            res,
+            ctx,
+            output_dir=args.output_dir if args.output_dir is not None else args.project_dir,
+        )
     else:
-        res = analyze_abfe(
-            args.project_dir,
-            temperature=args.temperature,
-            skip=args.skip,
-            stride=args.stride,
-            output_dir=args.output_dir,
-            symmetry_correction=args.symmetry_correction,
-            ligand_sigma=args.ligand_sigma,
+        try:
+            res = analyze_abfe(
+                args.project_dir,
+                temperature=ctx["temperature_K"],
+                skip=args.skip,
+                stride=args.stride,
+                output_dir=args.output_dir,
+                symmetry_correction=args.symmetry_correction,
+                ligand_sigma=args.ligand_sigma,
+            )
+        except QABFEAnalysisContextError as exc:
+            parser.error(str(exc))
+    if res.get("status") == "incomplete":
+        logger.warning(
+            "QABFE cycle is incomplete; no final free energy was published "
+            f"(missing/incomplete: {', '.join(sorted(res.get('incomplete_stages') or {}) or res.get('missing_legs') or [])})"
         )
     if args.json:
         print(json.dumps(res, indent=2))

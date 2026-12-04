@@ -19,10 +19,14 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import importlib
 import os
 import re
 import sys
 from pathlib import Path
+from typing import Sequence
+
+import numpy as np
 
 os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
 
@@ -118,22 +122,27 @@ def _parse_opc3_prm_sections(opc3_prm_path: Path) -> dict[str, list[str]]:
     return sections
 
 
+def _module_version(module_name: str) -> str:
+    """Return ``module.__version__`` or ``'unknown'`` when running offline without OpenFF."""
+    try:
+        mod = importlib.import_module(module_name)
+    except ImportError:
+        return "unknown"
+    return str(getattr(mod, "__version__", "unknown"))
+
+
 def _provenance_details(
     offxml_name: str,
     offxml_sha256: str,
     typed_lib: RosemaryTypedLibrary,
 ) -> dict[str, object]:
-    import openff.interchange as _off_ic
-    import openff.nagl as _off_nagl
-    import openff.toolkit as _off_tk
-
     rep = typed_lib.report
     return {
         "ForceField": offxml_name,
         "OFFXML_SHA256": offxml_sha256,
-        "Toolkit": getattr(_off_tk, "__version__", "unknown"),
-        "Interchange": getattr(_off_ic, "__version__", "unknown"),
-        "NAGL": getattr(_off_nagl, "__version__", "unknown"),
+        "Toolkit": _module_version("openff.toolkit"),
+        "Interchange": _module_version("openff.interchange"),
+        "NAGL": _module_version("openff.nagl"),
         "NAGL_Model": DEFAULT_NAGL_MODEL,
         "TypedSummary": (
             f"{rep.final_classes} atom_types, {rep.bond_types} bonds, "
@@ -141,6 +150,58 @@ def _provenance_details(
             f"{rep.improper_types} impropers"
         ),
     }
+
+
+def _round_charge_groups_preserving_sum(
+    resname: str,
+    atom_names: Sequence[str],
+    charges: Sequence[float],
+    charge_groups: Sequence[Sequence[str]],
+    *,
+    decimals: int = 6,
+) -> np.ndarray:
+    """Validate 100% atom coverage and per-group integer neutrality, rounding each group cleanly."""
+    expected_atoms = set(atom_names)
+    seen_atoms: set[str] = set()
+    for idx, grp in enumerate(charge_groups):
+        if not grp:
+            raise RuntimeError(f"Residue {resname!r} charge group {idx} is empty")
+        for aname in grp:
+            if aname not in expected_atoms:
+                raise RuntimeError(
+                    f"Residue {resname!r} charge group {idx} references unknown atom {aname!r}"
+                )
+            if aname in seen_atoms:
+                raise RuntimeError(
+                    f"Residue {resname!r} duplicates atom {aname!r} across [charge_groups]"
+                )
+            seen_atoms.add(aname)
+    if seen_atoms != expected_atoms:
+        missing = sorted(expected_atoms - seen_atoms)
+        raise RuntimeError(
+            f"Residue {resname!r} [charge_groups] omit {len(missing)} atom(s): {missing[:10]}"
+        )
+
+    q_by_atom = dict(zip(atom_names, (float(q) for q in charges)))
+    rounded_by_atom: dict[str, float] = {}
+    for idx, grp in enumerate(charge_groups):
+        grp_vals = np.array([q_by_atom[a] for a in grp], dtype=float)
+        grp_sum = float(grp_vals.sum())
+        grp_target = round(grp_sum)
+        if abs(grp_sum - grp_target) > 1e-5:
+            raise RuntimeError(
+                f"Residue {resname!r} charge group {idx} sum {grp_sum:+.6f} e differs from "
+                f"integer {grp_target} by {abs(grp_sum - grp_target):.6e} > 1e-5 e"
+            )
+        grp_rounded = round_charges_preserving_sum(grp_vals, decimals=decimals)
+        if abs(float(grp_rounded.sum()) - grp_target) > 1e-5:
+            raise RuntimeError(
+                f"Residue {resname!r} rounded charge group {idx} sum "
+                f"{float(grp_rounded.sum()):+.6f} e differs from integer {grp_target}"
+            )
+        for aname, q_val in zip(grp, grp_rounded):
+            rounded_by_atom[aname] = float(q_val)
+    return np.array([rounded_by_atom[a] for a in atom_names], dtype=float)
 
 
 def render_off300rc1_lib(
@@ -166,12 +227,27 @@ def render_off300rc1_lib(
     for resname, tmpl in templates.items():
         defn = tmpl.definition
         types = typed_lib.residue_atom_types[resname]
-        rounded_q = round_charges_preserving_sum(list(tmpl.charges), decimals=6)
+        if len(defn.atom_names) > 40 and not defn.charge_groups:
+            raise RuntimeError(
+                f"Residue {resname!r} has {len(defn.atom_names)} atoms (>40) without [charge_groups]"
+            )
+        if defn.charge_groups:
+            rounded_q = _round_charge_groups_preserving_sum(
+                resname, defn.atom_names, tmpl.charges, defn.charge_groups
+            )
+        else:
+            rounded_q = round_charges_preserving_sum(list(tmpl.charges), decimals=6)
         net_q_str = _fmt_charge(float(rounded_q.sum()), decimals=6)
         flag_note = " [RESIDUAL>0.05]" if tmpl.flagged else ""
+        cg_note = ""
+        if tmpl.max_cg_clamp > 0.0 or tmpl.max_cg_residual > 0.0:
+            cg_note = (
+                f"; max_cg_clamp_e: {tmpl.max_cg_clamp:.6f}"
+                f"; max_cg_group_residual_e: {tmpl.max_cg_residual:.6f}"
+            )
 
         lines: list[str] = [
-            f"{{{resname}}} ! charge: {net_q_str}; raw_nagl_residual: {tmpl.residual:+.6f}{flag_note}"
+            f"{{{resname}}} ! charge: {net_q_str}; raw_nagl_residual: {tmpl.residual:+.6f}{flag_note}{cg_note}"
         ]
         lines.append("    [atoms]")
         for idx, (aname, atype, q) in enumerate(zip(defn.atom_names, types, rounded_q), start=1):
@@ -189,14 +265,9 @@ def render_off300rc1_lib(
                 lines.append(f"        {a_i:<6s}{a_j:<6s}{a_k:<6s}{a_l}")
 
         if defn.charge_groups:
-            q_by_atom = dict(zip(defn.atom_names, rounded_q))
-            if all(
-                abs(sum(q_by_atom[a] for a in grp) - round(sum(q_by_atom[a] for a in grp))) <= 1e-4
-                for grp in defn.charge_groups
-            ):
-                lines.append("    [charge_groups]")
-                for grp in defn.charge_groups:
-                    lines.append("        " + " ".join(grp))
+            lines.append("    [charge_groups]")
+            for grp in defn.charge_groups:
+                lines.append("        " + " ".join(grp))
 
         if defn.head_atom is not None or defn.tail_atom is not None or resname == "POP":
             lines.append("    [connections]")

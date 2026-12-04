@@ -32,8 +32,9 @@ module md
   use cell_list
   use boresch
   use neq_abfe
+  use gcmc
   use boundary_corrections, only: born_coefficient, born_self_energy
-  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_value, ieee_quiet_nan
 
   implicit none
 
@@ -85,11 +86,13 @@ module md
 
   !variables used for constant pressure algorithm
   logical                   :: constant_pressure = .false.
+  character(len=20)         :: pressure_coupling = 'isotropic'
   integer                   :: volume_try, volume_acc
   real(8)                   :: pressure, max_vol_displ
   integer                   :: pressure_seed
   real(8), allocatable      :: mol_mass(:)
   real(8), allocatable      :: mass(:)
+  logical                   :: force_nb_rebuild = .false.
 
   !variables used when user change boxsize in inputfile
   logical                   :: control_box
@@ -102,7 +105,7 @@ module md
   integer                   :: nsteps, istep
   integer                   :: iseed
   logical                   :: restart
-  real(8)                   :: dt, Temp0, Tmaxw, tau_T
+  real(8)                   :: dt, stepsize_fs = 0.0_8, Temp0, Tmaxw, tau_T
   logical                   :: constrain_solvent, constrain_solute
   logical                   :: constrain_hydrogens
   logical                   :: separate_scaling
@@ -112,6 +115,9 @@ module md
   !                          canonical sampling through velocity rescaling.
   character(len=16)         :: thermostat = 'berendsen'
   integer                   :: csvr_seed = 1
+  logical                   :: csvr_seed_explicit = .false.
+  character(len=8), parameter, private :: CSVR_RESTART_MAGIC = 'Q_CSVR_1'
+  integer, parameter, private          :: CSVR_RESTART_VERSION = 1
   ! Dedicated deterministic PRNG state for CSVR (L'Ecuyer MRG32k3a + Box-Muller cache).
   real(8), private          :: csvr_s10 = 12345.0_8, csvr_s11 = 12345.0_8, csvr_s12 = 12345.0_8
   real(8), private          :: csvr_s20 = 12345.0_8, csvr_s21 = 12345.0_8, csvr_s22 = 12345.0_8
@@ -120,12 +126,9 @@ module md
   ! Thermostat treatment of restrained atoms outside the simulation sphere
   ! (excl(i), spherical boundary only). Excluded atoms are integrated under
   ! their positional restraints but do not contribute to Tfree:
-  !   'separate' (default for stepsize <= 2.0 fs or PBC): own Berendsen bath,
-  !                         coupled to their own temperature with Temp0, tau_T
-  !   'none'     (default for spherical boundary with stepsize > 2.0 fs):
-  !                         excluded atoms are not velocity-scaled at all,
-  !                         preventing 1-step-lagged Berendsen parametric
-  !                         resonance on non-collisional excluded modes
+  !   'separate' (default): own Berendsen/CSVR bath, coupled to their own
+  !                         temperature with Temp0, tau_T
+  !   'none':               excluded atoms are not velocity-scaled at all
   !   'legacy':   pre-fix behaviour, scaled by the factor computed from the
   !               free (active) atoms only. Retained to reproduce older runs;
   !               can pump energy into the excluded region (issue #131).
@@ -229,7 +232,8 @@ module md
 
 
   ! constants & default values
-  integer, parameter        :: itdis_update            = 100
+  integer, parameter        :: itdis_update_default    = 100
+  integer                   :: itdis_update            = itdis_update_default
   real, parameter           :: wpolr_layer             = 3.0001
   real, parameter           :: drout                   = 0.5
   real(8), parameter        :: tau_T_default           = 10.
@@ -337,6 +341,8 @@ module md
   ! comes from the .inp [lambda_scaling] section (absent => plain MD)
   logical                   :: equilibrium_simulation = .true.
   character(len=200)        :: scaling_parameter   ! lambda schedule, e.g. 'sigmoidal'
+  character(len=32)         :: neq_work_convention = 'exact_discrete'
+  logical                   :: neq_exact_discrete_eval = .false.
   real(8)                   :: L_sigmoid           ! sigmoid steepness
   real(8)                   :: dlambda = 0.0_8     ! lambda step of the work integral
   real(8)                   :: dU_dlambda = 0.0_8
@@ -528,6 +534,7 @@ module md
   end type shake_mol_type
 
   integer                           :: shake_constraints, shake_molecules
+  integer                           :: shake_solvent_constraints = 0
   integer                           :: settle_constraints = 0
   integer                           :: lincs_constraints = 0
   integer                           :: lincs_solute_constraints = 0
@@ -574,6 +581,12 @@ module md
   integer                   :: Ndegf_solute,Ndegfree_solute
   integer                   :: Ndegf_solvent,Ndegfree_solvent
   logical                   :: detail_temps  !controls whether or not solute and solvent temps are printed separately (true if solute and solvent degrees of freedom are both not zero)
+  logical                   :: group_temperatures = .false.
+  integer(1), allocatable   :: group_temp_id(:)
+  real(8)                   :: group_temp_ndof(5) = 0.0_8
+  real(8)                   :: group_temp_vals(5) = 0.0_8
+  real(8)                   :: group_temp_sum(5) = 0.0_8
+  integer                   :: group_temp_count = 0
 !-------------------------------------------------------------------------------
 !       END OF SHARED VARIABLES
 !-------------------------------------------------------------------------------
@@ -792,7 +805,9 @@ subroutine md_deallocate
   deallocate (d, stat=alloc_status)
   deallocate (winv, stat=alloc_status)
   call hmr_cleanup()
+  call gcmc_shutdown()
   deallocate (iqatom, stat=alloc_status)
+  if (allocated(group_temp_id)) deallocate(group_temp_id, stat=alloc_status)
 
   ! nonbond lists
   deallocate(nbpp, nbpw, nbww, nbqq, nbqp, nbqw, qconn, stat=alloc_status)
@@ -1083,6 +1098,9 @@ real(8) function angle(istart, iend)
     i  = ang(ia)%i
     j  = ang(ia)%j
     k  = ang(ia)%k
+    if (gcmc_enabled .and. i > nat_solute) then
+      if (.not. gcmc_atom_active(i)) cycle
+    end if
     ic = ang(ia)%cod
     ! calculate rji and rjk
     i3=i*3-3
@@ -1168,6 +1186,9 @@ real(8) function urey_bradley(istart, iend)
     i  = ang(ia)%i
     j  = ang(ia)%j
     k  = ang(ia)%k
+    if (gcmc_enabled .and. i > nat_solute) then
+      if (.not. gcmc_atom_active(i)) cycle
+    end if
     ic = ang(ia)%cod
     ! calculate rji and rjk
     i3=i*3-3
@@ -1214,6 +1235,9 @@ real(8) function bond(istart, iend)
 
     i  = bnd(ib)%i
     j  = bnd(ib)%j
+    if (gcmc_enabled .and. i > nat_solute) then
+      if (.not. gcmc_atom_active(i)) cycle
+    end if
     ic = bnd(ib)%cod
     ! calculate rij
     i3=i*3-3
@@ -1575,6 +1599,20 @@ subroutine distribute_nonbonds
         n_bonded = nbonds + nangles + ntors + nimps
         n_nonbonded = totnbpp + totnbpw + totnbww + totnbqw + totnbqp
 
+        if (n_nonbonded <= 0) then
+          do inode = 0, numnodes - 1
+            node_assignment(inode)%pp%start = (inode * ncgp_solute) / numnodes + 1
+            node_assignment(inode)%pp%end   = ((inode + 1) * ncgp_solute) / numnodes
+            node_assignment(inode)%pw%start = node_assignment(inode)%pp%start
+            node_assignment(inode)%pw%end   = node_assignment(inode)%pp%end
+            node_assignment(inode)%qp%start = node_assignment(inode)%pp%start
+            node_assignment(inode)%qp%end   = node_assignment(inode)%pp%end
+            node_assignment(inode)%ww%start = (inode * nwat) / numnodes + 1
+            node_assignment(inode)%ww%end   = ((inode + 1) * nwat) / numnodes
+            node_assignment(inode)%qw%start = node_assignment(inode)%ww%start
+            node_assignment(inode)%qw%end   = node_assignment(inode)%ww%end
+          end do
+        else
         ! Compare to determine how many nonbonded master should get
         ! A bonded is faster, so this favours an early completion for master
         master_assign =  n_nonbonded/numnodes - n_bonded * numnodes
@@ -1707,6 +1745,7 @@ subroutine distribute_nonbonds
         end do
         node_assignment(numnodes-1)%qw%start=icgp+1
         node_assignment(numnodes-1)%qw%end=nwat
+        end if ! n_nonbonded <= 0
 
 #endif
       end if    !if (numnodes .eq. 1)
@@ -2583,8 +2622,12 @@ subroutine init_nodes
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast lrf_mts')
   call MPI_Bcast(equilibrium_simulation, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast equilibrium_simulation')
+  call MPI_Bcast(neq_work_convention, len(neq_work_convention), MPI_CHARACTER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast neq_work_convention')
   call MPI_Bcast(hmr_qatoms, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast hmr_qatoms')
+  call MPI_Bcast(group_temperatures, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast group_temperatures')
   call MPI_Bcast(lincs_order, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast lincs_order')
   call MPI_Bcast(lincs_iter, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
@@ -2593,6 +2636,30 @@ subroutine init_nodes
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast lincs_max_iter')
   call MPI_Bcast(lincs_tol, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast lincs_tol')
+  call MPI_Bcast(itdis_update, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast itdis_update')
+  call MPI_Bcast(thermostat, len(thermostat), MPI_CHARACTER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast thermostat')
+  call MPI_Bcast(csvr_seed, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast csvr_seed')
+  call MPI_Bcast(csvr_seed_explicit, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast csvr_seed_explicit')
+  call MPI_Bcast(csvr_s10, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast csvr_s10')
+  call MPI_Bcast(csvr_s11, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast csvr_s11')
+  call MPI_Bcast(csvr_s12, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast csvr_s12')
+  call MPI_Bcast(csvr_s20, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast csvr_s20')
+  call MPI_Bcast(csvr_s21, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast csvr_s21')
+  call MPI_Bcast(csvr_s22, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast csvr_s22')
+  call MPI_Bcast(csvr_has_spare, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast csvr_has_spare')
+  call MPI_Bcast(csvr_spare, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast csvr_spare')
 
   ! water parameters: crg_ow, crg_hw (used by nonbond_ww)
   call MPI_Bcast(crg_ow, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
@@ -2625,6 +2692,8 @@ subroutine init_nodes
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast qswitch')
   call MPI_Bcast(constant_pressure, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast constant_pressure')
+  call MPI_Bcast(pressure_coupling, 20, MPI_CHARACTER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast pressure_coupling')
   call MPI_Bcast(ivolume_cycle, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast ivolume_cycle')
   call MPI_Bcast(rigid_box_center, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
@@ -2637,6 +2706,27 @@ subroutine init_nodes
   ! xpcent            from TOPO, needed for listgeneration
   call MPI_Bcast(xpcent, 3, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast xpcent')
+
+  ! Active-site GCMC state
+  call MPI_Bcast(gcmc_enabled, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast gcmc_enabled')
+  call MPI_Bcast(gcmc_cycle_interval, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast gcmc_cycle_interval')
+  call MPI_Bcast(gcmc_trials_per_cycle, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast gcmc_trials_per_cycle')
+  call MPI_Bcast(gcmc_n_ghost, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast gcmc_n_ghost')
+  call MPI_Bcast(gcmc_ghost_start, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast gcmc_ghost_start')
+  if (nodeid .ne. 0) then
+    if (allocated(gcmc_active)) deallocate(gcmc_active)
+    if (allocated(gcmc_is_ghost)) deallocate(gcmc_is_ghost)
+    allocate(gcmc_active(max(1, nwat)), gcmc_is_ghost(max(1, nwat)))
+  end if
+  call MPI_Bcast(gcmc_active, max(1, nwat), MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast gcmc_active')
+  call MPI_Bcast(gcmc_is_ghost, max(1, nwat), MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast gcmc_is_ghost')
 
   !** Martin Nervall-> Needed if SHAKE is to be parallelized
   ! shake/temperature parameters
@@ -2981,6 +3071,8 @@ subroutine init_nodes
     !Broadcast softcore_method and nonlinear softcore scalar parameters
     call MPI_Bcast(softcore_method, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
     if (ierr .ne. 0) call die('init_nodes/MPI_Bcast softcore_method')
+    call MPI_Bcast(softcore_qsolute_atom_type, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+    if (ierr .ne. 0) call die('init_nodes/MPI_Bcast softcore_qsolute_atom_type')
     if (lambda_dependent_softcore()) then
       call MPI_Bcast(beutler_alpha_lj, 1, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
       if(ierr /= 0) call die('init_nodes/MPI_Bcast beutler_alpha_lj')
@@ -3227,6 +3319,7 @@ subroutine init_shake
 
   !total number of constraints
   shake_constraints = sum(shake_mol(1:shake_molecules)%nconstraints)
+  shake_solvent_constraints = shake_constraints - solute_shake_constraints
   write(*,100) shake_constraints
   write(*,101) shake_molecules
 100 format(/,'Number of shake constraints             = ',i10)
@@ -3284,6 +3377,7 @@ subroutine init_constraints
   integer :: failed_lincs_constraint
   logical :: initialized_lincs
   character(len=256) :: message
+  integer :: gcmc_dof_w
 
   settle_constraints = 0
   lincs_constraints = 0
@@ -3330,7 +3424,20 @@ subroutine init_constraints
                      nint(lincs_excluded_solvent_constraints+settle_excluded_constraints)
   Ndegf_solute = Ndegf - Ndegf_solvent
   Ndegfree_solute = Ndegfree - Ndegfree_solvent
-  if (Ndegfree_solvent <= 0 .or. Ndegfree_solute <= 0) then
+  if (gcmc_enabled) then
+    if (settle_is_active()) then
+      gcmc_dof_w = 6
+    else if (solvent_constraint_algorithm == CONSTRAINT_LINCS .and. lincs_solvent_constraints > 0 .and. nwat > 0) then
+      gcmc_dof_w = 9 - lincs_solvent_constraints / nwat
+    else if (solvent_constraint_algorithm == CONSTRAINT_SHAKE .and. shake_solvent_constraints > 0 .and. nwat > 0) then
+      gcmc_dof_w = 9 - shake_solvent_constraints / nwat
+    else
+      gcmc_dof_w = 9
+    end if
+    call gcmc_set_dof_baselines(Ndegf, Ndegfree, Ndegf_solvent, Ndegfree_solvent, gcmc_dof_w)
+    call gcmc_update_dofs(nwat, Ndegf, Ndegfree, Ndegf_solvent, Ndegfree_solvent)
+  end if
+  if (.not. gcmc_enabled .and. (Ndegfree_solvent <= 0 .or. Ndegfree_solute <= 0)) then
     detail_temps = .false.
     separate_scaling = .false.
   end if
@@ -3588,14 +3695,18 @@ subroutine apply_constraints(x_reference, x_candidate, shake_iterations, skip_li
                                 failed_lincs_constraint, lincs_error, message)
       call die(trim(message))
     end if
-    if (lincs_error > max(1.0d-4, lincs_tol)) then
+    if (lincs_error > 1.0d-4) then
       write(message,'(a,es12.4)') 'LINCS maximum relative constraint error = ', &
                                   lincs_error
       call die(trim(message))
     end if
   end if
   if (settle_is_active()) then
-    settled = settle_positions(x_reference, x_candidate, failed_oxygen)
+    if (gcmc_enabled) then
+      settled = settle_positions(x_reference, x_candidate, failed_oxygen, gcmc_active)
+    else
+      settled = settle_positions(x_reference, x_candidate, failed_oxygen)
+    end if
     if (.not. settled) then
       write(message,'(a,i0)') 'SETTLE failed for HOH oxygen atom ', failed_oxygen
       call die(trim(message))
@@ -3642,7 +3753,7 @@ subroutine apply_dynamics_constraints(iterations)
       end if
       call die(trim(message))
     end if
-    if (error > max(1.0d-4, lincs_tol)) then
+    if (error > 1.0d-4) then
       write(message,'(a,es12.4)') 'MPI LINCS maximum relative constraint error = ', error
       call die(trim(message))
     end if
@@ -3781,6 +3892,20 @@ logical function initialize()
 9       format ('Pressure = ',f10.3,'  bar')
         !convert pressure to strange internal unit
         pressure = pressure * 1.43836e-5
+        if (.not. prm_get_string_by_key('pressure_coupling', pressure_coupling, 'isotropic')) then
+          write(*,'(a)') '>>> Error: invalid pressure_coupling in [PBC]'
+          initialize = .false.
+        else
+          call locase(pressure_coupling)
+          select case (trim(pressure_coupling))
+          case ('isotropic', 'semiisotropic', 'anisotropic')
+            write(*,'(a,a)') 'Pressure coupling = ', trim(pressure_coupling)
+          case default
+            write(*,'(a,a)') '>>> Error: pressure_coupling must be isotropic, semiisotropic, or anisotropic, got: ', &
+              trim(pressure_coupling)
+            initialize = .false.
+          end select
+        end if
       else
         write(*,'(a)') 'NVT-ensemble'
         if( prm_get_line_by_key('control_box', instring) ) then
@@ -3830,6 +3955,22 @@ logical function initialize()
         L_sigmoid = 8.0_8
         write(*,'(a)') 'No L_sigmoid provided, using default steepness (8.0)'
       end if
+      if (.not. prm_get_string_by_key('neq_work_convention', neq_work_convention)) then
+        neq_work_convention = 'EXACT_DISCRETE'
+      else
+        call upcase(neq_work_convention)
+      end if
+      select case (trim(adjustl(neq_work_convention)))
+      case ('EXACT_DISCRETE')
+        neq_work_convention = 'exact_discrete'
+        write(*,'(a)') 'NEQ work convention = exact_discrete (U(x_n, lam_{n+1}) - U(x_n, lam_n))'
+      case ('Q_LEGACY')
+        neq_work_convention = 'q_legacy'
+        write(*,'(a)') 'NEQ work convention = q_legacy (dU/dlambda * dlambda)'
+      case default
+        write(*,'(a,a)') '>>> ERROR: unknown [lambda_scaling] neq_work_convention: ', trim(adjustl(neq_work_convention))
+        initialize = .false.
+      end select
     end if !section lambda_scaling
 
     ! Optional [neq_abfe] section selects multi-channel NEQ-TI switching.
@@ -3838,6 +3979,9 @@ logical function initialize()
       write(*,'(a)') '>>> ERROR: [neq_abfe] and [lambda_scaling] are mutually exclusive'
       initialize = .false.
     end if
+
+    ! Optional [GCMC] section configures active-site GCMC water insertion/deletion.
+    call parse_gcmc_section(infilename, initialize)
 
 
     if(.not. prm_open_section('md')) then
@@ -3868,6 +4012,7 @@ logical function initialize()
 11  format ('Stepsize (fs)       =',f10.3)
 
     ! convert to internal time units once and for all.
+    stepsize_fs = stepsize
     dt=0.020462*stepsize
 
     ! --- Temperature etc.
@@ -3913,11 +4058,7 @@ logical function initialize()
 
     has_excluded_thermostat = prm_get_string_by_key('excluded_thermostat', excluded_thermostat)
     if (.not. has_excluded_thermostat) then
-      if (trim(thermostat) == 'berendsen' .and. .not. box .and. stepsize > 2.0_8) then
-        excluded_thermostat = 'none'
-      else
-        excluded_thermostat = 'separate'
-      end if
+      excluded_thermostat = 'separate'
     end if
     call locase(excluded_thermostat)
     select case (trim(excluded_thermostat))
@@ -3930,14 +4071,7 @@ logical function initialize()
         write(*,'(a)') '             excluded_thermostat none.'
       end if
     case ('none')
-      if (.not. has_excluded_thermostat .and. trim(thermostat) == 'berendsen' .and. &
-          .not. box .and. stepsize > 2.0_8) then
-        write(*,'(a)') 'Excluded atoms are not coupled to a heat bath (default for stepsize > 2.0 fs'
-        write(*,'(a)') '             to avoid Berendsen parametric resonance on non-collisional excluded'
-        write(*,'(a)') '             modes; set excluded_thermostat separate explicitly to override).'
-      else
-        write(*,'(a)') 'Excluded atoms are not coupled to a heat bath.'
-      end if
+      write(*,'(a)') 'Excluded atoms are not coupled to a heat bath.'
     case ('legacy')
       write(*,'(a)') '>>> WARNING: excluded_thermostat legacy scales excluded atoms with the'
       write(*,'(a)') '             free-atom bath factor; this can overheat excluded atoms.'
@@ -3998,7 +4132,20 @@ logical function initialize()
       end if
     end if
 
-    yes = prm_get_integer_by_key('random_seed', iseed, 1)
+    if (prm_get_line_by_key('group_temperatures', instring)) then
+      if (.not. prm_get_logical_by_key('group_temperatures', group_temperatures)) then
+        write(*,'(a)') '>>> ERROR: group_temperatures must be on or off.'
+        initialize = .false.
+      end if
+    else
+      group_temperatures = .false.
+    end if
+    if (group_temperatures) then
+      write(*,'(a)') 'Group temperatures  = on'
+    end if
+
+    csvr_seed_explicit = prm_get_integer_by_key('random_seed', iseed)
+    if (.not. csvr_seed_explicit) iseed = 1
     csvr_seed = iseed
     if(.not. prm_get_real8_by_key('initial_temperature', Tmaxw)) then
       iseed = 0 !set iseed = 0 if no initial temp
@@ -4347,6 +4494,7 @@ logical function initialize()
         wpol_restr = wpol_restr_default
         wpol_born = wpol_restr_default
         fkwpol = -1
+        itdis_update = itdis_update_default
       else
         if(prm_get_real8_by_key('radius', rwat_in)) then
           write(*,'(a,f8.2)') 'Target solvent radius =',rwat_in
@@ -4378,6 +4526,17 @@ logical function initialize()
           call die('polarization_zero_offsets on requires polarization_adaptation off')
         if(wpol_zero_offsets .and. .not. wpol_restr) &
           call die('polarization_zero_offsets on requires polarization on')
+        if (prm_get_line_by_key('polarization_window_steps', instring)) then
+          if (.not. prm_get_integer_by_key('polarization_window_steps', itdis_update)) then
+            write(*,'(a)') '>>> ERROR: polarization_window_steps must be an integer >= 1.'
+            initialize = .false.
+          else if (itdis_update < 1) then
+            write(*,'(a)') '>>> ERROR: polarization_window_steps must be >= 1.'
+            initialize = .false.
+          end if
+        else
+          itdis_update = itdis_update_default
+        end if
         yes=prm_get_logical_by_key('perstate_born_correction', perstate_born, .false.)
         yes=prm_get_real8_by_key('born_dielectric', born_eps, 80.0_8)
         if(perstate_born .and. born_eps <= 1.0_8) then
@@ -4910,6 +5069,7 @@ logical function old_initialize(fu)
 10  format ('Number of MD steps =',i10,'  Stepsize (fs)    =',f10.3)
 
     ! convert to internal time units once and for all.
+    stepsize_fs = stepsize
     dt=0.020462*stepsize
 
     ! --- Temp0, tau_T, iseed, Tmaxw
@@ -5245,6 +5405,9 @@ subroutine lrf_taylor
 
     do i = 1, natom
       ! for every atom:
+      if (gcmc_enabled .and. i > nat_solute) then
+        if (.not. gcmc_atom_active(i)) cycle
+      end if
 
       if ( ( use_PBC .and. (iqatom(i)==0) ) .or. ( (.not. excl(i) ) .and. (iqatom(i)==0) ) ) then
         ! unless excluded atom or q-atom:
@@ -5321,6 +5484,10 @@ end subroutine lrf_taylor
 subroutine make_pair_lists
 #if defined (PROFILING)
     real(8)                                         :: start_loop_time
+#endif
+    logical, allocatable                            :: gcmc_atom_mask(:)
+    integer                                         :: g_i
+#if defined (PROFILING)
     start_loop_time = rtime()
 #endif
 
@@ -5412,7 +5579,17 @@ subroutine make_pair_lists
         end if
       end if
       if (use_LRF) then
-        call nb_fast_build_lrf(natom, use_PBC, excl, iqatom, iwhich_cgp, crg)
+        if (gcmc_enabled) then
+          allocate(gcmc_atom_mask(max(1, natom)))
+          gcmc_atom_mask(:) = .true.
+          do g_i = nat_solute + 1, natom
+            gcmc_atom_mask(g_i) = gcmc_atom_active(g_i)
+          end do
+          call nb_fast_build_lrf(natom, use_PBC, excl, iqatom, iwhich_cgp, crg, gcmc_atom_mask)
+          deallocate(gcmc_atom_mask)
+        else
+          call nb_fast_build_lrf(natom, use_PBC, excl, iqatom, iwhich_cgp, crg)
+        end if
       end if
     end if
 
@@ -5747,6 +5924,9 @@ subroutine temperature(Temp,Tscale_solute,Tscale_solvent,Ekinmax)
 
     !get kinetic energies for solvent atoms
     do i=nat_solute+1,natom
+      if (gcmc_enabled) then
+        if (.not. gcmc_atom_active(i)) cycle
+      end if
       i3=i*3-3
       Ekin = 0.5*iaclib(iac(i))%mass*(v(i3+1)**2+v(i3+2)**2+v(i3+3)**2)
       Temp_solvent = Temp_solvent + Ekin
@@ -5781,16 +5961,40 @@ subroutine temperature(Temp,Tscale_solute,Tscale_solvent,Ekinmax)
 
     E%kinetic = Temp
 
-    Temp  = 2.0*Temp/boltz/real(Ndegf)
-    Tfree = 2.0*Tfree/boltz/real(Ndegfree)
+    if (Ndegf > 0) then
+      Temp  = 2.0*Temp/boltz/real(Ndegf)
+    else
+      Temp  = 0.0_8
+    end if
+    if (Ndegfree > 0) then
+      Tfree = 2.0*Tfree/boltz/real(Ndegfree)
+    else
+      Tfree = 0.0_8
+    end if
 
     if (detail_temps) then
-      Temp_solute  = 2.0*Temp_solute /boltz/real(Ndegf_solute)
-      Tfree_solute = 2.0*Tfree_solute/boltz/real(Ndegfree_solute)
+      if (Ndegf_solute > 0) then
+        Temp_solute  = 2.0*Temp_solute /boltz/real(Ndegf_solute)
+      else
+        Temp_solute  = 0.0_8
+      end if
+      if (Ndegfree_solute > 0) then
+        Tfree_solute = 2.0*Tfree_solute/boltz/real(Ndegfree_solute)
+      else
+        Tfree_solute = 0.0_8
+      end if
       if ( Ndegf_solute .ne. Ndegfree_solute) Texcl_solute = 2.0*Texcl_solute/boltz/real(Ndegf_solute - Ndegfree_solute)
 
-      Temp_solvent  = 2.0*Temp_solvent /boltz/real(Ndegf_solvent)
-      Tfree_solvent = 2.0*Tfree_solvent/boltz/real(Ndegfree_solvent) ! Eq. S2 Marrink2010
+      if (Ndegf_solvent > 0) then
+        Temp_solvent  = 2.0*Temp_solvent /boltz/real(Ndegf_solvent)
+      else
+        Temp_solvent  = 0.0_8
+      end if
+      if (Ndegfree_solvent > 0) then
+        Tfree_solvent = 2.0*Tfree_solvent/boltz/real(Ndegfree_solvent) ! Eq. S2 Marrink2010
+      else
+        Tfree_solvent = 0.0_8
+      end if
       if ( Ndegf_solvent .ne. Ndegfree_solvent) Texcl_solvent = 2.0*Texcl_solvent/boltz/real(Ndegf_solvent - Ndegfree_solvent)
     end if
 
@@ -5816,13 +6020,22 @@ subroutine temperature(Temp,Tscale_solute,Tscale_solvent,Ekinmax)
       end if
     else
       if (separate_scaling) then
-        if ( Tfree_solvent .ne. 0 ) Tscale_solvent = Temp0/Tfree_solvent - 1.0
-        Tscale_solvent = sqrt ( 1 + dt/tau_T * Tscale_solvent )
-        if ( Tfree_solute .ne. 0 ) Tscale_solute = Temp0/Tfree_solute - 1.0
-        Tscale_solute = sqrt ( 1 + dt/tau_T * Tscale_solute )
+        if ( Ndegfree_solvent > 0 .and. Tfree_solvent > 0.0_8 ) then
+          Tscale_solvent = sqrt ( max(0.0_8, 1.0_8 + dt/tau_T * (Temp0/Tfree_solvent - 1.0_8)) )
+        else
+          Tscale_solvent = 1.0_8
+        end if
+        if ( Ndegfree_solute > 0 .and. Tfree_solute > 0.0_8 ) then
+          Tscale_solute = sqrt ( max(0.0_8, 1.0_8 + dt/tau_T * (Temp0/Tfree_solute - 1.0_8)) )
+        else
+          Tscale_solute = 1.0_8
+        end if
       else
-        if ( Tfree .ne. 0 ) Tscale_solvent = Temp0/Tfree - 1.0
-        Tscale_solvent = sqrt ( 1 + dt/tau_T * Tscale_solvent )
+        if ( Ndegfree > 0 .and. Tfree > 0.0_8 ) then
+          Tscale_solvent = sqrt ( max(0.0_8, 1.0_8 + dt/tau_T * (Temp0/Tfree - 1.0_8)) )
+        else
+          Tscale_solvent = 1.0_8
+        end if
         Tscale_solute = Tscale_solvent
       end if
 
@@ -6065,6 +6278,89 @@ real(8) function csvr_scale_factor(T_curr, T_target, ndof, dt_in, tau_in)
     csvr_scale_factor = sqrt(alpha2)
   end if
 end function csvr_scale_factor
+
+
+!-------------------------------------------------------------------------------
+subroutine csvr_write_restart(unit_num)
+!!------------------------------------------------------------------------------
+!!  Persist the dedicated CSVR MRG32k3a PRNG state + Box-Muller spare cache
+!!  as an optional backward-compatible trailing record in .re restart files.
+!!------------------------------------------------------------------------------
+  integer, intent(in) :: unit_num
+  if (trim(thermostat) /= 'csvr') return
+  write(unit_num) CSVR_RESTART_MAGIC, CSVR_RESTART_VERSION, csvr_seed, &
+    csvr_s10, csvr_s11, csvr_s12, csvr_s20, csvr_s21, csvr_s22, &
+    csvr_has_spare, csvr_spare
+end subroutine csvr_write_restart
+
+
+!-------------------------------------------------------------------------------
+subroutine csvr_read_restart(unit_num)
+!!------------------------------------------------------------------------------
+!!  Restore CSVR PRNG state from a restart file if present, unless the user
+!!  explicitly supplied a different random_seed. Legacy .re files without the
+!!  Q_CSVR_1 trailer fall back cleanly to the seeded PRNG.
+!!------------------------------------------------------------------------------
+  integer, intent(in) :: unit_num
+  character(len=8)    :: magic
+  integer             :: ver, seed_re, ios
+  real(8)             :: s10_re, s11_re, s12_re, s20_re, s21_re, s22_re, spare_re
+  logical             :: has_spare_re
+
+  if (trim(thermostat) /= 'csvr') return
+
+  rewind(unit_num)
+  read(unit_num, iostat=ios)
+  if (ios /= 0) return
+  read(unit_num, iostat=ios)
+  if (ios /= 0) return
+  if (use_PBC) then
+    read(unit_num, iostat=ios)
+    if (ios /= 0) return
+    read(unit_num, iostat=ios)
+    if (ios /= 0) return
+  end if
+
+  do
+    magic = '        '
+    read(unit_num, iostat=ios) magic
+    if (is_iostat_end(ios)) exit
+    if (ios /= 0) cycle
+    if (magic == CSVR_RESTART_MAGIC) then
+      backspace(unit_num)
+      read(unit_num, iostat=ios) magic, ver, seed_re, &
+        s10_re, s11_re, s12_re, s20_re, s21_re, s22_re, &
+        has_spare_re, spare_re
+      if (ios /= 0 .or. ver /= CSVR_RESTART_VERSION) then
+        write(*,'(a)') '>>> WARNING: Failed to read CSVR RNG block from restart file; using seeded RNG.'
+        exit
+      end if
+      if (.not. (ieee_is_finite(s10_re) .and. ieee_is_finite(s11_re) .and. &
+                 ieee_is_finite(s12_re) .and. ieee_is_finite(s20_re) .and. &
+                 ieee_is_finite(s21_re) .and. ieee_is_finite(s22_re) .and. &
+                 ieee_is_finite(spare_re))) then
+        write(*,'(a)') '>>> WARNING: Non-finite CSVR RNG state in restart file; using seeded RNG.'
+        exit
+      end if
+      if (.not. csvr_seed_explicit .or. seed_re == csvr_seed) then
+        csvr_seed      = seed_re
+        csvr_s10       = s10_re
+        csvr_s11       = s11_re
+        csvr_s12       = s12_re
+        csvr_s20       = s20_re
+        csvr_s21       = s21_re
+        csvr_s22       = s22_re
+        csvr_has_spare = has_spare_re
+        csvr_spare     = spare_re
+        write(*,'(a,i10,a)') 'Loaded CSVR RNG restart state (seed = ', csvr_seed, ')'
+      else
+        write(*,'(a,i10,a,i10,a)') 'CSVR restart seed overridden (file=', seed_re, &
+          ', input=', csvr_seed, '); keeping freshly seeded RNG.'
+      end if
+      exit
+    end if
+  end do
+end subroutine csvr_read_restart
 
 
 !-------------------------------------------------------------------------------
@@ -7536,6 +7832,7 @@ subroutine md_run
   logical                         :: split_excl
   logical                         :: do_calc_energy
   logical                         :: need_nb_rebuild
+  logical                         :: gcmc_accepted, gcmc_is_rigid_wat
   integer                         :: steps_since_rebuild
   real(8)                         :: time0, time1, time_per_step, startloop
   real(8)                         :: progress_percent
@@ -7547,6 +7844,7 @@ subroutine md_run
   real(8)                         :: min_grms, min_E_last, min_alpha
   real(8)                         :: dx, max_disp, fmax, fi
   logical                         :: min_converged, neq_use_fused
+  character(len=256)              :: finite_err_msg
   parameter (max_disp = 0.1d0)   ! maximum displacement per coordinate per step (Angstrom)
   parameter (fmax = 1000.0d0)    ! maximum force per component for force capping (kcal/mol/A)
 
@@ -7854,9 +8152,40 @@ subroutine md_run
   else
     lrf_mts_active = .false.
   end if
+  if (group_temperatures .and. nodeid == 0) then
+    call init_group_temperatures()
+  end if
   ! No loop (only calc. energies) if compiling with the DUM flag
 #ifndef DUM
   do istep = 0, nsteps-1
+    if (gcmc_enabled .and. istep > 0 .and. mod(istep, gcmc_cycle_interval) == 0) then
+      if (.not. qeff_ready) call update_qeff()
+      if (nodeid == 0) then
+        gcmc_is_rigid_wat = (settle_is_active() .or. &
+          (solvent_constraint_algorithm == CONSTRAINT_LINCS .and. lincs_solvent_constraints > 0) .or. &
+          (solvent_constraint_algorithm == CONSTRAINT_SHAKE .and. shake_solvent_constraints > 0))
+        call gcmc_cycle(istep, nwat, x, v, d, winv, iqatom, ljcod, Rcpw, Rcww, Rcq, use_LRF, RcLRF, &
+                        iuse_switch_atom, EQ(1:nstates)%lambda, qeff, lambda_dependent_softcore(), &
+                        crg_ow, crg_hw, fk_wsphere, Dwmz, awmz, Temp0, Tfree, dble(boltz), &
+                        gcmc_is_rigid_wat, gcmc_accepted)
+      end if
+#if defined(USE_MPI)
+      call MPI_Bcast(gcmc_accepted, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+      if (ierr .ne. 0) call die('md_run/MPI_Bcast gcmc_accepted')
+      if (gcmc_accepted) then
+        call MPI_Bcast(gcmc_active, max(1, nwat), MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+        if (ierr .ne. 0) call die('md_run/MPI_Bcast gcmc_active')
+        call MPI_Bcast(x, 3*natom, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+        if (ierr .ne. 0) call die('md_run/MPI_Bcast gcmc_x')
+        call MPI_Bcast(v, 3*natom, MPI_REAL8, 0, MPI_COMM_WORLD, ierr)
+        if (ierr .ne. 0) call die('md_run/MPI_Bcast gcmc_v')
+      end if
+#endif
+      if (gcmc_accepted) then
+        if (nodeid == 0) call gcmc_update_dofs(nwat, Ndegf, Ndegfree, Ndegf_solvent, Ndegfree_solvent)
+        force_nb_rebuild = .true.
+      end if
+    end if
 #endif
     if (verlet_skin <= 0.0_8) then
       need_nb_rebuild = (mod(istep, NBcycle) .eq. 0)
@@ -7874,6 +8203,10 @@ subroutine md_run
       call MPI_Bcast(need_nb_rebuild, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
       if (ierr .ne. 0) call die('md_run/MPI_Bcast need_nb_rebuild')
 #endif
+    end if
+    if (force_nb_rebuild) then
+      need_nb_rebuild = .true.
+      force_nb_rebuild = .false.
     end if
     if ( need_nb_rebuild ) then
       if (verlet_skin > 0.0_8) then
@@ -7983,7 +8316,18 @@ subroutine md_run
       (.not. equilibrium_simulation) .or. &
       (use_PBC .and. constant_pressure .and. ivolume_cycle > 0 .and. &
        mod(istep, ivolume_cycle) == 0 .and. istep > 0)
-    call pot_energy(do_calc_energy)
+    if (.not. equilibrium_simulation .and. trim(neq_work_convention) == 'exact_discrete') then
+      call neq_exact_discrete_step(do_calc_energy)
+    else
+      call pot_energy(do_calc_energy)
+    end if
+    if (nodeid == 0) then
+      if (.not. ieee_is_finite(E%potential)) then
+        write(finite_err_msg, '(a,i0,a,es16.8)') 'Non-finite potential energy at step ', &
+          istep, ': Upot=', E%potential
+        call die(trim(finite_err_msg))
+      end if
+    end if
 #ifdef Q_DEBUG_FORCES
     if (istep == 0 .and. nodeid == 0) then
       call dump_debug_forces('forces_step0.bin')
@@ -8014,7 +8358,7 @@ subroutine md_run
 
     ! NEQ work integral: sum over every step istep = 0..nsteps-1 for exact
     ! telescoping across the switching schedule.
-    if (.not. equilibrium_simulation) then
+    if (.not. equilibrium_simulation .and. trim(neq_work_convention) == 'q_legacy') then
       work_accumulated = work_accumulated + dU_dlambda * dlambda
     end if
 
@@ -8062,6 +8406,9 @@ subroutine md_run
         end do
 
         do i=nat_solute+1,natom
+          if (gcmc_enabled) then
+            if (.not. gcmc_atom_active(i)) cycle
+          end if
           i3=i*3-3
           scale_i = Tscale_solvent
           if (split_excl) then
@@ -8102,6 +8449,9 @@ subroutine md_run
 
         !now solvent atoms
         do i=nat_solute+1,natom
+          if (gcmc_enabled) then
+            if (.not. gcmc_atom_active(i)) cycle
+          end if
           i3=i*3-3
           scale_i = Tscale_solvent
           if (split_excl) then
@@ -8141,6 +8491,16 @@ subroutine md_run
 
       ! calculate temperature and scaling factor
       call temperature(Temp,Tscale_solute,Tscale_solvent,Ekinmax)
+      if (.not. ieee_is_finite(E%kinetic) .or. .not. ieee_is_finite(Temp)) then
+        write(finite_err_msg, '(a,i0,2(a,es16.8))') 'Non-finite kinetic energy/temperature at step ', &
+          istep, ': Ukin=', E%kinetic, ', Temp=', Temp
+        call die(trim(finite_err_msg))
+      end if
+      if (group_temperatures) then
+        call compute_group_temperatures()
+        group_temp_sum(1:5) = group_temp_sum(1:5) + group_temp_vals(1:5)
+        group_temp_count = group_temp_count + 1
+      end if
 #if defined (PROFILING)
       profile(12)%time = profile(12)%time + rtime() - start_loop_time2
 #endif
@@ -8187,12 +8547,13 @@ subroutine md_run
       ! end-of-line, then call write_out, which will print a report on E and EQ
       if ( mod(istep,iout_cycle) == 0 ) then
         call write_out
+        if (group_temperatures) call write_group_temperatures('Group temperatures (K):', group_temp_vals)
       end if
       ! backup file of coordinates and velocities
       if ( mod(istep,1000) .eq. 0 ) then
         call write_xfin
       end if
-      if ( abs(Temp-Tlast)/Temp > TEMP_PRINT_THRESHOLD .or. &
+      if ( abs(Temp-Tlast)/max(Temp, 1.0_8) > TEMP_PRINT_THRESHOLD .or. &
         (mod(istep, itemp_cycle) == 0 .and. istep > 0)) then
         ! temperatures
         Tlast = Temp
@@ -8240,6 +8601,14 @@ if (neq_abfe_active) then
   EQ(2)%lambda = 1.0_8 - neq_lam_vdw
 end if
 call pot_energy
+if (nodeid == 0) then
+  if (.not. ieee_is_finite(E%potential) .or. .not. ieee_is_finite(E%kinetic) .or. &
+      .not. ieee_is_finite(Temp)) then
+    write(finite_err_msg, '(a,i0,3(a,es16.8))') 'Non-finite energy/temperature at step ', &
+      nsteps, ': Upot=', E%potential, ', Ukin=', E%kinetic, ', Temp=', Temp
+    call die(trim(finite_err_msg))
+  end if
+end if
 lrf_mts_active = .false.
 if (energy_final) then
   if (n_foreign_lambda > 0) call write_foreign_hamiltonians
@@ -8250,6 +8619,11 @@ if (nodeid .eq. 0) then
   write(*,*)
   call write_out
   call write_xfin
+  if (group_temperatures .and. group_temp_count > 0) then
+    call write_group_temperatures('Mean group temperatures (K):', &
+      group_temp_sum(1:5) / real(group_temp_count, 8))
+  end if
+  if (gcmc_enabled) call gcmc_report_summary(nwat)
 end if
 
 
@@ -8359,8 +8733,8 @@ subroutine nbpp_count(npp, nppcgp)
         dy = x(i3+2) -x(j3+2)
         dz = x(i3+3) -x(j3+3)
         dx = dx - boxlength(1)*nint(dx*inv_boxl(1))
-        dy = dy - boxlength(2)*nint(dx*inv_boxl(2))
-        dz = dz - boxlength(3)*nint(dx*inv_boxl(3))
+        dy = dy - boxlength(2)*nint(dy*inv_boxl(2))
+        dz = dz - boxlength(3)*nint(dz*inv_boxl(3))
         r2 = dx**2 + dy**2 + dz**2
       end if
 
@@ -9950,6 +10324,9 @@ subroutine nbpw_count(npw, npwcgp)
 
     jgloop: do jg = 1, nwat
       ! for each water molecule:
+      if (gcmc_enabled) then
+        if (.not. gcmc_active(jg)) cycle jgloop
+      end if
       ja = nat_solute + 3*jg-2
       if(.not. use_PBC .and. excl(ja) ) cycle jgloop ! skip excluded waters
 
@@ -10032,6 +10409,9 @@ subroutine nbpwlis2
   allocate(wx(max(1, nwat)), wy(max(1, nwat)), wz(max(1, nwat)), widx(max(1, nwat)))
   n_act = 0
   do jg = 1, nwat
+    if (gcmc_enabled) then
+      if (.not. gcmc_active(jg)) cycle
+    end if
     ja = nat_solute + 3*jg - 2
     if (excl(ja)) cycle
     n_act = n_act + 1
@@ -10136,6 +10516,9 @@ subroutine nbpwlis2_box
   igloop:  do ig = calculation_assignment%pw%start, calculation_assignment%pw%end
 
     jgloop:     do jg = 1, nwat
+      if (gcmc_enabled) then
+        if (.not. gcmc_active(jg)) cycle jgloop
+      end if
 
       ja = nat_solute + 3*jg-2
       j3 = 3*ja-3
@@ -10226,6 +10609,9 @@ subroutine nbpwlis2_box_lrf
 
   igloop:  do ig = calculation_assignment%pw%start, calculation_assignment%pw%end
     jgloop:    do jg = 1, nwat
+      if (gcmc_enabled) then
+        if (.not. gcmc_active(jg)) cycle jgloop
+      end if
       ja = nat_solute + 3*jg-2
       j3 = 3*ja-3
 
@@ -10475,6 +10861,9 @@ subroutine nbpwlis2_lrf
   call lrf_sym_prepare(cl_lrf_ws, 0, nwat)
   n_act = 0
   do iw = 1, nwat
+    if (gcmc_enabled) then
+      if (.not. gcmc_active(iw)) cycle
+    end if
     ja = nat_solute + 3*iw - 2
     if (excl(ja)) cycle
     n_act = n_act + 1
@@ -10739,6 +11128,9 @@ subroutine nbpwlist
   allocate(wx(max(1, nwat)), wy(max(1, nwat)), wz(max(1, nwat)), widx(max(1, nwat)))
   n_act = 0
   do jg = 1, nwat
+    if (gcmc_enabled) then
+      if (.not. gcmc_active(jg)) cycle
+    end if
     ja = nat_solute + 3*jg - 2
     if (excl(ja)) cycle
     n_act = n_act + 1
@@ -10834,6 +11226,9 @@ subroutine nbpwlist_box
 
     jgloop: do jg = 1, nwat
       ! for every water molecule:
+      if (gcmc_enabled) then
+        if (.not. gcmc_active(jg)) cycle jgloop
+      end if
 
       jg_sw = nat_solute + 3*jg-2
 
@@ -10932,6 +11327,9 @@ subroutine nbpwlist_lrf
   call lrf_sym_prepare(cl_lrf_ws, 0, nwat)
   n_act = 0
   do iw = 1, nwat
+    if (gcmc_enabled) then
+      if (.not. gcmc_active(iw)) cycle
+    end if
     ja = nat_solute + 3*iw - 2
     if (excl(ja)) cycle
     n_act = n_act + 1
@@ -11121,6 +11519,9 @@ subroutine nbpwlist_box_lrf
 
     jgloop: do jg = 1, nwat
       ! for every water molecule:
+      if (gcmc_enabled) then
+        if (.not. gcmc_active(jg)) cycle jgloop
+      end if
 
       jg_sw = nat_solute + 3*jg-2
 
@@ -11655,6 +12056,9 @@ subroutine nbqw_count(nqw, nqwmol)
 
   iwloop: do ig = 1, nwat
     nqwmol(ig) = 0
+    if (gcmc_enabled) then
+      if (.not. gcmc_active(ig)) cycle iwloop
+    end if
     ia = nat_solute + 3*ig-2
     if(.not. use_PBC .and. excl(ia)) cycle iwloop ! skip excluded waters
     i3 = 3*ia-3
@@ -12109,7 +12513,7 @@ subroutine nbqwlist
 
   !We don't have to remake the list if q-atoms interact with all waters
   !(rcq > rexcl_o) and list already made (nbwq_pair >0)
-  if(rcq > rexcl_o .and. nbqw_pair > 0) return
+  if(.not. gcmc_enabled .and. rcq > rexcl_o .and. nbqw_pair > 0) return
 
 
   nbqw_pair = 0
@@ -12120,6 +12524,9 @@ subroutine nbqwlist
 
 
   iwloop: do ig = calculation_assignment%qw%start, calculation_assignment%qw%end
+    if (gcmc_enabled) then
+      if (.not. gcmc_active(ig)) cycle iwloop
+    end if
     ia = nat_solute + 3*ig-2
     if( excl(ia) ) cycle iwloop ! skip excluded waters
 
@@ -12169,6 +12576,9 @@ subroutine nbqwlist_box
   if(nqat==0) return
 
   iwloop: do ig = calculation_assignment%qw%start, calculation_assignment%qw%end
+    if (gcmc_enabled) then
+      if (.not. gcmc_active(ig)) cycle iwloop
+    end if
     ia = nat_solute + 3*ig-2
     i3 = 3*ia-3
 
@@ -12213,6 +12623,9 @@ subroutine nbww_count(nww, nwwmol)
 
   iwloop: do iw = 1, nwat
     nwwmol(iw) = 0
+    if (gcmc_enabled) then
+      if (.not. gcmc_active(iw)) cycle iwloop
+    end if
 
     ia = nat_solute + 3*iw-2
     if(.not. use_PBC .and. excl(ia)) cycle iwloop ! skip excluded waters
@@ -12220,6 +12633,9 @@ subroutine nbww_count(nww, nwwmol)
     i3 = 3*ia-3
 
     jwloop: do jw = 1, nwat
+      if (gcmc_enabled) then
+        if (.not. gcmc_active(jw)) cycle jwloop
+      end if
       ja = nat_solute + 3*jw-2
       if(.not. use_PBC .and. excl(ja)) cycle jwloop ! skip excluded waters
 
@@ -12280,6 +12696,9 @@ subroutine nbwwlist
   allocate(wx(max(1, nwat)), wy(max(1, nwat)), wz(max(1, nwat)), widx(max(1, nwat)))
   n_act = 0
   do jw = 1, nwat
+    if (gcmc_enabled) then
+      if (.not. gcmc_active(jw)) cycle
+    end if
     ja = nat_solute + 3*jw - 2
     if (excl(ja)) cycle
     n_act = n_act + 1
@@ -12295,7 +12714,7 @@ subroutine nbwwlist
 
   iwloop: do iw = calculation_assignment%ww%start, calculation_assignment%ww%end
     ia = nat_solute + 3*iw - 2
-    if (.not. excl(ia) .and. n_act > 0) then
+    if ((.not. gcmc_enabled .or. gcmc_active(iw)) .and. .not. excl(ia) .and. n_act > 0) then
       i3 = 3*ia - 3
       xi = x(i3+1); yi = x(i3+2); zi = x(i3+3)
       call cell_grid_query_bounds(cl_grid_wat, xi, yi, zi, ix0, ix1, iy0, iy1, iz0, iz1)
@@ -12369,6 +12788,9 @@ subroutine nbwwlist_box
     i3 = 3*ia-3
 
     jwloop:         do jw=1, nwat
+      if (gcmc_enabled) then
+        if (.not. gcmc_active(iw) .or. .not. gcmc_active(jw)) cycle jwloop
+      end if
 
       ja = nat_solute + 3*jw-2
       j3 = 3*ja-3
@@ -12440,6 +12862,9 @@ subroutine nbwwlist_lrf
   iw_to_k = 0
   n_act = 0
   do jw = 1, nwat
+    if (gcmc_enabled) then
+      if (.not. gcmc_active(jw)) cycle
+    end if
     ja = nat_solute + 3*jw - 2
     if (excl(ja)) cycle
     n_act = n_act + 1
@@ -12568,6 +12993,9 @@ subroutine nbwwlist_box_lrf
     is3 = 3*is-3
 
     jwloop: do jw = 1, nwat
+      if (gcmc_enabled) then
+        if (.not. gcmc_active(iw) .or. .not. gcmc_active(jw)) cycle jwloop
+      end if
       ja = nat_solute + 3*jw-2
       j3 = 3*ja-3
 
@@ -13404,7 +13832,7 @@ subroutine nonbon2_qq
     is_beutler = (softcore_method == SC_BEUTLER)
     inv_sqrt_kc = 1.0_8 / sqrt(coulomb_constant)
     do_sc_neq_deriv = (.not. equilibrium_simulation) .and. (.not. foreign_hamiltonian_evaluation) .and. &
-                      (.not. neq_abfe_active)
+                      (.not. neq_exact_discrete_eval) .and. (.not. neq_abfe_active)
     do istate = 1, nstates
       decoupling = max(0.0_8, 1.0_8 - EQ(istate)%lambda)
       if(is_beutler) then
@@ -13606,7 +14034,7 @@ subroutine nonbon2_qq
         if (intra_decoupled) then
           r6 = r6_hc
         else
-          r6 = r6_hc + sc_lookup(iq,merge(natyps+jq,iacj,jq /= 0),istate)
+          r6 = r6_hc + sc_lookup(iq,merge(natyps+jq,merge(iacj,natyps,softcore_qsolute_atom_type),jq /= 0),istate)
         end if
         r6 = 1._8/r6
         r2 = 1.0_8/r2
@@ -13718,7 +14146,7 @@ subroutine nonbon2_qq_lib_charges
       if (intra_decoupled) then
         r6   = r6_hc
       else
-        r6   = r6_hc + sc_lookup(iq,merge(natyps+jq,iacj,jq /= 0),istate)
+        r6   = r6_hc + sc_lookup(iq,merge(natyps+jq,merge(iacj,natyps,softcore_qsolute_atom_type),jq /= 0),istate)
       end if
       r6   = 1._8/r6
       r12  = r6*r6
@@ -14152,7 +14580,7 @@ subroutine nonbon2_qp_nonlinear
   is_beutler = (softcore_method == SC_BEUTLER)
   inv_sqrt_kc = 1.0_8 / sqrt(coulomb_constant)
   do_sc_neq_deriv = (.not. equilibrium_simulation) .and. (.not. foreign_hamiltonian_evaluation) .and. &
-                    (.not. neq_abfe_active)
+                    (.not. neq_exact_discrete_eval) .and. (.not. neq_abfe_active)
 
   ! Factorize per-state softcore scales ONCE per call (zero per-pair pow(1/6)).
   do istate = 1, nstates
@@ -15179,7 +15607,7 @@ subroutine nonbon2_qw_softcore
   is_beutler = (softcore_method == SC_BEUTLER)
   inv_sqrt_kc = 1.0_8 / sqrt(coulomb_constant)
   do_sc_neq_deriv = (.not. equilibrium_simulation) .and. (.not. foreign_hamiltonian_evaluation) .and. &
-                    (.not. neq_abfe_active)
+                    (.not. neq_exact_discrete_eval) .and. (.not. neq_abfe_active)
 
   do istate = 1, nstates
     decoupling = max(0.0_8, 1.0_8 - EQ(istate)%lambda)
@@ -16622,7 +17050,7 @@ subroutine nonbond_qq
       if (intra_decoupled) then
         r6 = r6_hc
       else
-        r6 = r6_hc+sc_lookup(iq,merge(natyps+jq,iacj,jq /= 0),istate)   !softcore
+        r6 = r6_hc+sc_lookup(iq,merge(natyps+jq,merge(iacj,natyps,softcore_qsolute_atom_type),jq /= 0),istate)   !softcore
       end if
       r6 = 1._8/r6
       r12  = r6*r6
@@ -16736,7 +17164,7 @@ subroutine nonbond_qq_lib_charges
       if (intra_decoupled) then
         r6   = r2*r2*r2
       else
-        r6   = r2*r2*r2+sc_lookup(iq,merge(natyps+jq,iacj,jq /= 0),istate)   !sc_lookup is softcore fix MPA
+        r6   = r2*r2*r2+sc_lookup(iq,merge(natyps+jq,merge(iacj,natyps,softcore_qsolute_atom_type),jq /= 0),istate)   !sc_lookup is softcore fix MPA
       end if
       r6   = 1./r6
       r12  = r6*r6
@@ -19209,7 +19637,8 @@ subroutine pot_energy(calc_energy)
 
   ! NEQ: set EQ%lambda from the switching schedule for this step (restored after the
   ! energy evaluation below); dlambda is the step's lambda increment for the work integral.
-  if (.not. equilibrium_simulation .and. .not. foreign_hamiltonian_evaluation) then
+  if (.not. equilibrium_simulation .and. .not. foreign_hamiltonian_evaluation .and. &
+      .not. neq_exact_discrete_eval) then
     old_lambda(:) = EQ(1:2)%lambda
     call schedule_lambda(istep,   old_lambda(1), lam)
     call schedule_lambda(istep+1, old_lambda(1), lam_next)
@@ -19431,7 +19860,8 @@ subroutine pot_energy(calc_energy)
 
   ! NEQ: dU/dlambda for the work integral (sign-flipped so the accumulator adds
   ! +dU/dlambda), then restore the endpoint lambdas saved above.
-  if (.not. equilibrium_simulation .and. .not. foreign_hamiltonian_evaluation) then
+  if (.not. equilibrium_simulation .and. .not. foreign_hamiltonian_evaluation .and. &
+      .not. neq_exact_discrete_eval) then
     dU = (EQ(2)%q%bond     - EQ(1)%q%bond)     + &
          (EQ(2)%q%angle    - EQ(1)%q%angle)    + &
          (EQ(2)%q%torsion  - EQ(1)%q%torsion)  + &
@@ -19471,7 +19901,17 @@ subroutine schedule_lambda(step, endpoint1, lam)
   real(8), intent(in)  :: endpoint1
   real(8), intent(out) :: lam(2)
   real(8) :: ratio
-  ratio = real(step, 8) / real(nsteps, 8)
+  if (trim(neq_work_convention) == 'exact_discrete') then
+    if (nsteps <= 0 .or. step <= 0) then
+      ratio = 0.0_8
+    else if (step >= nsteps) then
+      ratio = 1.0_8
+    else
+      ratio = real(step, 8) / real(nsteps, 8)
+    end if
+  else
+    ratio = real(step, 8) / real(nsteps, 8)
+  end if
   if (scaling_parameter == 'sigmoidal') ratio = sigmoid_rescale(ratio, L_sigmoid)
   lam(1) = endpoint1 * (1.0_8 - ratio) + (1.0_8 - endpoint1) * ratio
   lam(2) = 1.0_8 - lam(1)
@@ -19908,6 +20348,8 @@ end subroutine init_trj
 subroutine prep_sim
    ! local variables
   integer                                         :: i, j, ig, istate
+  logical                                         :: gcmc_ok
+  character(len=256)                              :: gcmc_err
 
   if (nodeid .eq. 0) then
     write(*,*)
@@ -19962,6 +20404,15 @@ subroutine prep_sim
   end if
   ! Now that excl(:) is finalized (including wat_sphere), ensure no Boresch anchor is excluded.
   call validate_boresch_anchors(.true.)
+  ! Initialize GCMC reservoir masks and optional restart state.
+  call gcmc_init(nwat, x, v, d, gcmc_ok, gcmc_err)
+  if (.not. gcmc_ok) call die(trim(gcmc_err))
+  if (restart .and. gcmc_enabled) then
+    call gcmc_read_restart(2, nwat)
+  end if
+  if (restart .and. trim(thermostat) == 'csvr') then
+    call csvr_read_restart(2)
+  end if
   ! set the charge group membership for every topology atom only if using LRF or PBC
   if(use_LRF .or. use_PBC) then
     call allocate_lrf_arrays
@@ -19982,7 +20433,7 @@ subroutine prep_sim
   !       Prepare an array of inverse masses
   winv(:) = 1./iaclib(iac(:))%mass
   if (hmr_mass > 0.0_8) then
-    call apply_hmr(natom, iqatom, winv, hmr_qatoms)
+    call apply_hmr(natom, iqatom, winv, hmr_qatoms, stepsize_fs)
   end if
 
 
@@ -20623,6 +21074,9 @@ integer function shake(xx, x)
 
   do mol = 1, shake_molecules
     if (shake_mol(mol)%nconstraints == 0) cycle
+    if (gcmc_enabled) then
+      if (.not. gcmc_atom_active(shake_mol(mol)%bond(1)%i)) cycle
+    end if
     nits = 0
 
     do
@@ -20878,6 +21332,9 @@ subroutine stop_cm_translation
     vcm(i) = 0.0
   end do
   do i=1,natom
+    if (gcmc_enabled) then
+      if (.not. gcmc_atom_active(i)) cycle
+    end if
     if (hmr_active) then
       rmass = hmr_atom_mass(i)
     else
@@ -20890,6 +21347,8 @@ subroutine stop_cm_translation
     end do
   end do
 
+  if (totmass <= 0.0_8) return
+
   ! scale vcm
   do j=1,3
     vcm(j)=vcm(j)/totmass
@@ -20897,6 +21356,9 @@ subroutine stop_cm_translation
 
   ! update v
   do i=1,natom
+    if (gcmc_enabled) then
+      if (.not. gcmc_atom_active(i)) cycle
+    end if
     do j=1,3
       k=(i-1)*3+j
       v(k)=v(k)-vcm(j)
@@ -21144,6 +21606,9 @@ subroutine restrain_solvent
   do iw = ncgp_solute + 1, ncgp
     i  = cgp(iw)%iswitch
     if (excl(i)) cycle ! skip excluded topology waters
+    if (gcmc_enabled) then
+      if (.not. gcmc_atom_active(i)) cycle
+    end if
     i3 = 3*i-3
 
     dr(1) = x(i3+1) - xwcent(1)
@@ -21430,6 +21895,9 @@ subroutine watpol
   do iw = 1, nwat
     theta(iw)  = 0.0
     theta0(iw) = 0.0
+    if (gcmc_enabled) then
+      if (.not. gcmc_active(iw)) cycle
+    end if
 
     i  = nat_solute + iw*3-2
     if(excl(i)) cycle ! skip excluded topology waters
@@ -21751,9 +22219,13 @@ subroutine write_out
 
   ! NEQ: report the accumulated work (not present on equilibrium runs)
   if (.not. equilibrium_simulation) then
-    write(*,'(A,I0,A,E24.16,A,E24.16,E24.16)') 'At step ', istep, &
-      ', work accumulated was ', work_accumulated, &
-      ' and dU and dlambda were ', dU_dlambda, dlambda
+    if (.not. (nsteps > 0 .and. istep >= nsteps .and. &
+               trim(neq_work_convention) == 'exact_discrete' .and. &
+               iout_cycle > 0 .and. mod(nsteps - 1, iout_cycle) == 0)) then
+      write(*,'(A,I0,A,E24.16,A,E24.16,E24.16)') 'At step ', istep, &
+        ', work accumulated was ', work_accumulated, &
+        ' and dU and dlambda were ', dU_dlambda, dlambda
+    end if
   end if
   if (neq_abfe_active) then
     write(*,'(A,I0,A,ES24.16,3(A,F8.5))') 'NEQ-ABFE step ', istep, &
@@ -21794,6 +22266,8 @@ subroutine write_xfin
     write(3) boxlength(:)
     write(3) boxcenter(:)
   end if
+  if (gcmc_enabled) call gcmc_write_restart(3, nwat)
+  if (trim(thermostat) == 'csvr') call csvr_write_restart(3)
 end subroutine write_xfin
 
 !-----------------------------------------------------------------------
@@ -21860,6 +22334,9 @@ subroutine put_back_in_box
 
 
     do i=pbib_start,pbib_stop
+      if (gcmc_enabled) then
+        if (.not. gcmc_atom_active(istart_mol(i))) cycle
+      end if
       cm(:) =0.0
       do j = istart_mol(i),istart_mol(i+1)-1 !loop over all atoms in molecule i
         cm(1) = cm(1) + x(j*3-2)*mass(j)
@@ -21952,9 +22429,9 @@ subroutine MC_volume()
   real(8)                                                                 :: randomno !random number
   real(8)                                                                 :: new_x, new_y, new_z
   real(8)                                                                 :: move_x, move_y, move_z
-  logical                                                                 :: acc
-  integer                                                                 :: longest
-  real(8)                                                                 :: cubr_vol_ratio
+  logical                                                                 :: acc, valid_vol
+  integer                                                                 :: longest, axis_choice
+  real(8)                                                                 :: cubr_vol_ratio, scale_ratio
   real(8)                                                                 :: cm(1:3)
 
   if (nodeid .eq. 0) then
@@ -21994,88 +22471,130 @@ subroutine MC_volume()
     randomno = randomno*2 - 1    !-1 <= randomno <= 1
     deltaV = randomno * max_vol_displ
     new_V = deltaV + old_V
-    cubr_vol_ratio = (new_V/old_V)**(1./3.)
+    valid_vol = (new_V > 0.0_8)
     write(*,4) 'old', 'new', 'delta'
     write(*,6) 'Volume', old_V, new_V, deltaV
     write(*,*)
 
-    !compute new boxlenth and inv_boxl
-    boxlength(1) = boxlength(1)*cubr_vol_ratio
-    boxlength(2) = boxlength(2)*cubr_vol_ratio
-    boxlength(3) = boxlength(3)*cubr_vol_ratio
-    inv_boxl(:) = 1.0/boxlength(:)
-    write(*,10) old_boxl
-    write(*,2) boxlength
-    write(*,*)
-10  format('Old boxlength', 3f10.3)
-2   format('New boxlength ', 3f10.3)
+    if (valid_vol) then
+      !compute new boxlength and inv_boxl according to pressure_coupling
+      select case (trim(pressure_coupling))
+      case ('semiisotropic')
+        if (randm(pressure_seed) < 0.5_8) then
+          scale_ratio = sqrt(new_V / old_V)
+          boxlength(1) = boxlength(1) * scale_ratio
+          boxlength(2) = boxlength(2) * scale_ratio
+          write(*,'(a)') 'Semi-isotropic XY area move'
+        else
+          scale_ratio = new_V / old_V
+          boxlength(3) = boxlength(3) * scale_ratio
+          write(*,'(a)') 'Semi-isotropic Z axis move'
+        end if
+      case ('anisotropic')
+        axis_choice = min(3, int(randm(pressure_seed) * 3.0_8) + 1)
+        scale_ratio = new_V / old_V
+        boxlength(axis_choice) = boxlength(axis_choice) * scale_ratio
+        write(*,'(a,i1,a)') 'Anisotropic axis ', axis_choice, ' move'
+      case default
+        cubr_vol_ratio = (new_V / old_V)**(1.0_8 / 3.0_8)
+        boxlength(1) = boxlength(1) * cubr_vol_ratio
+        boxlength(2) = boxlength(2) * cubr_vol_ratio
+        boxlength(3) = boxlength(3) * cubr_vol_ratio
+      end select
+      inv_boxl(:) = 1.0_8 / boxlength(:)
+      write(*,10) old_boxl
+      write(*,2) boxlength
+      write(*,*)
+10    format('Old boxlength', 3f10.3)
+2     format('New boxlength ', 3f10.3)
 
-    !compare cut-offs with new boxsize
-    box_min = min( boxlength(1), boxlength(2), boxlength(3) )
-    !Solute-solute cut-off radii
-    if( .not. (box_min .gt. Rcpp*2) ) then
-      write(*,*) 'Solute-solute cut-off radii too large', Rcpp
-      call die('Solute-solute cut-off radii too large')
-       !Solvent-solvent
-    else if( .not. (box_min .gt. Rcww*2) ) then
-      write(*,*) 'Solvent-solvent cut-off radii too large', Rcww
-      call die('Solvent-solvent cut-off radii too large')
-       !Solute-solvent
-    else if( .not. (box_min .gt. Rcpw*2) ) then
-      write(*,*) 'Solute-solvent cut-off radii too large', Rcpw
-      call die('Solute-solvent cut-off radii too large')
-       !Q-atom
-    else if( .not. (box_min .gt. Rcq*2) ) then
-      write(*,*) 'Q-atom cut-off radii too large', Rcq
-      call die('Q-atom cut-off radii too large')
-       !LRF
-    else if( .not. (box_min .gt. RcLRF*2) ) then
-      write(*,*) 'LRF cut-off radii too large', Rcq
-      call die('LRF cut-off radii too large')
-    end if
+      !compare cut-offs with new boxsize
+      box_min = min( boxlength(1), boxlength(2), boxlength(3) )
+      !Solute-solute cut-off radii
+      if( .not. (box_min .gt. Rcpp*2) ) then
+        write(*,*) 'Solute-solute cut-off radii too large', Rcpp
+        call die('Solute-solute cut-off radii too large')
+         !Solvent-solvent
+      else if( .not. (box_min .gt. Rcww*2) ) then
+        write(*,*) 'Solvent-solvent cut-off radii too large', Rcww
+        call die('Solvent-solvent cut-off radii too large')
+         !Solute-solvent
+      else if( .not. (box_min .gt. Rcpw*2) ) then
+        write(*,*) 'Solute-solvent cut-off radii too large', Rcpw
+        call die('Solute-solvent cut-off radii too large')
+         !Q-atom
+      else if( .not. (box_min .gt. Rcq*2) ) then
+        write(*,*) 'Q-atom cut-off radii too large', Rcq
+        call die('Q-atom cut-off radii too large')
+         !LRF
+      else if( .not. (box_min .gt. RcLRF*2) ) then
+        write(*,*) 'LRF cut-off radii too large', RcLRF
+        call die('LRF cut-off radii too large')
+      end if
 
-    !compute new coordinates after molecules and center of mass
-    do i=1,nmol-1 !looping over all molecules but the last one
-      cm(:) =0.0
-      do j = istart_mol(i),istart_mol(i+1)-1 !loop over all atoms in molecule i
+      !compute new coordinates after molecules and center of mass
+      do i=1,nmol-1 !looping over all molecules but the last one
+        cm(:) =0.0
+        do j = istart_mol(i),istart_mol(i+1)-1 !loop over all atoms in molecule i
+          cm(1) = cm(1) + x(j*3-2)*mass(j)
+          cm(2) = cm(2) + x(j*3-1)*mass(j)
+          cm(3) = cm(3) + x(j*3  )*mass(j)
+        end do
+        cm(:) = cm(:) * mol_mass(i) !center of mass of molecule i
+
+        move_x = ( ( cm(1)-boxcenter(1) )*boxlength(1)/old_boxl(1) + boxcenter(1) ) - cm(1)
+        move_y = ( ( cm(2)-boxcenter(2) )*boxlength(2)/old_boxl(2) + boxcenter(2) ) - cm(2)
+        move_z = ( ( cm(3)-boxcenter(3) )*boxlength(3)/old_boxl(3) + boxcenter(3) ) - cm(3)
+
+        do j= istart_mol(i),istart_mol(i+1)-1 !move the molecule
+          x(j*3-2) = x(j*3-2) + move_x
+          x(j*3-1) = x(j*3-1) + move_y
+          x(j*3  ) = x(j*3  ) + move_z
+        end do
+
+      end do !over molecules
+
+      ! the last molecule
+      cm(:) = 0.0
+      do j = istart_mol(nmol),natom
         cm(1) = cm(1) + x(j*3-2)*mass(j)
         cm(2) = cm(2) + x(j*3-1)*mass(j)
         cm(3) = cm(3) + x(j*3  )*mass(j)
       end do
-      cm(:) = cm(:) * mol_mass(i) !center of mass of molecule i
+
+      cm(:) = cm(:) * mol_mass(nmol)
 
       move_x = ( ( cm(1)-boxcenter(1) )*boxlength(1)/old_boxl(1) + boxcenter(1) ) - cm(1)
       move_y = ( ( cm(2)-boxcenter(2) )*boxlength(2)/old_boxl(2) + boxcenter(2) ) - cm(2)
       move_z = ( ( cm(3)-boxcenter(3) )*boxlength(3)/old_boxl(3) + boxcenter(3) ) - cm(3)
 
-      do j= istart_mol(i),istart_mol(i+1)-1 !move the molecule
+      do j=istart_mol(nmol) , natom
         x(j*3-2) = x(j*3-2) + move_x
         x(j*3-1) = x(j*3-1) + move_y
         x(j*3  ) = x(j*3  ) + move_z
       end do
-
-    end do !over molecules
-
-    ! the last molecule
-    cm(:) = 0.0
-    do j = istart_mol(nmol),natom
-      cm(1) = cm(1) + x(j*3-2)*mass(j)
-      cm(2) = cm(2) + x(j*3-1)*mass(j)
-      cm(3) = cm(3) + x(j*3  )*mass(j)
-    end do
-
-    cm(:) = cm(:) * mol_mass(nmol)
-
-    move_x = ( ( cm(1)-boxcenter(1) )*boxlength(1)/old_boxl(1) + boxcenter(1) ) - cm(1)
-    move_y = ( ( cm(2)-boxcenter(2) )*boxlength(2)/old_boxl(2) + boxcenter(2) ) - cm(2)
-    move_z = ( ( cm(3)-boxcenter(3) )*boxlength(3)/old_boxl(3) + boxcenter(3) ) - cm(3)
-
-    do j=istart_mol(nmol) , natom
-      x(j*3-2) = x(j*3-2) + move_x
-      x(j*3-1) = x(j*3-1) + move_y
-      x(j*3  ) = x(j*3  ) + move_z
-    end do
+    end if ! valid_vol
   end if !nodeid .eq. 0
+
+#if defined(USE_MPI)
+  call MPI_Bcast(valid_vol, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+#endif
+
+  if (.not. valid_vol) then
+    if (nodeid .eq. 0) then
+      acc = .false.
+      volume_try = volume_try + 1
+      write(*,'(a)') 'Volume change rejected (non-positive trial volume)'
+      write(*,11) boxlength(1)*boxlength(2)*boxlength(3)
+      write(*,12) boxlength
+      write(*,*)
+      write(*,4) 'total', 'accepted', 'ratio'
+      write(*,7) 'Attempts', volume_try, volume_acc, real(volume_acc)/volume_try
+      write(*,*)
+      write(*,'(80a)') '==============================================================================='
+    end if
+    return
+  end if
 
 #if defined(USE_MPI)
   !Update modified coordinates and boxlengths
@@ -22165,6 +22684,7 @@ subroutine MC_volume()
     end if
   end if
 #endif
+  if (acc) force_nb_rebuild = .true.
   lrf_cache_valid = .false.
 
 end subroutine MC_volume
@@ -22968,6 +23488,483 @@ subroutine neq_abfe_step_work(step_idx)
   neq_lam_elec  = saved_lam_elec
   neq_lam_vdw   = saved_lam_vdw
 end subroutine neq_abfe_step_work
+
+
+subroutine neq_exact_discrete_step(do_calc_energy)
+  ! Exact FP64 discrete Crooks NEQ step for [lambda_scaling]:
+  !   1. Evaluate full potential energy & forces at lambda(istep + 1).
+  !   2. Evaluate Q-only energy (and analytical dU_dlambda) at lambda(istep).
+  !   3. Accumulate dW = U_Q(x_n, lambda_{n+1}) - U_Q(x_n, lambda_n) and
+  !      keep lambda_{n+1} energies/forces for propagation.
+  logical, intent(in) :: do_calc_energy
+  type(energies) :: saved_E
+  real(8) :: old_lambda(2), lam_curr(2), lam_next(2)
+  real(8) :: u_curr, u_next, dw, dlam
+  integer :: s
+
+  if (neq_q_only_eval) call die('neq_exact_discrete_step entered with neq_q_only_eval already active')
+
+  old_lambda(1:2) = EQ(1:2)%lambda
+  call schedule_lambda(istep,     old_lambda(1), lam_curr)
+  call schedule_lambda(istep + 1, old_lambda(1), lam_next)
+  dlam = lam_next(1) - lam_curr(1)
+
+  if (.not. lambda_dependent_softcore()) then
+    ! Linear exact discrete: EQ(s)%total (Q-bonded + Q-nonbonded + Q-restraint +
+    ! perstate_born) is independent of lambda, so skip Pass 2 pot_energy(.true.).
+    neq_exact_discrete_eval = .true.
+    EQ(1:2)%lambda = lam_next(1:2)
+    call pot_energy(.true.)
+    neq_exact_discrete_eval = .false.
+
+    dw = (EQ(1)%total - EQ(2)%total) * dlam
+    dlambda = dlam
+    dU_dlambda = EQ(1)%total - EQ(2)%total
+    work_accumulated = work_accumulated + dw
+    EQ(1:2)%lambda = old_lambda(1:2)
+    return
+  end if
+
+  if (.not. allocated(neq_saved_EQ)) then
+    allocate(neq_saved_EQ(nstates), stat=alloc_status)
+    call check_alloc('neq_saved_EQ')
+  else if (size(neq_saved_EQ) /= nstates) then
+    deallocate(neq_saved_EQ)
+    allocate(neq_saved_EQ(nstates), stat=alloc_status)
+    call check_alloc('neq_saved_EQ')
+  end if
+  if (.not. allocated(neq_saved_d)) then
+    allocate(neq_saved_d(size(d)), stat=alloc_status)
+    call check_alloc('neq_saved_d')
+  else if (size(neq_saved_d) /= size(d)) then
+    deallocate(neq_saved_d)
+    allocate(neq_saved_d(size(d)), stat=alloc_status)
+    call check_alloc('neq_saved_d')
+  end if
+
+  ! Pass 1: full potential energy & propagation forces at lambda_{n+1}.
+  neq_exact_discrete_eval = .true.
+  EQ(1:2)%lambda = lam_next(1:2)
+  call pot_energy(do_calc_energy)
+  neq_exact_discrete_eval = .false.
+
+  u_next = 0.0_8
+  do s = 1, 2
+    u_next = u_next + lam_next(s) * ( &
+      EQ(s)%q%bond + EQ(s)%q%angle + EQ(s)%q%torsion + EQ(s)%q%improper + &
+      EQ(s)%qx%el + EQ(s)%qx%vdw + EQ(s)%restraint)
+  end do
+  if (perstate_born) then
+    u_next = u_next + dot_product(lam_next(1:2), born_self_state(1:2))
+  end if
+
+  saved_E = E
+  neq_saved_EQ(1:nstates) = EQ(1:nstates)
+  neq_saved_d(1:size(d))  = d(1:size(d))
+
+  ! Pass 2: Q-only energy and analytical dU/dlambda at lambda_n.
+  neq_q_only_eval = .true.
+  EQ(1:2)%lambda = old_lambda(1:2)
+  call pot_energy(.true.)
+  neq_q_only_eval = .false.
+
+  u_curr = 0.0_8
+  do s = 1, 2
+    u_curr = u_curr + lam_curr(s) * ( &
+      EQ(s)%q%bond + EQ(s)%q%angle + EQ(s)%q%torsion + EQ(s)%q%improper + &
+      EQ(s)%qx%el + EQ(s)%qx%vdw + EQ(s)%restraint)
+  end do
+  if (perstate_born) then
+    u_curr = u_curr + dot_product(lam_curr(1:2), born_self_state(1:2))
+  end if
+
+  dw = u_next - u_curr
+  work_accumulated = work_accumulated + dw
+
+  E = saved_E
+  EQ(1:nstates) = neq_saved_EQ(1:nstates)
+  d(1:size(d))  = neq_saved_d(1:size(d))
+  EQ(1:2)%lambda = old_lambda(1:2)
+end subroutine neq_exact_discrete_step
+
+
+subroutine invert_gram_matrix(m, mat, inv, ok)
+  integer, intent(in)  :: m
+  real(8), intent(in)  :: mat(m, m)
+  real(8), intent(out) :: inv(m, m)
+  logical, intent(out) :: ok
+  real(8) :: a(m, m), best, v, diag, factor, tmp
+  integer :: col, row, k, piv
+
+  ok = .false.
+  a = mat
+  inv = 0.0_8
+  do k = 1, m
+    inv(k, k) = 1.0_8
+  end do
+
+  do col = 1, m
+    piv = col
+    best = abs(a(col, col))
+    do row = col + 1, m
+      v = abs(a(row, col))
+      if (v > best) then
+        best = v
+        piv = row
+      end if
+    end do
+    if (best <= 1.0e-14_8 .or. .not. ieee_is_finite(best)) return
+
+    if (piv /= col) then
+      do k = 1, m
+        tmp = a(col, k); a(col, k) = a(piv, k); a(piv, k) = tmp
+        tmp = inv(col, k); inv(col, k) = inv(piv, k); inv(piv, k) = tmp
+      end do
+    end if
+
+    diag = a(col, col)
+    do k = 1, m
+      a(col, k) = a(col, k) / diag
+      inv(col, k) = inv(col, k) / diag
+    end do
+
+    do row = 1, m
+      if (row == col) cycle
+      factor = a(row, col)
+      if (factor == 0.0_8) cycle
+      do k = 1, m
+        a(row, k) = a(row, k) - factor * a(col, k)
+        inv(row, k) = inv(row, k) - factor * inv(col, k)
+      end do
+    end do
+  end do
+  ok = .true.
+end subroutine invert_gram_matrix
+
+
+subroutine init_group_temperatures()
+  integer :: i, g, water, o, mol, c, k, ia, ja, ib, jb
+  integer :: n_bonds, idx, head_pos, tail_pos, b, nb, m, a_idx, b_idx
+  real(8) :: orig_mass, r, dvec(3), dot_ab, val, g_ab, sum_w
+  real(8), allocatable :: dof(:), winv_d(:), dirs(:,:), gmat(:,:), ginv(:,:)
+  integer, allocatable :: bond_i(:), bond_j(:), deg(:), head(:), cursor(:), adj_bond(:)
+  integer, allocatable :: stack(:), comp(:)
+  logical, allocatable :: is_free(:), visited(:)
+  logical :: is_q, is_h, ok
+
+  if (allocated(group_temp_id)) deallocate(group_temp_id)
+  allocate(group_temp_id(max(1, natom)), stat=alloc_status)
+  call check_alloc('group_temp_id')
+  group_temp_id(:) = 0_1
+  group_temp_ndof(:) = 0.0_8
+  group_temp_vals(:) = 0.0_8
+  group_temp_sum(:) = 0.0_8
+  group_temp_count = 0
+  if (natom <= 0) return
+
+  allocate(dof(natom), winv_d(natom), is_free(natom), deg(natom), head(natom+1), cursor(natom), stat=alloc_status)
+  call check_alloc('group_temperatures work arrays')
+  dof(:) = 0.0_8
+  is_free(:) = .false.
+  deg(:) = 0
+
+  do i = 1, natom
+    if ((.not. use_PBC) .and. excl(i)) cycle
+    is_free(i) = .true.
+    dof(i) = 3.0_8
+    if (i > nat_solute) then
+      group_temp_id(i) = 5_1
+    else
+      is_q = .false.
+      if (nqat > 0) is_q = (iqatom(i) /= 0)
+      orig_mass = iaclib(iac(i))%mass
+      is_h = (orig_mass < 2.0_8) .or. (.not. heavy(i))
+      if (is_q .and. is_h) then
+        group_temp_id(i) = 1_1
+      else if (is_q) then
+        group_temp_id(i) = 2_1
+      else if (is_h) then
+        group_temp_id(i) = 3_1
+      else
+        group_temp_id(i) = 4_1
+      end if
+    end if
+  end do
+
+  do i = 1, natom
+    if (hmr_active .and. i <= nat_solute) then
+      orig_mass = hmr_atom_mass(i)
+    else
+      orig_mass = iaclib(iac(i))%mass
+    end if
+    if (orig_mass > 0.0_8) then
+      winv_d(i) = 1.0_8 / orig_mass
+    else
+      winv_d(i) = 0.0_8
+    end if
+  end do
+
+  ! Count non-SETTLE (plus partially excluded SETTLE) constrained bonds
+  n_bonds = 0
+  if (settle_is_active()) then
+    do water = 1, nwat
+      o = nat_solute + 3*(water - 1) + 1
+      if (use_PBC .or. (.not. excl(o) .and. .not. excl(o+1) .and. .not. excl(o+2))) then
+        dof(o)   = dof(o)   - 1.0_8
+        dof(o+1) = dof(o+1) - 1.0_8
+        dof(o+2) = dof(o+2) - 1.0_8
+      else
+        n_bonds = n_bonds + 3
+      end if
+    end do
+  end if
+  if (lincs_is_active()) then
+    n_bonds = n_bonds + lincs_constraints
+  end if
+  do mol = 1, shake_molecules
+    n_bonds = n_bonds + shake_mol(mol)%nconstraints
+  end do
+
+  if (n_bonds > 0) then
+    allocate(bond_i(n_bonds), bond_j(n_bonds), adj_bond(2*n_bonds), &
+             visited(n_bonds), stack(n_bonds), comp(n_bonds), stat=alloc_status)
+    call check_alloc('group_temperatures constraint graph')
+
+    idx = 0
+    if (settle_is_active()) then
+      do water = 1, nwat
+        o = nat_solute + 3*(water - 1) + 1
+        if (.not. (use_PBC .or. (.not. excl(o) .and. .not. excl(o+1) .and. .not. excl(o+2)))) then
+          idx = idx + 1; bond_i(idx) = o;   bond_j(idx) = o+1
+          idx = idx + 1; bond_i(idx) = o;   bond_j(idx) = o+2
+          idx = idx + 1; bond_i(idx) = o+1; bond_j(idx) = o+2
+        end if
+      end do
+    end if
+    if (lincs_is_active()) then
+      do k = 1, lincs_constraints
+        call lincs_constraint_atoms(k, ia, ja)
+        idx = idx + 1; bond_i(idx) = ia; bond_j(idx) = ja
+      end do
+    end if
+    do mol = 1, shake_molecules
+      do c = 1, shake_mol(mol)%nconstraints
+        idx = idx + 1
+        bond_i(idx) = shake_mol(mol)%bond(c)%i
+        bond_j(idx) = shake_mol(mol)%bond(c)%j
+      end do
+    end do
+
+    do b = 1, n_bonds
+      deg(bond_i(b)) = deg(bond_i(b)) + 1
+      deg(bond_j(b)) = deg(bond_j(b)) + 1
+    end do
+    head(1) = 1
+    do i = 1, natom
+      head(i+1) = head(i) + deg(i)
+      cursor(i) = head(i)
+    end do
+    do b = 1, n_bonds
+      ia = bond_i(b)
+      ja = bond_j(b)
+      adj_bond(cursor(ia)) = b; cursor(ia) = cursor(ia) + 1
+      adj_bond(cursor(ja)) = b; cursor(ja) = cursor(ja) + 1
+    end do
+
+    visited(:) = .false.
+    do k = 1, n_bonds
+      if (visited(k)) cycle
+      visited(k) = .true.
+      head_pos = 1
+      tail_pos = 1
+      stack(1) = k
+      m = 0
+      do while (head_pos <= tail_pos)
+        b = stack(head_pos)
+        head_pos = head_pos + 1
+        m = m + 1
+        comp(m) = b
+        ia = bond_i(b)
+        ja = bond_j(b)
+        do c = head(ia), head(ia+1) - 1
+          nb = adj_bond(c)
+          if (.not. visited(nb)) then
+            visited(nb) = .true.
+            tail_pos = tail_pos + 1
+            stack(tail_pos) = nb
+          end if
+        end do
+        do c = head(ja), head(ja+1) - 1
+          nb = adj_bond(c)
+          if (.not. visited(nb)) then
+            visited(nb) = .true.
+            tail_pos = tail_pos + 1
+            stack(tail_pos) = nb
+          end if
+        end do
+      end do
+
+      allocate(dirs(3, m), stat=alloc_status)
+      call check_alloc('group_temperatures dirs')
+      do a_idx = 1, m
+        b = comp(a_idx)
+        ia = bond_i(b)
+        ja = bond_j(b)
+        dvec(1) = xtop(3*ia - 2) - xtop(3*ja - 2)
+        dvec(2) = xtop(3*ia - 1) - xtop(3*ja - 1)
+        dvec(3) = xtop(3*ia    ) - xtop(3*ja    )
+        r = sqrt(dvec(1)*dvec(1) + dvec(2)*dvec(2) + dvec(3)*dvec(3))
+        if (r > 1.0e-12_8) then
+          dirs(:, a_idx) = dvec(:) / r
+        else
+          dirs(:, a_idx) = (/ 1.0_8, 0.0_8, 0.0_8 /)
+        end if
+      end do
+
+      ok = .false.
+      if (m <= 256) then
+        allocate(gmat(m, m), ginv(m, m), stat=alloc_status)
+        call check_alloc('group_temperatures gmat')
+        gmat(:,:) = 0.0_8
+        do a_idx = 1, m
+          ia = bond_i(comp(a_idx))
+          ja = bond_j(comp(a_idx))
+          gmat(a_idx, a_idx) = winv_d(ia) + winv_d(ja)
+          do b_idx = a_idx + 1, m
+            ib = bond_i(comp(b_idx))
+            jb = bond_j(comp(b_idx))
+            dot_ab = dirs(1, a_idx)*dirs(1, b_idx) + &
+                     dirs(2, a_idx)*dirs(2, b_idx) + &
+                     dirs(3, a_idx)*dirs(3, b_idx)
+            val = 0.0_8
+            if (ia == ib) val = val + winv_d(ia) * dot_ab
+            if (ia == jb) val = val - winv_d(ia) * dot_ab
+            if (ja == ib) val = val - winv_d(ja) * dot_ab
+            if (ja == jb) val = val + winv_d(ja) * dot_ab
+            gmat(a_idx, b_idx) = val
+            gmat(b_idx, a_idx) = val
+          end do
+        end do
+        call invert_gram_matrix(m, gmat, ginv, ok)
+        if (ok) then
+          do a_idx = 1, m
+            ia = bond_i(comp(a_idx))
+            ja = bond_j(comp(a_idx))
+            do b_idx = 1, m
+              g_ab = ginv(a_idx, b_idx)
+              if (g_ab == 0.0_8) cycle
+              ib = bond_i(comp(b_idx))
+              jb = bond_j(comp(b_idx))
+              dot_ab = dirs(1, a_idx)*dirs(1, b_idx) + &
+                       dirs(2, a_idx)*dirs(2, b_idx) + &
+                       dirs(3, a_idx)*dirs(3, b_idx)
+              if (ia == ib .and. is_free(ia)) dof(ia) = dof(ia) - winv_d(ia) * g_ab * dot_ab
+              if (ia == jb .and. is_free(ia)) dof(ia) = dof(ia) + winv_d(ia) * g_ab * dot_ab
+              if (ja == ib .and. is_free(ja)) dof(ja) = dof(ja) + winv_d(ja) * g_ab * dot_ab
+              if (ja == jb .and. is_free(ja)) dof(ja) = dof(ja) - winv_d(ja) * g_ab * dot_ab
+            end do
+          end do
+        end if
+        deallocate(gmat, ginv)
+      end if
+
+      if (.not. ok) then
+        do a_idx = 1, m
+          ia = bond_i(comp(a_idx))
+          ja = bond_j(comp(a_idx))
+          sum_w = winv_d(ia) + winv_d(ja)
+          if (sum_w > 0.0_8) then
+            if (is_free(ia)) dof(ia) = dof(ia) - winv_d(ia) / sum_w
+            if (is_free(ja)) dof(ja) = dof(ja) - winv_d(ja) / sum_w
+          end if
+        end do
+      end if
+      deallocate(dirs)
+    end do
+
+    deallocate(bond_i, bond_j, adj_bond, visited, stack, comp)
+  end if
+
+  do i = 1, natom
+    if (gcmc_enabled) then
+      if (.not. gcmc_atom_active(i)) cycle
+    end if
+    g = int(group_temp_id(i))
+    if (g >= 1 .and. g <= 5) then
+      group_temp_ndof(g) = group_temp_ndof(g) + max(0.0_8, dof(i))
+    end if
+  end do
+
+  gcmc_group_solv_base = group_temp_ndof(5)
+  deallocate(dof, winv_d, is_free, deg, head, cursor)
+  call write_group_temperatures('Group DOFs:', group_temp_ndof)
+end subroutine init_group_temperatures
+
+
+subroutine compute_group_temperatures()
+  integer :: i, i3, g
+  real(8) :: ke(5), m_i, b_kb, nan_val
+
+  if (gcmc_enabled) then
+    group_temp_ndof(5) = real(Ndegfree_solvent, 8)
+  end if
+  ke(:) = 0.0_8
+  do i = 1, natom
+    if (gcmc_enabled) then
+      if (.not. gcmc_atom_active(i)) cycle
+    end if
+    g = int(group_temp_id(i))
+    if (g < 1 .or. g > 5) cycle
+    i3 = 3*i - 3
+    if (hmr_active .and. i <= nat_solute) then
+      m_i = hmr_atom_mass(i)
+    else
+      m_i = iaclib(iac(i))%mass
+    end if
+    ke(g) = ke(g) + 0.5_8 * m_i * (v(i3+1)*v(i3+1) + v(i3+2)*v(i3+2) + v(i3+3)*v(i3+3))
+  end do
+
+  b_kb = real(boltz, 8)
+  nan_val = ieee_value(0.0_8, ieee_quiet_nan)
+  do g = 1, 5
+    if (group_temp_ndof(g) > 0.0_8) then
+      group_temp_vals(g) = 2.0_8 * ke(g) / (b_kb * group_temp_ndof(g))
+    else
+      group_temp_vals(g) = nan_val
+    end if
+  end do
+end subroutine compute_group_temperatures
+
+
+subroutine format_group_value(val, out_str)
+  real(8), intent(in) :: val
+  character(len=*), intent(out) :: out_str
+  character(len=32) :: buf
+  if (.not. ieee_is_finite(val)) then
+    out_str = 'NaN'
+  else
+    write(buf, '(f16.2)') val
+    out_str = adjustl(buf)
+  end if
+end subroutine format_group_value
+
+
+subroutine write_group_temperatures(prefix, vals)
+  character(len=*), intent(in) :: prefix
+  real(8), intent(in) :: vals(5)
+  character(len=24) :: s(5)
+  integer :: g
+
+  do g = 1, 5
+    call format_group_value(vals(g), s(g))
+  end do
+  write(*,'(a,1x,a,a,1x,a,a,1x,a,a,1x,a,a,1x,a,a)') trim(prefix), &
+    'Q-H=', trim(s(1)), &
+    'Q-heavy=', trim(s(2)), &
+    'solute-H=', trim(s(3)), &
+    'solute-heavy=', trim(s(4)), &
+    'solvent=', trim(s(5))
+end subroutine write_group_temperatures
 
 
 #ifdef Q_DEBUG_FORCES

@@ -155,7 +155,7 @@ def test_stage_renumbers_usable_replicates(tmp_path):
         ("resfep", SOLUBLE_RESFEP, ["--no-convergence"], "ddG_fold", 2.12),
         ("resfep", MEMBRANE_RESFEP, ["--no-convergence"], "ddG_bind", -2.10),
         ("windowed", SOLUBLE_WINDOWED, ["--no-convergence", "--target", "bnz_tol"], "ddG", 1.65),
-        ("neq", SOLUBLE_NEQ, [], "ddG", 0.97),
+        ("neq", SOLUBLE_NEQ, [], "ddG", 0.924),
     ],
 )
 def test_analysis_reproduces_tutorial_results(tmp_path, method, source, extra, column, expected):

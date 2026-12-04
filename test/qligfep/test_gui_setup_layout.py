@@ -248,6 +248,7 @@ def test_setup_write_bundle_byte_identical_and_logs_cli(tmp_path):
         "scratch_dir": None,
         "sphere_radius": 25.0,
         "sphere_center": None,
+        "temperature": 300.0,  # the Write-bundle callback's default; now reaches -T in every leg command
     }
     params.update(qtab.resolve_md_settings(hmr=["on"], fast_nonbond=["on"], compact=["on"], fire=[], production=[], timestep_override="auto"))
     export_qligfep_bundle(dir_direct, net, params, dry_run=True)

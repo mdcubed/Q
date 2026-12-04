@@ -12,11 +12,17 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from collections.abc import Generator
 from pathlib import Path
 
 import pytest
+
+# Ensure tests always import local src/QligFEP ahead of any other editable install.
+_LOCAL_SRC = str(Path(__file__).resolve().parents[1] / "src")
+if _LOCAL_SRC not in sys.path:
+    sys.path.insert(0, _LOCAL_SRC)
 
 # -----------------------------------------------------------------------------
 # Path Configuration

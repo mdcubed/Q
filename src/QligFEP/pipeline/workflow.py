@@ -526,8 +526,18 @@ def _iter_run_logs(runs):
     return [t[2] for t in items]
 
 
+_NAN_TOKEN_RE = re.compile(r'\b(?:nan|NaN|NAN)\b')
+
+
 def log_finished(path):
-    return 'terminated normally' in read_tail(path, 16384)
+    tail = read_tail(path, 32768)
+    if not tail or not tail.strip():
+        return False
+    if 'terminated abnormally' in tail or 'ABNORMAL' in tail:
+        return False
+    if _NAN_TOKEN_RE.search(tail):
+        return False
+    return 'terminated normally' in tail
 
 
 def failure_detail(log):
@@ -541,7 +551,12 @@ def failure_detail(log):
     if shake:
         parts.append('SHAKE failed on atoms {}-{}'.format(*shake[0]))
     if not parts:
-        parts.append('abnormal termination' if 'ABNORMAL' in tail else 'no "terminated normally" (killed?)')
+        if 'ABNORMAL' in tail or 'terminated abnormally' in tail:
+            parts.append('abnormal termination')
+        elif _NAN_TOKEN_RE.search(tail):
+            parts.append('non-finite energy (NaN)')
+        else:
+            parts.append('no "terminated normally" (killed?)')
     return '{}: {}'.format(log.name, '; '.join(parts))
 
 

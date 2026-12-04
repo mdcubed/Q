@@ -23,9 +23,16 @@ from rdkit import Chem
 from scipy.stats import kendalltau, pearsonr, spearmanr
 
 from ..logger import logger
-from ..qabfe.analysis import analyze_abfe
+from ..qabfe.analysis import (
+    QABFEAnalysisContextError,
+    analyze_abfe,
+    enforce_neq_cycle_completeness,
+    resolve_qabfe_analysis_context,
+    result_is_publishable,
+)
+from ..qabfe.charge_correction import has_membrane_lipids
 from ..qabfe.neq import QNEQABFEConfig, QNEQABFESetup, analyze_neq_abfe
-from ..qabfe.setup import QABFEConfig, QABFESetup, _default_windows
+from ..qabfe.setup import QABFEConfig, QABFESetup, _default_windows, _parse_pdb_coords
 from ..restraints.hydrogen_utils import are_hydrogens_at_end, reindex_hydrogens_to_end
 
 BATCH_SCHEMA_VERSION = "qabfe_batch/v1"
@@ -424,6 +431,30 @@ def _resolve_config_radius(
     return float(sphere_radius), extra_kwargs
 
 
+def _compute_batch_ligand_centroid(specs: Sequence[BatchLigandSpec]) -> tuple[float, float, float] | None:
+    """Compute a single shared centroid (mean of per-ligand COMs) across a batch."""
+    coms: list[np.ndarray] = []
+    for spec in specs:
+        if spec.pdb_path is not None and spec.pdb_path.is_file():
+            try:
+                _, coords = _parse_pdb_coords(spec.pdb_path)
+                if coords.size > 0:
+                    coms.append(coords.mean(axis=0))
+                    continue
+            except Exception:
+                pass
+        if spec.sdf_path.is_file():
+            mol = _load_rdkit_mol(spec.sdf_path)
+            if mol is not None and mol.GetNumConformers() > 0:
+                pts = np.asarray(mol.GetConformer().GetPositions(), dtype=float)
+                if pts.size > 0:
+                    coms.append(pts.mean(axis=0))
+    if not coms:
+        return None
+    centroid = np.mean(np.asarray(coms, dtype=float), axis=0)
+    return (float(centroid[0]), float(centroid[1]), float(centroid[2]))
+
+
 def run_qabfe_batch(
     *,
     ligands: str | Path,
@@ -438,10 +469,20 @@ def run_qabfe_batch(
     charge_mode: Literal["auto", "coion", "pb", "none"] = "auto",
     softcore_method: Literal["beutler", "gapsys"] = "beutler",
     foreign_targets: Literal["all", "adjacent"] = "all",
-    sphere_radius: float = 25.0,
+    sphere_radius: float | None = None,
     water_radius: float | None = None,
     center: tuple[float, float, float] | None = None,
+    per_ligand_center: bool = False,
     membrane_slab: tuple[float, float] | None = None,
+    membrane_preset: Literal["auto", "on", "off"] = "off",
+    membrane: bool = False,
+    env_charge_mode: Literal["none", "distributed"] = "none",
+    neutralize_sphere: Literal["off", "boundary_titrate", "counterions"] = "off",
+    neutralize_protect_radius_A: float = 16.0,
+    coion_env_restraint_k: float = 0.0,
+    hrex_stages: Sequence[str] = (),
+    hrex_swap_ps: float = 2.5,
+    hrex_workers: int | None = None,
     cluster: str = "ILF",
     q_bin: str | Path | None = None,
     apbs_bin: str | Path | None = None,
@@ -449,7 +490,7 @@ def run_qabfe_batch(
     temperature: float = 298.15,
     timestep: Literal["1fs", "2fs", "3fs", "4fs"] = "2fs",
     hmr_mass: float = 0.0,
-    hmr_qatoms: bool = True,
+    hmr_qatoms: bool = False,
     fast_nonbond: Literal["on", "off"] | None = None,
     nb_precision: Literal["double", "mixed"] | None = None,
     thermostat: Literal["berendsen", "csvr"] | None = None,
@@ -463,6 +504,7 @@ def run_qabfe_batch(
     eq_steps: int | None = None,
     eq_final_steps: int | None = None,
     prod_steps: int | None = None,
+    vdw_complex_ns: float | None = None,
     eq_prod_steps: int | None = None,
     n_restr_windows: int | None = None,
     n_elec_windows: int | None = None,
@@ -523,13 +565,41 @@ def run_qabfe_batch(
         qparams_fn=qparams_fn,
     )
 
+    if center is not None and per_ligand_center:
+        raise ValueError("Cannot specify both center/--sphere-center and per_ligand_center=True")
+    if membrane and membrane_preset == "off":
+        membrane_preset = "on"
+    membrane_active = (
+        membrane_preset == "on"
+        or (membrane_preset == "auto" and mode == "abfe" and prot_path is not None and has_membrane_lipids(prot_path))
+    )
+    eff_sphere_radius = float(sphere_radius) if sphere_radius is not None else (28.0 if membrane_active else 25.0)
+    eff_vdw_complex_ns = vdw_complex_ns if vdw_complex_ns is not None else (0.5 if membrane_active else None)
+
     config_cls = QNEQABFEConfig if protocol == "neq" else QABFEConfig
     resolved_radius, extra_radius_kw = _resolve_config_radius(
         mode=mode,
-        sphere_radius=sphere_radius,
+        sphere_radius=eff_sphere_radius,
         water_radius=water_radius,
         config_cls=config_cls,
     )
+
+    resolved_center: tuple[float, float, float] | None
+    if center is not None:
+        resolved_center = tuple(float(v) for v in center)
+    elif per_ligand_center:
+        logger.warning(
+            "per_ligand_center=True enabled: each ligand in the batch will center its sphere on its own COM, "
+            "which can vary excluded protein residues and environment net charge across a series."
+        )
+        resolved_center = None
+    else:
+        resolved_center = _compute_batch_ligand_centroid(specs)
+        if resolved_center is not None:
+            logger.info(
+                f"Computed shared batch sphere center from {len(specs)} ligand COM(s): "
+                f"{[round(v, 3) for v in resolved_center]}"
+            )
 
     def _setup_one(spec: BatchLigandSpec) -> dict[str, Any]:
         lig_dir = out_root / spec.name
@@ -575,15 +645,16 @@ def run_qabfe_batch(
                 "charge_mode": charge_mode,
                 "softcore_method": softcore_method,
                 "sphere_radius": resolved_radius,
-                "center": tuple(center) if center is not None else None,
+                "center": resolved_center,
                 "membrane_slab": tuple(membrane_slab) if membrane_slab is not None else None,
+                "env_charge_mode": env_charge_mode,
                 "cluster": cluster,
                 "q_bin": Path(q_bin) if q_bin is not None else None,
                 "replicates": replicates,
                 "temperature": temperature,
                 "timestep": timestep,
                 "hmr_mass": hmr_mass,
-                "hmr_qatoms": hmr_qatoms,
+                "hmr_qatoms": bool(hmr_qatoms),
                 "fast_nonbond": fast_nonbond,
                 "nb_precision": nb_precision,
                 "thermostat": thermostat,
@@ -617,7 +688,19 @@ def run_qabfe_batch(
                     cfg.eq_prod_steps = eq_prod_steps
                 QNEQABFESetup(cfg).run()
             else:
-                cfg = QABFEConfig(**common_kw, foreign_targets=foreign_targets)
+                cfg = QABFEConfig(
+                    **common_kw,
+                    foreign_targets=foreign_targets,
+                    vdw_complex_ns=eff_vdw_complex_ns,
+                    membrane_preset=membrane_preset,
+                    membrane=membrane,
+                    neutralize_sphere=neutralize_sphere,
+                    neutralize_protect_radius_A=neutralize_protect_radius_A,
+                    coion_env_restraint_k=coion_env_restraint_k,
+                    hrex_stages=tuple(hrex_stages),
+                    hrex_swap_ps=hrex_swap_ps,
+                    hrex_workers=hrex_workers,
+                )
                 if eq_steps is not None:
                     cfg.eq_steps = eq_steps
                 if eq_final_steps is not None:
@@ -703,6 +786,16 @@ def run_qabfe_batch(
         "softcore_method": softcore_method,
         "sphere_radius_A": float(resolved_radius),
         "water_radius_A": float(water_radius if water_radius is not None else resolved_radius),
+        "sphere_center": list(resolved_center) if resolved_center is not None else None,
+        "per_ligand_center": bool(per_ligand_center),
+        "membrane_preset": membrane_preset,
+        "membrane_preset_active": bool(membrane_active),
+        "neutralize_sphere": neutralize_sphere,
+        "neutralize_protect_radius_A": float(neutralize_protect_radius_A),
+        "coion_env_restraint_k": float(coion_env_restraint_k),
+        "hrex_stages": list(hrex_stages),
+        "hrex_swap_ps": float(hrex_swap_ps),
+        "hrex_workers": hrex_workers,
         "cluster": cluster,
         "replicates": int(replicates),
         "temperature_K": float(temperature),
@@ -914,7 +1007,7 @@ def analyze_qabfe_batch(
     batch_dir: str | Path,
     *,
     protocol: Literal["eq", "neq"] | None = None,
-    temperature: float = 298.15,
+    temperature: float | None = None,
     skip: int = 0,
     stride: int = 1,
     n_boot: int = 200,
@@ -926,7 +1019,14 @@ def analyze_qabfe_batch(
     output_dir: str | Path | None = None,
     recompute: bool = False,
 ) -> dict[str, Any]:
-    """Aggregate finished QABFE batch projects and write ``abfe_benchmark_summary.{csv,json}``."""
+    """Aggregate finished QABFE batch projects and write ``abfe_benchmark_summary.{csv,json}``.
+
+    Protocol, mode and temperature are resolved per ligand from its ``run_manifest.json``
+    (``protocol``/``temperature`` are optional overrides; a conflict marks that ligand
+    ``failed`` with the reason). A ligand is ``complete`` only when its analysis
+    publishes a final total for a complete thermodynamic cycle; incomplete ligands keep
+    ``dg_calc_kcal = None`` and are excluded from benchmark metrics.
+    """
     root = Path(batch_dir)
     if not root.is_dir():
         raise FileNotFoundError(f"Batch directory not found: {root}")
@@ -969,58 +1069,82 @@ def analyze_qabfe_batch(
             except (OSError, ValueError):
                 run_manifest = None
 
-        lig_proto = default_proto
-        if lig_proto is None and run_manifest is not None:
-            lig_proto = run_manifest.get("protocol")
+        lig_proto: str | None = None
+        ctx: dict[str, Any] | None = None
+        status = "incomplete"
+        err_msg: str | None = None
+        try:
+            ctx = resolve_qabfe_analysis_context(cdir, protocol=protocol, temperature=temperature)
+            lig_proto = ctx["protocol"]
+            if protocol is None and ctx["protocol_source"] in {"tree", "default"} and default_proto:
+                lig_proto = str(default_proto)
+        except QABFEAnalysisContextError as exc:
+            status = "failed"
+            err_msg = str(exc)
         if lig_proto is None:
-            lig_proto = "neq" if (cdir / "neq_abfe_results.json").is_file() else "eq"
+            lig_proto = protocol or (run_manifest or {}).get("protocol") or default_proto or (
+                "neq" if (cdir / "neq_abfe_results.json").is_file() else "eq"
+            )
 
         res_file = cdir / ("neq_abfe_results.json" if lig_proto == "neq" else "abfe_results.json")
         res_data: dict[str, Any] | None = None
-        status = "incomplete"
-        err_msg: str | None = None
 
-        need_compute = recompute or symmetry_correction is not None or ligand_sigma is not None or not res_file.is_file()
-        if not need_compute and res_file.is_file():
-            try:
-                res_data = json.loads(res_file.read_text())
-                status = "complete"
-            except (OSError, ValueError) as exc:
-                err_msg = str(exc)
+        if ctx is not None:
+            need_compute = (
+                recompute or symmetry_correction is not None or ligand_sigma is not None or not res_file.is_file()
+            )
+            if not need_compute and res_file.is_file():
+                try:
+                    cached = json.loads(res_file.read_text())
+                except (OSError, ValueError) as exc:
+                    err_msg = str(exc)
+                    need_compute = True
+                else:
+                    cached_t = cached.get("temperature_K")
+                    if cached_t is not None and abs(float(cached_t) - float(ctx["temperature_K"])) > 0.01:
+                        need_compute = True  # stale result at another temperature
+                    else:
+                        res_data = cached
+                        if lig_proto == "neq" and (
+                            "legs" in res_data
+                            or (ctx["mode_source"] == "manifest" and res_data.get("mode") and res_data.get("mode") != ctx["mode"])
+                        ):
+                            res_data = enforce_neq_cycle_completeness(res_data, ctx)
 
-        if res_data is None and need_compute:
-            try:
-                if lig_proto == "neq":
-                    res_data = analyze_neq_abfe(
-                        cdir,
-                        temperature=temperature,
-                        n_boot=n_boot,
-                        seed=seed,
-                        symmetry_correction=symmetry_correction,
-                        ligand_sigma=ligand_sigma,
-                    )
-                else:
-                    res_data = analyze_abfe(
-                        cdir,
-                        temperature=temperature,
-                        skip=skip,
-                        stride=stride,
-                        symmetry_correction=symmetry_correction,
-                        ligand_sigma=ligand_sigma,
-                    )
-                status = "complete"
-            except FileNotFoundError:
-                if res_file.is_file():
-                    res_data = json.loads(res_file.read_text())
-                    status = "complete"
-                else:
+            if res_data is None and need_compute:
+                try:
+                    if lig_proto == "neq":
+                        res_data = analyze_neq_abfe(
+                            cdir,
+                            temperature=ctx["temperature_K"],
+                            n_boot=n_boot,
+                            seed=seed,
+                            symmetry_correction=symmetry_correction,
+                            ligand_sigma=ligand_sigma,
+                        )
+                        res_data = enforce_neq_cycle_completeness(res_data, ctx, output_dir=cdir)
+                    else:
+                        res_data = analyze_abfe(
+                            cdir,
+                            temperature=ctx["temperature_K"],
+                            skip=skip,
+                            stride=stride,
+                            symmetry_correction=symmetry_correction,
+                            ligand_sigma=ligand_sigma,
+                        )
+                    err_msg = None
+                except FileNotFoundError:
+                    # No analyzable outputs yet; never resurrect an older result file as complete.
                     status = "incomplete"
-            except Exception as exc:
-                status = "failed"
-                err_msg = str(exc)
+                except Exception as exc:
+                    status = "failed"
+                    err_msg = str(exc)
+
+            if res_data is not None:
+                status = "complete" if result_is_publishable(res_data) else "incomplete"
 
         dg_calc = sem_calc = None
-        mode = (run_manifest or {}).get("mode", "abfe")
+        mode = (ctx or {}).get("mode") or (run_manifest or {}).get("mode", "abfe")
         qc_flags: list[str] = []
         dg_sym = dg_charge = dg_restr_bulk = None
         if res_data is not None:
@@ -1029,6 +1153,9 @@ def analyze_qabfe_batch(
             dg_sym = res_data.get("dg_sym_kcal")
             dg_charge = res_data.get("dg_charge_kcal")
             dg_restr_bulk = res_data.get("dg_restr_on_bulk_kcal")
+        if status != "complete":
+            # Incomplete totals are never exported, ranked or correlated.
+            dg_calc = sem_calc = None
 
         dg_exp = exp_map.get(name)
         residual = (float(dg_calc) - float(dg_exp)) if (dg_calc is not None and dg_exp is not None) else None

@@ -374,15 +374,17 @@ contains
   ! ---------------------------------------------------------------------------
   ! Populate compact active-atom list for LRF Taylor expansion
   ! ---------------------------------------------------------------------------
-  subroutine nb_fast_build_lrf(natom, use_PBC, excl, iqatom, iwhich_cgp, crg)
+  subroutine nb_fast_build_lrf(natom, use_PBC, excl, iqatom, iwhich_cgp, crg, atom_active)
     integer, intent(in)         :: natom
     logical, intent(in)         :: use_PBC
     logical, intent(in)         :: excl(:)
     integer(tiny), intent(in)   :: iqatom(:)
     integer(ai), intent(in)     :: iwhich_cgp(:)
     real(dp), intent(in)        :: crg(:)
+    logical, intent(in), optional :: atom_active(:)
 
     integer :: i, k
+    logical :: is_act
 
     if (natom <= 0) then
       n_lrf_atoms = 0
@@ -397,7 +399,9 @@ contains
     k = 0
     if (use_PBC) then
       do i = 1, natom
-        if (iqatom(i) == 0) then
+        is_act = .true.
+        if (present(atom_active)) is_act = atom_active(i)
+        if (is_act .and. iqatom(i) == 0) then
           k = k + 1
           lrf_atoms(k) = i
           lrf_ic(k)    = iwhich_cgp(i)
@@ -406,7 +410,9 @@ contains
       end do
     else
       do i = 1, natom
-        if ((.not. excl(i)) .and. (iqatom(i) == 0)) then
+        is_act = .true.
+        if (present(atom_active)) is_act = atom_active(i)
+        if (is_act .and. (.not. excl(i)) .and. (iqatom(i) == 0)) then
           k = k + 1
           lrf_atoms(k) = i
           lrf_ic(k)    = iwhich_cgp(i)

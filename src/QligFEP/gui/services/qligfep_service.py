@@ -20,6 +20,7 @@ import numpy as np
 from scipy.optimize import brentq
 from scipy.special import logsumexp
 
+from QligFEP.CLI.parser_base import parse_sphere_center
 from QligFEP.forcefields.registry import default_forcefield, get_forcefield, list_forcefields
 from QligFEP.settings.settings import CLUSTER_DICT
 
@@ -620,6 +621,7 @@ def _read_leg_directory(edge_dir: Optional[Path], leg_name: str, is_neq_hint: bo
             "dGbar": float("nan"),
             "profile": None,
             "error": None,
+            "estimator_used": None,
         }
 
         if is_neq:
@@ -645,6 +647,7 @@ def _read_leg_directory(edge_dir: Optional[Path], leg_name: str, is_neq_hint: bo
                 else _solve_bar_work(fwd_w, rev_w, temperature=float(temperature))
             )
             rep_entry["dGbar"] = dg_neq
+            rep_entry["estimator_used"] = "neq_bar"
             if slurm_info.get("status") is None:
                 rep_entry["status"] = "SUCCESS" if np.isfinite(dg_neq) else "FAILED"
             for m in methods:
@@ -659,6 +662,15 @@ def _read_leg_directory(edge_dir: Optional[Path], leg_name: str, is_neq_hint: bo
             try:
                 fb = json.loads(foreign_json.read_text(encoding="utf-8"))
                 val = float(fb["total_delta_g_kcal"])
+                sem_raw = fb.get("total_delta_g_sem_kcal")
+                if sem_raw is not None:
+                    try:
+                        sem_val = float(sem_raw)
+                        if np.isfinite(sem_val):
+                            rep_entry["bar_sem_kcal"] = sem_val
+                    except (TypeError, ValueError):
+                        pass
+                rep_entry["estimator_used"] = "foreign_bar"
                 if not slurm_failed and not (rep_dir / "FAILED.log").exists() and np.isfinite(val):
                     rep_entry["dGbar"] = val
                     if slurm_info.get("status") is None:
@@ -670,6 +682,7 @@ def _read_leg_directory(edge_dir: Optional[Path], leg_name: str, is_neq_hint: bo
                 rep_entry["status"] = "FAILED"
         elif qfep_out.is_file() and qfep_out.stat().st_size > 0:
             profiles = read_qfep_profiles(qfep_out)
+            rep_entry["estimator_used"] = "bar_qfep"
             rep_entry["error"] = profiles["error"]
             if not slurm_failed and not (rep_dir / "FAILED.log").exists() and profiles["error"] is None:
                 try:
@@ -742,6 +755,25 @@ def _read_leg_directory(edge_dir: Optional[Path], leg_name: str, is_neq_hint: bo
     }
 
 
+def _leg_analytical_bar_sem(leg: Mapping[str, Any]) -> Optional[float]:
+    """Propagate analytical BAR SEMs across successful replicates in a leg (std error of leg mean)."""
+    sems = []  # type: List[float]
+    for rep in leg.get("replicates") or []:
+        dg = rep.get("dGbar")
+        sem = rep.get("bar_sem_kcal")
+        if dg is None or sem is None:
+            continue
+        try:
+            dg_f, sem_f = float(dg), float(sem)
+            if math.isfinite(dg_f) and math.isfinite(sem_f):
+                sems.append(sem_f)
+        except (TypeError, ValueError):
+            continue
+    if not sems:
+        return None
+    return float(math.sqrt(sum(s * s for s in sems)) / len(sems))
+
+
 def _compute_pairwise_estimator_stats(water_vals: Sequence[float], prot_vals: Sequence[float]) -> Dict[str, Optional[float]]:
     """Compute ΔΔG = ΔG_protein − ΔG_water mean, SEM, STD safely across valid replicates."""
     from QligFEP.analysis_qc import replicate_statistics
@@ -772,13 +804,38 @@ def _collect_source_files(root: Path, mapping_path: Optional[str]) -> List[Path]
         "2.protein/**/qfep.out",
         "1.water/**/energies.npz",
         "2.protein/**/energies.npz",
+        "1.water/**/foreign_bar.json",
+        "2.protein/**/foreign_bar.json",
         "1.water/**/slurm*.out",
         "2.protein/**/slurm*.out",
         "1.water/**/neq_*.log",
         "2.protein/**/neq_*.log",
+        # Failure markers: a newly failed replicate must invalidate cached edge values.
+        "1.water/**/FAILED.log",
+        "2.protein/**/FAILED.log",
+        # Raw inputs consumed by the selectable estimators (compute_replicate_dg).
+        "1.water/**/qfep.inp",
+        "2.protein/**/qfep.inp",
+        "1.water/**/*.en",
+        "2.protein/**/*.en",
+        "1.water/**/*.fhe",
+        "2.protein/**/*.fhe",
+        "1.water/**/fep_config.json",
+        "2.protein/**/fep_config.json",
     ):
         tracked.extend(root.glob(pattern))
     return tracked
+
+
+_GUI_ESTIMATORS = {"bar_qfep": "bar", "bar_python": "bar", "pybar": "bar", "mbar": "mbar"}
+
+
+def _leg_raw_rep_dirs(leg_data: Mapping[str, Any]) -> List[Optional[Path]]:
+    out = []  # type: List[Optional[Path]]
+    for rep in leg_data.get("replicates") or []:
+        rdir_raw = rep.get("rep_dir")
+        out.append(Path(str(rdir_raw)) if rdir_raw else None)
+    return out
 
 
 def _compute_raw_leg_estimator_energies(
@@ -786,59 +843,161 @@ def _compute_raw_leg_estimator_energies(
     *,
     estimator: str = "bar_qfep",
     auto_equil: bool = False,
-) -> Optional[List[float]]:
-    """Compute per-replicate dG via ``QligFEP.estimators`` (MBAR / Python BAR / auto-equil) when raw energies exist."""
-    if estimator == "bar_qfep" and not auto_equil:
-        return None
-    if leg_data.get("is_neq"):
-        return None
-    reps = leg_data.get("replicates") or []
-    if not reps:
-        return None
-    try:
-        from QligFEP.estimators import (
-            bar_dg,
-            detect_equilibration,
-            load_replicate_windows,
-            mbar_dg,
-            orientation_sign,
-        )
-    except ImportError:
-        return None
+    temperature: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    """Per-replicate ΔG through the shared :func:`QligFEP.estimators.compute_replicate_dg`.
 
-    vals: List[float] = []
-    any_raw = False
-    for rep in reps:
-        rdir_raw = rep.get("rep_dir")
-        if not rdir_raw:
-            vals.append(float("nan"))
+    The GUI no longer reconstructs work from ``SUM_k`` and Δλ: routing by Hamiltonian (linear
+    BAR/MBAR, measured foreign-work BAR for nonlinear soft-core) is done once in the shared
+    function used by the CLI and convergence analysis. Returns ``None`` when the requested
+    analysis is the stored per-replicate result (``bar_qfep`` without auto-equilibration);
+    otherwise a dict with ``values`` (NaN for replicates without a valid estimate),
+    ``estimator_used``, ``status`` (``ok`` / ``unsupported`` / ``incomplete`` / ``no_overlap``)
+    and ``reason``. A leg on which the requested estimator is unsupported publishes no values.
+    """
+    est_mode = str(estimator or "bar_qfep").strip().lower()
+    if est_mode == "bar_qfep" and not auto_equil:
+        return None
+    est = _GUI_ESTIMATORS.get(est_mode)
+    if est is None:
+        raise ValueError("Unknown estimator: " + repr(estimator))
+    rep_dirs = _leg_raw_rep_dirs(leg_data)
+    if leg_data.get("is_neq"):
+        return {
+            "values": [float("nan")] * len(rep_dirs),
+            "estimator_used": None,
+            "status": "unsupported",
+            "reason": "NEQ legs are analysed by work-based BAR only",
+            "rep_status": ["unsupported"] * len(rep_dirs),
+        }
+    if not rep_dirs:
+        return {"values": [], "estimator_used": None, "status": "incomplete", "reason": "no replicates", "rep_status": []}
+    from QligFEP.estimators import compute_replicate_dg
+
+    values = []  # type: List[float]
+    rep_status = []  # type: List[str]
+    used = set()  # type: Set[str]
+    reasons = []  # type: List[str]
+    for rdir in rep_dirs:
+        if rdir is None or (rdir / "FAILED.log").exists():
+            values.append(float("nan"))
+            rep_status.append("failed")
             continue
-        rdir = Path(str(rdir_raw))
-        if not ((rdir / "energies.npz").is_file() or (rdir / "qfep.inp").is_file()):
-            vals.append(float("nan"))
-            continue
-        try:
-            lams, e_raw, kt, skip = load_replicate_windows(rdir)
-            e_wins = []
-            for arr in e_raw:
-                if auto_equil:
-                    de = arr[:, 0] - arr[:, 1] if arr.shape[1] >= 2 else arr[:, 0]
-                    t0, _, _ = detect_equilibration(de)
-                else:
-                    t0 = int(skip)
-                if arr.shape[0] <= t0 + 2:
-                    raise ValueError("too few frames after equilibration trim")
-                e_wins.append(arr[t0:])
-            sign = orientation_sign(lams)
-            if estimator == "mbar":
-                dg_est, _ = mbar_dg(lams, e_wins, kt)
-            else:
-                dg_est, _ = bar_dg(lams, e_wins, kt)
-            vals.append(float(sign * dg_est))
-            any_raw = True
-        except Exception:
-            vals.append(float("nan"))
-    return vals if any_raw else None
+        res = compute_replicate_dg(rdir, estimator=est, auto_equil=bool(auto_equil), temperature=temperature)
+        status = str(res.get("status") or "incomplete")
+        rep_status.append(status)
+        if res.get("estimator_used"):
+            used.add(str(res["estimator_used"]))
+        if status == "ok" and res.get("dg") is not None and np.isfinite(float(res["dg"])):
+            values.append(float(res["dg"]))
+        else:
+            values.append(float("nan"))
+            if res.get("reason"):
+                reasons.append("{0}: {1}".format(rdir.name, res["reason"]))
+    if "unsupported" in rep_status:
+        leg_status = "unsupported"
+        values = [float("nan")] * len(values)
+    elif any(s == "ok" for s in rep_status):
+        leg_status = "ok"
+    elif "no_overlap" in rep_status:
+        leg_status = "no_overlap"
+    else:
+        leg_status = "incomplete"
+    return {
+        "values": values,
+        "estimator_used": "+".join(sorted(used)) if used else None,
+        "status": leg_status,
+        "reason": "; ".join(reasons[:3]) if reasons else None,
+        "rep_status": rep_status,
+    }
+
+
+def probe_estimator_support(raw_edges: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
+    """Which Results estimators the shared analysis reports as supported for this project.
+
+    One representative replicate per distinct leg type is probed with
+    :func:`QligFEP.estimators.compute_replicate_dg`; an estimator is offered only when every
+    probe reports anything but ``unsupported`` and at least one probe succeeds.
+    """
+    support = {"bar_qfep": True, "bar_python": False, "mbar": False, "auto_equil": False, "reasons": {}}
+    probes = []  # type: List[Path]
+    any_neq = False
+    for edge in raw_edges.values():
+        for leg_key in ("1.water", "2.protein"):
+            leg = edge.get(leg_key) or {}
+            if leg.get("is_neq"):
+                any_neq = True
+                continue
+            for rdir in _leg_raw_rep_dirs(leg):
+                if rdir is not None and rdir.is_dir() and not (rdir / "FAILED.log").exists():
+                    probes.append(rdir)
+                    break
+            if len(probes) >= 2:
+                break
+        if len(probes) >= 2:
+            break
+    if any_neq:
+        support["reasons"]["neq"] = "NEQ legs are analysed by work-based BAR only"
+    if not probes:
+        if not any_neq:
+            support["reasons"]["raw"] = "no replicate energy files found"
+        return support
+    try:
+        from QligFEP.estimators import compute_replicate_dg
+    except ImportError as exc:  # pragma: no cover - estimators is a core module
+        support["reasons"]["import"] = str(exc)
+        return support
+    for key, est, auto in (("bar_python", "bar", False), ("mbar", "mbar", False), ("auto_equil", "bar", True)):
+        statuses = []
+        for rdir in probes:
+            res = compute_replicate_dg(rdir, estimator=est, auto_equil=auto)
+            statuses.append(res.get("status"))
+            if res.get("status") != "ok" and res.get("reason"):
+                support["reasons"][key] = str(res["reason"])
+        support[key] = (not any_neq) and "unsupported" not in statuses and "ok" in statuses
+    return support
+
+
+_ESTIMATOR_STATUS_RANK = {"unsupported": 0, "no_overlap": 1, "incomplete": 2, "ok": 3}
+
+
+def _combine_leg_estimator_info(
+    water: Optional[Mapping[str, Any]], protein: Optional[Mapping[str, Any]]
+) -> Dict[str, Any]:
+    """Edge-level estimator label/status from the two legs' recomputation results."""
+    legs = [water, protein]
+    if any(leg is None for leg in legs):
+        return {"estimator_used": None, "status": "unsupported", "reason": "no raw replicate energies for this estimator"}
+    statuses = [str(leg.get("status") or "incomplete") for leg in legs]  # type: ignore[union-attr]
+    worst = min(statuses, key=lambda s: _ESTIMATOR_STATUS_RANK.get(s, 2))
+    used = sorted({str(leg.get("estimator_used")) for leg in legs if leg.get("estimator_used")})  # type: ignore[union-attr]
+    reasons = [
+        "{0}: {1}".format(name, leg.get("reason"))  # type: ignore[union-attr]
+        for name, leg in zip(("water", "protein"), legs)
+        if leg.get("reason")  # type: ignore[union-attr]
+    ]
+    return {
+        "estimator_used": "+".join(used) if used else None,
+        "status": worst,
+        "reason": "; ".join(reasons) if reasons else None,
+    }
+
+
+def _stored_estimator_info(water_leg: Mapping[str, Any], prot_leg: Mapping[str, Any]) -> Dict[str, Any]:
+    """Label of the stored per-replicate estimates (qfep BAR, foreign BAR, NEQ BAR)."""
+    used = set()  # type: Set[str]
+    n_ok = {"water": 0, "protein": 0}
+    for name, leg in (("water", water_leg), ("protein", prot_leg)):
+        for rep in leg.get("replicates") or []:
+            if rep.get("estimator_used"):
+                used.add(str(rep["estimator_used"]))
+            try:
+                if np.isfinite(float(rep.get("dGbar"))):
+                    n_ok[name] += 1
+            except (TypeError, ValueError):
+                pass
+    status = "ok" if n_ok["water"] and n_ok["protein"] else "incomplete"
+    return {"estimator_used": "+".join(sorted(used)) if used else None, "status": status, "reason": None}
 
 
 def _solve_cycle_closure_sfc_fallback(
@@ -1039,6 +1198,7 @@ def _recompute_summary(
         fep_reader_data["2.protein"][edge_id] = prot_leg
 
         pair_stats = {}
+        est_info = _stored_estimator_info(water_leg, prot_leg)
         for m in ("dG", "dGf", "dGr", "dGos", "dGbar"):
             dm = "d" + m
             w_vals = water_leg["FEP_result"][m]["energies"]
@@ -1050,10 +1210,13 @@ def _recompute_summary(
                 raw_p = _compute_raw_leg_estimator_energies(
                     prot_leg, estimator=est_mode, auto_equil=bool(auto_equil)
                 )
-                if raw_w is not None:
-                    w_vals = raw_w
-                if raw_p is not None:
-                    p_vals = raw_p
+                est_info = _combine_leg_estimator_info(raw_w, raw_p)
+                # Never fall back to the stored BAR values under another estimator's label.
+                w_vals = raw_w["values"] if raw_w is not None else [float("nan")] * len(w_vals)
+                p_vals = raw_p["values"] if raw_p is not None else [float("nan")] * len(p_vals)
+                if est_info["status"] != "ok":
+                    w_vals = [float("nan")] * len(w_vals)
+                    p_vals = [float("nan")] * len(p_vals)
             st = _compute_pairwise_estimator_stats(w_vals, p_vals)
             pair_stats[dm] = st
             fep_reader_data["result"][dm][edge_id] = {
@@ -1066,6 +1229,13 @@ def _recompute_summary(
 
         water_qc = replicate_statistics(water_leg["FEP_result"]["dGbar"]["energies"])
         prot_qc = replicate_statistics(prot_leg["FEP_result"]["dGbar"]["energies"])
+        water_bar_sem = _leg_analytical_bar_sem(water_leg)
+        prot_bar_sem = _leg_analytical_bar_sem(prot_leg)
+        ddg_bar_analytical_sem = (
+            float(math.sqrt(water_bar_sem ** 2 + prot_bar_sem ** 2))
+            if (water_bar_sem is not None and prot_bar_sem is not None)
+            else None
+        )
         hyst = compute_edge_hysteresis(fep_reader_data, edge_id)
 
         if water_leg["exists"] and prot_leg["exists"]:
@@ -1091,10 +1261,16 @@ def _recompute_summary(
             "protocol": edge.get("protocol", "eq"),
             "ddg_bar": pair_stats["ddGbar"]["avg"],
             "ddg_bar_sem": pair_stats["ddGbar"]["sem"],
+            "ddg_bar_analytical_sem": ddg_bar_analytical_sem,
+            "water_bar_sem": water_bar_sem,
+            "protein_bar_sem": prot_bar_sem,
             "ddg_os": pair_stats["ddGos"]["avg"],
             "ddg_zwanzig": pair_stats["ddG"]["avg"],
             "ddg_neq": pair_stats["ddGbar"]["avg"] if edge.get("protocol") == "neq" else None,
             "ddg_exp": edge.get("ddg_exp"),
+            "estimator_used": est_info["estimator_used"],
+            "estimator_status": est_info["status"],
+            "estimator_reason": est_info["reason"],
             "water_n_valid": water_qc["n_valid"],
             "water_n_failed": water_qc["n_failed"],
             "water_n_expected": water_leg.get("n_expected", 0),
@@ -1249,6 +1425,10 @@ def _recompute_summary(
     payload["edges"] = edge_rows
     payload["nodes"] = node_rows
     payload["cycles"] = cycles
+    used_all = sorted({str(r["estimator_used"]) for r in edge_rows if r.get("estimator_used")})
+    status_counts = Counter(str(r.get("estimator_status") or "unknown") for r in edge_rows)
+    est_used_str = "+".join(used_all) if used_all else None
+    est_support = dict(payload.get("estimator_support") or {})
     payload["ccc_summary"] = {
         "total_chi2": ccc_solution["total_chi2"],
         "total_dof": ccc_solution["total_dof"],
@@ -1257,8 +1437,13 @@ def _recompute_summary(
         "n_excluded_edges": sum(1 for r in edge_rows if not r["active"]),
         "cycle_closure_method": cc_mode,
         "estimator": est_mode,
+        "estimator_used": est_used_str,
+        "estimator_status": dict(status_counts),
         "auto_equil": bool(auto_equil),
     }
+    payload["estimator_used"] = est_used_str
+    payload["estimator_status"] = dict(status_counts)
+    payload["estimator_support"] = est_support
     payload["analysis_options"] = {
         "estimator": est_mode,
         "auto_equil": bool(auto_equil),
@@ -1272,6 +1457,7 @@ def load_qligfep_project(
     *,
     mapping_json: Optional[Union[str, Path]] = None,
     use_cache: bool = True,
+    force_refresh: bool = False,
     max_workers: int = 8,
     thresholds: Optional[Any] = None,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
@@ -1291,7 +1477,7 @@ def load_qligfep_project(
     _emit_progress(progress_cb, 1, total_steps, "Scanning {0} QligFEP edges...".format(len(edge_specs)))
 
     tracked_files = _collect_source_files(root, mapping_path)
-    cache = ProjectCache(root, schema_version="qligfep-gui-v2") if use_cache and root.is_dir() else None
+    cache = ProjectCache(root, schema_version="qligfep-gui-v3") if use_cache and root.is_dir() else None
 
     def _compute_raw() -> Dict[str, Any]:
         is_neq_hint = discovery.get("protocol") == "neq"
@@ -1348,6 +1534,7 @@ def load_qligfep_project(
             "nodes_meta": nodes_meta,
             "depictions": depictions,
             "raw_edges": raw_edges,
+            "estimator_support": probe_estimator_support(raw_edges),
         }
 
     if cache is not None:
@@ -1357,7 +1544,7 @@ def load_qligfep_project(
             computed[0] = True
             return _compute_raw()
 
-        base_payload = cache.get_or_compute("qligfep_raw", tracked_files, _compute_and_mark)
+        base_payload = cache.get_or_compute("qligfep_raw", tracked_files, _compute_and_mark, force=bool(force_refresh))
         if not computed[0] and edge_specs:
             _emit_progress(progress_cb, total_steps - 2, total_steps, "Loaded cached edge energies")
     else:
@@ -2760,6 +2947,30 @@ def preview_restraint_mapping_3d(
     }
 
 
+QLIGFEP_LEGS: Tuple[Tuple[str, str], ...] = (("2.protein", "protein"), ("1.water", "water"))
+_QLIGFEP_TIMESTEPS = ("1fs", "2fs", "3fs", "4fs")
+_QLIGFEP_SAMPLINGS = ("linear", "sigmoidal", "exponential", "reverse_exponential", "custom")
+_QLIGFEP_SOFTCORE = ("standard", "beutler", "gapsys")
+_QLIGFEP_CHARGE_METHODS = ("none", "ion_match", "coalchemical_water")
+_QLIGFEP_DEFAULT_TEMPERATURE = 298.0  # CLI default (``-T 298``)
+
+
+def _fmt_num(value: Any) -> str:
+    return "{0:g}".format(float(value))
+
+
+def _pdb_atom_coords(pdb_path: Path) -> np.ndarray:
+    """Extract all ATOM/HETATM XYZ coordinates from a PDB file."""
+    coords = []  # type: List[Tuple[float, float, float]]
+    for line in pdb_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith(("ATOM  ", "HETATM")) and len(line) >= 54:
+            try:
+                coords.append((float(line[30:38]), float(line[38:46]), float(line[46:54])))
+            except ValueError:
+                continue
+    return np.asarray(coords, dtype=float) if coords else np.empty((0, 3), dtype=float)
+
+
 def build_qligfep_setup_plan(
     project_dir: Union[str, Path],
     network: Mapping[str, Any],
@@ -2771,14 +2982,14 @@ def build_qligfep_setup_plan(
     windows: int = 11,
     sampling: str = "sigmoidal",
     start: str = "1",
-    timestep: str = "3fs",
+    timestep: str = "2fs",
     softcore_method: str = "standard",
     charge_method: str = "ion_match",
     sphere_radius: float = 25.0,
     water_radius: Optional[float] = None,
     sphere_center: Optional[Sequence[float]] = None,
-    hmr_mass: float = 3.024,
-    fast_nonbond: bool = True,
+    hmr_mass: float = 0.0,
+    fast_nonbond: Optional[bool] = None,
     nb_precision: str = "double",
     thermostat: Optional[str] = None,
     tau_t: Optional[float] = None,
@@ -2791,12 +3002,45 @@ def build_qligfep_setup_plan(
     scratch_dir: Optional[str] = None,
     minimize: bool = False,
     production: bool = False,
+    temperature: Optional[Any] = None,
+    cysbonds: Optional[str] = None,
+    wath: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Validate and assemble a Mode A QligFEP setup configuration + cluster bundle spec."""
-    if cluster not in CLUSTER_DICT and cluster not in {"LOCAL", "LOCALP"}:
+    """Validate the GUI setup and build the ONE configuration used for preview, export and submission.
+
+    Every edge yields two legs (``2.protein`` then ``1.water``) with a ``qligfep -s <system>``
+    command that parses in :func:`QligFEP.CLI.parser_base.parse_arguments`. Requests the CLI
+    cannot honour raise :class:`ValueError`.
+    """
+    from .run_config import LegLaunch, leg_launch_command, scheduler_resources
+
+    if cluster not in CLUSTER_DICT:
         raise ValueError("Unknown cluster profile: " + repr(cluster))
+    protocol = str(protocol or "eq").strip().lower()
+    if protocol not in ("eq", "neq"):
+        raise ValueError("Unknown QligFEP protocol: " + repr(protocol))
+    if hrex:
+        raise ValueError(
+            "HREX is not available through the qligfep CLI (no --hrex option); "
+            "disable HREX for exported QligFEP bundles."
+        )
 
     ts_clean = str(timestep or "2fs").strip().lower()
+    if ts_clean not in _QLIGFEP_TIMESTEPS:
+        raise ValueError("Unsupported timestep {0!r}; choose one of {1}".format(timestep, ", ".join(_QLIGFEP_TIMESTEPS)))
+    sampling = str(sampling or "sigmoidal")
+    if sampling not in _QLIGFEP_SAMPLINGS:
+        raise ValueError("Unsupported lambda sampling: " + repr(sampling))
+    softcore_method = str(softcore_method or "standard")
+    if softcore_method not in _QLIGFEP_SOFTCORE:
+        raise ValueError("Unsupported soft-core method: " + repr(softcore_method))
+    charge_method = str(charge_method or "ion_match")
+    if charge_method not in _QLIGFEP_CHARGE_METHODS:
+        raise ValueError("Unsupported charge method: " + repr(charge_method))
+    start = str(start)
+    if start not in ("1", "0.5"):
+        raise ValueError("Start lambda must be '1' or '0.5', got " + repr(start))
+
     eff_hmr = float(hmr_mass or 0.0)
     eff_thermostat = str(thermostat).strip().lower() if thermostat else None
     eff_tau_t = float(tau_t) if tau_t not in (None, "") else None
@@ -2809,82 +3053,139 @@ def build_qligfep_setup_plan(
             eff_tau_t = 100.0
     elif eff_thermostat == "csvr" and eff_tau_t is None:
         eff_tau_t = 100.0
+    if eff_thermostat is not None and eff_thermostat not in ("berendsen", "csvr"):
+        raise ValueError("Unsupported thermostat: " + repr(thermostat))
 
-    cleaned_scratch = (
-        str(scratch_dir).strip()
-        if scratch_dir is not None and str(scratch_dir).strip()
-        else None
-    )
-    cleaned_lambda_file = (
-        str(lambda_file).strip()
-        if lambda_file is not None and str(lambda_file).strip()
-        else None
-    )
+    cleaned_scratch = str(scratch_dir).strip() if scratch_dir is not None and str(scratch_dir).strip() else None
+    cleaned_lambda_file = str(lambda_file).strip() if lambda_file is not None and str(lambda_file).strip() else None
     cleaned_int_smi = (
-        str(intermediates_smi).strip()
-        if intermediates_smi is not None and str(intermediates_smi).strip()
-        else None
+        str(intermediates_smi).strip() if intermediates_smi is not None and str(intermediates_smi).strip() else None
     )
+    if protocol == "eq" and sampling == "custom" and cleaned_lambda_file is None:
+        raise ValueError("Custom lambda sampling requires a lambda file (--lambda-file).")
     water_rad_val = float(water_radius) if water_radius not in (None, "") else None
     compact_opt = None if compact_outputs is None else bool(compact_outputs)
+    try:
+        temp_val = float(temperature) if temperature not in (None, "") else _QLIGFEP_DEFAULT_TEMPERATURE
+    except (TypeError, ValueError):
+        raise ValueError("Temperature must be a number in K, got " + repr(temperature)) from None
+    if not temp_val > 0.0:
+        raise ValueError("Temperature must be positive, got " + repr(temperature))
+    cysbond_clean = str(cysbonds).strip() if cysbonds not in (None, "") and str(cysbonds).strip() else None
+    wath_val = float(wath) if wath not in (None, "") else None
+    parsed_center = parse_sphere_center(sphere_center)
 
-    io_flags = []
+    resources = scheduler_resources(cluster)
+
+    common = ["-T", _fmt_num(temp_val), "-r", _fmt_num(sphere_radius), "-R", str(int(replicates))]
+    if parsed_center is not None:
+        common += [
+            "--sphere-center",
+            "{0},{1},{2}".format(_fmt_num(parsed_center[0]), _fmt_num(parsed_center[1]), _fmt_num(parsed_center[2])),
+        ]
+        center_arr = np.asarray(parsed_center, dtype=float)
+        proj_root = Path(project_dir)
+        ligand_pdb_map = {}  # type: Dict[str, Path]
+        for node in network.get("nodes") or []:
+            nm = str(node.get("name") or node.get("id") or "")
+            p_raw = node.get("path")
+            if p_raw and Path(str(p_raw)).suffix.lower() == ".pdb" and Path(str(p_raw)).is_file():
+                ligand_pdb_map[nm] = Path(str(p_raw))
+            elif nm and (proj_root / (nm + ".pdb")).is_file():
+                ligand_pdb_map[nm] = proj_root / (nm + ".pdb")
+        for edge in network.get("edges") or []:
+            for nm in (str(edge["from"]), str(edge["to"])):
+                if nm not in ligand_pdb_map and (proj_root / (nm + ".pdb")).is_file():
+                    ligand_pdb_map[nm] = proj_root / (nm + ".pdb")
+        max_r = float(sphere_radius) - 3.0
+        if water_rad_val is not None:
+            max_r = min(max_r, float(water_rad_val) - 3.0)
+        for nm, pdb_path in ligand_pdb_map.items():
+            coords = _pdb_atom_coords(pdb_path)
+            if coords.size > 0:
+                max_dist = float(np.linalg.norm(coords - center_arr, axis=1).max())
+                if max_dist > max_r + 1e-9:
+                    raise ValueError(
+                        f"Ligand {nm!r} atoms reach {max_dist:.2f} A from sphere_center {list(parsed_center)}, "
+                        f"exceeding R - 3 A ({max_r:.2f} A)."
+                    )
+    if protocol == "neq":
+        common += ["-w", str(int(windows)), "-ts", ts_clean, "--neq"]
+        if softcore_method != "standard":
+            common += ["-sc", softcore_method]
+    else:
+        common += [
+            "-S", sampling, "-l", start, "-w", str(int(windows)), "-ts", ts_clean,
+            "-sc", softcore_method, "-cm", charge_method,
+        ]
     if eff_hmr > 0.0:
-        io_flags.append("--hmr-mass {0:g}".format(eff_hmr))
-    io_flags.append("--fast-nonbond " + ("on" if fast_nonbond else "off"))
-    if fast_nonbond and nb_precision == "mixed":
-        io_flags.append("--nb-precision mixed")
+        common += ["--hmr-mass", _fmt_num(eff_hmr)]
+    if fast_nonbond is not None:
+        common += ["--fast-nonbond", "on" if fast_nonbond else "off"]
+        if fast_nonbond and nb_precision == "mixed":
+            common += ["--nb-precision", "mixed"]
     if eff_thermostat is not None:
-        io_flags.append("--thermostat " + eff_thermostat)
+        common += ["--thermostat", eff_thermostat]
     if eff_tau_t is not None:
-        io_flags.append("--tau-t {0:g}".format(eff_tau_t))
-    if water_rad_val is not None:
-        io_flags.append("--water-radius {0:g}".format(water_rad_val))
+        common += ["--tau-t", _fmt_num(eff_tau_t)]
     if parallel_chains:
-        io_flags.append("--parallel-chains")
+        common.append("--parallel-chains")
     if cleaned_lambda_file is not None:
-        io_flags.append("--lambda-file " + shlex.quote(cleaned_lambda_file))
-    if hrex:
-        io_flags.append("--hrex")
-    if include_intermediates and cleaned_int_smi is not None:
-        io_flags.append("--intermediates-smi " + shlex.quote(cleaned_int_smi))
+        common += ["--lambda-file", cleaned_lambda_file]
     if minimize:
-        io_flags.append("--minimize")
+        common.append("--minimize")
     if production:
-        io_flags.append("--production")
+        common.append("--production")
     if compact_opt is True:
-        io_flags.append("--compact-outputs")
+        common.append("--compact-outputs")
     elif compact_opt is False:
-        io_flags.append("--no-compact-outputs")
+        common.append("--no-compact-outputs")
     if cleaned_scratch is not None:
-        io_flags.append("--scratch-dir " + shlex.quote(cleaned_scratch))
-    io_suffix = (" " + " ".join(io_flags)) if io_flags else ""
+        common += ["--scratch-dir", cleaned_scratch]
+    if wath_val is not None:
+        common += ["-wath", _fmt_num(wath_val)]
 
+    launcher = "inputfiles/run{0}.sh".format(cluster)
     edges = list(network.get("edges", []))
-    cli_commands = []
+    legs = []  # type: List[Dict[str, Any]]
+    cli_commands = []  # type: List[str]
     for edge in edges:
-        if protocol == "neq":
-            neq_sc = " -sc {0}".format(softcore_method) if softcore_method and softcore_method != "standard" else ""
-            cmd = (
-                "qligfep -l1 '{0}' -l2 '{1}' -FF {2} -c {3} -R {4} -w {5} -ts {6} --neq{7}"
-            ).format(edge["from"], edge["to"], force_field, cluster, replicates, windows, ts_clean, neq_sc) + io_suffix
-        else:
-            cmd = (
-                "qligfep -l1 '{0}' -l2 '{1}' -FF {2} -c {3} -R {4} -S {5} -l {6} -w {7} -ts {8} -sc {9} -cm {10}"
-            ).format(
-                edge["from"],
-                edge["to"],
-                force_field,
-                cluster,
-                replicates,
-                sampling,
-                start,
-                windows,
-                ts_clean,
-                softcore_method,
-                charge_method,
-            ) + io_suffix
-        cli_commands.append(cmd)
+        lig1, lig2 = str(edge["from"]), str(edge["to"])
+        fep_dir = "FEP_{0}_{1}".format(lig1, lig2)
+        for leg_dir, system in QLIGFEP_LEGS:
+            argv = ["qligfep", "-l1", lig1, "-l2", lig2, "-FF", str(force_field), "-s", system, "-c", str(cluster)]
+            argv += common
+            if system == "water" and water_rad_val is not None:
+                argv += ["--water-radius", _fmt_num(water_rad_val)]
+            if system == "protein" and cysbond_clean is not None:
+                argv += ["-b", cysbond_clean]
+            command = " ".join(shlex.quote(tok) for tok in argv)
+            charge_from = None
+            if system == "water" and edge.get("same_charge") is False and charge_method == "ion_match":
+                charge_from = "2.protein/{0}/inputfiles/qprep.out".format(fep_dir)
+            workdir = "{0}/{1}".format(leg_dir, fep_dir)
+            leg_launch = LegLaunch(name=workdir, workdir=workdir, launcher=launcher)
+            launch_argv = leg_launch_command(leg_launch, resources)
+            legs.append(
+                {
+                    "edge": "{0}->{1}".format(lig1, lig2),
+                    "from": lig1,
+                    "to": lig2,
+                    "leg": leg_dir,
+                    "system": system,
+                    "fep_dir": fep_dir,
+                    "workdir": workdir,
+                    "argv": argv,
+                    "command": command,
+                    "protein_charge_from": charge_from,
+                    "launcher": launcher,
+                    "launch_argv": launch_argv,
+                    "launch_command": "cd {0} && {1}".format(
+                        shlex.quote(workdir), " ".join(shlex.quote(t) for t in launch_argv)
+                    ),
+                }
+            )
+            cli_commands.append(command)
 
     return {
         "project_dir": str(project_dir),
@@ -2898,26 +3199,71 @@ def build_qligfep_setup_plan(
         "timestep": ts_clean,
         "softcore_method": softcore_method,
         "charge_method": charge_method,
+        "temperature": temp_val,
         "sphere_radius": float(sphere_radius),
         "water_radius": water_rad_val,
-        "sphere_center": [float(x) for x in sphere_center] if sphere_center else None,
+        "sphere_center": [float(x) for x in parsed_center] if parsed_center is not None else None,
+        "cysbonds": cysbond_clean,
+        "wath": wath_val,
         "hmr_mass": eff_hmr,
-        "fast_nonbond": bool(fast_nonbond),
+        "fast_nonbond": None if fast_nonbond is None else bool(fast_nonbond),
         "nb_precision": nb_precision,
         "thermostat": eff_thermostat,
         "tau_t": eff_tau_t,
         "parallel_chains": bool(parallel_chains),
         "lambda_file": cleaned_lambda_file,
-        "hrex": bool(hrex),
+        "hrex": False,
         "include_intermediates": bool(include_intermediates),
         "intermediates_smi": cleaned_int_smi,
         "compact_outputs": compact_opt,
         "scratch_dir": cleaned_scratch,
         "minimize": bool(minimize),
         "production": bool(production),
+        "scheduler": resources,
         "n_edges": len(edges),
+        "legs": legs,
         "cli_commands": cli_commands,
     }
+
+
+def _render_qligfep_setup_script(plan: Mapping[str, Any]) -> str:
+    """Shell script running every leg's ``qligfep`` command and placing it in its leg directory."""
+    lines = [
+        "#!/bin/bash",
+        "set -euo pipefail",
+        "# Generated by Q-FEP GUI: per-leg qligfep setup commands (run from the project root,",
+        "# which must hold protein.pdb, water.pdb and the ligand .pdb/.lib/.prm files).",
+        'cd "$(dirname "${BASH_SOURCE[0]}")"',
+        'mkdir -p 1.water 2.protein',
+        "qfep_leg_free() {",
+        '    if [ -e "$1" ]; then echo "ERROR: $1 already exists in the project root; remove it first" >&2; exit 1; fi',
+        '    if [ -e "$2" ]; then echo "ERROR: $2 already exists; refusing to overwrite" >&2; exit 1; fi',
+        "}",
+        "qfep_place_leg() {",
+        '    if [ ! -d "$1" ]; then echo "ERROR: qligfep did not create $1" >&2; exit 1; fi',
+        '    mv "$1" "$2"',
+        "}",
+        "qfep_protein_charge() {",
+        '    "${QFEP_PYTHON:-python}" -c \'import sys; from QligFEP.IO import parse_qprep_total_charge as p; '
+        "print(p(sys.argv[1]))' \"$1\"",
+        "}",
+    ]
+    if plan.get("include_intermediates") and plan.get("intermediates_smi"):
+        lines.append(
+            "# Virtual intermediates are listed in {0}; parametrize them before running this script.".format(
+                Path(str(plan["intermediates_smi"])).name
+            )
+        )
+    for leg in plan.get("legs") or []:
+        dest = leg["workdir"]
+        lines.append("# {0} ({1} leg)".format(leg["edge"], leg["system"]))
+        lines.append("qfep_leg_free {0} {1}".format(shlex.quote(leg["fep_dir"]), shlex.quote(dest)))
+        cmd = leg["command"]
+        if leg.get("protein_charge_from"):
+            cmd += ' -pq "$(qfep_protein_charge {0})"'.format(shlex.quote(leg["protein_charge_from"]))
+        lines.append(cmd)
+        lines.append("qfep_place_leg {0} {1}".format(shlex.quote(leg["fep_dir"]), shlex.quote(dest)))
+    return "\n".join(lines) + "\n"
 
 
 def _slim_network_for_export(network: Mapping[str, Any]) -> Dict[str, Any]:
@@ -2925,6 +3271,10 @@ def _slim_network_for_export(network: Mapping[str, Any]) -> Dict[str, Any]:
     slim = deepcopy(dict(network))
     slim["nodes"] = [{k: v for k, v in dict(n).items() if k != "depiction_uri"} for n in slim.get("nodes", [])]
     return slim
+
+
+# Setup parameters recorded in the manifest but not consumed by :func:`build_qligfep_setup_plan`.
+_QLIGFEP_MANIFEST_ONLY_KEYS = ("receptor_pdb", "water_pdb", "ligand_files", "param_dir", "map_method")
 
 
 def export_qligfep_bundle(
@@ -2936,76 +3286,53 @@ def export_qligfep_bundle(
 ) -> Dict[str, Any]:
     """Write ``1.water/``, ``2.protein/``, ``mapping.json``, ``setup_qligfep.sh``, ``submit_all.sh``, ``qfep_project.json``.
 
+    Preview, per-leg setup commands, the submission wrapper and the manifest are all generated
+    from one validated :func:`build_qligfep_setup_plan`. ``submit_all.sh`` fails (exit 1) when
+    any leg launcher is missing or fails and records per-leg status / job IDs.
+
     Virtual intermediates (``is_intermediate`` nodes) are additionally listed in ``intermediates.smi``
     so they can be parametrized before running ``setup_qligfep.sh``.
     """
     from QligFEP import __version__ as _qfep_version
     from QligFEP.project import save_project_manifest
+    from .run_config import LegLaunch, render_submit_wrapper
 
     root = Path(project_dir)
-    extra_manifest_keys = (
-        "temperature",
-        "receptor_pdb",
-        "water_pdb",
-        "ligand_files",
-        "param_dir",
-        "map_method",
-        "cysbonds",
-        "wath",
-    )
-    root.mkdir(parents=True, exist_ok=True)
-    water_dir = root / "1.water"
-    protein_dir = root / "2.protein"
-    water_dir.mkdir(exist_ok=True)
-    protein_dir.mkdir(exist_ok=True)
-
     intermediates = [n for n in network.get("nodes", []) if n.get("is_intermediate") and n.get("smiles")]
-    intermediates_path = None
-    if intermediates:
-        intermediates_path = root / "intermediates.smi"
+    intermediates_path = root / "intermediates.smi" if intermediates else None
+
+    plan_params = {k: v for k, v in dict(setup_params).items() if k not in _QLIGFEP_MANIFEST_ONLY_KEYS}
+    if plan_params.get("include_intermediates") and intermediates_path is not None:
+        plan_params.setdefault("intermediates_smi", str(intermediates_path))
+    # Validate everything before touching the filesystem.
+    plan = build_qligfep_setup_plan(root, network, **plan_params)
+
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "1.water").mkdir(exist_ok=True)
+    (root / "2.protein").mkdir(exist_ok=True)
+    if intermediates_path is not None:
         intermediates_path.write_text(
             "".join("{0} {1}\n".format(n["smiles"], _node_key(n)) for n in intermediates),
             encoding="utf-8",
         )
 
-    plan_params = {k: v for k, v in dict(setup_params).items() if k not in extra_manifest_keys}
-    if plan_params.get("include_intermediates") and intermediates_path is not None:
-        plan_params.setdefault("intermediates_smi", str(intermediates_path))
-    plan = build_qligfep_setup_plan(root, network, **plan_params)
-
     mapping_path = root / "mapping.json"
     mapping_path.write_text(json.dumps(_slim_network_for_export(network), indent=2) + "\n", encoding="utf-8")
 
     setup_path = root / "setup_qligfep.sh"
-    setup_lines = ["#!/bin/bash", "set -euo pipefail", "# Generated by Q-FEP GUI: per-edge qligfep setup commands"]
-    setup_lines.extend(plan["cli_commands"])
-    setup_path.write_text("\n".join(setup_lines) + "\n", encoding="utf-8")
+    setup_path.write_text(_render_qligfep_setup_script(plan), encoding="utf-8")
     os.chmod(setup_path, os.stat(setup_path).st_mode | stat.S_IEXEC)
 
-    submit_lines = ["#!/bin/bash", "set -euo pipefail", "# Generated by Q-FEP GUI (QligFEP setup)"]
-    for edge in network.get("edges", []):
-        fep_dir_name = "FEP_{0}_{1}".format(edge["from"], edge["to"])
-        for leg in ("1.water", "2.protein"):
-            edir = root / leg / fep_dir_name
-            edir.mkdir(parents=True, exist_ok=True)
-            (edir / "inputfiles").mkdir(exist_ok=True)
-            submit_lines.append('(cd "{0}/{1}" && [ -f FEP_submit.sh ] && bash FEP_submit.sh || true)'.format(leg, fep_dir_name))
-
+    legs = [LegLaunch(name=leg["workdir"], workdir=leg["workdir"], launcher=leg["launcher"]) for leg in plan["legs"]]
     submit_path = root / "submit_all.sh"
-    submit_path.write_text("\n".join(submit_lines) + "\n", encoding="utf-8")
+    submit_path.write_text(
+        render_submit_wrapper(legs, plan["scheduler"], title="QligFEP legs ({0} edges)".format(plan["n_edges"])),
+        encoding="utf-8",
+    )
     os.chmod(submit_path, os.stat(submit_path).st_mode | stat.S_IEXEC)
 
     full_params = dict(plan)
-    for extra_k in (
-        "temperature",
-        "receptor_pdb",
-        "water_pdb",
-        "ligand_files",
-        "param_dir",
-        "map_method",
-        "cysbonds",
-        "wath",
-    ):
+    for extra_k in _QLIGFEP_MANIFEST_ONLY_KEYS:
         if extra_k in setup_params and setup_params.get(extra_k) not in (None, ""):
             full_params[extra_k] = setup_params.get(extra_k)
 
@@ -3017,7 +3344,11 @@ def export_qligfep_bundle(
             "name": root.name,
             "mapping_json": str(mapping_path),
             "qfep_version": _qfep_version,
+            "temperature": plan["temperature"],
             "cli_commands": list(plan.get("cli_commands") or []),
+            "legs": list(plan.get("legs") or []),
+            "scheduler": plan["scheduler"],
+            "submit_wrapper": submit_path.name,
             "setup_plan": plan,
             "setup_params": full_params,
             "dry_run": bool(dry_run),
@@ -3084,8 +3415,8 @@ def _leg_dir_has_runs(leg_dir: Path, leg_parsed: Optional[Mapping[str, Any]] = N
         if stage_dir.is_dir():
             for child in stage_dir.rglob("*"):
                 if child.is_file() and (
-                    child.name == "qfep.out"
-                    or child.suffix in (".en", ".log", ".out")
+                    child.name in ("qfep.out", "foreign_bar.json", "energies.npz")
+                    or child.suffix in (".en", ".log", ".out", ".fhe")
                     or child.name.startswith("neq_")
                 ):
                     return True
@@ -3274,17 +3605,9 @@ def export_qligfep_extension(
                 if (leg, eid) not in submit_targets:
                     submit_targets.append((leg, eid))
 
-    extra_manifest_keys = (
-        "temperature",
-        "receptor_pdb",
-        "water_pdb",
-        "ligand_files",
-        "param_dir",
-        "map_method",
-        "cysbonds",
-        "wath",
-    )
-    plan_kwargs = {k: v for k, v in dict(setup_params).items() if k not in extra_manifest_keys and v is not None}
+    plan_kwargs = {
+        k: v for k, v in dict(setup_params).items() if k not in _QLIGFEP_MANIFEST_ONLY_KEYS and v is not None
+    }
     ext_network = {"nodes": list(network.get("nodes") or []), "edges": setup_edges}
     plan = build_qligfep_setup_plan(root, ext_network, **plan_kwargs)
 
@@ -3310,16 +3633,26 @@ def export_qligfep_extension(
             (leg_root / eid / "inputfiles").mkdir(parents=True, exist_ok=True)
 
     setup_extend_path = root / "setup_extend_{0}.sh".format(stamp)
-    setup_lines = ["#!/bin/bash", "set -euo pipefail", "# Generated by Q-FEP GUI: QligFEP extension setup"]
-    setup_lines.extend(plan.get("cli_commands") or [])
-    setup_extend_path.write_text("\n".join(setup_lines) + "\n", encoding="utf-8")
+    setup_extend_path.write_text(_render_qligfep_setup_script(plan), encoding="utf-8")
     os.chmod(setup_extend_path, os.stat(setup_extend_path).st_mode | stat.S_IEXEC)
 
+    from .run_config import LegLaunch, render_submit_wrapper
+
+    launcher = "inputfiles/run{0}.sh".format(plan["cluster"])
+    ext_legs = [
+        LegLaunch(name="{0}/{1}".format(leg, eid), workdir="{0}/{1}".format(leg, eid), launcher=launcher)
+        for leg, eid in submit_targets
+    ]
     submit_extend_path = root / "submit_extend_{0}.sh".format(stamp)
-    submit_lines = ["#!/bin/bash", "set -euo pipefail", "# Generated by Q-FEP GUI (QligFEP extension submit)"]
-    for leg, eid in submit_targets:
-        submit_lines.append('(cd "{0}/{1}" && [ -f FEP_submit.sh ] && bash FEP_submit.sh || true)'.format(leg, eid))
-    submit_extend_path.write_text("\n".join(submit_lines) + "\n", encoding="utf-8")
+    submit_extend_path.write_text(
+        render_submit_wrapper(
+            ext_legs,
+            plan["scheduler"],
+            title="QligFEP extension submit ({0} legs)".format(len(ext_legs)),
+            status_file="submit_extend_{0}_status.tsv".format(stamp),
+        ),
+        encoding="utf-8",
+    )
     os.chmod(submit_extend_path, os.stat(submit_extend_path).st_mode | stat.S_IEXEC)
 
     involved_nodes = {e["from"] for e in setup_edges} | {e["to"] for e in setup_edges}

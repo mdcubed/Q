@@ -182,6 +182,7 @@ def _normalize_file(rel: Path, data: bytes, out_root: Path) -> bytes:
         txt = txt.replace(str(ROOT), "<REPO>")
         txt = re.sub(r"Qprep version.*?\n", "Qprep version <NORMALIZED>\n", txt)
         txt = re.sub(r"!.*?(?:Created|Date|Time|Generated).*?\n", "! <NORMALIZED>\n", txt, flags=re.I)
+        txt = re.sub(r"^DATE\s+\d{8}\s*$", "DATE       <NORMALIZED>", txt, flags=re.M)
         return txt.encode("utf-8")
     try:
         txt = data.decode("utf-8")

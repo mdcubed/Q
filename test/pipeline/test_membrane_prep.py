@@ -45,12 +45,16 @@ def _write_tilted_protein_pdb(path: Path) -> None:
     for resi in range(1, 16):
         t = (resi - 8) * 1.5
         base = np.array([10.0, 20.0, 30.0]) + (t / np.sqrt(3.0)) * np.array([1.0, 1.0, 1.0])
-        for aname, off, elem in (
+        res_atoms = [
             ("N", np.array([0.5, 0.0, 0.0]), "N"),
             ("CA", np.array([0.0, 0.0, 0.0]), "C"),
+            ("CB", np.array([0.0, -1.0, 1.0]), "C"),
             ("C", np.array([-0.5, 0.4, 0.0]), "C"),
             ("O", np.array([-0.8, 0.9, 0.0]), "O"),
-        ):
+        ]
+        if resi == 15:
+            res_atoms.append(("OXT", np.array([-0.8, -0.3, 0.0]), "O"))
+        for aname, off, elem in res_atoms:
             xyz = base + off
             lines.append(
                 f"ATOM  {serial:5d} {aname:<4s} ALA A{resi:4d}    "
@@ -358,6 +362,9 @@ def _install_fake_openmm(monkeypatch: pytest.MonkeyPatch, calls: dict):
             self.topology = topo
             self.positions = pos
 
+        def addHydrogens(self, ff, **kwargs):
+            calls["addHydrogens"] = kwargs
+
         def addMembrane(self, ff, **kwargs):
             calls["addMembrane"] = kwargs
             # Append one POPC molecule + one SOL water molecule
@@ -486,6 +493,7 @@ def test_openmm_backend_equilibration_opc3_holo_and_cli(tmp_path: Path, monkeypa
     )
     assert rc == 0
     assert calls["ff_xmls"] == ("amber14/protein.ff14SB.xml", "amber14/lipid17.xml", "amber14/opc3.xml")
+    assert "addHydrogens" in calls
     assert calls["addMembrane"]["lipidType"] == "POPC"
     assert calls["minimized"] is True
     assert [v for _, v in calls["k_schedule"]] == [1000.0, 500.0, 200.0, 50.0]

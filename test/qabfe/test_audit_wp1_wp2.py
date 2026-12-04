@@ -513,28 +513,30 @@ def test_f1_posthoc_analyze_symmetry_anchor_off_manual_and_error(tmp_path: Path)
     (eq_proj / "complex").mkdir(parents=True)
     (eq_proj / "complex" / "complex_merged.pdb").write_text("\n".join(pdb_lines) + "\n")
     (eq_proj / "boresch_params.json").write_text(json.dumps(boresch))
+    all_eq_stages = ("water/1.elec", "water/2.vdw", "complex/1.restr", "complex/2.elec", "complex/3.vdw")
     manifest_eq = {
         "mode": "abfe",
         "sigma_lig": 24,
         "dg_sym_kcal": -1.88,
         "dg_restr_on_bulk_kcal": 7.0,
         "config": {"ligand_sdf": str(benz_sdf), "replicates": 1},
-        "stages": {"water/1.elec": {"lambdas": [0.0, 1.0]}},
+        "stages": {k: {"lambdas": [0.0, 1.0]} for k in all_eq_stages},
     }
     (eq_proj / "run_manifest.json").write_text(json.dumps(manifest_eq))
-    fhe_dir = eq_proj / "water" / "1.elec" / "FEP1" / "298.15" / "1"
-    fhe_dir.mkdir(parents=True)
-    for stem, src_l2 in (("md_1000_0000", 0.0), ("md_0000_1000", 1.0)):
-        rows = [
-            "# Q_FOREIGN_WORKS_V2",
-            "# target_state2_weights 0.0000 1.0000",
-            "# units kcal/mol",
-        ]
-        for s in range(1, 21):
-            d0 = 0.0 if src_l2 == 0.0 else -1.0
-            d1 = 1.0 if src_l2 == 0.0 else 0.0
-            rows.append(f"{s * 100:8d} {1.0 - src_l2:8.4f} {src_l2:8.4f} {d0:12.6f} {d1:12.6f}")
-        (fhe_dir / f"{stem}.fhe").write_text("\n".join(rows) + "\n")
+    for st_key in all_eq_stages:
+        fhe_dir = eq_proj / st_key / "FEP1" / "298.15" / "1"
+        fhe_dir.mkdir(parents=True)
+        for stem, src_l2 in (("md_1000_0000", 0.0), ("md_0000_1000", 1.0)):
+            rows = [
+                "# Q_FOREIGN_WORKS_V2",
+                "# target_state2_weights 0.0000 1.0000",
+                "# units kcal/mol",
+            ]
+            for s in range(1, 21):
+                d0 = 0.0 if src_l2 == 0.0 else -1.0
+                d1 = 1.0 if src_l2 == 0.0 else 0.0
+                rows.append(f"{s * 100:8d} {1.0 - src_l2:8.4f} {src_l2:8.4f} {d0:12.6f} {d1:12.6f}")
+            (fhe_dir / f"{stem}.fhe").write_text("\n".join(rows) + "\n")
 
     res_legacy = analyze_abfe(eq_proj, temperature=T)
     assert res_legacy["dg_sym_kcal"] == pytest.approx(-1.88)

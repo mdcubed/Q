@@ -82,6 +82,9 @@ class LegResult:
     leg: str
     replicates: dict[str, list[float]] = field(default_factory=dict)
     crashed: list[str] = field(default_factory=list)
+    #: Replicate directory names for which *both* FEP stages produced a result,
+    #: in the same order as the values in :attr:`replicates`.
+    complete_replicates: list[str] = field(default_factory=list)
 
     def mean(self, estimator: str = "dG_bar") -> float:
         values = [v for v in self.replicates.get(estimator, []) if not math.isnan(v)]
@@ -518,14 +521,24 @@ def read_mutation_leg(
             run_dir = stage_dir / temperature / replicate
             qfep_out = run_dir / "qfep.out"
             foreign_bar = run_dir / "foreign_bar.json"
+            from .analyze_fhe import analyze_fhe, discover_foreign_work_inputs
+
+            has_foreign_raw = any(run_dir.glob("*.fhe"))
             has_raw = (run_dir / "energies.npz").is_file() or (run_dir / "qfep.inp").is_file()
-            use_raw = (est_norm in {"mbar", "pybar"} or equil == "auto") and not foreign_bar.exists()
-            if not qfep_out.exists() and not foreign_bar.exists() and not has_raw:
+            use_raw = (est_norm in {"mbar", "pybar"} or equil == "auto") and not foreign_bar.exists() and not has_foreign_raw
+            if not qfep_out.exists() and not foreign_bar.exists() and not has_foreign_raw and not has_raw:
                 failed = f"replicate {replicate}: {stage_dir.name} has no qfep.out"
                 break
             try:
                 if foreign_bar.exists():
                     values = read_foreign_bar_stage(foreign_bar, float(temperature))
+                elif has_foreign_raw:
+                    fb_res = analyze_fhe(
+                        discover_foreign_work_inputs(run_dir),
+                        temperature=float(temperature),
+                    )
+                    values = dict.fromkeys(ESTIMATORS, math.nan)
+                    values["dG_bar"] = float(fb_res["total_delta_g_kcal"])
                 elif use_raw or (not qfep_out.exists() and has_raw):
                     values = read_raw_stage(
                         run_dir,
@@ -548,8 +561,49 @@ def read_mutation_leg(
             continue
         for est_key in ESTIMATORS:
             result.replicates.setdefault(est_key, []).append(totals[est_key])
+        result.complete_replicates.append(replicate)
 
     return result
+
+
+def count_complete_mutation_replicates(
+    fep_dir: str | Path,
+    temperature: str | float | int,
+    estimator: str = "bar",
+    equil: str = "fixed",
+    leg: str = "protein",
+) -> tuple[int, LegResult]:
+    """Count replicates of one QresFEP leg for which both FEP1 and FEP2 completed.
+
+    This is the same two-stage completeness rule the ``qresfep_analyze`` CLI uses
+    (:func:`read_mutation_leg`): a replicate counts only when *both* consecutive
+    stages produced a finite estimate for the selected estimator, because half of
+    the transformation is not a free energy. GUI and batch consumers should call
+    this instead of re-implementing the rule, and must not publish a leg free
+    energy when the count is zero.
+
+    Args:
+        fep_dir: The ``FEP_<WT><POS><MUT>`` directory of one leg.
+        temperature: Temperature subdirectory name (e.g. ``"298"``) or number.
+        estimator: ``bar`` (qfep.out BAR), ``mbar`` / ``pybar`` (raw energies), or a
+            legacy :data:`ESTIMATORS` key.
+        equil: Equilibration policy, ``fixed`` or ``auto``.
+        leg: Label recorded on the returned :class:`LegResult`.
+
+    Returns:
+        ``(n_complete, leg_result)``: the number of replicates whose two-stage
+        total is finite for the selected estimator, and the full
+        :class:`LegResult` (per-replicate totals in ``replicates``, replicate ids in
+        ``complete_replicates``, reasons for exclusions in ``crashed``).
+    """
+    temp_str = str(temperature)
+    if isinstance(temperature, float) and float(temperature).is_integer():
+        temp_str = str(int(temperature))
+    result = read_mutation_leg(Path(fep_dir), leg, temp_str, estimator=estimator, equil=equil)
+    est_key = estimator if estimator in ESTIMATORS else "dG_bar"
+    values = result.replicates.get(est_key, [])
+    n_complete = sum(1 for v in values if not math.isnan(v))
+    return n_complete, result
 
 
 def collect(
