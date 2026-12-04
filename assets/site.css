@@ -88,6 +88,7 @@ p { margin: 0 0 1em; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .banner { background: var(--accent-soft); color: var(--ink); } }
 .banner .wrap { display: flex; gap: 10px; align-items: center; justify-content: center; padding-top: 8px; padding-bottom: 8px; flex-wrap: wrap; text-align: center; }
 .banner a { color: inherit; font-weight: 600; }
+.banner code { background: color-mix(in srgb, currentColor 14%, transparent); border-color: color-mix(in srgb, currentColor 26%, transparent); color: inherit; }
 .pulse { width: 8px; height: 8px; border-radius: 50%; background: #3CC4CE; box-shadow: 0 0 0 0 rgba(60,196,206,.6); animation: pulse 2s infinite; flex: none; }
 @keyframes pulse { 70% { box-shadow: 0 0 0 8px rgba(60,196,206,0); } 100% { box-shadow: 0 0 0 0 rgba(60,196,206,0); } }
 @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }

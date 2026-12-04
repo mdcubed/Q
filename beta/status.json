@@ -64,7 +64,7 @@
     {
       "id": "revalidation",
       "name": "Updated Validation Pass → Official Q-FEP Beta Tag",
-      "description": "Re-validating the upgraded Fortran engine and protocols on HPC clusters (GCMC hydration, nonlinear HREX, membrane PB corrections, and 2 fs / 3 fs / 4 fs HMR) before cutting the tagged Beta release",
+      "description": "Re-validating the upgraded Q6 engine and protocols on HPC clusters (GCMC hydration, nonlinear HREX, membrane PB corrections, and 2 fs / 3 fs / 4 fs HMR) before cutting the tagged Beta release",
       "status": "in_progress",
       "date_label": "In progress"
     }
