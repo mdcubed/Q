@@ -16,8 +16,8 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 
-<div class="banner" role="region" aria-label="Beta validation status">
-  <div class="wrap"><span class="pulse" aria-hidden="true"></span><span id="banner-text">The beta validation run is in progress.</span><a href="beta/">Countdown →</a></div>
+<div class="banner" role="region" aria-label="Beta release status">
+  <div class="wrap"><span class="pulse" aria-hidden="true"></span><span id="banner-text">Q-FEP is already open source on GitHub (<code>ucph</code>) — the tagged Beta release is postponed while new engine &amp; physics upgrades are validated.</span><a href="beta/">Status &amp; roadmap →</a></div>
 </div>
 
 <header class="topbar">
@@ -78,20 +78,18 @@
   <div class="wrap">
     <a class="beta-card" href="beta/">
       <div class="beta-text">
-        <span class="eyebrow" style="margin:0">Beta validation</span>
-        <h2 id="beta-h">The Q-FEP Beta is almost here</h2>
-        <p>Before release, every workflow goes through a full validation campaign across our HPC clusters: QligFEP, QresFEP and Q-ABFE, 2 fs, 3 fs and 4 fs HMR, across nearly 1,500 jobs. <span id="beta-eta"></span></p>
+        <span class="eyebrow" style="margin:0">Beta status · Open code available now</span>
+        <h2 id="beta-h">Open source today — tagged Beta postponed for physics upgrades</h2>
+        <p>The entire <strong>Q-FEP Fortran</strong> codebase (engine, CLI tools, and GUI) is already open under GPL-3.0 on GitHub (<code>ucph</code>). Rather than cutting a Beta tag prematurely, we rolled major speed, accuracy, and physical-engine upgrades into <code>ucph</code> and are re-validating them first.</p>
       </div>
       <div class="beta-progress">
-        <div class="mini-clock" aria-hidden="true">
-          <div><b id="mc-d">–</b><span>days</span></div>
-          <div><b id="mc-h">–</b><span>hours</span></div>
-          <div><b id="mc-m">–</b><span>min</span></div>
-          <div><b id="mc-s">–</b><span>sec</span></div>
+        <div class="mini-clock c3">
+          <div><b class="ok">Open</b><span>Code (GPL-3.0)</span></div>
+          <div><b class="hold">Postponed</b><span>Tagged Beta</span></div>
+          <div><b class="tnum">+210</b><span>Commits ahead</span></div>
         </div>
-        <div class="beta-nums"><b id="beta-pct" class="tnum">…</b><span id="beta-tasks" class="tnum"></span></div>
-        <div class="prog" role="progressbar" aria-label="Estimated progress of the validation run" aria-valuemin="0" aria-valuemax="100" id="beta-bar"><i id="beta-fill"></i></div>
-        <span class="beta-note">Estimated from cluster throughput, not live job data · <span class="beta-link">Countdown and milestones →</span></span>
+        <div class="beta-nums"><b>Upgrades landed</b><span>SIMD arithmetic kernels · GCMC · nonlinear HREX · CSVR · membrane APBS</span></div>
+        <span class="beta-note">Updated 5 Dec 2026 · <span class="beta-link">Read the full status &amp; roadmap →</span></span>
       </div>
     </a>
   </div>
@@ -113,7 +111,7 @@
     <div class="grid c3">
       <article class="card">
         <h3><img src="assets/img/qfep-overlap-blue.svg" alt="">Q engine · q6</h3>
-        <p>The Fortran MD engine for FEP, EVB, LIE and ABFE in spherical boundary conditions. We vectorised the nonbonded loops, replaced the O(N²) pair search with a cell grid, and added hydrogen mass repartitioning, Boresch restraints and two soft-core potentials.</p>
+        <p>The Fortran MD engine for FEP, EVB, LIE and ABFE. Includes vectorised SIMD nonbonded kernels for geometric and arithmetic combining rules, a 3-D cell grid, fast LRF, FP64 charges, canonical CSVR, hydrogen mass repartitioning, active-site GCMC water sampling, Boresch restraints, and two soft-core potentials.</p>
         <a class="more" href="physics.html#engine">Engine details</a>
       </article>
       <article class="card">
@@ -128,7 +126,7 @@
       </article>
       <article class="card">
         <h3><img src="assets/img/qabfe-mark-blue.svg" alt="">Q-ABFE <span class="tag">new</span></h3>
-        <p>Absolute binding (ΔG°<sub>bind</sub>) and hydration free energies by double decoupling. Boresch anchors are picked automatically. You can use equilibrium windows or NEQ switching, and charged ligands are handled with a counter-ion or a Poisson–Boltzmann correction.</p>
+        <p>Absolute binding (ΔG°<sub>bind</sub>) and hydration free energies by double decoupling with automatic Boresch anchors. Supports equilibrium windows, NEQ switching, nonlinear <code>.fhe</code> HREX, active-site GCMC, active-sphere neutralisation, and membrane-aware Poisson–Boltzmann corrections.</p>
         <a class="more" href="physics.html#qabfe">Method</a>
       </article>
       <article class="card">
@@ -138,7 +136,7 @@
       </article>
       <article class="card">
         <h3><img src="assets/img/qfep-overlap-blue.svg" alt="">Pipeline tools <span class="tag">new</span></h3>
-        <p><code>qligfep_setup</code> and <code>qresfep_setup</code> go from one PDB and one SDF to submission-ready folders. <code>qfep_workflow</code> submits, checks and resubmits jobs, and <code>qfep_analysis</code> runs the analysis in one step.</p>
+        <p><code>qligfep_setup</code>, <code>qresfep_setup</code>, <code>qabfe_setup</code>, and <code>qalascan</code> prepare submission-ready folders from PDB/SDF inputs. <code>qfep_workflow</code>, <code>qfep_resubmit</code>, and <code>qfep_analysis</code> manage Slurm execution and analysis.</p>
         <a class="more ext" href="https://github.com/mdcubed/Q/tree/ucph#%EF%B8%8F-python-command-line-tools">All commands</a>
       </article>
     </div>
@@ -315,9 +313,9 @@ qfep-gui --project /path/to/campaign   # opens http://127.0.0.1:8050</pre>
       <p class="lead"><a class="ext" href="https://github.com/mdcubed/Q">mdcubed/Q</a> is the University of Copenhagen fork of <a class="ext" href="https://github.com/qusers/Q">qusers/Q</a>. Its <code>ucph</code> branch has everything in upstream <code>dev</code>, plus everything below. We keep it in sync so all of it can go back upstream.</p>
     </div>
     <div class="stats" style="margin-bottom:22px">
-      <div class="stat"><b>92</b><span>commits ahead of upstream <code>dev</code></span></div>
+      <div class="stat"><b>210</b><span>commits ahead of upstream <code>dev</code></span></div>
       <div class="stat"><b>0</b><span>commits behind upstream <code>dev</code></span></div>
-      <div class="stat"><b id="status-pct">Beta</b><span>validation run, estimated progress · <a href="beta/">countdown</a></span></div>
+      <div class="stat"><b id="status-pct">Open</b><span>GPL-3.0 code live · Beta tag in re-validation · <a href="beta/">status</a></span></div>
     </div>
     <div class="table-wrap">
       <table>
@@ -325,21 +323,22 @@ qfep-gui --project /path/to/campaign   # opens http://127.0.0.1:8050</pre>
         <tbody>
           <tr><td>QligFEP (windowed and NEQ²), QresFEP-2</td><td class="yes">✓</td><td class="yes">✓</td></tr>
           <tr><td>SETTLE, sparse LINCS, FIRE minimiser, separate thermostat for excluded atoms</td><td class="yes">✓</td><td class="yes">✓</td></tr>
-          <tr><td>Vectorised nonbonded kernels, cell-grid pair lists, faster LRF</td><td class="no">—</td><td class="yes">✓</td></tr>
-          <tr><td>Hydrogen mass repartitioning and the 3 fs preset</td><td class="no">—</td><td class="yes">✓</td></tr>
-          <tr><td>Q-ABFE: Boresch restraints, Beutler and Gapsys soft-core, charge corrections, NEQ switching</td><td class="no">—</td><td class="yes">✓</td></tr>
-          <tr><td>MBAR/BAR directly from foreign-Hamiltonian output (<code>qligfep_fhe_analyze</code>)</td><td class="no">—</td><td class="yes">✓</td></tr>
-          <tr><td>Pipeline tools (<code>qligfep_setup</code>, <code>qfep_workflow</code>, <code>qfep_analysis</code>, …)</td><td class="no">—</td><td class="yes">✓</td></tr>
+          <tr><td>Geometric &amp; arithmetic SIMD nonbonded kernels, cell-grid pair lists, faster LRF, FP64 charges</td><td class="no">—</td><td class="yes">✓</td></tr>
+          <tr><td>HMR (uniform 4.0 amu floor), configurable LINCS, and canonical CSVR thermostat</td><td class="no">—</td><td class="yes">✓</td></tr>
+          <tr><td>Active-site GCMC water sampling and semi-isotropic/anisotropic NPT PBC barostat</td><td class="no">—</td><td class="yes">✓</td></tr>
+          <tr><td>Q-ABFE: Boresch, Beutler/Gapsys, sphere neutralisation, membrane APBS, nonlinear <code>.fhe</code> HREX, NEQ</td><td class="no">—</td><td class="yes">✓</td></tr>
+          <tr><td>MBAR/BAR from foreign-Hamiltonian output (<code>qligfep_fhe_analyze</code>)</td><td class="no">—</td><td class="yes">✓</td></tr>
+          <tr><td>Pipeline tools (<code>qligfep_setup</code>, <code>qabfe_setup</code>, <code>qalascan</code>, <code>qfep_workflow</code>, <code>qfep_resubmit</code>)</td><td class="no">—</td><td class="yes">✓</td></tr>
           <tr><td>Q-FEP GUI</td><td class="no">—</td><td class="yes">✓</td></tr>
         </tbody>
       </table>
     </div>
-    <p class="muted" style="font-size:.85rem;margin-top:10px">Last updated 29 November 2026.</p>
+    <p class="muted" style="font-size:.85rem;margin-top:10px">Last updated 5 December 2026.</p>
     <h3 style="margin-top:34px">Planned next</h3>
     <div class="grid c3">
-      <div class="card"><span class="tag amber">P0</span><h3 style="margin-top:8px">Engine</h3><ul><li>Vectorised kernels for AMBER, Lipid21 and OpenFF combining rules</li><li>LINCS settings that allow 4 fs</li><li>Verlet buffer for all pair lists</li></ul></div>
-      <div class="card"><span class="tag">P1</span><h3 style="margin-top:8px">Workflows and GPU</h3><ul><li>A single <code>qabfe_setup</code> command</li><li>ABFE and HMR in Q-GPU</li><li>A Python engine API, CMake and CI</li></ul></div>
-      <div class="card"><span class="tag teal">P2</span><h3 style="margin-top:8px">Physics</h3><ul><li>Adaptive sphere radius</li><li>GCMC water in the binding pocket</li><li>ML/MM for the perturbed atoms</li></ul></div>
+      <div class="card"><span class="tag amber">P0 · Validation &amp; Beta</span><h3 style="margin-top:8px">Engine re-validation</h3><ul><li>HPC validation of GCMC, nonlinear HREX, membrane APBS, and 3 fs / 4 fs HMR</li><li>Official Q-FEP Beta release tag once checks complete</li><li>Refresh OpenFF library on OpenFF 3.0.0 GA</li></ul></div>
+      <div class="card"><span class="tag">P1 · GPU &amp; Automation</span><h3 style="margin-top:8px">Workflows and GPU</h3><ul><li>ABFE, HMR, CSVR, and soft-core parity in Q-GPU</li><li>Automated multi-round replicate allocation</li><li>CI and packaging polish</li></ul></div>
+      <div class="card"><span class="tag teal">P2 · Physics</span><h3 style="margin-top:8px">Future methods</h3><ul><li>Adaptive sphere radius</li><li>Hierarchical multipole far-field LRF</li><li>ML/MM for the perturbed atoms</li></ul></div>
     </div>
   </div>
 </section>
@@ -408,7 +407,7 @@ qfep-gui --project /path/to/campaign   # opens http://127.0.0.1:8050</pre>
     <div>Q-FEP · <a class="ext" href="https://github.com/mdcubed">MD³ group</a>, <a class="ext" href="https://drug.ku.dk/">Department of Drug Design and Pharmacology</a>, University of Copenhagen · Built on <a class="ext" href="https://github.com/qusers/Q">Q</a> and QligFEP, with the <a class="ext" href="https://jesperslab.nl/">Jespers Lab</a>, University of Groningen · GPL-3.0</div>
     <nav aria-label="Footer">
       <a href="physics.html">Methods</a>
-      <a href="beta/">Beta countdown</a>
+      <a href="beta/">Beta status</a>
       <a class="ext" href="https://github.com/mdcubed/Q/tree/ucph">Source</a>
       <a class="ext" href="https://github.com/mdcubed/Q/issues">Issues</a>
     </nav>
@@ -420,86 +419,5 @@ qfep-gui --project /path/to/campaign   # opens http://127.0.0.1:8050</pre>
   <img alt="">
 </dialog>
 <script src="assets/site.js"></script>
-<script type="application/json" id="campaign-fallback">
-{
- "snapshot_iso": "2026-12-02T07:40:00+01:00",
- "eta": {
-  "optimistic_iso": "2026-12-03T02:00:00+01:00",
-  "nominal_iso": "2026-12-03T06:00:00+01:00",
-  "conservative_iso": "2026-12-03T12:00:00+01:00"
- },
- "snapshot_counts": {
-  "total_tasks": 1479,
-  "completed": 1195,
-  "running": 101,
-  "pending": 183,
-  "failed": 0,
-  "active_cpus": 202
- }
-}
-</script>
-<script>
-/* Beta progress and countdown. Uses the payload embedded below (works from file://),
-   then, when served over HTTP, refreshes from beta/index.html and beta/status.json. */
-(function () {
-  function $(id) { return document.getElementById(id); }
-  function nf(n) { return Number(n).toLocaleString('en-US'); }
-  function pad(n) { return (n < 10 ? '0' : '') + n; }
-  function merge(d, j) {
-    if (!j || typeof j !== 'object') return d;
-    Object.keys(j).forEach(function (k) {
-      if (j[k] && typeof j[k] === 'object' && !Array.isArray(j[k]) && d[k] && typeof d[k] === 'object' && !Array.isArray(d[k])) {
-        Object.keys(j[k]).forEach(function (kk) { d[k][kk] = j[k][kk]; });
-      } else { d[k] = j[k]; }
-    });
-    return d;
-  }
-  var cph;
-  try { cph = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Copenhagen', timeZoneName: 'short' }); }
-  catch (e) { cph = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); }
-  var data;
-  try { data = JSON.parse($('campaign-fallback').textContent); } catch (e) { return; }
-
-  function tick() {
-    var now = Date.now(), eta = new Date(data.eta.nominal_iso).getTime();
-    var left = Math.max(0, Math.floor((eta - now) / 1000));
-    var d = Math.floor(left / 86400), h = Math.floor(left % 86400 / 3600), m = Math.floor(left % 3600 / 60), s = left % 60;
-    $('mc-d').textContent = d; $('mc-h').textContent = pad(h); $('mc-m').textContent = pad(m); $('mc-s').textContent = pad(s);
-  }
-  function render() {
-    var c = data.snapshot_counts, now = Date.now();
-    var snap = new Date(data.snapshot_iso).getTime(), eta = new Date(data.eta.nominal_iso).getTime();
-    var f0 = c.completed / c.total_tasks;
-    var est = eta > snap ? f0 + (1 - f0) * Math.max(0, Math.min(1, (now - snap) / (eta - snap))) : 1;
-    var pct = (100 * est).toFixed(1) + '%';
-    $('beta-pct').textContent = pct;
-    $('beta-tasks').textContent = 'about ' + nf(Math.round(est * c.total_tasks)) + ' of ' + nf(c.total_tasks) + ' tasks';
-    $('beta-fill').style.width = (100 * est).toFixed(2) + '%';
-    $('beta-bar').setAttribute('aria-valuenow', (100 * est).toFixed(1));
-    $('status-pct').textContent = pct;
-    var when = cph.format(new Date(eta));
-    if (now >= eta) {
-      $('beta-eta').textContent = 'The estimated finish time has passed; results are being checked.';
-      $('banner-text').textContent = 'The beta validation run should be finished. Results are being checked.';
-    } else {
-      $('beta-eta').textContent = 'Expected to finish around ' + when + '.';
-      $('banner-text').textContent = 'Beta validation run: about ' + pct + ' done, expected ' + when + '.';
-    }
-    tick();
-  }
-  render();
-  setInterval(tick, 1000);
-  setInterval(render, 60000);
-
-  if (window.fetch && window.DOMParser && location.protocol !== 'file:') {
-    fetch('beta/index.html').then(function (r) { if (!r.ok) throw 0; return r.text(); }).then(function (html) {
-      var el = new DOMParser().parseFromString(html, 'text/html').getElementById('campaign');
-      if (el) data = merge(data, JSON.parse(el.textContent));
-    }).catch(function () {}).then(function () {
-      return fetch('beta/status.json', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
-    }).then(function (j) { data = merge(data, j); render(); });
-  }
-})();
-</script>
 </body>
 </html>

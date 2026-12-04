@@ -4,18 +4,19 @@ Static site for https://mdcubed.github.io/Q/ — no build step. This orphan bran
 
 | Path | Page |
 | --- | --- |
-| `index.html` | Showcase (keeps a fallback copy of the campaign numbers in `#campaign-fallback`; update it if you change the countdown payload) |
+| `index.html` | Showcase and release summary |
 | `physics.html` | Physics and numerical architecture (KaTeX from jsDelivr) |
-| `beta/index.html` | Self-contained Beta countdown |
+| `beta/index.html` | Beta status, open-source links, upgrade summary, and validation milestones |
 | `assets/` | Shared CSS/JS, logos (background rects removed), screenshots |
 
-## Update the countdown without editing HTML
+## Update status without editing HTML
 
-Drop a `beta/status.json` next to the page. Top-level keys replace the embedded payload; nested objects (`eta`, `snapshot_counts`) are merged key by key. Example:
+Drop a `beta/status.json` next to the page. Top-level keys replace the embedded payload; nested objects (`summary_metrics`) are merged key by key. Example:
 
 ```json
-{ "snapshot_iso": "2026-12-01T09:00:00+01:00",
-  "snapshot_counts": { "completed": 512, "running": 48, "pending": 594 } }
+{ "snapshot_iso": "2026-12-05T00:35:00+01:00",
+  "release_status": "postponed",
+  "summary_metrics": { "commits_ahead": 210, "commits_behind": 0 } }
 ```
 
 Keep it public-safe: only the public names already used on the page.

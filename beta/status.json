@@ -1,80 +1,84 @@
 {
-  "project": "Q-FEP Beta Release",
-  "subtitle": "MD³ Group · Free Energy Perturbation Validation Campaign",
-  "snapshot_iso": "2026-12-02T07:40:00+01:00",
-  "eta": {
-    "optimistic_iso": "2026-12-03T02:00:00+01:00",
-    "nominal_iso": "2026-12-03T06:00:00+01:00",
-    "conservative_iso": "2026-12-03T12:00:00+01:00"
+  "project": "Q-FEP Beta Status",
+  "subtitle": "MD³ Group · Open-Source Code Live on GitHub · Engine & Physics Re-Validation",
+  "snapshot_iso": "2026-12-05T00:35:00+01:00",
+  "release_status": "postponed",
+  "open_source_url": "https://github.com/mdcubed/Q/tree/ucph",
+  "summary_metrics": {
+    "commits_ahead": 210,
+    "commits_behind": 0,
+    "prior_campaign_tasks": 1479,
+    "license": "GPL-3.0"
   },
-  "snapshot_counts": {
-    "total_tasks": 1479,
-    "completed": 1195,
-    "running": 101,
-    "pending": 183,
-    "failed": 0,
-    "active_cpus": 202
-  },
+  "upgrades": [
+    {
+      "pillar": "Speed & Engine",
+      "tag": "q6",
+      "points": [
+        "Vectorised SIMD nonbonded kernels for both geometric (OPLS) and arithmetic (AMBER14sb, Lipid21, OpenFF) combining rules with linked-cell pair lists and fast LRF",
+        "FP64 topology and Q-atom charges across alchemical evaluations with strict non-finite energy fail-fast guards",
+        "Uniform 4.0 amu heavy-atom HMR floor preserving solute mass, paired with configurable LINCS order, iterations and tolerance"
+      ]
+    },
+    {
+      "pillar": "Physical Engine & Electrostatics",
+      "tag": "Physics",
+      "points": [
+        "Active-site Grand Canonical Monte Carlo (GCMC) water insertion and deletion in q6 with calibrated TIP3P and OPC3 Adams B parameters and dynamic active DOFs",
+        "Canonical CSVR thermostat default for production and switching windows (with RNG state saved in restart files), alongside active-sphere boundary neutralisation",
+        "Exterior-only membrane dielectric slab and charge-group-intact distributed Poisson–Boltzmann (APBS) corrections with a same-grid isotropic Born reference, semi-isotropic/anisotropic NPT barostat in q6, and neutral OpenFF 3.0 lipid charge groups plus divalent ions"
+      ]
+    },
+    {
+      "pillar": "Sampling & Workflows",
+      "tag": "Workflows",
+      "points": [
+        "True nonlinear foreign-energy (.fhe) Hamiltonian Replica Exchange (HREX) for Beutler and Gapsys soft-core stages without linear fallback",
+        "Exact discrete Crooks non-equilibrium switching work evaluation and correlated BAR/MBAR uncertainty estimators",
+        "Unified qabfe_setup, qabfe_batch, qalascan and qfep_resubmit CLIs paired with the updated Q-FEP GUI"
+      ]
+    }
+  ],
   "milestones": [
     {
       "id": "partA",
-      "name": "Engine & Physics Gates",
-      "description": "Portable x86-64-v3 qdyn, LRF check, 1 ns & 5 ns membrane stability at 3 fs HMR, T4L NEQ gate — all passed",
+      "name": "Engine & Speed Gates",
+      "description": "Portable x86-64-v3 qdyn, geometric and arithmetic SIMD kernels, cell-grid pair lists, LRF parity, and 3 fs HMR stability gates — all passed",
       "status": "done",
-      "progress_completed": 181,
-      "progress_total": 181,
-      "eta_iso": "2026-12-01T00:00:00+01:00",
-      "eta_range_hours": [0, 0]
+      "date_label": "Completed 1 Dec 2026"
     },
     {
-      "id": "step5",
-      "name": "Water-Sphere ABFE Series",
-      "description": "13-ligand equilibrium ABFE benchmark in water sphere (3 fs HMR) — complete",
+      "id": "initial_round",
+      "name": "Initial Multi-Workflow Benchmark Campaign",
+      "description": "Completed the initial HPC validation round across water-sphere ABFE, 2 fs vs 3 fs membrane ABFE, RBFE (Tyk2, 2C-B → 2C-H), ResFEP (T4L, GPCR S242A), and initial OpenFF 3.0.0-rc1 + OPC3 — which surfaced key membrane electrostatics, hydration, and sampling opportunities",
       "status": "done",
-      "progress_completed": 325,
-      "progress_total": 325,
-      "eta_iso": "2026-12-01T08:00:00+01:00",
-      "eta_range_hours": [0, 0]
+      "date_label": "1,479-task baseline completed"
     },
     {
-      "id": "pilot",
-      "name": "Membrane ABFE Pilot (2 fs vs 3 fs HMR)",
-      "description": "Paired 2 fs reference vs 3 fs HMR validation in lipid membrane (final 2 fs task finishing on EuroHPC LUMI)",
-      "status": "in_progress",
-      "progress_completed": 39,
-      "progress_total": 40,
-      "eta_iso": "2026-12-02T10:00:00+01:00",
-      "eta_range_hours": [1, 4]
+      "id": "upgrades",
+      "name": "Engine, Sampling & Electrostatics Upgrades",
+      "description": "Implemented and locally verified in mdcubed/Q (branch ucph): active-site GCMC, true nonlinear .fhe HREX, canonical CSVR thermostat, active-sphere neutralisation, CG-intact distributed membrane APBS, 4.0 amu HMR floor, configurable LINCS, neutral POPC charge groups, divalent ions, and full CLI/GUI wiring",
+      "status": "done",
+      "date_label": "Merged into ucph · 4 Dec 2026"
     },
     {
-      "id": "full_beta",
-      "name": "Membrane ABFE & RBFE/ResFEP Validation (2 fs vs 3 fs HMR)",
-      "description": "Full membrane ABFE series + RBFE/ResFEP tracks (Tyk2, 2C-B → 2C-H, GPCR S242A, T4L); all RBFE/ResFEP and 3 fs HMR legs done, final 18 reference 2 fs tasks finishing on EuroHPC LUMI",
+      "id": "revalidation",
+      "name": "Updated Validation Pass → Official Q-FEP Beta Tag",
+      "description": "Re-validating the upgraded Fortran engine and protocols on HPC clusters (GCMC hydration, nonlinear HREX, membrane PB corrections, and 2 fs / 3 fs / 4 fs HMR) before cutting the tagged Beta release",
       "status": "in_progress",
-      "progress_completed": 590,
-      "progress_total": 608,
-      "eta_iso": "2026-12-02T11:00:00+01:00",
-      "eta_range_hours": [1, 5]
-    },
-    {
-      "id": "openff_4fs",
-      "name": "OpenFF 3.0 + OPC3 + 4 fs HMR → Q-FEP Beta Release",
-      "description": "13-ligand membrane ABFE series with OpenFF 3.0.0-rc1, OPC3 water, and 4 fs HMR on the updated Q6 engine (82 tasks running in parallel)",
-      "status": "in_progress",
-      "progress_completed": 60,
-      "progress_total": 325,
-      "eta_iso": "2026-12-03T06:00:00+01:00",
-      "eta_range_hours": [18, 28]
+      "date_label": "In progress"
     }
   ],
   "scope": [
     "Portable x86-64-v3 Q6",
-    "3 fs & 4 fs HMR",
+    "Geometric & Arithmetic SIMD",
+    "CSVR + 3/4 fs HMR",
+    "Active-Site GCMC",
+    "Nonlinear .fhe HREX",
+    "Membrane PB + Neutralisation",
     "OpenFF 3.0 + OPC3",
-    "Q-ABFE EQ & NEQ",
-    "QligFEP: Tyk2 & 2C-B → 2C-H",
-    "QresFEP: T4L & GPCR S242A",
-    "Q-FEP GUI v3.1"
+    "Q-ABFE / QligFEP / QresFEP",
+    "Q-FEP GUI"
   ],
-  "disclaimer": "Countdown is based on combined HPC cluster throughput (local cluster + EuroHPC LUMI) as of 2026-12-02 07:40 CET."
+  "disclaimer": "Status as of 5 December 2026. The full source code is already open under GPL-3.0 on GitHub (mdcubed/Q, branch ucph); the tagged Beta release will be announced once the updated validation pass completes."
 }

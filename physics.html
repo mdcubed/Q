@@ -47,7 +47,7 @@
       <li><a href="#qligfep">6. QligFEP</a></li>
       <li><a href="#qresfep">7. QresFEP</a></li>
       <li><a href="#qabfe">8. Q-ABFE</a>
-        <ol><li><a href="#boresch">Boresch restraints</a></li><li><a href="#softcore">Soft-core</a></li><li><a href="#charge">Charged ligands</a></li><li><a href="#neqti">NEQ-TI</a></li></ol></li>
+        <ol><li><a href="#boresch">Boresch restraints</a></li><li><a href="#softcore">Soft-core</a></li><li><a href="#charge">Charged ligands</a></li><li><a href="#sampling">GCMC and nonlinear HREX</a></li><li><a href="#neqti">NEQ-TI</a></li></ol></li>
       <li><a href="#parity">9. Parity and validation</a></li>
       <li><a href="#limits">10. Known limitations</a></li>
       <li><a href="#refs">References</a></li>
@@ -65,22 +65,22 @@
     <ul>
       <li><strong>Mobile interior and solvent boundary.</strong> Water inside the sphere is held by radial half-harmonic restraints and dipole polarisation restraints (SCAAS). Together they mimic the bulk dielectric at the surface without periodic images.</li>
       <li><strong>Restrained outer shell.</strong> Atoms beyond the exclusion radius are held by strong positional restraints and left out of the nonbonded cut-off around the mobile region.</li>
-      <li><strong>Neutral outer shell.</strong> Titratable residues near the boundary (typically beyond 22 Å in a 25 Å sphere) are set to neutral protonation states. This avoids unscreened formal charges at the edge and unphysical ion drift.</li>
-      <li><strong>Separate thermostat for excluded atoms.</strong> With <code>excluded_thermostat = separate</code> (the default), the mobile atoms (<em>T</em><sub>free</sub>) and the restrained outer atoms (<em>T</em><sub>excl</sub>) are coupled to independent baths. Before this change, restrained atoms shared the mobile scale factor and could overheat. Bonded terms involving excluded atoms are still evaluated, so the shell keeps a physical geometry.</li>
+      <li><strong>Active-sphere neutralisation.</strong> By default, boundary titratable residues far from the binding site can be neutralised (or paired with outer counter-ions) to avoid an unscreened net environment charge across a congeneric ligand series.</li>
+      <li><strong>Canonical CSVR &amp; separate outer-shell thermostat.</strong> Production and switching windows default to the canonical velocity-rescaling thermostat (CSVR, saving its RNG state across restarts), while <code>excluded_thermostat = separate</code> (default) couples restrained outer atoms independently from mobile atoms.</li>
     </ul>
 
     <h2 id="engine">2. Nonbonded engine</h2>
-    <p>The nonbonded energy is split into six pair classes. Only the classical classes use the fast path. Every class involving Q-atoms (the perturbed atoms) stays on the reference FP64 code.</p>
+    <p>The nonbonded energy is split into six pair classes. Only the classical classes use the fast path. Every class involving Q-atoms (the perturbed atoms) stays on the reference FP64 code, and topology/Q-atom charges are stored in FP64.</p>
     <div class="table-wrap"><table>
       <thead><tr><th>Class</th><th>Meaning</th><th>Fast path</th></tr></thead>
       <tbody>
-        <tr><td><code>PP</code></td><td>Solute–solute</td><td>SoA pair table, chunked SIMD</td></tr>
-        <tr><td><code>PW</code></td><td>Solute–water</td><td>SoA pair table, chunked SIMD</td></tr>
-        <tr><td><code>WW</code></td><td>Water–water (SPC/TIP3P)</td><td>CSR topology with pre-combined O–O, O–H, H–H constants</td></tr>
+        <tr><td><code>PP</code></td><td>Solute–solute</td><td>SoA pair table, chunked SIMD (geometric &amp; arithmetic)</td></tr>
+        <tr><td><code>PW</code></td><td>Solute–water</td><td>SoA pair table, chunked SIMD (geometric &amp; arithmetic)</td></tr>
+        <tr><td><code>WW</code></td><td>Water–water (SPC/TIP3P/OPC3)</td><td>CSR topology with pre-combined O–O, O–H, H–H constants</td></tr>
         <tr><td><code>QQ</code>, <code>QP</code>, <code>QW</code></td><td>Q-atom interactions</td><td>Always FP64, reference routines</td></tr>
       </tbody>
     </table></div>
-    <p>The kernels are plain Fortran with no assembly or intrinsics. Pair indices and combined Lennard-Jones and charge constants are packed into contiguous arrays when pair lists are built, then processed in chunks of 64. The compiler vectorises these chunks for AVX2, AVX-512 or ARM NEON/SVE. On steps that write no energies, the inner loops skip the energy sums. They are always computed when foreign-Hamiltonian (<code>.fhe</code>) or NEQ work output needs exact energies. With <code>OMP=1</code>, each thread keeps its own force array, so there is no atomic contention.</p>
+    <p>The kernels are plain Fortran with no assembly or intrinsics, supporting both geometric (OPLS) and arithmetic (AMBER14sb, Lipid21, OpenFF) combining rules in spherical boundary conditions. Pair indices and combined Lennard-Jones and charge constants are packed into contiguous arrays when pair lists are built, then processed in chunks of 64. The compiler vectorises these chunks for AVX2, AVX-512 or ARM NEON/SVE. On steps that write no energies, the inner loops skip the energy sums. They are always computed when foreign-Hamiltonian (<code>.fhe</code>) or NEQ work output needs exact energies. With <code>OMP=1</code>, each thread keeps its own force array, so there is no atomic contention.</p>
 
     <h3 id="lrf">Linked-cell pair lists and the local reaction field</h3>
     <p>Pair lists are built with a 3-D cell grid instead of an O(N²) scan, and every one of the 27 neighbouring cells is always searched. Electrostatics beyond the charge-group cut-off use Q's local reaction field (LRF), a third-order Taylor expansion of the potential:</p>
@@ -97,7 +97,7 @@
     <h2 id="constraints">3. Constraints and minimisation</h2>
     <ul>
       <li><strong>SETTLE</strong> (Miyamoto &amp; Kollman, 1992): exact, closed-form constraints for rigid three-site water. It fails cleanly instead of propagating NaNs.</li>
-      <li><strong>Sparse LINCS</strong> (Hess et al., 1997): the constraint coupling matrix is stored sparsely, and its inverse is approximated by a truncated series with rotational correction (order 8, 2 iterations, tolerance 10⁻⁶).</li>
+      <li><strong>Sparse LINCS</strong> (Hess et al., 1997): the constraint coupling matrix is stored sparsely, with configurable <code>lincs_order</code>, <code>lincs_iter</code> and <code>lincs_tol</code> (default order 8, 2 iterations, tolerance 10⁻⁶; configurable down to 10⁻⁴ for large time steps) and strict fatal-error enforcement.</li>
       <li><strong>Solver-neutral keys:</strong> <code>constrain_solvent</code>, <code>constrain_solute</code>, <code>constrain_hydrogens</code> and <code>constraint_algorithm</code>. The legacy <code>shake_*</code> keys still work.</li>
       <li><strong>FIRE minimiser</strong> (Bitzek et al., 2006): while minimising, bonds to hydrogen are temporarily constrained. Polar hydrogens without Lennard-Jones cores therefore cannot fall into bare Coulomb wells before dynamics starts.</li>
     </ul>
@@ -109,17 +109,17 @@
     <p>The implementation follows five rules:</p>
     <ol>
       <li><strong>Mass is conserved.</strong> Each solute hydrogen is raised to <code>hmr_mass</code>, and the same amount is taken from its bonded heavy atom.</li>
-      <li><strong>Heavy atoms keep at least 1 amu.</strong> A bond is skipped if the heavy atom would drop below that, and dummy atoms are skipped too.</li>
+      <li><strong>Uniform 4.0 amu heavy-atom floor.</strong> Heavy atoms never drop below 4.0 amu (available mass above 4.0 amu is distributed uniformly across bonded hydrogens); dummy and zero-mass atoms are skipped.</li>
       <li><strong>Water is untouched.</strong> SETTLE keeps it rigid.</li>
-      <li><strong>Q-atom HMR is opt-in</strong> (<code>hmr_qatoms</code>). The 3 fs workflow presets switch it on. Bonds whose connectivity changes between alchemical states are never repartitioned.</li>
+      <li><strong>Q-atom HMR is opt-in</strong> (<code>hmr_qatoms</code> defaults to <code>off</code> to avoid perturbed-atom shifts at 3 fs; opt-in via <code>--hmr-qatoms</code>, with a startup warning at ≥ 4 fs if Q-atom bonds remain un-repartitioned). Bonds whose connectivity changes between alchemical states are never repartitioned.</li>
       <li><strong>Repartitioned masses are used consistently</strong> in velocity generation, temperature and centre-of-mass removal.</li>
     </ol>
-    <h3>Why 3 fs and not 4 fs</h3>
-    <p>At 4 fs (<code>hmr_mass</code> = 3.024), protein and membrane test systems failed in LINCS during the last equilibration stage. Two causes were found. The fixed LINCS tolerance of 10⁻⁶ is two orders of magnitude tighter than common defaults. And standard Q protocols constrain only bonds to hydrogen, which leaves fast heavy-atom vibrations unconstrained. The validated preset is:</p>
-<pre>--timestep 3fs   # stepsize 3.0 fs, hmr_mass 2.5, hmr_qatoms on
-                 # fast_nonbond on, nb_precision double, non_bond 16
+    <h3>Time-step presets (2 fs, 3 fs and 4 fs)</h3>
+    <p>The qualified CLI/GUI default is <strong>2 fs</strong>, while the validated HMR preset is <strong>3 fs</strong> (<code>hmr_mass = 2.5</code>, CSVR thermostat, <code>hmr_qatoms off</code>). Configurable LINCS tolerance (<code>lincs_tol</code>) and canonical CSVR coupling now make <strong>4 fs</strong> HMR (<code>hmr_mass = 3.024</code>) stable in dynamics; formal ΔΔG / ΔG equivalence across 2 fs, 3 fs and 4 fs with and without <code>--hmr-qatoms</code> is part of the current re-validation pass:</p>
+<pre>--timestep 3fs   # stepsize 3.0 fs, hmr_mass 2.5, hmr_qatoms off
+                 # thermostat csvr, fast_nonbond on, nb_precision double
                  # equilibration ramps 0.1 → 1.0 → 2.0 → 2.0 → 3.0 fs</pre>
-    <p>All six smoke tests passed with this preset, across water, soluble-protein and membrane systems. Making 4 fs safe through configurable LINCS settings is on the roadmap.</p>
+    <p>Earlier 4 fs crashes traced back to tight 10⁻⁶ LINCS tolerance combined with aggressive equilibration bath coupling under Berendsen; keeping equilibration ≤ 2 fs, using CSVR (τ<sub>T</sub> = 100 fs) in production, and setting configurable LINCS tolerances resolved the instability.</p>
 
     <h2 id="estimators">5. Free energy estimators</h2>
     <p>For neighbouring λ windows with energy difference \(\Delta U = U_{\lambda_{i+1}}-U_{\lambda_i}\), Zwanzig's exponential average gives</p>
@@ -159,11 +159,17 @@
     </ul>
     <p>Energies at other λ values are computed exactly for non-linear soft-core too, so MBAR stays valid.</p>
 
-    <h3 id="charge">Charged ligands</h3>
+    <h3 id="charge">Charged ligands &amp; membrane electrostatics</h3>
     <ul>
-      <li><strong>Co-alchemical counter-ion</strong> (<code>coion</code>, recommended): a counter-ion is decoupled together with the ligand, at least 10 Å from ligand and solute and inside the sphere, so the net charge never changes.</li>
-      <li><strong>Poisson–Boltzmann</strong> (<code>pb</code>): APBS finite-size and net-charge corrections, plus an exact per-state Born term evaluated inside the engine and carried into foreign-energy and NEQ work sums:
+      <li><strong>Co-alchemical counter-ion</strong> (<code>coion</code>): a counter-ion is decoupled together with the ligand, inside the water shell with strict protein and lipid clearance guards (7 Å membrane preset / 5 Å fallback) and optional water-shell restraints, so the net charge never changes.</li>
+      <li><strong>Membrane-aware Poisson–Boltzmann</strong> (<code>pb</code>): APBS finite-size and net-charge corrections using a hydrophobic-core slab exterior to the mobile sphere, charge-group-intact interior PQR extraction (preventing broken lipid dipoles across the sphere cutoff), a same-grid isotropic Born reference, and an exact per-state Born term evaluated inside the engine:
         $$E_{\text{Born}} = -c\,q_{\text{sphere}}^2,\qquad c = \frac{k_e\,(1-1/\varepsilon)}{2R}.$$</li>
+    </ul>
+
+    <h3 id="sampling">Active-site GCMC &amp; nonlinear HREX</h3>
+    <ul>
+      <li><strong>Active-site GCMC</strong> (<code>[GCMC]</code>): grand canonical insertion and deletion of ghost reservoir waters inside the binding pocket (with calibrated <code>TIP3P</code> and <code>OPC3</code> Adams <em>B</em> values, dynamic active solvent DOF accounting in CSVR/Berendsen, and restart persistence) to equilibrate buried cavity hydration during steric decoupling.</li>
+      <li><strong>Nonlinear foreign-energy HREX</strong> (<code>--hrex</code>): Hamiltonian Replica Exchange evaluating exact Metropolis acceptance \(\Delta = \beta(W_{i\to j} + W_{j\to i})\) directly from Beutler/Gapsys <code>.fhe</code> foreign-work output.</li>
     </ul>
 
     <h3 id="neqti">Non-equilibrium switching (NEQ-TI)</h3>
@@ -185,13 +191,13 @@
         <tr><td>3 fs HMR smoke tests</td><td>Water, soluble and membrane systems</td><td class="num">6/6 stable</td></tr>
       </tbody>
     </table></div>
-    <div class="note">A full scientific validation is running now, comparing 2 fs and 3 fs HMR across QligFEP, QresFEP and Q-ABFE. <a href="beta/">Follow its progress</a>.</div>
+    <div class="note">An updated validation campaign covering the upgraded engine, active-site GCMC, nonlinear HREX, and membrane electrostatics is running ahead of the tagged Beta release. <a href="beta/">Follow the status &amp; roadmap</a>.</div>
 
     <h2 id="limits">10. Known limitations</h2>
     <ul>
-      <li><strong>Arithmetic combining rules.</strong> The SIMD kernels are used only for geometric combining rules (OPLS). AMBER14sb, Lipid21 and OpenFF systems use the scalar FP64 path for classical pairs, so <code>nb_precision mixed</code> has no effect there. They still get the linked-cell lists and the fast LRF.</li>
+      <li><strong>Periodic boundaries (<code>use_PBC</code>).</strong> <code>q6</code> supports periodic boundary conditions with an isotropic, semi-isotropic, or anisotropic Monte Carlo barostat, but periodic runs use the scalar pair kernels and local reaction field (LRF) without PME or nonlinear soft-core. Spherical boundary conditions remain the primary high-throughput path.</li>
       <li><strong>Verlet skin.</strong> Not every pair-list builder supports dynamic rebuilds yet. Keep <code>verlet_skin = 0.0</code> in production.</li>
-      <li><strong>QresFEP with AMBER14sb.</strong> Backbone CA/HA charges vary by residue, so AMBER14sb mutations use standard soft-core. Charge-changing mutations under Beutler or Gapsys soft-core are rejected until per-state Born handling is wired into QresFEP.</li>
+      <li><strong>Nonbonded precision scope.</strong> Classical <code>PP</code>/<code>PW</code>/<code>WW</code> fast paths support <code>nb_precision double</code> and <code>mixed</code>; alchemical <code>QQ</code>/<code>QP</code>/<code>QW</code> interactions always run in full FP64 precision.</li>
     </ul>
 
     <h2 id="refs">References</h2>
@@ -221,7 +227,7 @@
 <footer>
   <div class="wrap">
     <div>Q-FEP · <a class="ext" href="https://github.com/mdcubed">MD³ group</a>, <a class="ext" href="https://drug.ku.dk/">Department of Drug Design and Pharmacology</a>, University of Copenhagen · Built on <a class="ext" href="https://github.com/qusers/Q">Q</a> and QligFEP, with the <a class="ext" href="https://jesperslab.nl/">Jespers Lab</a>, University of Groningen · GPL-3.0</div>
-    <nav aria-label="Footer"><a href="./">Home</a><a href="beta/">Beta countdown</a><a class="ext" href="https://github.com/mdcubed/Q/tree/ucph">Source</a></nav>
+    <nav aria-label="Footer"><a href="./">Home</a><a href="beta/">Beta status</a><a class="ext" href="https://github.com/mdcubed/Q/tree/ucph">Source</a></nav>
   </div>
 </footer>
 <script src="assets/site.js"></script>
