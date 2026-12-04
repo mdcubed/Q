@@ -959,11 +959,16 @@ def build_perturbation_graph_component(
         node_ids = [e["data"]["id"] for e in elements if "source" not in e["data"]]
         has_all_pos = bool(node_ids and node_positions and all(nid in node_positions for nid in node_ids))
         eff_layout = "preset" if has_all_pos else layout_name
+        init_layout = (
+            {**build_reset_layout(eff_layout, 0), "animate": False}
+            if eff_layout != "preset"
+            else {"name": "preset", "fit": True, "padding": 28, "animate": False}
+        )
         graph = cyto.Cytoscape(
             id=component_id,
             elements=elements,
             stylesheet=stylesheet,
-            layout=build_reset_layout(eff_layout, 0) if eff_layout != "preset" else {"name": "preset", "fit": True, "padding": 28},
+            layout=init_layout,
             style={"width": "100%", "height": height},
             minZoom=0.15,
             maxZoom=3.0,

@@ -653,3 +653,353 @@ def test_gcmc_qatom_fep_and_mpi_parity(tmp_path: Path) -> None:
         assert abs(m_tot - s_tot) < 1e-2
         assert abs(m_pot - s_pot) < 1e-2
         assert abs(m_kin - s_kin) < 1e-2
+
+
+def test_gcmc_rust_aliases_and_water_model_adams_b(tmp_path: Path) -> None:
+    """Rust [GCMC] key aliases and water_model TIP3P/OPC3 auto Adams B match canonical/explicit values."""
+    nwat = _build_box_system(tmp_path, (24.0, 24.0, 24.0), top_name="box.top")
+    assert nwat >= 40
+    n_ghost = 15
+    n_init = 5
+
+    # 1. Alias keys must produce bit-identical GCMC trajectories & energies vs canonical Fortran keys
+    _write_gcmc_inp(
+        tmp_path,
+        name="canon.inp",
+        top_name="box.top",
+        steps=20,
+        stepsize=1.0,
+        thermostat="csvr",
+        lrf="on",
+        use_pbc=True,
+        output_interval=10,
+        final_file="canon.re",
+        gcmc_block=(
+            "[GCMC]\n"
+            "gcmc on\n"
+            "center 0.0 0.0 0.0\n"
+            "radius 6.0\n"
+            "adams_b -2.5\n"
+            "trials_per_cycle 8\n"
+            "cycle_interval 5\n"
+            "gcmc_seed 4242\n"
+            f"n_ghost {n_ghost}\n"
+            f"n_init_active {n_init}\n"
+        ),
+    )
+    _write_gcmc_inp(
+        tmp_path,
+        name="alias.inp",
+        top_name="box.top",
+        steps=20,
+        stepsize=1.0,
+        thermostat="csvr",
+        lrf="on",
+        use_pbc=True,
+        output_interval=10,
+        final_file="alias.re",
+        gcmc_block=(
+            "[GCMC]\n"
+            "gcmc on\n"
+            "center 0.0 0.0 0.0\n"
+            "radius 6.0\n"
+            "adams_b -2.5\n"
+            "moves_per_step 8\n"
+            "trial_interval 5\n"
+            "seed 4242\n"
+            f"n_ghost {n_ghost}\n"
+            f"initial_active {n_init}\n"
+        ),
+    )
+    out_canon = _run_qdyn(tmp_path, "canon.inp")
+    out_alias = _run_qdyn(tmp_path, "alias.inp")
+    assert _parse_gcmc_steps(out_alias) == _parse_gcmc_steps(out_canon)
+    assert _parse_total_energies(out_alias) == _parse_total_energies(out_canon)
+
+    # 2. water_model TIP3P / OPC3 auto Adams B matches exact calibrated formula from gcmc.rs
+    radius = 6.0
+    temp0 = 300.0
+    vol = (4.0 / 3.0) * math.pi * (radius ** 3)
+    rho0 = 0.0333287
+    boltz = 0.001986
+    for model, mu_ex in [("TIP3P", -5.85), ("OPC3", -7.08)]:
+        expected_b = mu_ex / (boltz * temp0) + math.log(rho0 * vol)
+        _write_gcmc_inp(
+            tmp_path,
+            name=f"auto_{model}.inp",
+            top_name="box.top",
+            steps=10,
+            stepsize=1.0,
+            thermostat="csvr",
+            lrf="on",
+            use_pbc=True,
+            output_interval=10,
+            final_file=f"auto_{model}.re",
+            gcmc_block=(
+                "[GCMC]\n"
+                "gcmc on\n"
+                "center 0.0 0.0 0.0\n"
+                f"radius {radius}\n"
+                f"water_model {model}\n"
+                "moves_per_step 6\n"
+                "trial_interval 5\n"
+                "seed 1357\n"
+                f"n_ghost {n_ghost}\n"
+                f"initial_active {n_init}\n"
+            ),
+        )
+        _write_gcmc_inp(
+            tmp_path,
+            name=f"exp_{model}.inp",
+            top_name="box.top",
+            steps=10,
+            stepsize=1.0,
+            thermostat="csvr",
+            lrf="on",
+            use_pbc=True,
+            output_interval=10,
+            final_file=f"exp_{model}.re",
+            gcmc_block=(
+                "[GCMC]\n"
+                "gcmc on\n"
+                "center 0.0 0.0 0.0\n"
+                f"radius {radius}\n"
+                f"adams_b {expected_b:.12f}\n"
+                "moves_per_step 6\n"
+                "trial_interval 5\n"
+                "seed 1357\n"
+                f"n_ghost {n_ghost}\n"
+                f"initial_active {n_init}\n"
+            ),
+        )
+        out_auto = _run_qdyn(tmp_path, f"auto_{model}.inp")
+        out_exp = _run_qdyn(tmp_path, f"exp_{model}.inp")
+        m_b = re.search(r"GCMC resolved Adams B\s*=\s*([+-]?\d+\.\d+)", out_auto)
+        assert m_b is not None, out_auto[-2000:]
+        assert float(m_b.group(1)) == pytest.approx(expected_b, abs=1e-4)
+        assert _parse_gcmc_steps(out_auto) == _parse_gcmc_steps(out_exp)
+        assert _parse_total_energies(out_auto) == _parse_total_energies(out_exp)
+
+    # 3. Explicit adams_b overrides water_model
+    _write_gcmc_inp(
+        tmp_path,
+        name="override.inp",
+        top_name="box.top",
+        steps=10,
+        stepsize=1.0,
+        thermostat="csvr",
+        lrf="on",
+        use_pbc=True,
+        output_interval=10,
+        final_file="override.re",
+        gcmc_block=(
+            "[GCMC]\n"
+            "gcmc on\n"
+            "center 0.0 0.0 0.0\n"
+            "radius 6.0\n"
+            "water_model OPC3\n"
+            "adams_b -1.25\n"
+            "trials_per_cycle 4\n"
+            "cycle_interval 5\n"
+            "n_ghost 10\n"
+            "n_init_active 3\n"
+        ),
+    )
+    out_ovr = _run_qdyn(tmp_path, "override.inp")
+    assert "GCMC resolved Adams B" not in out_ovr
+    assert re.search(r"GCMC Adams B\s*=\s*-1\.2500", out_ovr)
+
+    # 4. Invalid water_model fails fast
+    _write_gcmc_inp(
+        tmp_path,
+        name="bad_wmodel.inp",
+        top_name="box.top",
+        steps=2,
+        gcmc_block="[GCMC]\ngcmc on\nradius 5.0\nn_ghost 2\nwater_model BOGUS\n",
+    )
+    out_bad = _run_qdyn(tmp_path, "bad_wmodel.inp", expect_fail=True)
+    assert "unknown water_model" in out_bad
+
+
+def test_gcmc_cross_engine_single_water_du_parity(tmp_path: Path) -> None:
+    """Cross-engine parity: Fortran qdyn vs rustfep single-water GCMC dU agrees < 1e-8 kcal/mol (RUSTFEP_FAST=0)."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from _qio import read_en_records
+
+    rustfep_bin = PROJECT_ROOT.parent / "QFEP" / "rustfep" / "target" / "release" / "rustfep"
+    if not rustfep_bin.is_file():
+        pytest.skip(f"rustfep binary not present at {rustfep_bin}")
+
+    # Build spherical probe+water system with exact binary charges (-0.5/+0.25) and coulomb_constant=324.0
+    # so f32 charges in RUSTFEP_FAST=0 match Fortran f64 charges without f32 decimal rounding noise.
+    (tmp_path / "probe.lib").write_text(
+        "{PRB} ! generic diatomic probe\n"
+        "[info]\n"
+        "SYBYLtype RESIDUE\n"
+        "[atoms]\n"
+        "  1  P1  prb   0.2500\n"
+        "  2  P2  prb  -0.2500\n"
+        "[bonds]\n"
+        "  P1  P2\n"
+        "[charge_groups]\n"
+        "  P1 P2\n"
+        "*----\n"
+        "{HOH} ! 3-site water with exact binary charges\n"
+        "[info]\n"
+        "solvent 1\n"
+        "density 0.0335\n"
+        "[atoms]\n"
+        "  1 O  OW -0.5000\n"
+        "  2 H1 HW  0.2500\n"
+        "  3 H2 HW  0.2500\n"
+        "[bonds]\n"
+        "  O H1\n"
+        "  O H2\n"
+        "  H1 H2\n"
+    )
+    (tmp_path / "probe.prm").write_text(
+        "[options]\n"
+        "name                           Probe-FF\n"
+        "type                           AMBER\n"
+        "vdw_rule                       arithmetic\n"
+        "scale_14                       0.8333\n"
+        "switch_atoms                   on\n"
+        "improper_potential             periodic\n"
+        "improper_definition            explicit\n"
+        "\n"
+        "[atom_types]\n"
+        "prb               1.8000      0.0     0.1500     1.8000    0.0750      12.01\n"
+        "OW                1.7683      0.0     0.1520     1.7683    0.0760      16.00\n"
+        "HW                0.0000      0.0     0.0000     0.0000    0.0000       1.008\n"
+        "\n"
+        "[bonds]\n"
+        "prb  prb   500.0   1.5000\n"
+        "HW   OW   1106.0   0.9572\n"
+        "HW   HW   1106.0   1.5136\n"
+        "\n"
+        "[angles]\n"
+        "prb  prb  prb  100.0  109.50\n"
+        "HW   OW   HW   200.0  104.52\n"
+        "OW   HW   HW     0.0   37.74\n"
+        "\n"
+        "[torsions]\n"
+        "prb  prb  prb  prb  0.0  1.0  0.0  1\n"
+        "\n"
+        "[impropers]\n"
+        "prb  prb  prb  prb  0.0  180.0\n"
+    )
+    (tmp_path / "solute.pdb").write_text(
+        "ATOM      1  P1  PRB     1       0.000   0.000   0.000  1.00  0.00\n"
+        "ATOM      2  P2  PRB     1       1.500   0.000   0.000  1.00  0.00\n"
+        "END\n"
+    )
+    out_q = _run_qprep(
+        tmp_path,
+        "rl probe.lib\n"
+        "rprm probe.prm\n"
+        "rp solute.pdb\n"
+        "boundary sphere 0 0 0 9.000\n"
+        "solvate 0 0 0 9.000 1 HOH\n"
+        "mt sys.top\n"
+        "wt sys.top\n"
+        "q\n",
+    )
+    nwat = _parse_qprep_nwat(out_q)
+    assert nwat >= 4
+    # Patch coulomb_constant to 324.0 (sqrt=18.0 exact) so f32 vs f64 charge scaling is exact
+    top_txt = (tmp_path / "sys.top").read_text()
+    top_txt_exact = re.sub(
+        r"(0\.83330\s+)332\.(\d+)",
+        r"\g<1>324.0000",
+        top_txt,
+    )
+    (tmp_path / "sys.top").write_text(top_txt_exact)
+    (tmp_path / "probe.fep").write_text(
+        "[FEP]\n"
+        "states 1\n"
+        "[atoms]\n"
+        "1 1\n"
+        "2 2\n"
+    )
+
+    def eval_qw(engine: str, init_active: int) -> tuple[float, float]:
+        wdir = tmp_path / f"{engine}_act{init_active}"
+        wdir.mkdir()
+        shutil.copy(tmp_path / "sys.top", wdir / "sys.top")
+        shutil.copy(tmp_path / "probe.fep", wdir / "probe.fep")
+        (wdir / "test.inp").write_text(
+            "[MD]\n"
+            "steps 2\n"
+            "stepsize 1e-8\n"
+            "temperature 300.0\n"
+            "initial_temperature 300.0\n"
+            "thermostat csvr\n"
+            "bath_coupling 50.0\n"
+            "random_seed 11\n"
+            "constrain_solvent off\n"
+            "constraint_algorithm LINCS SETTLE\n"
+            "lrf off\n"
+            "[cut-offs]\n"
+            "solute_solute 9.0\n"
+            "solute_solvent 9.0\n"
+            "solvent_solvent 9.0\n"
+            "q_atom 99.0\n"
+            "[solvent]\n"
+            "polarization off\n"
+            "radial_force 0.0\n"
+            "[intervals]\n"
+            "non_bond 10\n"
+            "output 1\n"
+            "energy 1\n"
+            "[GCMC]\n"
+            "gcmc on\n"
+            "center 0.0 0.0 0.0\n"
+            "radius 8.0\n"
+            "water_model TIP3P\n"
+            "moves_per_step 0\n"
+            "trial_interval 10\n"
+            "n_ghost 1\n"
+            f"initial_active {init_active}\n"
+            "[files]\n"
+            "topology sys.top\n"
+            "fep probe.fep\n"
+            "energy test.en\n"
+            "final final.re\n"
+            "[lambdas]\n"
+            "1.0\n"
+        )
+        env = dict(os.environ)
+        env["RUSTFEP_FAST"] = "0"
+        cmd = [str(_require_qdyn()), "test.inp"] if engine == "q6" else [str(rustfep_bin), "qdyn", "test.inp"]
+        res = subprocess.run(cmd, cwd=wdir, env=env, capture_output=True, text=True, timeout=60)
+        assert res.returncode == 0, res.stdout + res.stderr
+        if engine == "q6":
+            assert "terminated normally" in res.stdout, res.stdout
+            m_upot = re.search(
+                r"FINAL\s+Energy summary.*?^SUM\s+[-\d.]+\s+([-\d.]+)\s+[-\d.]+",
+                res.stdout,
+                re.MULTILINE | re.DOTALL,
+            )
+        else:
+            assert "GCMC summary:" in res.stdout, res.stdout
+            m_upot = re.search(r"^Upot\s+([-\d.]+)", res.stdout, re.MULTILINE)
+        assert m_upot is not None, res.stdout
+        rec = read_en_records(wdir / "test.en", nstates=1)
+        return float(rec["total"][0, 0]), float(m_upot.group(1))
+
+    q_eq1, q_up1 = eval_qw("q6", 1)
+    q_eq0, q_up0 = eval_qw("q6", 0)
+    r_eq1, r_up1 = eval_qw("rust", 1)
+    r_eq0, r_up0 = eval_qw("rust", 0)
+    du_q6 = q_eq1 - q_eq0
+    du_rust = r_eq1 - r_eq0
+    assert abs(du_q6) > 1e-3, f"Expected non-trivial single-water interaction dU, got {du_q6}"
+    assert abs(du_q6 - du_rust) < 1e-8, (
+        f"Cross-engine GCMC dU mismatch: q6={du_q6:.12f}, rustfep={du_rust:.12f}, diff={abs(du_q6 - du_rust):.3e}"
+    )
+    du_upot_q6 = q_up1 - q_up0
+    du_upot_rust = r_up1 - r_up0
+    assert abs(du_upot_q6 - du_upot_rust) < 0.02, (
+        f"Cross-engine Upot dU mismatch: q6={du_upot_q6:.6f}, rustfep={du_upot_rust:.6f}"
+    )

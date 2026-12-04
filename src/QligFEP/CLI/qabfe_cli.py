@@ -153,6 +153,55 @@ def _add_common_abfe_options(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Worker count passed to hrex_driver (--workers)",
     )
+    parser.add_argument(
+        "--gcmc",
+        action="store_true",
+        default=False,
+        help="Enable Grand Canonical Monte Carlo (GCMC) solvent sampling on pocket waters",
+    )
+    parser.add_argument(
+        "--gcmc-stages",
+        nargs="+",
+        default=None,
+        help="Stage keys for GCMC solvent sampling when --gcmc is enabled (default: complex/3.vdw)",
+    )
+    parser.add_argument(
+        "--gcmc-radius",
+        type=float,
+        default=6.0,
+        help="GCMC spherical insertion/deletion region radius in A (default: 6.0)",
+    )
+    parser.add_argument(
+        "--gcmc-ghost-waters",
+        type=int,
+        default=64,
+        help="Number of trailing ghost reservoir waters in topology for GCMC (default: 64)",
+    )
+    parser.add_argument(
+        "--gcmc-interval",
+        type=int,
+        default=100,
+        help="MD steps between GCMC Monte Carlo cycles (default: 100)",
+    )
+    parser.add_argument(
+        "--gcmc-trials",
+        type=int,
+        default=10,
+        help="Number of GCMC insertion/deletion trials per cycle (default: 10)",
+    )
+    parser.add_argument(
+        "--gcmc-adams-b",
+        type=float,
+        default=None,
+        help="Explicit Adams excess chemical potential parameter B (default: auto-calibrated from water_model and T)",
+    )
+    parser.add_argument(
+        "--gcmc-center",
+        type=str,
+        default=None,
+        metavar="X,Y,Z",
+        help="Optional explicit GCMC pocket center 'x,y,z' in A (default: sphere center)",
+    )
     parser.add_argument("-c", "--cluster", choices=sorted(CLUSTER_DICT.keys()), default="ILF")
     parser.add_argument("--q-bin", type=Path, default=None, help="Path to directory with qdyn/qdynp/qprep/qfep")
     parser.add_argument("--apbs-bin", type=Path, default=Path(resolve_apbs_bin()))
@@ -317,8 +366,22 @@ def _resolve_hrex_stages(args: argparse.Namespace) -> tuple[str, ...]:
     return ()
 
 
+def _resolve_gcmc_stages(args: argparse.Namespace) -> tuple[str, ...]:
+    raw_stages = getattr(args, "gcmc_stages", None)
+    if raw_stages:
+        out: list[str] = []
+        for item in raw_stages:
+            for tok in str(item).split(","):
+                tok_s = tok.strip()
+                if tok_s:
+                    out.append(tok_s)
+        return tuple(dict.fromkeys(out))
+    return ("complex/3.vdw",)
+
+
 def _run_batch_from_args(args: argparse.Namespace, ligand_source: Path) -> dict[str, Any]:
     resolved_center = _parse_sphere_center(args.center, getattr(args, "sphere_center", None))
+    resolved_gcmc_center = _parse_sphere_center(getattr(args, "gcmc_center", None), None)
     resolved_slab = parse_membrane_slab_override(getattr(args, "membrane_slab", None))
     manifest = run_qabfe_batch(
         ligands=ligand_source,
@@ -346,6 +409,14 @@ def _run_batch_from_args(args: argparse.Namespace, ligand_source: Path) -> dict[
         hrex_stages=_resolve_hrex_stages(args),
         hrex_swap_ps=float(getattr(args, "hrex_swap_ps", 2.5)),
         hrex_workers=getattr(args, "hrex_workers", None),
+        gcmc=bool(getattr(args, "gcmc", False)),
+        gcmc_stages=_resolve_gcmc_stages(args),
+        gcmc_radius_A=float(getattr(args, "gcmc_radius", 6.0)),
+        gcmc_ghost_waters=int(getattr(args, "gcmc_ghost_waters", 64)),
+        gcmc_interval=int(getattr(args, "gcmc_interval", 100)),
+        gcmc_trials=int(getattr(args, "gcmc_trials", 10)),
+        gcmc_adams_b=getattr(args, "gcmc_adams_b", None),
+        gcmc_center=resolved_gcmc_center,
         cluster=args.cluster,
         q_bin=args.q_bin,
         apbs_bin=args.apbs_bin,
@@ -413,7 +484,7 @@ def _normalize_negative_csv_argv(argv: list[str] | None) -> list[str] | None:
     i = 0
     while i < len(raw):
         tok = raw[i]
-        if tok in {"--membrane-slab", "--sphere-center"} and i + 1 < len(raw) and raw[i + 1].startswith("-"):
+        if tok in {"--membrane-slab", "--sphere-center", "--gcmc-center"} and i + 1 < len(raw) and raw[i + 1].startswith("-"):
             out.append(f"{tok}={raw[i + 1]}")
             i += 2
         else:
@@ -441,6 +512,7 @@ def main_setup(argv: list[str] | None = None) -> None:
     lig_pdb = args.ligand_pdb or (args.ligand if args.ligand.suffix.lower() == ".pdb" else args.ligand.with_suffix(".pdb"))
 
     resolved_center = _parse_sphere_center(args.center, getattr(args, "sphere_center", None))
+    resolved_gcmc_center = _parse_sphere_center(getattr(args, "gcmc_center", None), None)
     resolved_slab = parse_membrane_slab_override(getattr(args, "membrane_slab", None))
 
     if args.protocol == "neq":
@@ -457,10 +529,22 @@ def main_setup(argv: list[str] | None = None) -> None:
             forcefield=args.ff,
             charge_mode=args.charge_mode,
             softcore_method=args.softcore_method,
-            sphere_radius=args.sphere_radius if args.sphere_radius is not None else 25.0,
+            sphere_radius=args.sphere_radius,
             center=resolved_center,
             membrane_slab=resolved_slab,
+            membrane_preset=getattr(args, "membrane", "off"),
             env_charge_mode=getattr(args, "env_charge_mode", "none"),
+            neutralize_sphere=getattr(args, "neutralize_sphere", "off"),
+            neutralize_protect_radius_A=float(getattr(args, "neutralize_protect_radius", 16.0)),
+            coion_env_restraint_k=float(getattr(args, "coion_env_restraint_k", 0.0)),
+            gcmc=bool(getattr(args, "gcmc", False)),
+            gcmc_stages=_resolve_gcmc_stages(args),
+            gcmc_radius_A=float(getattr(args, "gcmc_radius", 6.0)),
+            gcmc_ghost_waters=int(getattr(args, "gcmc_ghost_waters", 64)),
+            gcmc_interval=int(getattr(args, "gcmc_interval", 100)),
+            gcmc_trials=int(getattr(args, "gcmc_trials", 10)),
+            gcmc_adams_b=getattr(args, "gcmc_adams_b", None),
+            gcmc_center=resolved_gcmc_center,
             cluster=args.cluster,
             q_bin=args.q_bin,
             apbs_bin=args.apbs_bin,
@@ -524,6 +608,14 @@ def main_setup(argv: list[str] | None = None) -> None:
         hrex_stages=_resolve_hrex_stages(args),
         hrex_swap_ps=float(getattr(args, "hrex_swap_ps", 2.5)),
         hrex_workers=getattr(args, "hrex_workers", None),
+        gcmc=bool(getattr(args, "gcmc", False)),
+        gcmc_stages=_resolve_gcmc_stages(args),
+        gcmc_radius_A=float(getattr(args, "gcmc_radius", 6.0)),
+        gcmc_ghost_waters=int(getattr(args, "gcmc_ghost_waters", 64)),
+        gcmc_interval=int(getattr(args, "gcmc_interval", 100)),
+        gcmc_trials=int(getattr(args, "gcmc_trials", 10)),
+        gcmc_adams_b=getattr(args, "gcmc_adams_b", None),
+        gcmc_center=resolved_gcmc_center,
         cluster=args.cluster,
         q_bin=args.q_bin,
         apbs_bin=args.apbs_bin,

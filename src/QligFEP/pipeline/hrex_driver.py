@@ -44,6 +44,8 @@ from typing import Any, Sequence
 
 import numpy as np
 
+from ..analyze_fhe import LAMBDA_ATOL as _FHE_LAMBDA_ATOL
+from ..analyze_fhe import ForeignHamiltonianSamples, read_fhe
 from ..estimators import read_en
 from ..qabfe.restraint_math import KB_KCAL
 from ..templates.md_template import derive_window_seed
@@ -159,6 +161,8 @@ class HREXResult:
     overhead_report: OverheadReport | None
     energies_npz: Path
     summary_json: Path
+    nonlinear_fhe: bool = False
+    fhe_files: list[Path] = field(default_factory=list)
 
 
 def _split_cmd(cmd: str | Sequence[str]) -> list[str]:
@@ -231,6 +235,25 @@ def compute_metropolis_delta(
     beta = 1.0 / (KB_KCAL * float(temperature))
     delta_u = float(np.dot(li - lj, ej - ei))
     return beta * delta_u
+
+
+def compute_foreign_work_metropolis_delta(w_ij: float, w_ji: float, temperature: float) -> float:
+    """Compute reduced Metropolis exchange ``Delta`` from exact nonlinear foreign works.
+
+    Given single-configuration foreign Hamiltonian differences in ``kcal/mol``:
+      - ``W_ij = U_j(x_i) - U_i(x_i)``
+      - ``W_ji = U_i(x_j) - U_j(x_j)``
+    the exact reduced exchange exponent ``Delta = beta * [(U_j(x_i) + U_i(x_j)) - (U_i(x_i) + U_j(x_j))]``
+    equals ``(W_ij + W_ji) / (k_B * T)`` with zero linear-Hamiltonian approximation.
+    """
+    if temperature <= 0.0:
+        raise ValueError(f"temperature must be > 0, got {temperature}")
+    wij = float(w_ij)
+    wji = float(w_ji)
+    if not (math.isfinite(wij) and math.isfinite(wji)):
+        raise ValueError(f"Non-finite foreign work encountered in Metropolis evaluation: W_ij={w_ij!r}, W_ji={w_ji!r}")
+    beta = 1.0 / (KB_KCAL * float(temperature))
+    return beta * (wij + wji)
 
 
 def metropolis_accept(delta: float, rng: np.random.Generator) -> tuple[bool, float]:
@@ -374,6 +397,32 @@ def discover_window_inputs(workdir: Path | str) -> list[Path]:
     return [path for _, path in candidates]
 
 
+def detect_fep_coupling(fep_path: Path | str) -> tuple[bool, bool]:
+    """Return ``(has_nonlinear_softcore, has_lambda_scaling)`` for a Q ``.fep`` file."""
+    p = Path(fep_path)
+    if not p.is_file():
+        return False, False
+    sections = parse_q_sections(p.read_text(encoding="utf-8"))
+    has_nl_softcore = False
+    has_lambda_scaling = False
+    for sec_name, body in sections:
+        norm = sec_name.lower().replace("-", "_")
+        if norm == "lambda_scaling":
+            has_lambda_scaling = True
+        if norm == "fep":
+            for line in body:
+                clean = _COMMENT_SPLIT_RE.split(line, maxsplit=1)[0].strip()
+                if not clean:
+                    continue
+                tokens = clean.split()
+                if len(tokens) >= 2 and tokens[0].lower() == "softcore_method":
+                    if tokens[1].lower() in _NONLINEAR_SOFTCORE_METHODS:
+                        has_nl_softcore = True
+                    # Q6 prm_get_string_by_key uses the first matching key in [FEP].
+                    break
+    return has_nl_softcore, has_lambda_scaling
+
+
 def detect_nonlinear_fep(fep_path: Path | str) -> bool:
     """Return True if a Q ``.fep`` file enables nonlinear lambda coupling.
 
@@ -383,26 +432,32 @@ def detect_nonlinear_fep(fep_path: Path | str) -> bool:
     ``[softcore]`` section without a lambda-dependent ``softcore_method`` is
     Q6's standard lambda-independent LJ softcore and remains linear in lambda.
     """
-    p = Path(fep_path)
-    if not p.is_file():
-        return False
-    sections = parse_q_sections(p.read_text(encoding="utf-8"))
-    for sec_name, body in sections:
-        norm = sec_name.lower().replace("-", "_")
-        if norm == "lambda_scaling":
-            return True
-        if norm == "fep":
-            for line in body:
-                clean = _COMMENT_SPLIT_RE.split(line, maxsplit=1)[0].strip()
-                if not clean:
-                    continue
-                tokens = clean.split()
-                if len(tokens) >= 2 and tokens[0].lower() == "softcore_method":
-                    if tokens[1].lower() in _NONLINEAR_SOFTCORE_METHODS:
-                        return True
-                    # Q6 prm_get_string_by_key uses the first matching key in [FEP].
-                    break
-    return False
+    nl_sc, has_ls = detect_fep_coupling(fep_path)
+    return bool(nl_sc or has_ls)
+
+
+def extract_foreign_lambdas_from_inp(inp_text: str) -> list[float]:
+    """Parse state-2 weight floats from an optional ``[foreign_lambdas]`` section."""
+    sections = parse_q_sections(inp_text)
+    idx = _find_section_index(sections, "foreign_lambdas")
+    if idx is None:
+        return []
+    out: list[float] = []
+    for line in sections[idx][1]:
+        clean = _COMMENT_SPLIT_RE.split(line, maxsplit=1)[0].strip()
+        if not clean:
+            continue
+        for tok in clean.split():
+            out.append(float(tok))
+    return out
+
+
+def _dedup_sorted_lambdas(values: Sequence[float], atol: float = 1e-8) -> list[float]:
+    unique: list[float] = []
+    for v in sorted(float(x) for x in values):
+        if not any(abs(v - u) <= atol for u in unique):
+            unique.append(v)
+    return unique
 
 
 def prepare_segment_input(
@@ -425,6 +480,8 @@ def prepare_segment_input(
     fep_override: str | None = None,
     stepsize_override: float | None = None,
     lambdas: Sequence[float] | None = None,
+    foreign_lambdas: Sequence[float] | None = None,
+    foreign_hamiltonian_mode: str | None = None,
 ) -> str:
     """Return a segment Q ``.inp`` string derived from ``base_inp_text``."""
     sections = parse_q_sections(base_inp_text)
@@ -462,6 +519,10 @@ def prepare_segment_input(
             "excluded_thermostat",
             "separate" if thermostat == "csvr" else "none",
         )
+    if foreign_hamiltonian_mode is not None:
+        md_lines = _upsert_kv(md_lines, "foreign_hamiltonian_mode", foreign_hamiltonian_mode)
+    elif foreign_lambdas and _get_kv(md_lines, "foreign_hamiltonian_mode") is None:
+        md_lines = _upsert_kv(md_lines, "foreign_hamiltonian_mode", "correction")
     sections[md_idx] = (sections[md_idx][0], md_lines)
 
     iv_idx = _find_section_index(sections, "intervals")
@@ -502,6 +563,14 @@ def prepare_segment_input(
             sections.append(("lambdas", [lam_line]))
         else:
             sections[lam_idx] = (sections[lam_idx][0], [lam_line])
+
+    if foreign_lambdas is not None:
+        flam_lines = [f"{float(v):.6f}" for v in _dedup_sorted_lambdas(foreign_lambdas)]
+        flam_idx = _find_section_index(sections, "foreign_lambdas")
+        if flam_idx is None:
+            sections.append(("foreign_lambdas", flam_lines))
+        else:
+            sections[flam_idx] = (sections[flam_idx][0], flam_lines)
 
     rendered: list[str] = []
     for name, body in sections:
@@ -720,6 +789,7 @@ def measure_startup_overhead(
     eq_restart: Path | None = None,
     max_overhead_fraction: float = 0.10,
     repeats: int = 3,
+    foreign_lambdas: Sequence[float] | None = None,
 ) -> OverheadReport:
     """Measure ``qdyn`` process startup overhead vs ``segment_steps`` on the target system."""
     qdyn_parts = _split_cmd(qdyn_cmd)
@@ -787,6 +857,7 @@ def measure_startup_overhead(
                     trajectory_file=None,
                     topology_override=top_rel,
                     fep_override=fep_rel,
+                    foreign_lambdas=foreign_lambdas,
                 )
                 (pdir / "bench.inp").write_text(inp_txt, encoding="utf-8")
                 t0 = time.perf_counter()
@@ -865,6 +936,48 @@ def _write_hrex_energies_npz(
     return dest
 
 
+def _lookup_foreign_work(samples: ForeignHamiltonianSamples, target_lam2: float) -> float:
+    """Return final-frame foreign work ``W(source -> target_lam2)`` from ``samples``."""
+    idx = np.flatnonzero(np.isclose(samples.targets, float(target_lam2), atol=_FHE_LAMBDA_ATOL, rtol=0.0))
+    if idx.size != 1:
+        raise KeyError(
+            f"{samples.path}: target state-2 weight {target_lam2:.6f} not found in "
+            f"[foreign_lambdas] targets={samples.targets.tolist()}"
+        )
+    return float(samples.values[-1, int(idx[0])])
+
+
+def _write_consolidated_fhe(dest: Path, blocks: Sequence[ForeignHamiltonianSamples]) -> Path:
+    """Write a concatenated ``Q_FOREIGN_WORKS_V2`` sidecar readable by :func:`analyze_fhe.read_fhe`."""
+    if not blocks:
+        raise ValueError(f"Cannot write empty consolidated .fhe sidecar {dest}")
+    first = blocks[0]
+    targets = np.asarray(first.targets, dtype=float)
+    stacked = np.vstack([np.asarray(b.values, dtype=float) for b in blocks])
+    lines = [
+        "# Q_FOREIGN_WORKS_V2",
+        "# units kcal/mol",
+        f"# method {first.method or 'standard'}",
+    ]
+    if first.softcore_parameters:
+        params_tok = " ".join(f"{float(v):.16e}" for v in first.softcore_parameters)
+        lines.append(f"# softcore_parameters {params_tok}")
+    tgt_tok = " ".join(f"{float(v):.16e}" for v in targets)
+    lines.append(f"# target_state2_weights {tgt_tok}")
+    lines.append("# columns frame source_lambda1 source_lambda2 W(source_to_target_1) ...")
+
+    l1 = float(first.source_lambda1)
+    l2 = float(first.source_lambda2)
+    for frame_idx, row in enumerate(stacked, start=1):
+        vals_tok = " ".join(f"{float(v):.16e}" for v in row)
+        lines.append(f"{frame_idx:10d} {l1:.16e} {l2:.16e} {vals_tok}")
+
+    tmp_dest = dest.with_name(f".tmp_{os.getpid()}_{dest.name}")
+    tmp_dest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(tmp_dest, dest)
+    return dest
+
+
 def run_hrex(config: HREXConfig) -> HREXResult:
     """Execute a complete file-based HREX simulation using serial ``qdyn`` per window."""
     workdir = config.workdir.resolve()
@@ -886,27 +999,45 @@ def run_hrex(config: HREXConfig) -> HREXResult:
     if inferred_t is not None and config.temperature == 298.0:
         temp_val = inferred_t
 
-    # Reject nonlinear softcore / [lambda_scaling] (linear Metropolis violates detailed balance)
+    # Reject [lambda_scaling] (time/step-dependent NEQ switching); allow nonlinear softcore via .fhe
+    win_nonlinear: list[bool] = []
     for idx, txt in enumerate(base_texts):
         inp_sections = parse_q_sections(txt)
         if _find_section_index(inp_sections, "lambda_scaling") is not None:
             raise ValueError(
                 f"Window {idx} ({inp_paths[idx].name}) contains a [lambda_scaling] section; "
-                "linear-lambda Metropolis HREX is incompatible with nonlinear [lambda_scaling]."
+                "equilibrium HREX is incompatible with step-dependent [lambda_scaling]."
             )
         _, fep_ref, _ = _extract_inp_file_refs(txt)
+        is_win_nl = False
         if fep_ref is not None:
             fep_name = _COMMENT_SPLIT_RE.split(fep_ref, maxsplit=1)[0].strip()
             fep_path = Path(fep_name)
             if not fep_path.is_absolute():
                 cand = workdir / fep_path
                 fep_path = cand if cand.is_file() else (inp_paths[idx].parent / fep_path)
-            if detect_nonlinear_fep(fep_path):
+            nl_sc, has_ls = detect_fep_coupling(fep_path)
+            if has_ls:
                 raise ValueError(
-                    f"Window {idx} ({inp_paths[idx].name}) uses {fep_name} with nonlinear "
-                    "lambda coupling (softcore_method beutler/gapsys or [lambda_scaling]); "
-                    "linear-lambda Metropolis HREX violates detailed balance and is not supported."
+                    f"Window {idx} ({inp_paths[idx].name}) references {fep_name} with [lambda_scaling]; "
+                    "equilibrium HREX is incompatible with step-dependent [lambda_scaling]."
                 )
+            is_win_nl = nl_sc
+        win_nonlinear.append(is_win_nl)
+    is_nonlinear = any(win_nonlinear)
+
+    win_foreign_targets: list[list[float] | None] = [None] * n_win
+    if is_nonlinear:
+        if not config.energy_final:
+            raise ValueError("Nonlinear softcore .fhe HREX requires energy_final=True")
+        for w in range(n_win):
+            existing_f = extract_foreign_lambdas_from_inp(base_texts[w])
+            needed = [float(lambdas[w, 1])]
+            if w > 0:
+                needed.append(float(lambdas[w - 1, 1]))
+            if w < n_win - 1:
+                needed.append(float(lambdas[w + 1, 1]))
+            win_foreign_targets[w] = _dedup_sorted_lambdas([*existing_f, *needed])
 
     segment_steps = config.segment_steps
     n_segments = config.n_segments
@@ -927,6 +1058,7 @@ def run_hrex(config: HREXConfig) -> HREXResult:
             eq_restart=eq_rst_path,
             max_overhead_fraction=config.max_overhead_fraction,
             repeats=config.overhead_repeats,
+            foreign_lambdas=win_foreign_targets[0],
         )
         logger.info(
             "qdyn startup overhead: %.2f ms (%.1f%% of %d-step segment, %.2f ms total)",
@@ -984,9 +1116,12 @@ def run_hrex(config: HREXConfig) -> HREXResult:
     walker_at_window = list(range(n_win))
     walker_trajectories: list[list[int]] = [[w] for w in range(n_win)]
     window_energy_blocks: list[list[np.ndarray]] = [[] for _ in range(n_win)]
+    window_fhe_blocks: list[list[ForeignHamiltonianSamples]] = [[] for _ in range(n_win)]
     used_energy_final_engine = True
 
-    def _run_window_segment(w: int, seg: int) -> tuple[int, np.ndarray, np.ndarray, bool]:
+    def _run_window_segment(
+        w: int, seg: int
+    ) -> tuple[int, np.ndarray, np.ndarray, bool, ForeignHamiltonianSamples | None]:
         wdir = win_dirs[w]
         top_ref, fep_ref, _ = _extract_inp_file_refs(base_texts[w])
         top_rel = _resolve_file_ref(workdir, wdir, top_ref) if top_ref else None
@@ -1020,6 +1155,7 @@ def run_hrex(config: HREXConfig) -> HREXResult:
             topology_override=top_rel,
             fep_override=fep_rel,
             lambdas=lambdas[w],
+            foreign_lambdas=win_foreign_targets[w],
         )
         (wdir / seg_inp).write_text(inp_text, encoding="utf-8")
         _run_qdyn(qdyn_parts, seg_inp, wdir, wdir / seg_log)
@@ -1043,29 +1179,51 @@ def run_hrex(config: HREXConfig) -> HREXResult:
             nstates=nstates,
             steps=segment_steps,
             energy_interval=config.energy_interval,
-            require_energy_final=config.require_energy_final,
+            require_energy_final=config.require_energy_final or is_nonlinear,
             probe_callback=_probe,
         )
+        seg_fhe: ForeignHamiltonianSamples | None = None
+        fhe_p = wdir / f"{seg_en}.fhe"
+        if is_nonlinear:
+            if not fhe_p.is_file():
+                raise RuntimeError(
+                    f"Nonlinear HREX window {w} segment {seg} did not emit foreign-work file {fhe_p}"
+                )
+            seg_fhe = read_fhe(fhe_p)
+            n_exp = expected_en_records(segment_steps, config.energy_interval, energy_final=True)
+            if seg_fhe.values.shape[0] != n_exp:
+                raise RuntimeError(
+                    f"{fhe_p} has {seg_fhe.values.shape[0]} rows, expected {n_exp} with energy_final on"
+                )
         if not config.keep_segment_files:
-            for stale in (wdir / seg_inp, wdir / seg_en, wdir / seg_log):
+            for stale in (wdir / seg_inp, wdir / seg_en, fhe_p, wdir / seg_log):
                 if stale.exists():
                     stale.unlink()
-        return w, seg_eq, final_eq, used_ef
+        return w, seg_eq, final_eq, used_ef, seg_fhe
 
     for seg in range(n_segments):
         final_eq_by_win: dict[int, np.ndarray] = {}
+        final_fhe_by_win: dict[int, ForeignHamiltonianSamples] = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
             futs = [pool.submit(_run_window_segment, w, seg) for w in range(n_win)]
             for fut in concurrent.futures.as_completed(futs):
-                w, seg_eq, final_eq, used_ef = fut.result()
+                w, seg_eq, final_eq, used_ef, seg_fhe = fut.result()
                 window_energy_blocks[w].append(seg_eq)
                 final_eq_by_win[w] = final_eq
+                if seg_fhe is not None:
+                    window_fhe_blocks[w].append(seg_fhe)
+                    final_fhe_by_win[w] = seg_fhe
                 used_energy_final_engine = used_energy_final_engine and used_ef
 
         for i, j in neighbour_pairs(n_win, parity=seg):
-            delta = compute_metropolis_delta(
-                lambdas[i], final_eq_by_win[i], lambdas[j], final_eq_by_win[j], temp_val
-            )
+            if is_nonlinear:
+                w_ij = _lookup_foreign_work(final_fhe_by_win[i], float(lambdas[j, 1]))
+                w_ji = _lookup_foreign_work(final_fhe_by_win[j], float(lambdas[i, 1]))
+                delta = compute_foreign_work_metropolis_delta(w_ij, w_ji, temp_val)
+            else:
+                delta = compute_metropolis_delta(
+                    lambdas[i], final_eq_by_win[i], lambdas[j], final_eq_by_win[j], temp_val
+                )
             accepted, _ = metropolis_accept(delta, rng)
             pair_stats[i].attempts += 1
             if accepted:
@@ -1096,6 +1254,12 @@ def run_hrex(config: HREXConfig) -> HREXResult:
         temperature=temp_val,
         window_names=window_names,
     )
+    fhe_files: list[Path] = []
+    if is_nonlinear:
+        fhe_files = [
+            _write_consolidated_fhe(workdir / f"hrex_win_{w:02d}.fhe", window_fhe_blocks[w])
+            for w in range(n_win)
+        ]
 
     summary_payload = {
         "n_windows": n_win,
@@ -1109,6 +1273,8 @@ def run_hrex(config: HREXConfig) -> HREXResult:
         "replicate": config.replicate,
         "base_seed": config.base_seed,
         "used_energy_final_engine": used_energy_final_engine,
+        "nonlinear_fhe": is_nonlinear,
+        "fhe_files": [str(p) for p in fhe_files],
         "lambdas": lambdas.tolist(),
         "overall_acceptance": overall_acc,
         "total_attempts": total_attempts,
@@ -1148,6 +1314,8 @@ def run_hrex(config: HREXConfig) -> HREXResult:
         overhead_report=overhead_report,
         energies_npz=energies_npz,
         summary_json=summary_json,
+        nonlinear_fhe=is_nonlinear,
+        fhe_files=fhe_files,
     )
 
 

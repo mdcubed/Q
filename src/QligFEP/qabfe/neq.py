@@ -44,6 +44,7 @@ from .charge_correction import (
     _fmt_cwt_float,
     analytical_born_sphere,
     build_coion_water_leg_position,
+    compute_coion_shell_water_fraction,
     compute_pb_outer_sphere_correction,
     count_lipid_atoms_in_sphere,
     detect_cysbonds,
@@ -52,10 +53,16 @@ from .charge_correction import (
     extract_interior_solute_pqr,
     extract_offxml_sha256,
     extract_protein_and_lipid_coords,
+    has_membrane_lipids,
     is_heavy_atom_record,
+    neutralize_sphere_boundary_titrate,
+    parse_ff_lib_residues,
+    parse_ff_prm_switch_atoms,
     parse_membrane_slab_override,
+    place_sphere_counterions,
     resolve_apbs_bin,
     resolve_born_dielectric,
+    select_coion_env_restraint_atoms,
     select_coion_water,
     select_shell_safe_coion_water,
     write_cwt_parameters,
@@ -63,15 +70,18 @@ from .charge_correction import (
 from .setup import (
     TIMESTEP_FS,
     default_polarization_window_steps,
+    normalize_gcmc_stages,
+    pad_ghost_waters_pdb,
     render_scratch_enter,
     render_scratch_preamble,
     render_scratch_sync,
     resolve_eq_stage_md_params,
+    resolve_gcmc_water_model,
     validate_polarization_window_steps,
     validate_thermostat_options,
     validate_timestep_and_perf,
 )
-from ..templates.md_template import derive_window_seed
+from ..templates.md_template import derive_window_seed, format_gcmc_section
 from .restraint_math import (
     KB_KCAL,
     BoreschParams,
@@ -566,10 +576,23 @@ class QNEQABFEConfig:
     forcefield: str = default_forcefield("qabfe")
     charge_mode: Literal["auto", "coion", "pb", "none"] = "auto"
     softcore_method: Literal["beutler", "gapsys"] = "beutler"
-    sphere_radius: float = 25.0
+    sphere_radius: float | None = None
     center: tuple[float, float, float] | None = None
     membrane_slab: tuple[float, float] | None = None
+    membrane_preset: Literal["auto", "on", "off"] = "off"
+    membrane: bool = False
     env_charge_mode: Literal["none", "distributed"] = "none"
+    neutralize_sphere: Literal["off", "boundary_titrate", "counterions"] = "off"
+    neutralize_protect_radius_A: float = 16.0
+    coion_env_restraint_k: float = 0.0
+    gcmc: bool = False
+    gcmc_stages: tuple[str, ...] | list[str] = ("complex/3.vdw",)
+    gcmc_radius_A: float = 6.0
+    gcmc_ghost_waters: int = 64
+    gcmc_interval: int = 100
+    gcmc_trials: int = 10
+    gcmc_adams_b: float | None = None
+    gcmc_center: tuple[float, float, float] | None = None
 
     cluster: str = "ILF"
     q_bin: Path | None = None
@@ -624,6 +647,60 @@ class QNEQABFEConfig:
     )
 
     def __post_init__(self) -> None:
+        if self.membrane and self.membrane_preset == "off":
+            self.membrane_preset = "on"
+        if self.membrane_preset not in {"auto", "on", "off"}:
+            raise ValueError(
+                f"Unsupported membrane_preset: {self.membrane_preset!r}; expected 'auto', 'on', or 'off'"
+            )
+        sphere_radius_explicit = self.sphere_radius is not None
+        object.__setattr__(self, "_sphere_radius_explicit", sphere_radius_explicit)
+        if self.sphere_radius is None:
+            self.sphere_radius = 28.0 if self.membrane_preset == "on" else 25.0
+        else:
+            self.sphere_radius = float(self.sphere_radius)
+        if not np.isfinite(self.sphere_radius) or self.sphere_radius <= 0.0:
+            raise ValueError(f"sphere_radius must be positive, got {self.sphere_radius!r}")
+
+        if self.neutralize_sphere not in {"off", "boundary_titrate", "counterions"}:
+            raise ValueError(
+                f"Unsupported neutralize_sphere: {self.neutralize_sphere!r}; "
+                "expected 'off', 'boundary_titrate', or 'counterions'"
+            )
+        self.neutralize_protect_radius_A = float(self.neutralize_protect_radius_A)
+        if not np.isfinite(self.neutralize_protect_radius_A) or self.neutralize_protect_radius_A < 0.0:
+            raise ValueError(
+                f"neutralize_protect_radius_A must be >= 0, got {self.neutralize_protect_radius_A!r}"
+            )
+        self.coion_env_restraint_k = float(self.coion_env_restraint_k)
+        if not np.isfinite(self.coion_env_restraint_k) or self.coion_env_restraint_k < 0.0:
+            raise ValueError(
+                f"coion_env_restraint_k must be >= 0, got {self.coion_env_restraint_k!r}"
+            )
+
+        self.gcmc = bool(self.gcmc)
+        self.gcmc_stages = normalize_gcmc_stages(self.gcmc_stages, gcmc_enabled=self.gcmc)
+        self.gcmc_radius_A = float(self.gcmc_radius_A)
+        if not np.isfinite(self.gcmc_radius_A) or self.gcmc_radius_A <= 0.0:
+            raise ValueError(f"gcmc_radius_A must be > 0, got {self.gcmc_radius_A!r}")
+        self.gcmc_ghost_waters = int(self.gcmc_ghost_waters)
+        if self.gcmc_ghost_waters < 1:
+            raise ValueError(f"gcmc_ghost_waters must be >= 1, got {self.gcmc_ghost_waters!r}")
+        self.gcmc_interval = int(self.gcmc_interval)
+        if self.gcmc_interval < 1:
+            raise ValueError(f"gcmc_interval must be >= 1, got {self.gcmc_interval!r}")
+        self.gcmc_trials = int(self.gcmc_trials)
+        if self.gcmc_trials < 0:
+            raise ValueError(f"gcmc_trials must be >= 0, got {self.gcmc_trials!r}")
+        if self.gcmc_adams_b is not None:
+            self.gcmc_adams_b = float(self.gcmc_adams_b)
+            if not np.isfinite(self.gcmc_adams_b):
+                raise ValueError(f"gcmc_adams_b must be finite, got {self.gcmc_adams_b!r}")
+        if self.gcmc_center is not None:
+            if len(self.gcmc_center) != 3:
+                raise ValueError(f"gcmc_center must have 3 coordinates, got {self.gcmc_center!r}")
+            self.gcmc_center = tuple(float(v) for v in self.gcmc_center)
+
         if self.born_dielectric is None:
             self.born_dielectric = resolve_born_dielectric(self.forcefield)
         else:
@@ -858,6 +935,7 @@ class QNEQABFESetup:
         random_seed: int | str | None = None,
         polarization_adaptation: bool | None = None,
         polarization_window_steps: int | None = None,
+        gcmc_section: str | None = None,
     ) -> str:
         constrain_h = "on" if self.cfg.timestep != "1fs" and not is_eq1 else "off"
         thermo_line = f"thermostat                {thermostat}\n" if thermostat is not None else ""
@@ -901,6 +979,7 @@ class QNEQABFESetup:
         fep_line = f"fep                       {fep_file}\n" if fep_file else ""
         boresch_sec = f"\n[boresch_restraints]\n{boresch_line}\n" if boresch_line else ""
         neq_sec = f"\n[neq_abfe]\n{neq_abfe_block}\n" if neq_abfe_block else ""
+        gcmc_sec = f"\n{gcmc_section.rstrip()}\n" if gcmc_section else ""
         emit_born_eps = (
             self.ff_spec.ligand_offxml is not None
             or abs(float(self.cfg.born_dielectric) - BORN_DIELECTRIC_DEFAULT) > 1e-6
@@ -984,7 +1063,7 @@ class QNEQABFESetup:
             f"{neq_sec}"
             f"\n[sequence_restraints]\n"
             f"{seq_restraints}\n"
-            f"{boresch_sec}"
+            f"{boresch_sec}{gcmc_sec}"
         )
 
     def _run_qprep(
@@ -1000,6 +1079,7 @@ class QNEQABFESetup:
         cwt_info: dict[str, Any] | None,
         water_pdb_src: Path | None,
         cysbonds: str = "",
+        pad_gcmc_ghost_waters: int = 0,
     ) -> None:
         if include_ligand_lib:
             dest_lib = inputdir / self.cfg.ligand_lib.name
@@ -1059,6 +1139,68 @@ class QNEQABFESetup:
             qprep_exe = Path(self._q_binaries()["QPREP"])
             if not qprep_exe.exists():
                 raise FileNotFoundError(f"qprep binary not found: {qprep_exe}")
+            if int(pad_gcmc_ghost_waters) > 0:
+                pass1_lines = [f"rl {self.ff_lib}"]
+                if include_cwt and cwt_info is not None:
+                    pass1_lines.append("rl cwt.lib")
+                if include_ligand_lib:
+                    pass1_lines.append(f"rl {self.cfg.ligand_lib.name}")
+                pass1_lines.extend(
+                    [
+                        "rprm abfe_merged.prm",
+                        "rp system_abfe.pdb",
+                        "set solvent_pack 2.3",
+                        f"set solute_density {solute_density:.5f}",
+                        f"boundary 1 {center[0]:.3f} {center[1]:.3f} {center[2]:.3f} {self.cfg.sphere_radius:.1f}",
+                        f"solvate {center[0]:.3f} {center[1]:.3f} {center[2]:.3f} {self.cfg.sphere_radius:.1f} {solvate_cmd}",
+                    ]
+                )
+                if cysbonds:
+                    pass1_lines.append(cysbonds.rstrip())
+                pass1_lines.extend(["maketop ABFE_p", "wp _solvated_base.pdb y", "q"])
+                (inputdir / "_qprep_pass1.inp").write_text("\n".join(pass1_lines) + "\n")
+                with (inputdir / "_qprep_pass1.inp").open() as fin, (inputdir / "_qprep_pass1.out").open("w") as fout:
+                    proc1 = subprocess.run(
+                        [str(qprep_exe)], stdin=fin, stdout=fout, stderr=subprocess.STDOUT, cwd=str(inputdir)
+                    )
+                if proc1.returncode != 0 or not (inputdir / "_solvated_base.pdb").exists():
+                    raise RuntimeError(
+                        f"qprep pass 1 failed while building GCMC reservoir in {inputdir} (rc={proc1.returncode})"
+                    )
+                pad_ghost_waters_pdb(
+                    inputdir / "_solvated_base.pdb",
+                    inputdir / "system_abfe.pdb",
+                    n_ghost=int(pad_gcmc_ghost_waters),
+                    center=center,
+                    sphere_radius=self.cfg.sphere_radius,
+                )
+                pass2_lines = [f"rl {self.ff_lib}"]
+                if include_cwt and cwt_info is not None:
+                    pass2_lines.append("rl cwt.lib")
+                if include_ligand_lib:
+                    pass2_lines.append(f"rl {self.cfg.ligand_lib.name}")
+                pass2_lines.extend(
+                    [
+                        "rprm abfe_merged.prm",
+                        "rp system_abfe.pdb",
+                        f"boundary 1 {center[0]:.3f} {center[1]:.3f} {center[2]:.3f} {self.cfg.sphere_radius:.1f}",
+                    ]
+                )
+                if cysbonds:
+                    pass2_lines.append(cysbonds.rstrip())
+                pass2_lines.extend(
+                    [
+                        "maketop ABFE_p",
+                        "writetop dualtop.top",
+                        "wp top_p.pdb y",
+                        "rt dualtop.top",
+                        "mask none",
+                        "mask not excluded",
+                        "wp complexnotexcluded.pdb y",
+                        "q",
+                    ]
+                )
+                (inputdir / "qprep.inp").write_text("\n".join(pass2_lines) + "\n")
             with (inputdir / "qprep.inp").open() as fin, (inputdir / "qprep.out").open("w") as fout:
                 proc = subprocess.run([str(qprep_exe)], stdin=fin, stdout=fout, stderr=subprocess.STDOUT, cwd=str(inputdir))
             if proc.returncode != 0:
@@ -1306,9 +1448,14 @@ class QNEQABFESetup:
         water_pdb_src: Path | None,
         cysbonds: str = "",
         reuse_top_from: Path | None = None,
+        extra_seq_restraints: list[tuple[int, float]] | None = None,
+        pad_gcmc_ghost_waters: int = 0,
+        gcmc_enabled: bool = False,
+        gcmc_center: Sequence[float] | None = None,
     ) -> dict[str, Any]:
         inputdir = eq_dir / "inputfiles"
         inputdir.mkdir(parents=True, exist_ok=True)
+        resolved_extra_seq = list(extra_seq_restraints) if extra_seq_restraints else []
         if reuse_top_from is not None and (reuse_top_from / "dualtop.top").exists():
             for fname in ("dualtop.top", "top_p.pdb", "complexnotexcluded.pdb"):
                 src_f = reuse_top_from / fname
@@ -1327,6 +1474,7 @@ class QNEQABFESetup:
                 cwt_info=cwt_info,
                 water_pdb_src=water_pdb_src,
                 cysbonds=cysbonds,
+                pad_gcmc_ghost_waters=pad_gcmc_ghost_waters,
             )
 
         # Refresh atom serials and Boresch anchors from qprep top_p.pdb
@@ -1339,9 +1487,10 @@ class QNEQABFESetup:
             if cwt_serials is not None:
                 cwt_atoms_top = [int(r[1]) for r in recs if r[4] == "CWT"]
                 cwt_serials = [cwt_atoms_top[i : i + 3] for i in range(0, len(cwt_atoms_top), 3)]
-            if boresch_params is not None:
+            if boresch_params is not None or resolved_extra_seq:
                 merged_recs, merged_coords = _parse_pdb_coords(pdb_path)
                 merged_serial_to_xyz = {int(r[1]): xyz for r, xyz in zip(merged_recs, merged_coords)}
+            if boresch_params is not None:
                 remapped: list[int] = []
                 for old_idx in (
                     boresch_params.iA,
@@ -1379,6 +1528,15 @@ class QNEQABFESetup:
                     kphB=boresch_params.kphB,
                     kphC=boresch_params.kphC,
                 )
+            if resolved_extra_seq:
+                remapped_seq: list[tuple[int, float]] = []
+                for old_idx, k_val in resolved_extra_seq:
+                    target_xyz = merged_serial_to_xyz[old_idx]
+                    dists = np.linalg.norm(top_coords - target_xyz[None, :], axis=1)
+                    best = int(np.argmin(dists))
+                    if dists[best] <= 0.05:
+                        remapped_seq.append((int(recs[best][1]), float(k_val)))
+                resolved_extra_seq = remapped_seq
 
         # Rebuild sequence restraints using refreshed topology serials
         eff_seq_lines: list[str] = []
@@ -1389,12 +1547,16 @@ class QNEQABFESetup:
                 k_cwt = cwt_info["restraint_force_kcal_A2"]
                 for grp in cwt_serials:
                     eff_seq_lines.append(f"{grp[0]:<6d} {grp[0]:<6d} {k_cwt:>4.1f} 0  0")
+            for s_idx, k_val in resolved_extra_seq:
+                eff_seq_lines.append(f"{s_idx:<6d} {s_idx:<6d} {k_val:>5.2f} 0  0")
             eff_seq = "\n".join(eff_seq_lines)
         elif seq_restraints == "__COMPLEX_LEG__":
             if cwt_serials and cwt_info is not None:
                 k_cwt = cwt_info["restraint_force_kcal_A2"]
                 for grp in cwt_serials:
                     eff_seq_lines.append(f"{grp[0]:<6d} {grp[0]:<6d} {k_cwt:>4.1f} 0  0")
+            for s_idx, k_val in resolved_extra_seq:
+                eff_seq_lines.append(f"{s_idx:<6d} {s_idx:<6d} {k_val:>5.2f} 0  0")
             eff_seq = "\n".join(eff_seq_lines)
         else:
             eff_seq = seq_restraints
@@ -1477,6 +1639,24 @@ class QNEQABFESetup:
             if prod_thermo == "csvr"
             else None
         )
+        gcmc_sec_eq: str | None = None
+        if gcmc_enabled:
+            eff_gcmc_c = (
+                self.cfg.gcmc_center
+                if self.cfg.gcmc_center is not None
+                else (gcmc_center if gcmc_center is not None else center)
+            )
+            gcmc_sec_eq = format_gcmc_section(
+                center=eff_gcmc_c,
+                radius_A=self.cfg.gcmc_radius_A,
+                water_model=resolve_gcmc_water_model(self.cfg.forcefield, self.ff_spec.water_model),
+                adams_b=self.cfg.gcmc_adams_b,
+                cycle_interval=self.cfg.gcmc_interval,
+                trials_per_cycle=self.cfg.gcmc_trials,
+                n_ghost=self.cfg.gcmc_ghost_waters,
+                n_init_active=0,
+                gcmc_seed=derive_window_seed(1, 1, self.cfg.random_seed),
+            )
         prod_txt = self._render_md_inp(
             steps=self.cfg.eq_prod_steps,
             stepsize=stepsize,
@@ -1496,6 +1676,7 @@ class QNEQABFESetup:
             charge_changing_solvent=has_ligand,
             thermostat=prod_thermo,
             random_seed=prod_seed,
+            gcmc_section=gcmc_sec_eq,
         )
         (inputdir / "eq_prod.inp").write_text(prod_txt)
         eq_stems.append("eq_prod")
@@ -1524,6 +1705,8 @@ class QNEQABFESetup:
         cwt_info: dict[str, Any] | None,
         boresch_line: str,
         seq_restraints: str,
+        gcmc_enabled: bool = False,
+        gcmc_center: Sequence[float] | None = None,
     ) -> dict[str, Any]:
         inputdir = switch_dir / "inputfiles"
         inputdir.mkdir(parents=True, exist_ok=True)
@@ -1569,6 +1752,19 @@ class QNEQABFESetup:
             if self.cfg.tau_t is not None
             else (100.0 if switch_thermo == "csvr" else 10.0)
         )
+        gcmc_sec_sw: str | None = None
+        if gcmc_enabled and gcmc_center is not None:
+            gcmc_sec_sw = format_gcmc_section(
+                center=gcmc_center,
+                radius_A=self.cfg.gcmc_radius_A,
+                water_model=resolve_gcmc_water_model(self.cfg.forcefield, self.ff_spec.water_model),
+                adams_b=self.cfg.gcmc_adams_b,
+                cycle_interval=self.cfg.gcmc_interval,
+                trials_per_cycle=self.cfg.gcmc_trials,
+                n_ghost=self.cfg.gcmc_ghost_waters,
+                n_init_active=0,
+                gcmc_seed=derive_window_seed(1, 1 if direction == "forward" else 2, self.cfg.random_seed),
+            )
         inp_txt = self._render_md_inp(
             steps=self.cfg.switch_steps,
             stepsize=stepsize,
@@ -1588,6 +1784,7 @@ class QNEQABFESetup:
             neq_abfe_block=neq_block,
             charge_changing_solvent=True,
             thermostat=switch_thermo,
+            gcmc_section=gcmc_sec_sw,
         )
         (inputdir / "switch.inp").write_text(inp_txt)
         script_path = self._write_neq_array_script(switch_dir, leg_name, direction, eq_source_dir)
@@ -1689,6 +1886,14 @@ if __name__ == "__main__":
             else lig_coords.mean(axis=0)
         )
 
+        has_lipids = self.cfg.mode == "abfe" and has_membrane_lipids(self.cfg.protein_pdb)
+        membrane_active = (
+            self.cfg.membrane_preset == "on"
+            or (self.cfg.membrane_preset == "auto" and has_lipids)
+        )
+        if membrane_active and not getattr(self.cfg, "_sphere_radius_explicit", False):
+            self.cfg.sphere_radius = 28.0
+
         effective_charge_mode = self.cfg.charge_mode
         if effective_charge_mode == "auto":
             effective_charge_mode = "coion" if abs(lig_charge) > 0.01 else "none"
@@ -1715,6 +1920,16 @@ if __name__ == "__main__":
         )
 
         dt_ps = round(TIMESTEP_FS[self.cfg.timestep] * 0.001, 6)
+        neutralization_report: dict[str, Any] = {
+            "mode": self.cfg.neutralize_sphere,
+            "protect_radius_A": float(self.cfg.neutralize_protect_radius_A),
+            "initial_env_net_charge": 0.0,
+            "final_env_net_charge": 0.0,
+            "neutralized_residues": [],
+            "neutralizing_ions": [],
+        }
+        if self.cfg.mode == "hydration":
+            neutralization_report["skipped_reason"] = "hydration_mode"
         manifest: dict[str, Any] = {
             "protocol": "neq",
             "mode": self.cfg.mode,
@@ -1752,6 +1967,31 @@ if __name__ == "__main__":
             "dg_charge_kcal": 0.0,
             "legs": {},
         }
+        if self.cfg.membrane_preset != "off" or membrane_active:
+            manifest["membrane_preset"] = self.cfg.membrane_preset
+            manifest["membrane_preset_active"] = bool(membrane_active)
+        if self.cfg.coion_env_restraint_k > 0.0:
+            manifest["coion_env_restraint_k"] = float(self.cfg.coion_env_restraint_k)
+        if self.cfg.neutralize_sphere != "off":
+            manifest["neutralize_sphere"] = self.cfg.neutralize_sphere
+            manifest["neutralization_report"] = neutralization_report
+        if self.cfg.gcmc:
+            eff_gcmc_center = (
+                list(self.cfg.gcmc_center) if self.cfg.gcmc_center is not None else center.tolist()
+            )
+            manifest["gcmc"] = True
+            manifest["gcmc_stages"] = list(self.cfg.gcmc_stages)
+            manifest["gcmc_center"] = [float(v) for v in eff_gcmc_center]
+            manifest["gcmc_radius_A"] = float(self.cfg.gcmc_radius_A)
+            manifest["gcmc_water_model"] = resolve_gcmc_water_model(
+                self.cfg.forcefield, self.ff_spec.water_model
+            )
+            manifest["gcmc_ghost_waters"] = int(self.cfg.gcmc_ghost_waters)
+            manifest["gcmc_interval"] = int(self.cfg.gcmc_interval)
+            manifest["gcmc_trials"] = int(self.cfg.gcmc_trials)
+            manifest["gcmc_adams_b"] = (
+                float(self.cfg.gcmc_adams_b) if self.cfg.gcmc_adams_b is not None else None
+            )
 
         complex_cwt_info: dict[str, Any] | None = None
         r_ion_matched: float | None = None
@@ -1777,16 +2017,78 @@ if __name__ == "__main__":
             prot_solute_records = [r for r in prot_records if str(r[4]).strip() not in WATER_RESNAMES]
             prot_water_records = [r for r in prot_records if str(r[4]).strip() in WATER_RESNAMES]
 
+            cysbond_cmds = detect_cysbonds(prot_records, self.cfg.cysbond)
+            cysbond_str = "\n".join(cysbond_cmds)
+            protected_resseqs: set[int] = set()
+            for cmd in cysbond_cmds:
+                for tok in cmd.split():
+                    if ":SG" in tok:
+                        try:
+                            protected_resseqs.add(int(tok.split(":", 1)[0]))
+                        except ValueError:
+                            pass
+
+            lib_defs = parse_ff_lib_residues(self.ff_lib)
+            use_switch_atom = parse_ff_prm_switch_atoms(self.ff_prm)
+            lig_heavy_coords = np.asarray(
+                [
+                    [float(r[8]), float(r[9]), float(r[10])]
+                    for r in lig_records
+                    if is_heavy_atom_record(r)
+                ],
+                dtype=float,
+            )
+
+            if self.cfg.neutralize_sphere == "boundary_titrate":
+                prot_solute_records, neutralization_report = neutralize_sphere_boundary_titrate(
+                    prot_solute_records,
+                    lig_heavy_coords,
+                    lib_defs,
+                    center,
+                    self.cfg.sphere_radius,
+                    protect_radius_A=self.cfg.neutralize_protect_radius_A,
+                    min_lig_dist_A=12.0,
+                    protected_resseqs=protected_resseqs,
+                    use_switch_atom=use_switch_atom,
+                )
+                manifest["neutralization_report"] = neutralization_report
+
             water_pdb_for_stages = self.cfg.water_pdb
             cwt_from_water_pdb: list[list[Any]] = []
+            coion_relaxed_clearance = False
             if cwt_info is not None:
+                min_sol_dist = 7.0 if membrane_active else 5.0
+                min_lip_dist = 7.0 if membrane_active else 5.0
                 if self.cfg.water_pdb is None:
-                    coion_sel = select_shell_safe_coion_water(
-                        self.cfg.protein_pdb,
-                        center=center,
-                        sphere_radius=self.cfg.sphere_radius,
-                        lig_resname=self.cfg.lig_resname,
-                    )
+                    if membrane_active:
+                        try:
+                            coion_sel = select_shell_safe_coion_water(
+                                self.cfg.protein_pdb,
+                                center=center,
+                                sphere_radius=self.cfg.sphere_radius,
+                                lig_resname=self.cfg.lig_resname,
+                                min_solute_dist=min_sol_dist,
+                                min_lipid_dist=min_lip_dist,
+                                allow_fallback=False,
+                            )
+                        except ValueError:
+                            coion_relaxed_clearance = True
+                            coion_sel = select_shell_safe_coion_water(
+                                self.cfg.protein_pdb,
+                                center=center,
+                                sphere_radius=self.cfg.sphere_radius,
+                                lig_resname=self.cfg.lig_resname,
+                                min_solute_dist=5.0,
+                                min_lipid_dist=5.0,
+                                allow_fallback=True,
+                            )
+                    else:
+                        coion_sel = select_shell_safe_coion_water(
+                            self.cfg.protein_pdb,
+                            center=center,
+                            sphere_radius=self.cfg.sphere_radius,
+                            lig_resname=self.cfg.lig_resname,
+                        )
                 else:
                     wat_records, _ = _parse_pdb_coords(self.cfg.water_pdb)
                     comb_pdb = complex_dir / "_coion_search.pdb"
@@ -1811,12 +2113,35 @@ if __name__ == "__main__":
                         wat_map[ser_tmp] = r
                         comb_lines.append(pdb_parse_out(rc))
                     comb_pdb.write_text("\n".join(comb_lines) + "\n")
-                    coion_sel = select_shell_safe_coion_water(
-                        comb_pdb,
-                        center=center,
-                        sphere_radius=self.cfg.sphere_radius,
-                        lig_resname=self.cfg.lig_resname,
-                    )
+                    if membrane_active:
+                        try:
+                            coion_sel = select_shell_safe_coion_water(
+                                comb_pdb,
+                                center=center,
+                                sphere_radius=self.cfg.sphere_radius,
+                                lig_resname=self.cfg.lig_resname,
+                                min_solute_dist=min_sol_dist,
+                                min_lipid_dist=min_lip_dist,
+                                allow_fallback=False,
+                            )
+                        except ValueError:
+                            coion_relaxed_clearance = True
+                            coion_sel = select_shell_safe_coion_water(
+                                comb_pdb,
+                                center=center,
+                                sphere_radius=self.cfg.sphere_radius,
+                                lig_resname=self.cfg.lig_resname,
+                                min_solute_dist=5.0,
+                                min_lipid_dist=5.0,
+                                allow_fallback=True,
+                            )
+                    else:
+                        coion_sel = select_shell_safe_coion_water(
+                            comb_pdb,
+                            center=center,
+                            sphere_radius=self.cfg.sphere_radius,
+                            lig_resname=self.cfg.lig_resname,
+                        )
                     chosen_orig_serials = {int(wat_map[s][1]) for s in coion_sel["atom_indices"] if s in wat_map}
                     cwt_from_water_pdb = [wat_map[s] for s in coion_sel["atom_indices"] if s in wat_map]
                     filtered_wat_pdb = complex_dir / "water_without_coion.pdb"
@@ -1837,7 +2162,54 @@ if __name__ == "__main__":
                 manifest["complex_coion_water"] = coion_sel
                 manifest["coion_xyz"] = [float(v) for v in coion_sel["xyz"]]
                 manifest["min_coion_lipid_dist_A"] = coion_sel.get("clearances", {}).get("min_lipid_dist_A")
+                if coion_relaxed_clearance:
+                    manifest["coion_relaxed_clearance"] = True
                 complex_cwt_info = cwt_info
+
+            cwt_target_serials = (
+                set(manifest["complex_coion_water"]["atom_indices"])
+                if ("complex_coion_water" in manifest and not cwt_from_water_pdb)
+                else set()
+            )
+            placed_counterions: list[dict[str, Any]] = []
+            counterion_replaced_wat_serials: set[int] = set()
+            if self.cfg.neutralize_sphere == "counterions":
+                wat_recs_ci = (
+                    _parse_pdb_coords(water_pdb_for_stages)[0]
+                    if water_pdb_for_stages is not None and water_pdb_for_stages.exists()
+                    else prot_water_records
+                )
+                ci_res = place_sphere_counterions(
+                    prot_solute_records,
+                    lig_coords,
+                    lib_defs,
+                    center,
+                    self.cfg.sphere_radius,
+                    water_records=wat_recs_ci,
+                    coion_xyz=manifest.get("coion_xyz"),
+                    exclude_water_serials=cwt_target_serials if water_pdb_for_stages is None else None,
+                    min_clearance_A=6.0,
+                    restraint_k=2.0,
+                    use_switch_atom=use_switch_atom,
+                )
+                placed_counterions = ci_res["ions"]
+                counterion_replaced_wat_serials = set(ci_res["replaced_water_serials"])
+                neutralization_report = ci_res["report"]
+                manifest["neutralization_report"] = neutralization_report
+                if water_pdb_for_stages is not None and counterion_replaced_wat_serials:
+                    filtered_ci_wat = complex_dir / "water_without_counterions.pdb"
+                    filt_ci_lines: list[str] = []
+                    for raw_w in water_pdb_for_stages.read_text().splitlines():
+                        if raw_w.startswith(("ATOM  ", "HETATM")):
+                            try:
+                                ser_w = int(raw_w[6:11].strip())
+                            except ValueError:
+                                ser_w = -1
+                            if ser_w in counterion_replaced_wat_serials:
+                                continue
+                        filt_ci_lines.append(raw_w)
+                    filtered_ci_wat.write_text("\n".join(filt_ci_lines) + "\n")
+                    water_pdb_for_stages = filtered_ci_wat
 
             complex_merged_pdb = complex_dir / "complex_merged.pdb"
             apo_merged_pdb = complex_dir / "apo_merged.pdb"
@@ -1845,16 +2217,14 @@ if __name__ == "__main__":
             resseq = 0
             holo_lines: list[str] = []
             apo_lines: list[str] = []
-            cwt_target_serials = (
-                set(manifest["complex_coion_water"]["atom_indices"])
-                if ("complex_coion_water" in manifest and not cwt_from_water_pdb)
-                else set()
-            )
+            merged_prot_records: list[list[Any]] = []
             complex_cwt_serials_list: list[int] = []
+            extra_seq_restraints: list[tuple[int, float]] = []
             for rec in prot_solute_records:
                 serial += 1
                 rec_copy = list(rec)
                 rec_copy[1] = serial
+                merged_prot_records.append(rec_copy)
                 line_out = pdb_parse_out(rec_copy)
                 holo_lines.append(line_out)
                 apo_lines.append(line_out)
@@ -1890,9 +2260,47 @@ if __name__ == "__main__":
                     holo_lines.append(line_out)
                     apo_lines.append(line_out)
 
+            for ci in placed_counterions:
+                resseq += 1
+                serial += 1
+                ci_elem = "Na" if "NA" in ci["resname"].upper() or "SOD" in ci["resname"].upper() else "Cl"
+                ci_rec = [
+                    "ATOM  ",
+                    serial,
+                    ci["atom_name"],
+                    " ",
+                    ci["resname"],
+                    " ",
+                    resseq,
+                    " ",
+                    ci["xyz"][0],
+                    ci["xyz"][1],
+                    ci["xyz"][2],
+                    1.0,
+                    0.0,
+                    f"{ci_elem:>2s}",
+                    "  ",
+                ]
+                extra_seq_restraints.append((serial, float(ci.get("restraint_k", 2.0))))
+                line_out = pdb_parse_out(ci_rec)
+                holo_lines.append(line_out)
+                apo_lines.append(line_out)
+
+            if self.cfg.coion_env_restraint_k > 0.0 and manifest.get("coion_xyz") is not None:
+                env_restr_serials = select_coion_env_restraint_atoms(
+                    merged_prot_records,
+                    manifest["coion_xyz"],
+                    radius_A=8.0,
+                    lig_resname=self.cfg.lig_resname,
+                )
+                for s_env in env_restr_serials:
+                    extra_seq_restraints.append((s_env, float(self.cfg.coion_env_restraint_k)))
+                manifest["coion_env_restraint_atom_count"] = len(env_restr_serials)
+
+            skip_wat_serials = cwt_target_serials | counterion_replaced_wat_serials
             if self.cfg.water_pdb is None:
                 for rec in prot_water_records:
-                    if rec[1] in cwt_target_serials:
+                    if rec[1] in skip_wat_serials:
                         continue
                     serial += 1
                     rec_copy = list(rec)
@@ -1952,6 +2360,10 @@ if __name__ == "__main__":
             cysbond_cmds = detect_cysbonds(prot_records, self.cfg.cysbond)
             cysbond_str = "\n".join(cysbond_cmds)
 
+            cpx_gcmc = bool(self.cfg.gcmc and any(s.startswith("complex/") for s in self.cfg.gcmc_stages))
+            cpx_pad = int(self.cfg.gcmc_ghost_waters) if cpx_gcmc else 0
+            eff_gcmc_c = tuple(self.cfg.gcmc_center) if self.cfg.gcmc_center is not None else tuple(center.tolist())
+
             holo_restr_on = bool(self.cfg.restr_schedule_fwd[0] > 0.5)
             holo_eq_info = self._setup_endstate_eq(
                 complex_dir / "holo_eq",
@@ -1974,6 +2386,10 @@ if __name__ == "__main__":
                 seq_restraints="__COMPLEX_LEG__",
                 water_pdb_src=water_pdb_for_stages,
                 cysbonds=cysbond_str,
+                extra_seq_restraints=extra_seq_restraints,
+                pad_gcmc_ghost_waters=cpx_pad,
+                gcmc_enabled=cpx_gcmc,
+                gcmc_center=eff_gcmc_c,
             )
             cpx_lig_ser = holo_eq_info["lig_serials"]
             cpx_cwt_ser = holo_eq_info["cwt_serials"]
@@ -2003,6 +2419,10 @@ if __name__ == "__main__":
                 water_pdb_src=water_pdb_for_stages,
                 cysbonds=cysbond_str,
                 reuse_top_from=complex_dir / "holo_eq" / "inputfiles",
+                extra_seq_restraints=extra_seq_restraints,
+                pad_gcmc_ghost_waters=cpx_pad,
+                gcmc_enabled=cpx_gcmc,
+                gcmc_center=eff_gcmc_c,
             )
             cpx_fwd_info = self._setup_switch_direction(
                 complex_dir / "forward",
@@ -2016,6 +2436,8 @@ if __name__ == "__main__":
                 cwt_info=complex_cwt_info,
                 boresch_line=b_line_on,
                 seq_restraints=cpx_seq,
+                gcmc_enabled=cpx_gcmc,
+                gcmc_center=eff_gcmc_c,
             )
             cpx_rev_info = self._setup_switch_direction(
                 complex_dir / "reverse",
@@ -2029,6 +2451,8 @@ if __name__ == "__main__":
                 cwt_info=complex_cwt_info,
                 boresch_line=b_line_on,
                 seq_restraints=cpx_seq,
+                gcmc_enabled=cpx_gcmc,
+                gcmc_center=eff_gcmc_c,
             )
             manifest["legs"]["complex"] = {
                 "holo_eq": {k: holo_eq_info[k] for k in ("dir", "script", "steps")},
@@ -2085,6 +2509,9 @@ if __name__ == "__main__":
 
         water_merged_pdb.write_text("\n".join(water_lines) + "\n")
 
+        wat_gcmc = bool(self.cfg.gcmc and any(s.startswith("water/") for s in self.cfg.gcmc_stages))
+        wat_pad = int(self.cfg.gcmc_ghost_waters) if wat_gcmc else 0
+        eff_gcmc_c_wat = tuple(self.cfg.gcmc_center) if self.cfg.gcmc_center is not None else tuple(center.tolist())
         wat_coupled_info = self._setup_endstate_eq(
             water_dir / "water_coupled_eq",
             job_name="qneq_wat_cpl_eq",
@@ -2105,6 +2532,9 @@ if __name__ == "__main__":
             boresch_on=False,
             seq_restraints="__WATER_LEG__",
             water_pdb_src=None,
+            pad_gcmc_ghost_waters=wat_pad,
+            gcmc_enabled=wat_gcmc,
+            gcmc_center=eff_gcmc_c_wat,
         )
         wat_lig_ser = wat_coupled_info["lig_serials"]
         wat_cwt_ser = wat_coupled_info["cwt_serials"]
@@ -2131,6 +2561,9 @@ if __name__ == "__main__":
             seq_restraints="__WATER_LEG__",
             water_pdb_src=None,
             reuse_top_from=water_dir / "water_coupled_eq" / "inputfiles",
+            pad_gcmc_ghost_waters=wat_pad,
+            gcmc_enabled=wat_gcmc,
+            gcmc_center=eff_gcmc_c_wat,
         )
         wat_fwd_info = self._setup_switch_direction(
             water_dir / "forward",
@@ -2144,6 +2577,8 @@ if __name__ == "__main__":
             cwt_info=cwt_info,
             boresch_line="",
             seq_restraints=wat_seq,
+            gcmc_enabled=wat_gcmc,
+            gcmc_center=eff_gcmc_c_wat,
         )
         wat_rev_info = self._setup_switch_direction(
             water_dir / "reverse",
@@ -2157,6 +2592,8 @@ if __name__ == "__main__":
             cwt_info=cwt_info,
             boresch_line="",
             seq_restraints=wat_seq,
+            gcmc_enabled=wat_gcmc,
+            gcmc_center=eff_gcmc_c_wat,
         )
         manifest["legs"]["water"] = {
             "water_coupled_eq": {k: wat_coupled_info[k] for k in ("dir", "script", "steps")},
@@ -2211,6 +2648,11 @@ if __name__ == "__main__":
                 m_q = _re.search(r"total charge of not excluded:\s*([-+0-9.]+)", complex_qprep_out.read_text())
                 if m_q:
                     complex_env_charge = float(m_q.group(1)) - lig_charge
+                    if self.cfg.neutralize_sphere != "off":
+                        neutralization_report["final_env_net_charge"] = float(complex_env_charge)
+                        manifest["neutralization_report"] = neutralization_report
+        elif self.cfg.mode == "abfe" and self.cfg.neutralize_sphere != "off":
+            complex_env_charge = float(neutralization_report.get("final_env_net_charge", 0.0))
         manifest["complex_env_net_charge"] = float(complex_env_charge)
 
         if abs(lig_charge) > 0.01:
@@ -2244,6 +2686,27 @@ if __name__ == "__main__":
                     manifest["dg_charge_water_kcal"] = pb_wat["dg_pb_outer_kcal"]
                     if self.cfg.mode == "abfe":
                         prot_heavy, lipid_hydro, _ = extract_protein_and_lipid_coords(self.cfg.protein_pdb)
+                        dist_pdb = (
+                            complex_qprep_out.parent / "complexnotexcluded.pdb"
+                            if (complex_qprep_out.parent / "complexnotexcluded.pdb").exists()
+                            else complex_qprep_out.parent / "top_p.pdb"
+                        )
+                        env_dist_pqr = (
+                            extract_interior_solute_pqr(
+                                complex_qprep_out.parent / "dualtop.top",
+                                dist_pdb,
+                                center=center,
+                                sphere_radius=apbs_r_complex,
+                                exclude_resnames=(self.cfg.lig_resname, "LID", "CWT"),
+                                notexcluded_pdb=(
+                                    complex_qprep_out.parent / "complexnotexcluded.pdb"
+                                    if (complex_qprep_out.parent / "complexnotexcluded.pdb").exists()
+                                    else None
+                                ),
+                            )
+                            if self.cfg.env_charge_mode == "distributed"
+                            else None
+                        )
                         pb_cpx = compute_pb_outer_sphere_correction(
                             pqr_rows,
                             center=center,
@@ -2253,8 +2716,10 @@ if __name__ == "__main__":
                             membrane_slab=membrane_slab,
                             exterior_protein_coords=prot_heavy,
                             interior_lipid_coords=lipid_hydro,
-                            env_net_charge=complex_env_charge,
+                            env_net_charge=0.0 if self.cfg.env_charge_mode == "distributed" else complex_env_charge,
                             env_charge_mode=self.cfg.env_charge_mode,
+                            env_distributed_pqr=env_dist_pqr,
+                            filter_env_by_radius=False,
                             subtract_isotropic_born=True,
                             temperature=self.cfg.temperature,
                             apbs_bin=self.cfg.apbs_bin,
@@ -2294,13 +2759,23 @@ if __name__ == "__main__":
                         cpx_ion_xyz = manifest["complex_coion_water"]["xyz"]
                         pqr_cpx = [*pqr_lig, [float(cpx_ion_xyz[0]), float(cpx_ion_xyz[1]), float(cpx_ion_xyz[2]), 0.0, 2.0]]
                         prot_heavy, lipid_hydro, _ = extract_protein_and_lipid_coords(self.cfg.protein_pdb)
+                        dist_pdb = (
+                            complex_qprep_out.parent / "complexnotexcluded.pdb"
+                            if (complex_qprep_out.parent / "complexnotexcluded.pdb").exists()
+                            else complex_qprep_out.parent / "top_p.pdb"
+                        )
                         env_dist_pqr = (
                             extract_interior_solute_pqr(
                                 complex_qprep_out.parent / "dualtop.top",
-                                complex_qprep_out.parent / "top_p.pdb",
+                                dist_pdb,
                                 center=center,
                                 sphere_radius=apbs_r_complex,
                                 exclude_resnames=(self.cfg.lig_resname, "LID", "CWT"),
+                                notexcluded_pdb=(
+                                    complex_qprep_out.parent / "complexnotexcluded.pdb"
+                                    if (complex_qprep_out.parent / "complexnotexcluded.pdb").exists()
+                                    else None
+                                ),
                             )
                             if self.cfg.env_charge_mode == "distributed"
                             else None
@@ -2316,9 +2791,10 @@ if __name__ == "__main__":
                             interior_lipid_coords=lipid_hydro,
                             coion_atom_index=coion_idx,
                             coion_charge=lig_charge,
-                            env_net_charge=0.0 if self.cfg.env_charge_mode == "none" else complex_env_charge,
+                            env_net_charge=0.0 if self.cfg.env_charge_mode == "distributed" else (0.0 if self.cfg.env_charge_mode == "none" else complex_env_charge),
                             env_charge_mode=self.cfg.env_charge_mode,
                             env_distributed_pqr=env_dist_pqr,
+                            filter_env_by_radius=False,
                             subtract_isotropic_born=True,
                             temperature=self.cfg.temperature,
                             apbs_bin=self.cfg.apbs_bin,

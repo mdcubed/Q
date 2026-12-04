@@ -1,10 +1,10 @@
 """Modern Python 3 CLI and planner for QresFEP alanine scanning (``qalascan``).
 
-Replaces/wraps the legacy ``scripts/alascan.py`` workflow with direct PDB
-parsing (no ``protPREP.log`` requirement unless explicitly requested), ligand or
-site/selection anchoring, chain filtering, exclusion of ``ALA``/``GLY``/``PRO``/
-``CYX`` (and disulfide-bonded cysteines when declared in ``SSBOND`` records),
-and writes ``mutations.txt`` ready for ``qresfep_setup --mutations-file`` or
+Parses PDB inputs directly (with optional ``protPREP.log`` residue-mapping and
+``S-S`` disulfide import), supports ligand or site/selection anchoring, chain
+filtering, exclusion of ``ALA``/``GLY``/``PRO``/``CYX`` (and disulfide-bonded
+cysteines from ``SSBOND`` records or ``protPREP.log``), and writes
+``mutations.txt`` ready for ``qresfep_setup --mutations-file`` or
 ``setup_resFEP -M``.
 """
 
@@ -169,6 +169,55 @@ def write_mutations_file(mutations: Sequence[str], output_path: str | Path, *, h
     return dest
 
 
+def parse_protprep_log(log_path: str | Path) -> dict[str, Any]:
+    """Parse residue numbering ``mapping`` and ``S-S`` disulfide pairs from ``protPREP.log``."""
+    path = Path(log_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"protPREP.log not found: {path}")
+
+    mapping: dict[int, int] = {}
+    disulfides: set[int] = set()
+    ss_pairs: list[tuple[int, int]] = []
+    block: str | None = None
+
+    for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        tokens = raw.split()
+        if not tokens:
+            continue
+        lower_tokens = [tok.lower() for tok in tokens]
+        if "mapping" in lower_tokens:
+            block = "mapping"
+            continue
+        if "s-s" in lower_tokens:
+            block = "ss"
+            continue
+        if tokens[0].startswith("---"):
+            block = None
+            continue
+
+        if block == "mapping" and len(tokens) >= 2:
+            try:
+                q_res = int(tokens[0])
+                orig_res = int(tokens[1])
+            except ValueError:
+                continue
+            mapping[q_res] = orig_res
+        elif block == "ss" and len(tokens) >= 2:
+            try:
+                cys1 = int(tokens[0])
+                cys2 = int(tokens[1])
+            except ValueError:
+                continue
+            disulfides.update((cys1, cys2))
+            ss_pairs.append((cys1, cys2))
+
+    return {
+        "mapping": mapping,
+        "disulfides": disulfides,
+        "ss_pairs": ss_pairs,
+    }
+
+
 def plan_alanine_scan(
     pdb_path: str | Path,
     *,
@@ -180,12 +229,14 @@ def plan_alanine_scan(
     selection_positions: Sequence[int] | None = None,
     skip_residues: Sequence[str] = tuple(sorted(DEFAULT_SKIP_RESIDUES)),
     include_disulfides: bool = False,
+    protprep_log: str | Path | None = None,
     output_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Identify mutatable protein residues within ``cutoff`` Å of a ligand or selection.
 
     By default skips ``ALA``, ``GLY``, ``PRO``, and ``CYX`` (plus ``SSBOND``
-    disulfide cysteines when present), applies optional ``chain`` filtering, and
+    disulfide cysteines and ``protPREP.log`` ``S-S`` pairs when present), applies
+    optional ``chain`` filtering and ``protPREP.log`` residue-number mapping, and
     returns candidates sorted by ``(chain, position)`` plus an optional written
     ``mutations.txt`` path.
     """
@@ -194,6 +245,15 @@ def plan_alanine_scan(
         raise FileNotFoundError(f"Input PDB not found: {pdb_file}")
     if cutoff <= 0.0:
         raise ValueError(f"cutoff must be > 0, got {cutoff}")
+
+    protprep_mapping: dict[int, int] = {}
+    protprep_disulfides: set[int] = set()
+    protprep_path_str: str | None = None
+    if protprep_log is not None:
+        pp_data = parse_protprep_log(protprep_log)
+        protprep_mapping = pp_data["mapping"]
+        protprep_disulfides = pp_data["disulfides"]
+        protprep_path_str = str(Path(protprep_log))
 
     atoms, disulfides = _parse_pdb_atoms(pdb_file)
     if not atoms:
@@ -225,27 +285,32 @@ def plan_alanine_scan(
     candidates: list[dict[str, Any]] = []
     skipped: list[str] = []
     for (res_chain, resnum, rname), xyz_list in grouped.items():
+        mapped_pos = protprep_mapping.get(resnum, resnum)
         if rname in skip_set:
-            skipped.append(f"{rname}{resnum}:{res_chain}")
+            skipped.append(f"{rname}{mapped_pos}:{res_chain}")
             continue
         if not include_disulfides and (res_chain, resnum) in disulfides:
-            skipped.append(f"{rname}{resnum}:{res_chain}(SSBOND)")
+            skipped.append(f"{rname}{mapped_pos}:{res_chain}(SSBOND)")
+            continue
+        if not include_disulfides and resnum in protprep_disulfides:
+            skipped.append(f"{rname}{mapped_pos}:{res_chain}(protPREP_S-S)")
             continue
         coords = np.asarray(xyz_list, dtype=np.float64)
         dists = np.linalg.norm(coords[:, None, :] - anchor_pts[None, :, :], axis=-1)
         min_dist = float(dists.min())
         if min_dist <= float(cutoff):
-            mut_name = f"{rname}{resnum}ALA"
-            candidates.append(
-                {
-                    "mutation": mut_name,
-                    "wild_type": rname,
-                    "position": int(resnum),
-                    "mutant": "ALA",
-                    "chain": res_chain,
-                    "min_distance_A": round(min_dist, 3),
-                }
-            )
+            mut_name = f"{rname}{mapped_pos}ALA"
+            cand: dict[str, Any] = {
+                "mutation": mut_name,
+                "wild_type": rname,
+                "position": int(mapped_pos),
+                "mutant": "ALA",
+                "chain": res_chain,
+                "min_distance_A": round(min_dist, 3),
+            }
+            if protprep_log is not None:
+                cand["pdb_position"] = int(resnum)
+            candidates.append(cand)
 
     candidates.sort(key=lambda item: (item["chain"], item["position"]))
     mutations = [c["mutation"] for c in candidates]
@@ -258,7 +323,7 @@ def plan_alanine_scan(
         )
         written_path = str(write_mutations_file(mutations, output_path, header=header))
 
-    return {
+    plan_dict: dict[str, Any] = {
         "pdb": str(pdb_file),
         "chain": chain,
         "cutoff_A": float(cutoff),
@@ -269,16 +334,9 @@ def plan_alanine_scan(
         "skipped": skipped,
         "mutations_file": written_path,
     }
-
-
-def run_legacy_protprep_alascan(ligand: str, distance: float) -> None:
-    """Delegate to legacy ``QligFEP.scripts.alascan.Run`` in a ``protPREP.log`` folder."""
-    from ..scripts.alascan import Run as LegacyAlaScanRun
-
-    runner = LegacyAlaScanRun(lig=ligand, dist=str(distance))
-    runner.readlog()
-    runner.get_mutations()
-    runner.write_script()
+    if protprep_path_str is not None:
+        plan_dict["protprep_log"] = protprep_path_str
+    return plan_dict
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -350,9 +408,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional path to write full JSON scan report.",
     )
     parser.add_argument(
-        "--legacy-protprep",
-        action="store_true",
-        help="Use legacy scripts/alascan.py workflow on a protPREP.log working directory.",
+        "--protprep-log",
+        type=Path,
+        default=None,
+        help="Optional protPREP.log file to import residue numbering mapping and S-S disulfide exclusions.",
     )
     parser.add_argument(
         "-log",
@@ -368,12 +427,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     setup_logger(level=args.log_level.upper())
 
-    if args.legacy_protprep:
-        if not args.ligand:
-            raise ValueError("--legacy-protprep requires --ligand")
-        run_legacy_protprep_alascan(args.ligand, args.cutoff)
-        return 0
-
     plan = plan_alanine_scan(
         args.pdb,
         chain=args.chain,
@@ -383,6 +436,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         selection_positions=args.residues,
         skip_residues=args.skip,
         include_disulfides=args.include_disulfides,
+        protprep_log=args.protprep_log,
         output_path=args.output,
     )
     if args.json_out:

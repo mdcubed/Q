@@ -58,6 +58,29 @@ else:
         "ignore:Unknown pytest\\.mark\\.openff:pytest.PytestUnknownMarkWarning"
     )
 
+try:
+    import loguru as _loguru  # noqa: F401
+except ModuleNotFoundError:
+    import logging as _logging
+    import types as _types
+
+    class _LoguruShim:
+        def __init__(self) -> None:
+            self._log = _logging.getLogger("QligFEP")
+
+        def remove(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+        def add(self, *_args: object, **_kwargs: object) -> int:
+            return 0
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._log, name)
+
+    _stub = _types.ModuleType("loguru")
+    _stub.logger = _LoguruShim()  # type: ignore[attr-defined]
+    sys.modules["loguru"] = _stub
+
 from QligFEP.forcefields.protein_templates import (
     ChargedResidueTemplate,
     ResidueDefinition,
@@ -245,10 +268,12 @@ def test_off300rc1_covers_all_protein_popc_and_opc3_residues_with_exact_integer_
     rosemary_res = _parse_lib_residues(OFF300_LIB.read_text(encoding="utf-8"))
     opc3_res = _parse_lib_residues(OPC3_LIB.read_text(encoding="utf-8"))
 
-    # All protein + POPC residues from AMBER14sb.lib plus HOH, CWT, and 9 OPC3 ions
+    # All protein + POPC residues from AMBER14sb.lib plus HOH, CWT, 9 monovalent OPC3 ions, and 3 divalent ions
+    divalent_ions = {"MAG", "CAL", "ZIN"}
     assert set(amber_defs.keys()).issubset(rosemary_res.keys())
     assert set(opc3_res.keys()).issubset(rosemary_res.keys())
-    assert set(rosemary_res.keys()) == set(amber_defs.keys()) | set(opc3_res.keys())
+    assert divalent_ions.issubset(rosemary_res.keys())
+    assert set(rosemary_res.keys()) == set(amber_defs.keys()) | set(opc3_res.keys()) | divalent_ions
 
     for resname, defn in amber_defs.items():
         entry = rosemary_res[resname]
@@ -270,16 +295,44 @@ def test_off300rc1_covers_all_protein_popc_and_opc3_residues_with_exact_integer_
     assert not any("+N" in line for line in chyp_imps)
 
 
+def test_off300rc1_includes_opc3_divalent_ions():
+    """Verify FF-05 divalent ions (MAG, CAL, ZIN from opc3-1.0.1.offxml) are present in OFF300rc1.{lib,prm}."""
+    expected_vdw = {
+        "MAG": (1.363000, 0.01055378, 24.305060),
+        "CAL": (1.628000, 0.09399072, 40.078400),
+        "ZIN": (1.280000, 0.00374505, 65.409400),
+    }
+    rosemary_res = _parse_lib_residues(OFF300_LIB.read_text(encoding="utf-8"))
+    prm_secs = _parse_prm_sections(OFF300_PRM.read_text(encoding="utf-8"))
+    prm_by_type = {line.split()[0]: line.split() for line in prm_secs["atom_types"]}
+
+    for resname, (exp_rstar, exp_eps, exp_mass) in expected_vdw.items():
+        assert resname in rosemary_res, f"Missing {resname} from OFF300rc1.lib"
+        atoms = rosemary_res[resname]["atoms"]  # type: ignore[index]
+        assert atoms == [(resname, resname, pytest.approx(2.0, abs=1e-6))]
+        assert [tuple(g) for g in rosemary_res[resname]["charge_groups"]] == [(resname,)]  # type: ignore[index]
+
+        assert resname in prm_by_type, f"Missing {resname} from OFF300rc1.prm"
+        toks = prm_by_type[resname]
+        assert float(toks[1]) == pytest.approx(exp_rstar, abs=1e-6)
+        assert float(toks[3]) == pytest.approx(exp_eps, abs=1e-8)
+        assert float(toks[4]) == pytest.approx(exp_rstar, abs=1e-6)
+        assert float(toks[5]) == pytest.approx(exp_eps / 2.0, abs=1e-9)
+        assert float(toks[6]) == pytest.approx(exp_mass, abs=1e-4)
+
+
 def test_off300rc1_type_names_opc3_disjoint_and_qprep_limits():
     prm_secs = _parse_prm_sections(OFF300_PRM.read_text(encoding="utf-8"))
     opc3_secs = _parse_prm_sections(OPC3_PRM.read_text(encoding="utf-8"))
     opc3_types = {line.split()[0] for line in opc3_secs["atom_types"]}
+    divalent_types = {"MAG", "CAL", "ZIN"}
 
     all_types = [line.split()[0] for line in prm_secs["atom_types"]]
     assert len(all_types) == len(set(all_types))
     assert len(all_types) <= Q_MAX_SHRT
+    assert divalent_types.issubset(set(all_types))
 
-    rosemary_types = [t for t in all_types if t not in opc3_types]
+    rosemary_types = [t for t in all_types if t not in opc3_types and t not in divalent_types]
     assert len(rosemary_types) > 0
     for t in rosemary_types:
         assert TYPE_NAME_REGEX.match(t)
@@ -697,6 +750,7 @@ def test_rosemary_build_reproducible_byte_identical():
 if __name__ == "__main__":
     test_off300rc1_files_exist_provenance_options_and_markers()
     test_off300rc1_covers_all_protein_popc_and_opc3_residues_with_exact_integer_charges()
+    test_off300rc1_includes_opc3_divalent_ions()
     test_off300rc1_type_names_opc3_disjoint_and_qprep_limits()
     test_off300rc1_prm_parameter_uniqueness_and_negative_continuation()
     test_tripeptide_flanks_match_off300rc1_lib()

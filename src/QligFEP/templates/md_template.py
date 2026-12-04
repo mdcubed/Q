@@ -112,6 +112,18 @@ class MDParameters:
     lincs_tol: float | None = None
     verlet_skin: float | None = None
 
+    # Grand Canonical Monte Carlo (GCMC) solvent sampling (omitted unless gcmc=True)
+    gcmc: bool = False
+    gcmc_center: tuple[float, float, float] | None = None
+    gcmc_radius: float = 6.0
+    gcmc_water_model: str = "TIP3P"
+    gcmc_adams_b: float | None = None
+    gcmc_interval: int = 100
+    gcmc_trials: int = 10
+    gcmc_ghost_waters: int = 64
+    gcmc_init_active: int = 0
+    gcmc_seed: int = 42
+
     def __post_init__(self) -> None:
         """Normalize and validate the engine's two-part algorithm selector and CPU-opt fields."""
         methods = self.constraint_algorithm.lower().split()
@@ -154,6 +166,19 @@ class MDParameters:
             lincs_tol=self.lincs_tol,
             verlet_skin=self.verlet_skin,
         )
+        if self.gcmc:
+            if float(self.gcmc_radius) <= 0.0:
+                raise ValueError(f"gcmc_radius must be > 0, got {self.gcmc_radius}")
+            if int(self.gcmc_interval) < 1:
+                raise ValueError(f"gcmc_interval must be >= 1, got {self.gcmc_interval}")
+            if int(self.gcmc_trials) < 0:
+                raise ValueError(f"gcmc_trials must be >= 0, got {self.gcmc_trials}")
+            if int(self.gcmc_ghost_waters) < 1:
+                raise ValueError(f"gcmc_ghost_waters must be >= 1, got {self.gcmc_ghost_waters}")
+            if not (0 <= int(self.gcmc_init_active) <= int(self.gcmc_ghost_waters)):
+                raise ValueError(
+                    f"gcmc_init_active must be in [0, {self.gcmc_ghost_waters}], got {self.gcmc_init_active}"
+                )
 
 
 def validate_lincs_and_verlet(
@@ -221,6 +246,41 @@ def onoff(val: bool) -> str:
     return "on" if val else "off"
 
 
+def format_gcmc_section(
+    *,
+    center: tuple[float, float, float] | list[float],
+    radius_A: float = 6.0,
+    water_model: str = "TIP3P",
+    adams_b: float | None = None,
+    cycle_interval: int = 100,
+    trials_per_cycle: int = 10,
+    n_ghost: int = 64,
+    n_init_active: int = 0,
+    gcmc_seed: int = 42,
+) -> str:
+    """Render a canonical unified ``[GCMC]`` section (compatible with Fortran ``q6`` and ``rustfep``)."""
+    if len(center) != 3:
+        raise ValueError(f"GCMC center must have 3 coordinates, got {center!r}")
+    cx, cy, cz = (float(center[0]), float(center[1]), float(center[2]))
+    wm = str(water_model).strip().upper()
+    if wm not in {"TIP3P", "OPC3"}:
+        wm = "OPC3" if wm.startswith("OPC") else "TIP3P"
+    b_line = f"adams_b                   {float(adams_b):.4f}\n" if adams_b is not None else ""
+    return (
+        "[GCMC]\n"
+        "gcmc                      on\n"
+        f"center                    {cx:.3f} {cy:.3f} {cz:.3f}\n"
+        f"radius                    {float(radius_A):.3f}\n"
+        f"water_model               {wm}\n"
+        f"{b_line}"
+        f"cycle_interval            {int(cycle_interval)}\n"
+        f"trials_per_cycle          {int(trials_per_cycle)}\n"
+        f"n_ghost                   {int(n_ghost)}\n"
+        f"n_init_active             {int(n_init_active)}\n"
+        f"gcmc_seed                 {int(gcmc_seed)}\n"
+    )
+
+
 def render_md_input(
     params: MDParameters,
     lambda1: str,
@@ -236,6 +296,7 @@ def render_md_input(
     lambda_scaling: str | None = None,
     foreign_lambdas: list[str] | None = None,
     foreign_hamiltonian_mode: str = "correction",
+    gcmc_section: str | None = None,
 ) -> str:
     """Render an MD input file from parameters.
 
@@ -348,6 +409,20 @@ def render_md_input(
         if params.polarization_window_steps is not None
         else ""
     )
+    resolved_gcmc_section = gcmc_section
+    if resolved_gcmc_section is None and params.gcmc:
+        resolved_gcmc_section = format_gcmc_section(
+            center=params.gcmc_center if params.gcmc_center is not None else (0.0, 0.0, 0.0),
+            radius_A=params.gcmc_radius,
+            water_model=params.gcmc_water_model,
+            adams_b=params.gcmc_adams_b,
+            cycle_interval=params.gcmc_interval,
+            trials_per_cycle=params.gcmc_trials,
+            n_ghost=params.gcmc_ghost_waters,
+            n_init_active=params.gcmc_init_active,
+            gcmc_seed=params.gcmc_seed,
+        )
+    gcmc_block = f"\n{resolved_gcmc_section.rstrip()}\n" if resolved_gcmc_section else ""
 
     return f"""\
 [MD]
@@ -418,4 +493,4 @@ not excluded
 
 [wall_restraints]
 {wall_restraints}
-{lambda_scaling_section}"""
+{lambda_scaling_section}{gcmc_block}"""

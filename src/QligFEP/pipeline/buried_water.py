@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import csv
 import glob
+import json
 import math
 import os
 import re
@@ -26,12 +27,14 @@ from MDAnalysis.lib.distances import distance_array
 from scipy import stats
 
 DEFAULT_CUTOFF_A = 4.5
+DEFAULT_BINDING_SITE_CUTOFF_A = 6.0
 DEFAULT_WATER_RESNAMES = ("HOH", "WAT", "SOL", "TIP3", "T3P", "SPC")
 DEFAULT_LIGAND_RESNAMES = ("LIG", "LID")
 DEFAULT_ION_AND_LIPID_RESNAMES = ("SOD", "NA", "CL", "CHL", "K", "MG", "ZN", "CA", "POP", "POPC")
 SKIP_DIRS = (".retry_archive", ".archive", "windowed_convergence", "neq_convergence", "inputfiles")
 
 _MD_LAMBDA_RE = re.compile(r"^md_(\d{4})_(\d{4})\.dcd$")
+_HREX_WIN_DCD_RE = re.compile(r"^hrex_win_(\d+)\.dcd$")
 _STAGE_DIR_RE = re.compile(r"^FEP(\d+)$")
 
 
@@ -165,6 +168,111 @@ def _resolve_water_selection(universe: mda.Universe, water_selection: str | None
     )
 
 
+def _count_frames_from_positions(
+    frames_iter: Iterable[tuple[np.ndarray, np.ndarray, np.ndarray | None]],
+    wat_indices: np.ndarray,
+    cutoff: float,
+) -> tuple[np.ndarray, int, int]:
+    """Count unique water indices within ``cutoff`` A across frames and track exchanges."""
+    counts: list[int] = []
+    seen_water_indices: set[int] = set()
+    prev_set: set[int] | None = None
+    exchange_events = 0
+
+    for lig_pos, wat_pos, box in frames_iter:
+        if lig_pos.size == 0 or wat_pos.size == 0:
+            present_idx: set[int] = set()
+        else:
+            dists = distance_array(
+                np.ascontiguousarray(lig_pos, dtype=np.float32),
+                np.ascontiguousarray(wat_pos, dtype=np.float32),
+                box=box,
+            )
+            within_mask = np.any(dists <= cutoff, axis=0)
+            present_idx = {int(wat_indices[j]) for j in np.flatnonzero(within_mask)}
+        counts.append(len(present_idx))
+        seen_water_indices.update(present_idx)
+        if prev_set is not None and present_idx != prev_set:
+            exchange_events += 1
+        prev_set = present_idx
+
+    return np.asarray(counts, dtype=int), len(seen_water_indices), exchange_events
+
+
+def resolve_site_atom_indices(
+    topology: str | os.PathLike[str],
+    *,
+    ligand_selection: str | None = None,
+    water_selection: str | None = None,
+) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    """Resolve 0-based ligand heavy-atom and water-oxygen indices from ``topology``."""
+    universe = mda.Universe(str(topology))
+    lig_sel = _resolve_ligand_selection(universe, ligand_selection)
+    wat_sel = _resolve_water_selection(universe, water_selection)
+    lig_atoms = universe.select_atoms(lig_sel)
+    wat_atoms = universe.select_atoms(wat_sel)
+    meta = {
+        "n_atoms": int(len(universe.atoms)),
+        "n_ligand_heavy": int(len(lig_atoms)),
+        "n_water_oxygens": int(len(wat_atoms)),
+        "ligand_selection": lig_sel,
+        "water_selection": wat_sel,
+    }
+    return (
+        np.asarray(lig_atoms.indices, dtype=np.int64),
+        np.asarray(wat_atoms.indices, dtype=np.int64),
+        meta,
+    )
+
+
+def count_buried_waters_coords(
+    coords_frames: np.ndarray | Sequence[np.ndarray],
+    lig_indices: Sequence[int] | np.ndarray,
+    wat_indices: Sequence[int] | np.ndarray,
+    *,
+    cutoff: float = DEFAULT_BINDING_SITE_CUTOFF_A,
+    box: np.ndarray | Sequence[float] | None = None,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Count water oxygens within ``cutoff`` A of ligand heavy atoms from in-memory coords.
+
+    Args:
+        coords_frames: Array of shape ``(n_frames, n_atoms, 3)`` or ``(n_atoms, 3)``,
+            or a sequence of ``(n_atoms, 3)`` coordinate frames in Angstrom.
+        lig_indices: 0-based atom indices of ligand heavy atoms.
+        wat_indices: 0-based atom indices of water oxygen atoms.
+        cutoff: Distance cutoff in Angstrom (default 6.0).
+        box: Optional MDAnalysis unit-cell dimensions ``[lx, ly, lz, alpha, beta, gamma]``.
+    """
+    if cutoff <= 0.0:
+        raise ValueError(f"cutoff must be positive, got {cutoff}")
+    lig_idx = np.asarray(lig_indices, dtype=np.int64).ravel()
+    wat_idx = np.asarray(wat_indices, dtype=np.int64).ravel()
+    if lig_idx.size == 0:
+        raise ValueError("lig_indices must be non-empty")
+
+    arr = np.asarray(coords_frames, dtype=np.float64)
+    if arr.ndim == 2:
+        arr = arr[np.newaxis, :, :]
+    elif arr.ndim != 3 or arr.shape[2] != 3:
+        raise ValueError(f"Expected (n_frames, n_atoms, 3) coordinates, got shape {arr.shape}")
+
+    box_arr: np.ndarray | None = None
+    if box is not None:
+        b = np.asarray(box, dtype=np.float32)
+        if b.size >= 3 and np.all(b[:3] > 0.0):
+            box_arr = b
+
+    frames_iter = ((frame[lig_idx], frame[wat_idx], box_arr) for frame in arr)
+    counts, n_unique, exchange_events = _count_frames_from_positions(frames_iter, wat_idx, cutoff)
+    meta = {
+        "n_ligand_heavy": int(lig_idx.size),
+        "n_water_oxygens": int(wat_idx.size),
+        "n_unique_waters": n_unique,
+        "exchange_events": exchange_events,
+    }
+    return counts, meta
+
+
 def count_buried_waters_frames(
     topology: str | os.PathLike[str],
     trajectory: str | os.PathLike[str],
@@ -195,28 +303,18 @@ def count_buried_waters_frames(
 
     lig_atoms = universe.select_atoms(lig_sel)
     wat_atoms = universe.select_atoms(wat_sel)
+    wat_idx = np.asarray(wat_atoms.indices, dtype=np.int64)
 
-    counts: list[int] = []
-    seen_water_indices: set[int] = set()
-    prev_set: set[int] | None = None
-    exchange_events = 0
+    def _iter_ts() -> Iterable[tuple[np.ndarray, np.ndarray, np.ndarray | None]]:
+        for ts in universe.trajectory[start::stride]:
+            box = ts.dimensions if (ts.dimensions is not None and np.all(ts.dimensions[:3] > 0.0)) else None
+            yield lig_atoms.positions, wat_atoms.positions, box
 
-    for ts in universe.trajectory[start::stride]:
-        box = ts.dimensions if (ts.dimensions is not None and np.all(ts.dimensions[:3] > 0.0)) else None
-        dists = distance_array(lig_atoms.positions, wat_atoms.positions, box=box)
-        within_mask = np.any(dists <= cutoff, axis=0)
-        present_idx = {int(wat_atoms.indices[j]) for j in np.flatnonzero(within_mask)}
-        counts.append(len(present_idx))
-        seen_water_indices.update(present_idx)
-        if prev_set is not None and present_idx != prev_set:
-            exchange_events += 1
-        prev_set = present_idx
-
-    arr = np.asarray(counts, dtype=int)
+    arr, n_unique, exchange_events = _count_frames_from_positions(_iter_ts(), wat_idx, cutoff)
     meta = {
         "n_ligand_heavy": int(len(lig_atoms)),
         "n_water_oxygens": int(len(wat_atoms)),
-        "n_unique_waters": len(seen_water_indices),
+        "n_unique_waters": n_unique,
         "exchange_events": exchange_events,
         "ligand_selection": lig_sel,
         "water_selection": wat_sel,
@@ -462,6 +560,231 @@ def _discover_topology_for_replicate(rep_dir: Path, root: Path, explicit_top: Pa
     return None
 
 
+def discover_topology_pdb(
+    workdir: str | os.PathLike[str],
+    *,
+    explicit_top: str | os.PathLike[str] | None = None,
+    prefer_full_system: bool = False,
+) -> Path | None:
+    """Locate a topology PDB (``top_p.pdb`` or ``complexnotexcluded.pdb``) around ``workdir``."""
+    if explicit_top is not None:
+        p = Path(explicit_top)
+        return p if p.is_file() else None
+    wdir = Path(workdir)
+    names = (
+        ("top_p.pdb", "complexnotexcluded.pdb", "system_abfe.pdb")
+        if prefer_full_system
+        else ("complexnotexcluded.pdb", "top_p.pdb", "system_abfe.pdb")
+    )
+    bases = [
+        wdir,
+        wdir / "inputfiles",
+        wdir.parent / "inputfiles",
+        wdir.parent.parent / "inputfiles",
+        wdir.parent.parent.parent / "inputfiles",
+    ]
+    for base in bases:
+        for name in names:
+            cand = base / name
+            if cand.is_file():
+                return cand
+    return None
+
+
+def _summarize_counts_block(
+    counts: np.ndarray,
+    lam: float,
+    meta: dict[str, Any] | None,
+) -> dict[str, Any]:
+    arr = np.asarray(counts, dtype=int).ravel()
+    if arr.size == 0:
+        raise ValueError(f"Endpoint lambda={lam} has 0 frames")
+    m = meta or {}
+    return {
+        "lambda2": float(lam),
+        "n_frames": int(arr.size),
+        "mean_n_wat": float(np.mean(arr)),
+        "sd_n_wat": float(np.std(arr, ddof=1)) if arr.size > 1 else 0.0,
+        "min_n_wat": int(np.min(arr)),
+        "max_n_wat": int(np.max(arr)),
+        "median_n_wat": float(np.median(arr)),
+        "n_unique_waters": int(m.get("n_unique_waters", 0)),
+        "exchange_events": int(m.get("exchange_events", 0)),
+        "n_ligand_heavy": int(m.get("n_ligand_heavy", 0)),
+        "n_water_oxygens": int(m.get("n_water_oxygens", 0)),
+    }
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".tmp_{os.getpid()}_{path.name}")
+    tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp_path, path)
+    return path
+
+
+def compute_endpoint_water_report(
+    counts_lam0: Sequence[int] | np.ndarray,
+    counts_lam1: Sequence[int] | np.ndarray,
+    *,
+    meta0: dict[str, Any] | None = None,
+    meta1: dict[str, Any] | None = None,
+    lambda0: float = 0.0,
+    lambda1: float = 1.0,
+    cutoff_a: float = DEFAULT_BINDING_SITE_CUTOFF_A,
+    source: str = "trajectory",
+    output_json: str | os.PathLike[str] | None = None,
+    stage_label: str | None = None,
+) -> dict[str, Any]:
+    """Build (and optionally persist) a ``N_wat(r < cutoff_a)`` report at ``lambda=0`` vs ``lambda=1``.
+
+    Reports per-endpoint mean/SD/min/max/median water counts within ``cutoff_a``
+    (default 6.0 A) of ligand heavy atoms, ``delta_n_wat = mean(lam1) - mean(lam0)``,
+    and ``cavitation_warning`` when the decoupled state fails to rehydrate.
+    """
+    if cutoff_a <= 0.0:
+        raise ValueError(f"cutoff_a must be positive, got {cutoff_a}")
+    blk0 = _summarize_counts_block(np.asarray(counts_lam0, dtype=int), lambda0, meta0)
+    blk1 = _summarize_counts_block(np.asarray(counts_lam1, dtype=int), lambda1, meta1)
+
+    mean0 = blk0["mean_n_wat"]
+    mean1 = blk1["mean_n_wat"]
+    delta = float(mean1 - mean0)
+    ratio = float(mean1 / mean0) if mean0 > 0.0 else None
+    cavitation_warning = bool(mean1 < 0.5 or (mean0 > 0.0 and delta < 0.0))
+
+    payload: dict[str, Any] = {
+        "cutoff_a": float(cutoff_a),
+        "source": str(source),
+        "stage": stage_label,
+        "lambda_0": blk0,
+        "lambda_1": blk1,
+        "delta_n_wat": delta,
+        "rehydration_ratio": ratio,
+        "cavitation_warning": cavitation_warning,
+    }
+    if output_json is not None:
+        out_path = _write_json_atomic(Path(output_json), payload)
+        payload["json_path"] = str(out_path)
+    return payload
+
+
+def _discover_endpoint_trajectories(workdir: Path) -> tuple[Path, Path, float, float]:
+    """Discover ``lambda=0`` and ``lambda=1`` trajectories in a replicate or HREX directory."""
+    md_dcds: list[tuple[float, Path]] = []
+    for dcd in sorted(workdir.glob("md_*.dcd")):
+        _, lam2 = _parse_window_lambdas(dcd.name)
+        if lam2 is not None:
+            md_dcds.append((float(lam2), dcd))
+    if len(md_dcds) >= 2:
+        md_dcds.sort(key=lambda item: item[0])
+        return md_dcds[0][1], md_dcds[-1][1], md_dcds[0][0], md_dcds[-1][0]
+
+    hrex_dcds: list[tuple[int, Path]] = []
+    for dcd in sorted(workdir.glob("hrex_win_*.dcd")):
+        m = _HREX_WIN_DCD_RE.match(dcd.name)
+        if m:
+            hrex_dcds.append((int(m.group(1)), dcd))
+    if len(hrex_dcds) >= 2:
+        hrex_dcds.sort(key=lambda item: item[0])
+        lam0, lam1 = 0.0, 1.0
+        summary_path = workdir / "hrex_summary.json"
+        if summary_path.is_file():
+            try:
+                summary = json.loads(summary_path.read_text(encoding="utf-8"))
+                lams = summary.get("lambdas")
+                if isinstance(lams, list) and len(lams) >= 2:
+                    lam0 = float(lams[hrex_dcds[0][0]][1])
+                    lam1 = float(lams[hrex_dcds[-1][0]][1])
+            except (OSError, ValueError, TypeError, IndexError):
+                pass
+        return hrex_dcds[0][1], hrex_dcds[-1][1], lam0, lam1
+
+    raise FileNotFoundError(
+        f"Need at least two endpoint trajectories (md_*.dcd or hrex_win_*.dcd) in {workdir}"
+    )
+
+
+def analyze_endpoint_buried_waters(
+    workdir: str | os.PathLike[str],
+    *,
+    topology: str | os.PathLike[str] | None = None,
+    lambda0_traj: str | os.PathLike[str] | None = None,
+    lambda1_traj: str | os.PathLike[str] | None = None,
+    lambda0: float = 0.0,
+    lambda1: float = 1.0,
+    cutoff: float = DEFAULT_BINDING_SITE_CUTOFF_A,
+    ligand_selection: str | None = None,
+    water_selection: str | None = None,
+    start: int = 0,
+    stride: int = 1,
+    output_json: str | os.PathLike[str] | None = None,
+    stage_label: str | None = None,
+) -> dict[str, Any]:
+    """Compute ``N_wat(r < cutoff)`` at ``lambda=0`` vs ``lambda=1`` for a stage/HREX dir.
+
+    Writes ``buried_water_diagnostics.json`` in ``workdir`` by default (or to
+    ``output_json`` if specified; pass ``output_json=""`` to skip writing).
+    """
+    wdir = Path(workdir).resolve()
+    top_path = discover_topology_pdb(wdir, explicit_top=topology, prefer_full_system=False)
+    if top_path is None:
+        raise FileNotFoundError(
+            f"No topology PDB (complexnotexcluded.pdb / top_p.pdb) found for {wdir}; pass topology explicitly"
+        )
+
+    if lambda0_traj is not None and lambda1_traj is not None:
+        t0, t1 = Path(lambda0_traj), Path(lambda1_traj)
+        l0, l1 = float(lambda0), float(lambda1)
+    else:
+        t0, t1, l0, l1 = _discover_endpoint_trajectories(wdir)
+
+    counts0, meta0 = count_buried_waters_frames(
+        top_path,
+        t0,
+        cutoff=cutoff,
+        ligand_selection=ligand_selection,
+        water_selection=water_selection,
+        start=start,
+        stride=stride,
+    )
+    counts1, meta1 = count_buried_waters_frames(
+        top_path,
+        t1,
+        cutoff=cutoff,
+        ligand_selection=ligand_selection,
+        water_selection=water_selection,
+        start=start,
+        stride=stride,
+    )
+    if output_json is None:
+        dest_json: Path | None = wdir / "buried_water_diagnostics.json"
+    elif str(output_json) == "":
+        dest_json = None
+    else:
+        dest_json = Path(output_json)
+
+    report = compute_endpoint_water_report(
+        counts0,
+        counts1,
+        meta0=meta0,
+        meta1=meta1,
+        lambda0=l0,
+        lambda1=l1,
+        cutoff_a=cutoff,
+        source="trajectory",
+        output_json=None,
+        stage_label=stage_label,
+    )
+    report["topology"] = str(top_path)
+    report["lambda_0"]["trajectory"] = str(t0)
+    report["lambda_1"]["trajectory"] = str(t1)
+    if dest_json is not None:
+        out_path = _write_json_atomic(dest_json, report)
+        report["json_path"] = str(out_path)
+    return report
+
+
 def scan_buried_waters(
     root: str | os.PathLike[str],
     *,
@@ -566,12 +889,37 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--edge", nargs="+", help="Restrict to these perturbation directories (FEP_x or x)")
     p.add_argument("--start", type=int, default=0, help="First trajectory frame index (default 0)")
     p.add_argument("--stride", type=int, default=1, help="Frame stride (default 1)")
+    p.add_argument(
+        "--endpoints-json",
+        action="store_true",
+        help="Analyze lambda=0 vs lambda=1 endpoint N_wat(r < cutoff) in root and write buried_water_diagnostics.json",
+    )
     return p.parse_args(argv)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(args.root).resolve()
+    if args.endpoints_json:
+        cutoff = args.cutoff if args.cutoff != DEFAULT_CUTOFF_A else DEFAULT_BINDING_SITE_CUTOFF_A
+        out_json = Path(args.output).resolve() if args.output else None
+        report = analyze_endpoint_buried_waters(
+            root,
+            topology=args.topology,
+            cutoff=cutoff,
+            ligand_selection=args.ligand_selection,
+            water_selection=args.water_selection,
+            start=args.start,
+            stride=args.stride,
+            output_json=out_json,
+        )
+        print(
+            f"Endpoint buried waters (r < {report['cutoff_a']:.1f} A): "
+            f"lambda=0 mean={report['lambda_0']['mean_n_wat']:.2f}, "
+            f"lambda=1 mean={report['lambda_1']['mean_n_wat']:.2f}, "
+            f"delta={report['delta_n_wat']:+.2f}"
+        )
+        return 0
     outdir = Path(args.output).resolve() if args.output else root / "buried_water"
     conv_dir = Path(args.convergence_dir).resolve() if args.convergence_dir else root / "windowed_convergence"
 

@@ -346,6 +346,11 @@ def get_resfep_equilibration_configs(
     if eq5_steps is not None:
         steps = int(eq5_steps)
     eq5_bath_coupling = tau_t if tau_t is not None else (100.0 if thermostat == "csvr" else 10.0)
+    eq5_pol_window = (
+        polarization_window_steps
+        if polarization_window_steps is not None
+        else (67 if stepsize == 3.0 else (50 if stepsize == 4.0 else None))
+    )
     eq5_params = dict(
         steps=steps,
         stepsize=stepsize,
@@ -354,14 +359,9 @@ def get_resfep_equilibration_configs(
         constrain_hydrogens=constrain_hydrogens,
         interval_output=5,
         interval_non_bond=eq5_non_bond,
+        polarization_window_steps=eq5_pol_window,
         **_RESFEP_SHARED,
     )
-    if timestep == "3fs":
-        eq5_params["polarization_window_steps"] = (
-            polarization_window_steps if polarization_window_steps is not None else 67
-        )
-    elif polarization_window_steps is not None:
-        eq5_params["polarization_window_steps"] = polarization_window_steps
 
     # (name, params, sequence restraint force). The hybrid residue is held by distance
     # restraints throughout, so the whole-solute sequence restraint is released at eq5,

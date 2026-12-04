@@ -1154,3 +1154,80 @@ def test_c5_same_grid_isotropic_born_grid_refinement(tmp_path: Path, monkeypatch
     assert abs(res_mem["dg_pb_outer_kcal"]) > 1e-3
 
 
+def test_wp3b_pb_distributed_cg_intact_and_without_coion(tmp_path: Path, monkeypatch):
+    """WP-3b: CG-intact extract_interior_solute_pqr and pb+distributed without coion_atom_index."""
+    from QligFEP.qabfe import charge_correction as cc
+
+    fake_apbs = tmp_path / "apbs"
+    fake_apbs.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(cc, "_run_apbs_pair", _fd_apbs_pair_runner)
+
+    # 4 solute atoms: atoms 1-2 form one integer charge group straddling R=10 A
+    # (atom 1 at r=9.5 A, atom 2 at r=11.0 A); atoms 3-4 form a second CG outside (r > 12 A).
+    top_file = tmp_path / "dualtop.top"
+    top_file.write_text(
+        "Q topology file version 6.01\n"
+        "       4 = No. of atomic charges\n"
+        "  0.500000  -0.500000   0.300000  -0.300000\n"
+        "       2       2 = No. of charge groups, solute\n"
+        "      2      1      1      2\n"
+        "      2      3      3      4\n"
+    )
+    top_pdb = tmp_path / "top_p.pdb"
+    top_pdb.write_text(
+        "".join(
+            [
+                _fmt_pdb_line(1, "CA", "ALA", "A", 1, 9.5, 0.0, 0.0, "C"),
+                _fmt_pdb_line(2, "CB", "ALA", "A", 1, 11.0, 0.0, 0.0, "C"),
+                _fmt_pdb_line(3, "CA", "GLY", "A", 2, 13.0, 0.0, 0.0, "C"),
+                _fmt_pdb_line(4, "CB", "GLY", "A", 2, 14.0, 0.0, 0.0, "C"),
+                "END\n",
+            ]
+        )
+    )
+    env_pqr = cc.extract_interior_solute_pqr(top_file, top_pdb, center=(0.0, 0.0, 0.0), sphere_radius=10.0)
+    # Whole CG (1, 2) must stay intact -> zero fractional CG dipole artifact
+    assert env_pqr.shape == (2, 5)
+    assert float(env_pqr[:, 3].sum()) == pytest.approx(0.0, abs=1e-9)
+
+    # notexcluded_pdb takes exact precedence over spherical fallback
+    notexcl_pdb = tmp_path / "complexnotexcluded.pdb"
+    notexcl_pdb.write_text(
+        "".join(
+            [
+                _fmt_pdb_line(1, "CA", "ALA", "A", 1, 9.5, 0.0, 0.0, "C"),
+                _fmt_pdb_line(2, "CB", "ALA", "A", 1, 11.0, 0.0, 0.0, "C"),
+                "END\n",
+            ]
+        )
+    )
+    env_nx = cc.extract_interior_solute_pqr(
+        top_file,
+        top_pdb,
+        center=(0.0, 0.0, 0.0),
+        sphere_radius=10.0,
+        notexcluded_pdb=notexcl_pdb,
+    )
+    assert env_nx.shape == (2, 5)
+
+    # pb+distributed works without a coion atom (coion_atom_index=None)
+    pqr_lig = np.array([[0.0, 0.0, 0.0, 1.0, 2.0]], dtype=float)
+    res_pb_dist = cc.compute_pb_outer_sphere_correction(
+        pqr_lig,
+        center=(0.0, 0.0, 0.0),
+        sphere_radius=10.0,
+        coion_atom_index=None,
+        coion_charge=0.0,
+        env_net_charge=0.0,
+        env_charge_mode="distributed",
+        env_distributed_pqr=env_nx,
+        filter_env_by_radius=False,
+        grid_dim=33,
+        box_scale=4.0,
+        apbs_bin=fake_apbs,
+    )
+    assert res_pb_dist["env_charge_mode"] == "distributed"
+    assert res_pb_dist["env_net_charge"] == pytest.approx(0.0)
+    assert np.isfinite(res_pb_dist["dg_pb_outer_kcal"])
+
+

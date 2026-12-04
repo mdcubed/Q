@@ -80,6 +80,91 @@ def _fermi(x: np.ndarray) -> np.ndarray:
     return out
 
 
+_GCMC_SUMMARY_RE = re.compile(
+    r"GCMC summary:\s*<N_in>=\s*([-+0-9.eEdD]+)\s+"
+    r"final_active_ghost=\s*(\d+)\s+"
+    r"ins=\s*(\d+)\s*/\s*(\d+)\s+"
+    r"del=\s*(\d+)\s*/\s*(\d+)"
+)
+_GCMC_STEP_RE = re.compile(
+    r"GCMC step\s+(\d+):\s*N_in=\s*(\d+)\s+"
+    r"N_active_ghost=\s*(\d+)\s+"
+    r"ins=\s*(\d+)\s*/\s*(\d+)\s+"
+    r"del=\s*(\d+)\s*/\s*(\d+)"
+)
+
+
+def parse_gcmc_log(log_path: str | Path) -> dict[str, Any] | None:
+    """Parse GCMC water occupancy and insertion/deletion acceptance from a Q6 ``.log`` file."""
+    lp = Path(log_path)
+    if not lp.is_file():
+        return None
+    text = lp.read_text(encoding="utf-8", errors="replace")
+    sum_matches = _GCMC_SUMMARY_RE.findall(text)
+    step_matches = _GCMC_STEP_RE.findall(text)
+    if not sum_matches and not step_matches:
+        return None
+
+    if sum_matches:
+        mean_nin_s, final_act_s, ia_s, it_s, da_s, dt_s = sum_matches[-1]
+        mean_n_in = float(mean_nin_s.replace("D", "e").replace("d", "e"))
+        final_active_ghost = int(final_act_s)
+        ins_acc, ins_tries = int(ia_s), int(it_s)
+        del_acc, del_tries = int(da_s), int(dt_s)
+    else:
+        n_ins = [int(m[1]) for m in step_matches]
+        _, _, last_act, ia_s, it_s, da_s, dt_s = step_matches[-1]
+        mean_n_in = float(np.mean(n_ins))
+        final_active_ghost = int(last_act)
+        ins_acc, ins_tries = int(ia_s), int(it_s)
+        del_acc, del_tries = int(da_s), int(dt_s)
+
+    return {
+        "log": str(lp),
+        "n_cycles": int(len(step_matches)),
+        "mean_n_in": float(mean_n_in),
+        "final_active_ghost": int(final_active_ghost),
+        "ins_acc": int(ins_acc),
+        "ins_tries": int(ins_tries),
+        "ins_acceptance_rate": float(ins_acc / ins_tries) if ins_tries > 0 else 0.0,
+        "del_acc": int(del_acc),
+        "del_tries": int(del_tries),
+        "del_acceptance_rate": float(del_acc / del_tries) if del_tries > 0 else 0.0,
+    }
+
+
+def summarize_replicate_gcmc(rep_dir: str | Path) -> dict[str, Any] | None:
+    """Aggregate GCMC occupancy and MC move statistics across logs in ``rep_dir``."""
+    rdir = Path(rep_dir)
+    logs = sorted(rdir.glob("*.log"))
+    if not logs:
+        logs = sorted(rdir.glob("hrex_win_*/seg_*.log"))
+    else:
+        logs = sorted({*logs, *rdir.glob("hrex_win_*/seg_*.log")})
+    parsed = [entry for lp in logs if (entry := parse_gcmc_log(lp)) is not None]
+    if not parsed:
+        return None
+
+    ins_acc = sum(int(e["ins_acc"]) for e in parsed)
+    ins_tries = sum(int(e["ins_tries"]) for e in parsed)
+    del_acc = sum(int(e["del_acc"]) for e in parsed)
+    del_tries = sum(int(e["del_tries"]) for e in parsed)
+    mean_vals = [float(e["mean_n_in"]) for e in parsed]
+    return {
+        "n_logs": int(len(parsed)),
+        "mean_n_in": float(np.mean(mean_vals)),
+        "std_n_in": float(np.std(mean_vals, ddof=1)) if len(mean_vals) > 1 else 0.0,
+        "final_active_ghost_mean": float(np.mean([e["final_active_ghost"] for e in parsed])),
+        "ins_acc": int(ins_acc),
+        "ins_tries": int(ins_tries),
+        "ins_acceptance_rate": float(ins_acc / ins_tries) if ins_tries > 0 else 0.0,
+        "del_acc": int(del_acc),
+        "del_tries": int(del_tries),
+        "del_acceptance_rate": float(del_acc / del_tries) if del_tries > 0 else 0.0,
+        "logs": parsed,
+    }
+
+
 def solve_bar(
     w_fwd: np.ndarray,
     w_rev: np.ndarray,
@@ -483,6 +568,91 @@ def _list_temperature_dirs(stage_dir: Path) -> list[Path]:
         if any(p.is_dir() and p.name.isdigit() for p in td.iterdir()):
             out.append(td)
     return out
+
+
+_GCMC_SUMMARY_RE = re.compile(
+    r"GCMC summary:\s*<N_in>=\s*([-+0-9.eEdD]+)\s+"
+    r"final_active_ghost=\s*(\d+)\s+"
+    r"ins=\s*(\d+)\s*/\s*(\d+)\s+"
+    r"del=\s*(\d+)\s*/\s*(\d+)"
+)
+_GCMC_STEP_RE = re.compile(
+    r"GCMC step\s+(\d+):\s*N_in=\s*(\d+)\s+"
+    r"N_active_ghost=\s*(\d+)\s+"
+    r"ins=\s*(\d+)\s*/\s*(\d+)\s+"
+    r"del=\s*(\d+)\s*/\s*(\d+)"
+)
+
+
+def parse_gcmc_log(log_path: str | Path) -> dict[str, Any] | None:
+    """Parse GCMC water occupancy and insertion/deletion acceptance from a Q6 ``.log`` file."""
+    lp = Path(log_path)
+    if not lp.is_file():
+        return None
+    text = lp.read_text(encoding="utf-8", errors="replace")
+    sum_matches = _GCMC_SUMMARY_RE.findall(text)
+    step_matches = _GCMC_STEP_RE.findall(text)
+    if not sum_matches and not step_matches:
+        return None
+
+    if sum_matches:
+        mean_nin_s, final_act_s, ia_s, it_s, da_s, dt_s = sum_matches[-1]
+        mean_n_in = float(mean_nin_s.replace("D", "e").replace("d", "e"))
+        final_active_ghost = int(final_act_s)
+        ins_acc, ins_tries = int(ia_s), int(it_s)
+        del_acc, del_tries = int(da_s), int(dt_s)
+    else:
+        n_ins = [int(m[1]) for m in step_matches]
+        _, _, last_act, ia_s, it_s, da_s, dt_s = step_matches[-1]
+        mean_n_in = float(np.mean(n_ins))
+        final_active_ghost = int(last_act)
+        ins_acc, ins_tries = int(ia_s), int(it_s)
+        del_acc, del_tries = int(da_s), int(dt_s)
+
+    return {
+        "log": str(lp),
+        "n_cycles": int(len(step_matches)),
+        "mean_n_in": float(mean_n_in),
+        "final_active_ghost": int(final_active_ghost),
+        "ins_acc": int(ins_acc),
+        "ins_tries": int(ins_tries),
+        "ins_acceptance_rate": float(ins_acc / ins_tries) if ins_tries > 0 else 0.0,
+        "del_acc": int(del_acc),
+        "del_tries": int(del_tries),
+        "del_acceptance_rate": float(del_acc / del_tries) if del_tries > 0 else 0.0,
+    }
+
+
+def summarize_replicate_gcmc(rep_dir: str | Path) -> dict[str, Any] | None:
+    """Aggregate GCMC occupancy and MC move statistics across logs in ``rep_dir``."""
+    rdir = Path(rep_dir)
+    logs = sorted(rdir.glob("*.log"))
+    if not logs:
+        logs = sorted(rdir.glob("hrex_win_*/seg_*.log"))
+    else:
+        logs = sorted({*logs, *rdir.glob("hrex_win_*/seg_*.log")})
+    parsed = [entry for lp in logs if (entry := parse_gcmc_log(lp)) is not None]
+    if not parsed:
+        return None
+
+    ins_acc = sum(int(e["ins_acc"]) for e in parsed)
+    ins_tries = sum(int(e["ins_tries"]) for e in parsed)
+    del_acc = sum(int(e["del_acc"]) for e in parsed)
+    del_tries = sum(int(e["del_tries"]) for e in parsed)
+    mean_vals = [float(e["mean_n_in"]) for e in parsed]
+    return {
+        "n_logs": int(len(parsed)),
+        "mean_n_in": float(np.mean(mean_vals)),
+        "std_n_in": float(np.std(mean_vals, ddof=1)) if len(mean_vals) > 1 else 0.0,
+        "final_active_ghost_mean": float(np.mean([e["final_active_ghost"] for e in parsed])),
+        "ins_acc": int(ins_acc),
+        "ins_tries": int(ins_tries),
+        "ins_acceptance_rate": float(ins_acc / ins_tries) if ins_tries > 0 else 0.0,
+        "del_acc": int(del_acc),
+        "del_tries": int(del_tries),
+        "del_acceptance_rate": float(del_acc / del_tries) if del_tries > 0 else 0.0,
+        "logs": parsed,
+    }
 
 
 def _discover_replicate_dirs(stage_dir: Path, temperature: float | None = None) -> list[Path]:
@@ -1010,6 +1180,91 @@ def summarize_replicate_q_interactions(rep_dir: str | Path) -> dict[str, Any] | 
     return out
 
 
+_GCMC_SUMMARY_RE = re.compile(
+    r"GCMC summary:\s*<N_in>=\s*([-+0-9.eEdD]+)\s+"
+    r"final_active_ghost=\s*(\d+)\s+"
+    r"ins=\s*(\d+)\s*/\s*(\d+)\s+"
+    r"del=\s*(\d+)\s*/\s*(\d+)"
+)
+_GCMC_STEP_RE = re.compile(
+    r"GCMC step\s+(\d+):\s*N_in=\s*(\d+)\s+"
+    r"N_active_ghost=\s*(\d+)\s+"
+    r"ins=\s*(\d+)\s*/\s*(\d+)\s+"
+    r"del=\s*(\d+)\s*/\s*(\d+)"
+)
+
+
+def parse_gcmc_log(log_path: str | Path) -> dict[str, Any] | None:
+    """Parse GCMC water occupancy and insertion/deletion acceptance from a Q6 ``.log`` file."""
+    lp = Path(log_path)
+    if not lp.is_file():
+        return None
+    text = lp.read_text(encoding="utf-8", errors="replace")
+    sum_matches = _GCMC_SUMMARY_RE.findall(text)
+    step_matches = _GCMC_STEP_RE.findall(text)
+    if not sum_matches and not step_matches:
+        return None
+
+    if sum_matches:
+        mean_nin_s, final_act_s, ia_s, it_s, da_s, dt_s = sum_matches[-1]
+        mean_n_in = float(mean_nin_s.replace("D", "e").replace("d", "e"))
+        final_active_ghost = int(final_act_s)
+        ins_acc, ins_tries = int(ia_s), int(it_s)
+        del_acc, del_tries = int(da_s), int(dt_s)
+    else:
+        n_ins = [int(m[1]) for m in step_matches]
+        _, _, last_act, ia_s, it_s, da_s, dt_s = step_matches[-1]
+        mean_n_in = float(np.mean(n_ins))
+        final_active_ghost = int(last_act)
+        ins_acc, ins_tries = int(ia_s), int(it_s)
+        del_acc, del_tries = int(da_s), int(dt_s)
+
+    return {
+        "log": str(lp),
+        "n_cycles": int(len(step_matches)),
+        "mean_n_in": float(mean_n_in),
+        "final_active_ghost": int(final_active_ghost),
+        "ins_acc": int(ins_acc),
+        "ins_tries": int(ins_tries),
+        "ins_acceptance_rate": float(ins_acc / ins_tries) if ins_tries > 0 else 0.0,
+        "del_acc": int(del_acc),
+        "del_tries": int(del_tries),
+        "del_acceptance_rate": float(del_acc / del_tries) if del_tries > 0 else 0.0,
+    }
+
+
+def summarize_replicate_gcmc(rep_dir: str | Path) -> dict[str, Any] | None:
+    """Aggregate GCMC occupancy and MC move statistics across logs in ``rep_dir``."""
+    rdir = Path(rep_dir)
+    logs = sorted(rdir.glob("*.log"))
+    if not logs:
+        logs = sorted(rdir.glob("hrex_win_*/seg_*.log"))
+    else:
+        logs = sorted({*logs, *rdir.glob("hrex_win_*/seg_*.log")})
+    parsed = [entry for lp in logs if (entry := parse_gcmc_log(lp)) is not None]
+    if not parsed:
+        return None
+
+    ins_acc = sum(int(e["ins_acc"]) for e in parsed)
+    ins_tries = sum(int(e["ins_tries"]) for e in parsed)
+    del_acc = sum(int(e["del_acc"]) for e in parsed)
+    del_tries = sum(int(e["del_tries"]) for e in parsed)
+    mean_vals = [float(e["mean_n_in"]) for e in parsed]
+    return {
+        "n_logs": int(len(parsed)),
+        "mean_n_in": float(np.mean(mean_vals)),
+        "std_n_in": float(np.std(mean_vals, ddof=1)) if len(mean_vals) > 1 else 0.0,
+        "final_active_ghost_mean": float(np.mean([e["final_active_ghost"] for e in parsed])),
+        "ins_acc": int(ins_acc),
+        "ins_tries": int(ins_tries),
+        "ins_acceptance_rate": float(ins_acc / ins_tries) if ins_tries > 0 else 0.0,
+        "del_acc": int(del_acc),
+        "del_tries": int(del_tries),
+        "del_acceptance_rate": float(del_acc / del_tries) if del_tries > 0 else 0.0,
+        "logs": parsed,
+    }
+
+
 def compute_pocket_hydration_diagnostic(
     stage_dir: str | Path,
     *,
@@ -1251,6 +1506,10 @@ def analyze_stage(
             if "Q-wat_2" in q_stats:
                 res["q_wat_2_mean_kcal"] = float(q_stats["Q-wat_2"]["mean_total_kcal"])
 
+        gcmc_stats = summarize_replicate_gcmc(rdir)
+        if gcmc_stats is not None:
+            res["gcmc"] = gcmc_stats
+
         hrex_sum_p = rdir / "hrex_summary.json"
         if hrex_sum_p.is_file():
             try:
@@ -1361,6 +1620,23 @@ def analyze_stage(
             "q_prot_2_replicate_means_kcal": q_prot_2_vals,
             "q_prot_2_std_kcal": std_q_prot_2,
             "q_wat_2_replicate_means_kcal": q_wat_2_vals,
+        }
+    rep_gcmc = [r["gcmc"] for r in rep_results if "gcmc" in r]
+    if rep_gcmc:
+        tot_ia = sum(int(g["ins_acc"]) for g in rep_gcmc)
+        tot_it = sum(int(g["ins_tries"]) for g in rep_gcmc)
+        tot_da = sum(int(g["del_acc"]) for g in rep_gcmc)
+        tot_dt = sum(int(g["del_tries"]) for g in rep_gcmc)
+        stage_payload["gcmc"] = {
+            "n_replicates": int(len(rep_gcmc)),
+            "mean_n_in": float(np.mean([g["mean_n_in"] for g in rep_gcmc])),
+            "final_active_ghost_mean": float(np.mean([g["final_active_ghost_mean"] for g in rep_gcmc])),
+            "ins_acc": int(tot_ia),
+            "ins_tries": int(tot_it),
+            "ins_acceptance_rate": float(tot_ia / tot_it) if tot_it > 0 else 0.0,
+            "del_acc": int(tot_da),
+            "del_tries": int(tot_dt),
+            "del_acceptance_rate": float(tot_da / tot_dt) if tot_dt > 0 else 0.0,
         }
     return stage_payload
 

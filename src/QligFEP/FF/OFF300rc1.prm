@@ -1,5 +1,5 @@
 *---- QligFEP provenance -------------------------------------------------------
-* Generated : by QligFEP 2.1.0, git e4c26e807d1a (uncommitted changes)
+* Generated : by QligFEP 2026.11.1.dev80+ge5c574c38, git 7ec890b34cd4 (uncommitted changes)
 * Generator : scripts/build_rosemary_library.py
 * Date      : 2026-11-02, 00:00:00 UTC
 * ForceField: openff_unconstrained-3.0.0-rc1.offxml
@@ -245,6 +245,9 @@ FLU           1.818000        0.0   0.22795460   1.818000  0.113977300  18.99840
 CHL           2.306000        0.0   0.64226672   2.306000  0.321133360  35.453200 ! Cl-
 BRM           2.501000        0.0   0.76074098   2.501000  0.380370490  79.904100 ! Br-
 IOD           2.780000        0.0   0.87175814   2.780000  0.435879070 126.904473 ! I-
+MAG           1.363000        0.0   0.01055378   1.363000  0.005276890  24.305060 ! Mg2+ [#12X0+2:1]
+CAL           1.628000        0.0   0.09399072   1.628000  0.046995360  40.078400 ! Ca2+ [#20X0+2:1]
+ZIN           1.280000        0.0   0.00374505   1.280000  0.001872525  65.409400 ! Zn2+ [#30X0+2:1]
 ! Ligand vdW parameters
 ! End ligand vdW parameters
 

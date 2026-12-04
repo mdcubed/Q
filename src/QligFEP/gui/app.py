@@ -255,8 +255,112 @@ _SHELL_CLIENT_SCRIPT = """
     }
     return false;
   };
+
+  function _patchCytoscapeLifecycle(cyInstance) {
+    if (!cyInstance || typeof cyInstance !== "object") { return; }
+    var proto = Object.getPrototypeOf(cyInstance);
+    if (!proto || proto._qfepNotifyGuarded) { return; }
+    proto._qfepNotifyGuarded = true;
+    var origEndBatch = proto.endBatch;
+    if (typeof origEndBatch === "function") {
+      proto.endBatch = function () {
+        if ((typeof this.destroyed === "function" && this.destroyed()) ||
+            (typeof this.renderer === "function" && !this.renderer())) {
+          var priv = this._private;
+          if (priv) {
+            priv.batchCount = 0;
+            priv.batchNotifications = {};
+          }
+          return this;
+        }
+        return origEndBatch.apply(this, arguments);
+      };
+    }
+    var origResize = proto.resize;
+    if (typeof origResize === "function") {
+      proto.resize = function () {
+        if ((typeof this.destroyed === "function" && this.destroyed()) ||
+            (typeof this.renderer === "function" && !this.renderer())) {
+          return this;
+        }
+        return origResize.apply(this, arguments);
+      };
+    }
+    var origLayout = proto.layout;
+    if (typeof origLayout === "function") {
+      proto.layout = function () {
+        if ((typeof this.destroyed === "function" && this.destroyed()) ||
+            (typeof this.renderer === "function" && !this.renderer())) {
+          var noop = {
+            run: function () { return noop; },
+            stop: function () { return noop; },
+            on: function () { return noop; },
+            one: function () { return noop; },
+            off: function () { return noop; }
+          };
+          return noop;
+        }
+        return origLayout.apply(this, arguments);
+      };
+    }
+  }
+
+  var _qfepCyRef = window.cy;
+  if (_qfepCyRef) { _patchCytoscapeLifecycle(_qfepCyRef); }
+  try {
+    Object.defineProperty(window, "cy", {
+      configurable: true,
+      get: function () { return _qfepCyRef; },
+      set: function (val) {
+        _qfepCyRef = val;
+        _patchCytoscapeLifecycle(val);
+      }
+    });
+  } catch (_err) {}
 })();
 </script>
+"""
+
+_NARROW_RESULTS_OVERFLOW_CSS = """
+.md3-results-split-wrap,
+.md3-results-split,
+.md3-results-primary-card,
+.md3-results-table-card,
+.md3-results-table-wrap,
+.md3-summary-strip,
+.md3-card {
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.md3-results-table-wrap,
+#md3-qabfe-cycle-table {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.md3-qabfe-cycle-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 54fr) minmax(0, 46fr);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+@media (max-width: 900px) {
+  .md3-qabfe-cycle-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 1099px) {
+  .md3-results-split,
+  .md3-results-primary-card,
+  .md3-results-table-card,
+  .md3-summary-strip,
+  .md3-table-controls {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+}
 """
 
 
@@ -297,7 +401,7 @@ def _build_index_string(css_text: str, favicon_uri: str, title: str) -> str:
         <title>{title}</title>
         <link rel="icon" type="image/svg+xml" href="{favicon_uri}">
         {{%css%}}
-        <style>{css_text}</style>
+        <style>{css_text}{_NARROW_RESULTS_OVERFLOW_CSS}</style>
     </head>
     <body>
         {{%app_entry%}}

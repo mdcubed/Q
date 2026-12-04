@@ -1,5 +1,5 @@
 *---- QligFEP provenance -------------------------------------------------------
-* Generated : by QligFEP 2026.11.1.dev80+ge5c574c38, git 92c363e59890 (uncommitted changes)
+* Generated : by QligFEP 2026.11.1.dev80+ge5c574c38, git 7ec890b34cd4 (uncommitted changes)
 * Generator : scripts/build_rosemary_library.py
 * Date      : 2026-11-02, 00:00:00 UTC
 * ForceField: openff_unconstrained-3.0.0-rc1.offxml
@@ -4413,3 +4413,21 @@
          1 IOD    IOD       -1.000000
     [charge_groups]
         IOD
+*--------------------------------------------------------------------------------
+{MAG}            !charge:  2.00 || Mg2+ OPC3 divalent ion (opc3-1.0.1.offxml)
+    [atoms]
+         1 MAG    MAG        2.000000
+    [charge_groups]
+        MAG
+*--------------------------------------------------------------------------------
+{CAL}            !charge:  2.00 || Ca2+ OPC3 divalent ion (opc3-1.0.1.offxml)
+    [atoms]
+         1 CAL    CAL        2.000000
+    [charge_groups]
+        CAL
+*--------------------------------------------------------------------------------
+{ZIN}            !charge:  2.00 || Zn2+ OPC3 divalent ion (opc3-1.0.1.offxml)
+    [atoms]
+         1 ZIN    ZIN        2.000000
+    [charge_groups]
+        ZIN

@@ -432,30 +432,16 @@ def select_shell_safe_coion_water(
     )
 
 
-def extract_interior_solute_pqr(
-    top_path: str | Path,
-    top_pdb_path: str | Path,
-    center: Sequence[float],
-    sphere_radius: float,
-    *,
-    exclude_resnames: Sequence[str] = ("LIG", "LID", "CWT"),
-    default_radius: float = 1.7,
-) -> np.ndarray:
-    """Build `(M, 5)` `[x, y, z, q, r]` distributed PQR records for interior (`r <= R`)
-    protein/lipid/ion solute atoms from a Q `.top` file and its corresponding `top_p.pdb`.
-    """
-    top_p = Path(top_path)
-    pdb_p = Path(top_pdb_path)
-    if not top_p.exists():
-        raise FileNotFoundError(f"Q topology not found for distributed env charges: {top_p}")
-    if not pdb_p.exists():
-        raise FileNotFoundError(f"Q topology PDB not found for distributed env charges: {pdb_p}")
-
-    lines = top_p.read_text().splitlines()
+def _parse_q_top_charges_and_cgs(
+    top_path: Path,
+) -> tuple[list[float], list[tuple[int, list[int]]]]:
+    """Parse atomic charges and solute charge groups ``(iswitch, [serial, ...])`` from a Q ``.top`` file."""
+    lines = top_path.read_text().splitlines()
     charges: list[float] = []
     n_expected: int | None = None
     in_charges = False
-    for ln in lines:
+    charge_end_idx = 0
+    for line_idx, ln in enumerate(lines):
         low = ln.lower()
         if not in_charges:
             if "no. of atomic charges" in low or "number of atomic charges" in low:
@@ -473,30 +459,154 @@ def extract_interior_solute_pqr(
             if n_expected is not None and len(charges) >= n_expected:
                 in_charges = False
                 break
-        if n_expected is not None and len(charges) >= n_expected:
+        if not in_charges or (n_expected is not None and len(charges) >= n_expected):
+            charge_end_idx = line_idx + 1
             break
 
     if not charges:
-        raise ValueError(f"Could not parse atomic charges from Q topology {top_p}")
+        raise ValueError(f"Could not parse atomic charges from Q topology {top_path}")
 
+    solute_cgs: list[tuple[int, list[int]]] = []
+    cg_start_idx: int | None = None
+    ncgp = 0
+    ncgp_solute = 0
+    for line_idx in range(charge_end_idx, len(lines)):
+        ln = lines[line_idx]
+        low = ln.lower()
+        if "charge group" in low:
+            prefix = ln.split("=", 1)[0]
+            hdr_ints = [int(tok) for tok in prefix.split() if re.fullmatch(r"[-+]?\d+", tok)]
+            if hdr_ints:
+                ncgp = hdr_ints[0]
+                ncgp_solute = hdr_ints[1] if len(hdr_ints) >= 2 else ncgp
+                cg_start_idx = line_idx + 1
+                break
+
+    if cg_start_idx is not None and ncgp > 0:
+        tok_iter = (
+            int(tok)
+            for ln in lines[cg_start_idx:]
+            if "=" not in ln
+            for tok in ln.split()
+            if re.fullmatch(r"[-+]?\d+", tok)
+        )
+        try:
+            for cg_idx in range(ncgp):
+                n_grp = next(tok_iter)
+                iswitch = next(tok_iter)
+                grp_atoms = [next(tok_iter) for _ in range(n_grp)]
+                if cg_idx < ncgp_solute and grp_atoms:
+                    solute_cgs.append((iswitch, grp_atoms))
+        except StopIteration:
+            solute_cgs = []
+
+    return charges, solute_cgs
+
+
+def extract_interior_solute_pqr(
+    top_path: str | Path,
+    top_pdb_path: str | Path,
+    center: Sequence[float],
+    sphere_radius: float,
+    *,
+    exclude_resnames: Sequence[str] = ("LIG", "LID", "CWT"),
+    default_radius: float = 1.7,
+    notexcluded_pdb: str | Path | None = None,
+) -> np.ndarray:
+    """Build `(M, 5)` `[x, y, z, q, r]` distributed PQR records for interior solute atoms
+    without splitting neutral charge groups or residues across the sphere boundary.
+
+    Resolution order:
+      1. If ``notexcluded_pdb`` (or sibling ``complexnotexcluded.pdb`` next to
+         ``top_pdb_path``) exists, use Q's exact ``!excl`` charge-group mask directly.
+      2. Otherwise, if ``top_path`` contains a ``charge groups`` table, include whole
+         solute charge groups whose switch atom (or group COM) lies within ``sphere_radius``.
+      3. Otherwise (minimal test ``.top`` without charge groups), include whole solute
+         residues whose center of geometry lies within ``sphere_radius``.
+    """
+    top_p = Path(top_path)
+    pdb_p = Path(top_pdb_path)
+    if not top_p.exists():
+        raise FileNotFoundError(f"Q topology not found for distributed env charges: {top_p}")
+    if not pdb_p.exists():
+        raise FileNotFoundError(f"Q topology PDB not found for distributed env charges: {pdb_p}")
+
+    charges, solute_cgs = _parse_q_top_charges_and_cgs(top_p)
     center_arr = np.asarray(center, dtype=float)
     r2_max = float(sphere_radius) * float(sphere_radius)
     excl = {str(r).strip().upper() for r in exclude_resnames} | WATER_RESNAMES
-    atoms = _parse_pdb_records(pdb_p)
+    top_atoms = _parse_pdb_records(pdb_p)
+    by_serial: dict[int, dict[str, Any]] = {int(a["serial"]): a for a in top_atoms}
+
+    ne_path = Path(notexcluded_pdb) if notexcluded_pdb is not None else (pdb_p.parent / "complexnotexcluded.pdb")
     rows: list[list[float]] = []
-    for a in atoms:
+
+    if ne_path.is_file():
+        ne_atoms = _parse_pdb_records(ne_path)
+        top_tree: cKDTree | None = None
+        for a in ne_atoms:
+            if a["resname"] in excl:
+                continue
+            ser = int(a["serial"])
+            cand = by_serial.get(ser)
+            if cand is not None and float(np.linalg.norm(cand["xyz"] - a["xyz"])) <= 0.05:
+                idx = ser - 1
+            else:
+                if top_tree is None:
+                    top_tree = cKDTree(np.asarray([ta["xyz"] for ta in top_atoms], dtype=float))
+                dist, pos = top_tree.query(a["xyz"], k=1)
+                if float(dist) > 0.05:
+                    continue
+                idx = int(top_atoms[int(pos)]["serial"]) - 1
+            if idx < 0 or idx >= len(charges):
+                continue
+            q = float(charges[idx])
+            if abs(q) < 1e-12:
+                continue
+            xyz = a["xyz"]
+            rows.append([float(xyz[0]), float(xyz[1]), float(xyz[2]), q, float(default_radius)])
+        return np.asarray(rows, dtype=float) if rows else np.empty((0, 5), dtype=float)
+
+    if solute_cgs:
+        for iswitch, grp_serials in solute_cgs:
+            grp_atoms = [by_serial[s] for s in grp_serials if s in by_serial]
+            if not grp_atoms or any(a["resname"] in excl for a in grp_atoms):
+                continue
+            sw_atom = by_serial.get(int(iswitch))
+            ref_xyz = sw_atom["xyz"] if sw_atom is not None else np.mean([a["xyz"] for a in grp_atoms], axis=0)
+            if float(np.sum((ref_xyz - center_arr) ** 2)) > r2_max:
+                continue
+            for a in grp_atoms:
+                idx = int(a["serial"]) - 1
+                if idx < 0 or idx >= len(charges):
+                    continue
+                q = float(charges[idx])
+                if abs(q) < 1e-12:
+                    continue
+                xyz = a["xyz"]
+                rows.append([float(xyz[0]), float(xyz[1]), float(xyz[2]), q, float(default_radius)])
+        return np.asarray(rows, dtype=float) if rows else np.empty((0, 5), dtype=float)
+
+    # Residue-level whole-group fallback when .top lacks charge groups
+    residues: dict[tuple[str, int, str], list[dict[str, Any]]] = {}
+    for a in top_atoms:
         if a["resname"] in excl:
             continue
-        idx = int(a["serial"]) - 1
-        if idx < 0 or idx >= len(charges):
+        key = (a["chain"], int(a["resseq"]), a["resname"])
+        residues.setdefault(key, []).append(a)
+    for res_atoms in residues.values():
+        com = np.mean([a["xyz"] for a in res_atoms], axis=0)
+        if float(np.sum((com - center_arr) ** 2)) > r2_max:
             continue
-        xyz = a["xyz"]
-        if float(np.sum((xyz - center_arr) ** 2)) > r2_max:
-            continue
-        q = float(charges[idx])
-        if abs(q) < 1e-12:
-            continue
-        rows.append([float(xyz[0]), float(xyz[1]), float(xyz[2]), q, float(default_radius)])
+        for a in res_atoms:
+            idx = int(a["serial"]) - 1
+            if idx < 0 or idx >= len(charges):
+                continue
+            q = float(charges[idx])
+            if abs(q) < 1e-12:
+                continue
+            xyz = a["xyz"]
+            rows.append([float(xyz[0]), float(xyz[1]), float(xyz[2]), q, float(default_radius)])
     return np.asarray(rows, dtype=float) if rows else np.empty((0, 5), dtype=float)
 
 
@@ -1447,6 +1557,21 @@ quit
     return float(energies[0] * KJ_TO_KCAL), float(energies[1] * KJ_TO_KCAL)
 
 
+def _filter_interior_env_pqr(
+    env_distributed_pqr: Sequence[Sequence[float]] | np.ndarray,
+    center_arr: np.ndarray,
+    sphere_radius: float,
+    *,
+    filter_by_radius: bool = False,
+) -> np.ndarray:
+    """Return `(K, 5)` distributed environment records, preserving whole charge groups by default."""
+    env_arr = _load_pqr_records(env_distributed_pqr)
+    if not filter_by_radius or len(env_arr) == 0:
+        return env_arr
+    dists_env = np.linalg.norm(env_arr[:, :3] - center_arr[None, :], axis=1)
+    return env_arr[dists_env <= float(sphere_radius)]
+
+
 def compute_pb_outer_sphere_correction(
     pqr_atoms: Sequence[Sequence[float]] | str | Path,
     center: Sequence[float],
@@ -1466,6 +1591,7 @@ def compute_pb_outer_sphere_correction(
     env_net_charge: float = 0.0,
     env_charge_mode: Literal["none", "distributed"] = "none",
     env_distributed_pqr: Sequence[Sequence[float]] | np.ndarray | None = None,
+    filter_env_by_radius: bool = False,
     subtract_isotropic_born: bool = False,
     grid_dim: int = 97,
     box_scale: float = 5.0,
@@ -1484,7 +1610,10 @@ def compute_pb_outer_sphere_correction(
         within `interior_lipid_radius` of `interior_lipid_coords`).
 
     Supports BOTH:
-      - Direct decoupling (`coion_atom_index=None`): `dG_PB_outer = dG_elec(inf) - dG_elec(finite)`.
+      - Direct decoupling (`coion_atom_index=None`): `dG_PB_outer = dG_PB_state1 - dG_PB_state2`.
+        Supports both `env_charge_mode="none"` and `env_charge_mode="distributed"` (with
+        `env_distributed_pqr` adding interior `r <= R` protein/lipid partial charges identically
+        in both end-states, including when interior `Q_env == 0` net).
       - Co-ion residual dipole correction (`coion_atom_index` set): compares State 1 (ligand
         charged, co-ion neutral) vs State 2 (ligand neutral, co-ion charged), returning
         `dG_PB_state1`, `dG_PB_state2`, and `dG_PB_outer = dG_PB_state1 - dG_PB_state2`.
@@ -1503,7 +1632,7 @@ def compute_pb_outer_sphere_correction(
         raise ValueError(f"sphere_radius must be positive, got {sphere_radius}")
     if env_charge_mode not in {"none", "distributed"}:
         raise ValueError(f"Unsupported env_charge_mode={env_charge_mode!r}; expected 'none' or 'distributed'")
-    if coion_atom_index is not None and env_charge_mode == "distributed" and env_distributed_pqr is None:
+    if env_charge_mode == "distributed" and env_distributed_pqr is None:
         raise ValueError(
             "env_charge_mode='distributed' requires env_distributed_pqr (interior solute atom coordinates and "
             "partial charges); pass env_distributed_pqr or use env_charge_mode='none'."
@@ -1628,16 +1757,40 @@ def compute_pb_outer_sphere_correction(
 
         effective_env_q = float(env_net_charge)
         if coion_atom_index is None:
-            has_env_q = abs(effective_env_q) > 1e-6
-            env_row = np.array(
-                [[center_arr[0], center_arr[1], center_arr[2], effective_env_q, 2.0]],
-                dtype=float,
-            )
-            rec_s1 = np.vstack([records, env_row]) if has_env_q else records.copy()
-            q_s1 = float(rec_s1[:, 3].sum())
-            q_s2 = effective_env_q if has_env_q else 0.0
+            if env_charge_mode == "distributed":
+                assert env_distributed_pqr is not None
+                env_interior = _filter_interior_env_pqr(
+                    env_distributed_pqr, center_arr, sphere_radius, filter_by_radius=filter_env_by_radius
+                )
+                has_env_charges = len(env_interior) > 0 and bool(np.any(np.abs(env_interior[:, 3]) > 1e-12))
+                if has_env_charges:
+                    rec_s1 = np.vstack([records, env_interior])
+                    rec_s2_lig = records.copy()
+                    rec_s2_lig[:, 3] = 0.0
+                    rec_s2: np.ndarray | None = np.vstack([rec_s2_lig, env_interior])
+                    effective_env_q = float(env_interior[:, 3].sum())
+                else:
+                    rec_s1 = records.copy()
+                    rec_s2 = None
+                    effective_env_q = 0.0
+            else:
+                has_env_q = abs(effective_env_q) > 1e-6
+                if has_env_q:
+                    env_row = np.array(
+                        [[center_arr[0], center_arr[1], center_arr[2], effective_env_q, 2.0]],
+                        dtype=float,
+                    )
+                    rec_s1 = np.vstack([records, env_row])
+                    rec_s2 = rec_s1.copy()
+                    rec_s2[:-1, 3] = 0.0
+                else:
+                    rec_s1 = records.copy()
+                    rec_s2 = None
 
-            if bool(np.any(np.abs(rec_s1[:, 3]) > 1e-6)) or not has_env_q:
+            q_s1 = float(rec_s1[:, 3].sum())
+            q_s2 = float(rec_s2[:, 3].sum()) if rec_s2 is not None else 0.0
+
+            if bool(np.any(np.abs(rec_s1[:, 3]) > 1e-12)) or rec_s2 is None:
                 pqr_s1 = d / "state1.pqr"
                 _write_pqr(pqr_s1, rec_s1)
                 e_fin_1, e_inf_1 = _run_apbs_pair(
@@ -1647,9 +1800,7 @@ def compute_pb_outer_sphere_correction(
             else:
                 e_fin_1, e_inf_1, dg_pb_s1 = 0.0, 0.0, 0.0
 
-            if has_env_q:
-                rec_s2 = rec_s1.copy()
-                rec_s2[:-1, 3] = 0.0
+            if rec_s2 is not None:
                 pqr_s2 = d / "state2.pqr"
                 _write_pqr(pqr_s2, rec_s2)
                 e_fin_2, e_inf_2 = _run_apbs_pair(
@@ -1677,9 +1828,9 @@ def compute_pb_outer_sphere_correction(
             # in coion_residual mode. Default env_charge_mode="none" uses env_net_charge=0.0;
             # optional env_charge_mode="distributed" appends actual interior (r <= R) charges.
             if env_charge_mode == "distributed" and env_distributed_pqr is not None:
-                env_arr = _load_pqr_records(env_distributed_pqr)
-                dists_env = np.linalg.norm(env_arr[:, :3] - center_arr[None, :], axis=1)
-                env_interior = env_arr[dists_env <= float(sphere_radius)]
+                env_interior = _filter_interior_env_pqr(
+                    env_distributed_pqr, center_arr, sphere_radius, filter_by_radius=filter_env_by_radius
+                )
                 if len(env_interior) > 0:
                     rec_s1 = np.vstack([rec_s1_base, env_interior])
                     rec_s2 = np.vstack([rec_s2_base, env_interior])
@@ -2597,3 +2748,22 @@ def place_sphere_counterions(
             "neutralizing_ions": placed_ions,
         },
     }
+
+
+_NEUTRALIZE_REEXPORTS = {
+    "DEFAULT_PROTECT_RADIUS_A",
+    "NeutralizationResult",
+    "NeutralizeMode",
+    "VALID_NEUTRALIZE_MODES",
+    "compute_interior_env_charge",
+    "compute_shared_sphere_center",
+    "neutralize_sphere",
+}
+
+
+def __getattr__(name: str) -> Any:
+    if name in _NEUTRALIZE_REEXPORTS:
+        from . import neutralize as _neutralize
+
+        return getattr(_neutralize, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -388,9 +388,12 @@ def test_hrex_cli_wiring_run_script_fep_and_analysis_npz(tmp_path: Path):
     assert manifest["stages"]["complex/3.vdw"]["hrex"] is True
     assert manifest["stages"]["complex/2.elec"].get("hrex", False) is False
 
-    # complex/3.vdw FEP1.fep must use linear standard softcore compatible with hrex_driver
+    # complex/3.vdw FEP1.fep preserves nonlinear softcore for .fhe foreign-energy HREX
     fep_vdw = out_hrex / "complex" / "3.vdw" / "inputfiles" / "FEP1.fep"
-    assert hrex_driver.detect_nonlinear_fep(fep_vdw) is False
+    nl_sc, has_ls = hrex_driver.detect_fep_coupling(fep_vdw)
+    assert nl_sc is True
+    assert has_ls is False
+    assert hrex_driver.detect_nonlinear_fep(fep_vdw) is True
 
     # Run script syntax + exact hrex_driver CLI compatibility
     run_sh = out_hrex / "complex" / "3.vdw" / "runILF.sh"

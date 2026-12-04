@@ -757,6 +757,15 @@ def _compute_qabfe_review_and_steps(
     boresch_state: Optional[Mapping[str, Any]] = None,
     thermostat: Optional[str] = None,
     tau_t: Any = None,
+    membrane_preset: Optional[str] = None,
+    neutralize_sphere: Optional[str] = None,
+    coion_env_restraint_k: Any = None,
+    vdw_complex_ns: Any = None,
+    hrex_toggle: Any = None,
+    hrex_stages: Any = None,
+    gcmc_toggle: Any = None,
+    gcmc_radius: Any = None,
+    gcmc_ghost_waters: Any = None,
 ) -> Dict[str, Any]:
     lig_clean = str(ligand_path or "").strip()
     prot_clean = str(protein_pdb or "").strip()
@@ -793,6 +802,55 @@ def _compute_qabfe_review_and_steps(
             issues.append({"message": "Sphere center must be 3 numbers (X Y Z)", "target_id": "md3-qabfe-center"})
     if hmr_on and mass_val <= 0:
         issues.append({"message": "HMR mass must be positive when HMR is enabled", "target_id": "md3-qabfe-hmr-mass"})
+
+    coion_k_val: float = 0.0
+    if coion_env_restraint_k not in (None, ""):
+        try:
+            coion_k_val = float(coion_env_restraint_k)
+            if not math.isfinite(coion_k_val) or coion_k_val < 0.0:
+                raise ValueError("invalid")
+        except (TypeError, ValueError):
+            issues.append({"message": "Co-ion env restraint k must be >= 0", "target_id": "md3-qabfe-coion-env-restraint-k"})
+            coion_k_val = 0.0
+
+    vdw_ns_val: Optional[float] = None
+    if vdw_complex_ns not in (None, ""):
+        try:
+            vdw_ns_val = float(vdw_complex_ns)
+            if not math.isfinite(vdw_ns_val) or vdw_ns_val <= 0.0:
+                raise ValueError("invalid")
+        except (TypeError, ValueError):
+            issues.append({"message": "complex/3.vdw duration (ns) must be > 0", "target_id": "md3-qabfe-vdw-complex-ns"})
+            vdw_ns_val = None
+
+    hrex_on = toggle_is_on(hrex_toggle)
+    hrex_stage_list = (
+        [tok.strip() for tok in str(hrex_stages or "").replace(",", " ").split() if tok.strip()]
+        if hrex_stages
+        else []
+    )
+    if hrex_on and not hrex_stage_list:
+        hrex_stage_list = ["complex/3.vdw"]
+
+    gcmc_on = toggle_is_on(gcmc_toggle)
+    gcmc_rad_val: Optional[float] = None
+    if gcmc_radius not in (None, ""):
+        try:
+            gcmc_rad_val = float(gcmc_radius)
+            if not math.isfinite(gcmc_rad_val) or gcmc_rad_val <= 0.0:
+                raise ValueError("invalid")
+        except (TypeError, ValueError):
+            issues.append({"message": "GCMC radius must be > 0 A", "target_id": "md3-qabfe-gcmc-radius"})
+            gcmc_rad_val = None
+    gcmc_ghost_val: Optional[int] = None
+    if gcmc_ghost_waters not in (None, ""):
+        try:
+            gcmc_ghost_val = int(gcmc_ghost_waters)
+            if gcmc_ghost_val < 1:
+                raise ValueError("invalid")
+        except (TypeError, ValueError):
+            issues.append({"message": "GCMC ghost waters must be >= 1", "target_id": "md3-qabfe-gcmc-ghost-waters"})
+            gcmc_ghost_val = None
 
     cli_tokens = [
         "qabfe",
@@ -852,6 +910,26 @@ def _compute_qabfe_review_and_steps(
         cli_tokens.extend(["--prod-steps", str(int(prod_steps or 33333))])
     if scratch_dir and str(scratch_dir).strip():
         cli_tokens.extend(["--scratch-dir", str(scratch_dir).strip()])
+    mem_clean = str(membrane_preset or "off").strip().lower()
+    if mem_clean in ("auto", "on"):
+        cli_tokens.extend(["--membrane", mem_clean])
+    neut_clean = str(neutralize_sphere or "off").strip().lower()
+    if neut_clean and neut_clean != "off":
+        cli_tokens.extend(["--neutralize-sphere", neut_clean])
+    if coion_k_val > 0.0:
+        cli_tokens.extend(["--coion-env-restraint-k", f"{coion_k_val:g}"])
+    if vdw_ns_val is not None:
+        cli_tokens.extend(["--vdw-complex-ns", f"{vdw_ns_val:g}"])
+    if hrex_on:
+        cli_tokens.append("--hrex")
+        if hrex_stage_list:
+            cli_tokens.extend(["--hrex-stages", *hrex_stage_list])
+    if gcmc_on:
+        cli_tokens.append("--gcmc")
+        if gcmc_rad_val is not None:
+            cli_tokens.extend(["--gcmc-radius", f"{gcmc_rad_val:g}"])
+        if gcmc_ghost_val is not None:
+            cli_tokens.extend(["--gcmc-ghost-waters", str(gcmc_ghost_val)])
     if "dry_run" in flags:
         cli_tokens.append("--dry-run")
     if "skip_pb" in flags:
@@ -951,8 +1029,32 @@ def _build_qabfe_asrun(
     provenance: Mapping[str, Any],
 ) -> List[Any]:
     """Build Q-ABFE As-run read-only Setup strictly from provenance (§2.1–2.3)."""
-    fields = provenance.get("fields") or {}
+    fields = dict(provenance.get("fields") or {})
     meta = provenance.get("_meta") or {}
+    if project_dir:
+        qproj_path = Path(project_dir) / "qfep_project.json"
+        if qproj_path.is_file():
+            try:
+                qproj_raw = json.loads(qproj_path.read_text(encoding="utf-8", errors="ignore"))
+            except (OSError, ValueError, TypeError):
+                qproj_raw = {}
+            if isinstance(qproj_raw, Mapping):
+                sp = qproj_raw.get("setup_params") if isinstance(qproj_raw.get("setup_params"), Mapping) else {}
+                for pk in (
+                    "neutralize_sphere",
+                    "membrane_preset",
+                    "coion_env_restraint_k",
+                    "vdw_complex_ns",
+                    "hrex",
+                    "hrex_stages",
+                    "gcmc",
+                    "gcmc_radius_A",
+                    "gcmc_ghost_waters",
+                ):
+                    if pk not in fields:
+                        val = sp.get(pk) if pk in sp and sp.get(pk) not in (None, "") else qproj_raw.get(pk)
+                        if val not in (None, ""):
+                            fields[pk] = {"value": val, "source": "recorded", "origin": "qfep_project.json"}
     targets = list(meta.get("targets") or [])
 
     mode_v = (fields.get("mode") or {}).get("value")
@@ -1061,6 +1163,15 @@ def _build_qabfe_asrun(
                     build_provenance_row("Fast Nonbonded", fields.get("fast_nonbond"), hint_key="qabfe.setup.fast_nonbond"),
                     build_provenance_row("Compact Outputs", fields.get("compact_outputs"), hint_key="qabfe.setup.compact"),
                     build_provenance_row("Scratch Dir", fields.get("scratch_dir"), hint_key="qabfe.setup.scratch"),
+                    build_provenance_row("Membrane Preset", fields.get("membrane_preset")),
+                    build_provenance_row("Sphere Neutralization", fields.get("neutralize_sphere")),
+                    build_provenance_row("Co-ion Env Restraint k", fields.get("coion_env_restraint_k")),
+                    build_provenance_row("complex/3.vdw Length", fields.get("vdw_complex_ns"), unit="ns"),
+                    build_provenance_row("HREX", fields.get("hrex")),
+                    build_provenance_row("HREX Stages", fields.get("hrex_stages")),
+                    build_provenance_row("Active-Site GCMC", fields.get("gcmc")),
+                    build_provenance_row("GCMC Radius", fields.get("gcmc_radius_A"), unit="\u00c5"),
+                    build_provenance_row("GCMC Ghost Waters", fields.get("gcmc_ghost_waters")),
                 ],
             )
         ],
@@ -1169,6 +1280,26 @@ def _build_qabfe_setup_children(
     pf_out = str(copy_dir or "qabfe_run")
     pf_ctr_raw = _qabfe_prov_val(pf, "center", None)
     pf_ctr_str = " ".join(str(x) for x in pf_ctr_raw) if isinstance(pf_ctr_raw, (list, tuple)) else ""
+    pf_mem = str(_qabfe_prov_val(pf, "membrane_preset", "off") or "off")
+    if pf_mem not in ("auto", "on", "off"):
+        pf_mem = "off"
+    pf_neut = str(_qabfe_prov_val(pf, "neutralize_sphere", "off") or "off")
+    if pf_neut not in ("boundary_titrate", "counterions", "off"):
+        pf_neut = "off"
+    pf_coion_k = _qabfe_prov_val(pf, "coion_env_restraint_k", "")
+    if pf_coion_k in (0, 0.0):
+        pf_coion_k = ""
+    pf_vdw_ns = _qabfe_prov_val(pf, "vdw_complex_ns", "")
+    pf_hrex = bool(_qabfe_prov_val(pf, "hrex", False))
+    raw_pf_hrex_st = _qabfe_prov_val(pf, "hrex_stages", "")
+    pf_hrex_stages = (
+        " ".join(str(x) for x in raw_pf_hrex_st)
+        if isinstance(raw_pf_hrex_st, (list, tuple))
+        else str(raw_pf_hrex_st or "")
+    )
+    pf_gcmc = bool(_qabfe_prov_val(pf, "gcmc", False))
+    pf_gcmc_rad = _qabfe_prov_val(pf, "gcmc_radius_A", "")
+    pf_gcmc_ghost = _qabfe_prov_val(pf, "gcmc_ghost_waters", "")
 
     initial_review = _compute_qabfe_review_and_steps(
         ligand_path=pf_lig,
@@ -1200,6 +1331,17 @@ def _build_qabfe_setup_children(
         hmr_toggle=["on"] if pf_hmr_on else [],
         hmr_qatoms_toggle=["on"] if pf_hmr_q else [],
         boresch_state={},
+        thermostat=pf_thermostat,
+        tau_t=pf_tau_t,
+        membrane_preset=pf_mem,
+        neutralize_sphere=pf_neut,
+        coion_env_restraint_k=pf_coion_k,
+        vdw_complex_ns=pf_vdw_ns,
+        hrex_toggle=["on"] if pf_hrex else [],
+        hrex_stages=pf_hrex_stages,
+        gcmc_toggle=["on"] if pf_gcmc else [],
+        gcmc_radius=pf_gcmc_rad,
+        gcmc_ghost_waters=pf_gcmc_ghost,
     )
     sums = initial_review["step_summaries"]
 
@@ -1689,6 +1831,103 @@ def _build_qabfe_setup_children(
                 open_=False,
                 group_id="qabfe-advanced-group",
             ),
+            build_folded_group(
+                "Membrane, neutralization & enhanced sampling",
+                [
+                    html.Div(
+                        className="md3-form-grid",
+                        style={"gridTemplateColumns": "repeat(auto-fit, minmax(150px, 1fr))"},
+                        children=[
+                            _labeled_dropdown(
+                                html,
+                                dcc,
+                                "Membrane Preset",
+                                "md3-qabfe-membrane",
+                                [
+                                    {"label": "Off", "value": "off"},
+                                    {"label": "Auto (lipid detect)", "value": "auto"},
+                                    {"label": "On (28 \u00c5 / 7 \u00c5)", "value": "on"},
+                                ],
+                                value=pf_mem,
+                            ),
+                            _labeled_dropdown(
+                                html,
+                                dcc,
+                                "Sphere Neutralization",
+                                "md3-qabfe-neutralize-sphere",
+                                [
+                                    {"label": "off", "value": "off"},
+                                    {"label": "boundary_titrate", "value": "boundary_titrate"},
+                                    {"label": "counterions", "value": "counterions"},
+                                ],
+                                value=pf_neut,
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "Co-ion Env Restraint k",
+                                "md3-qabfe-coion-env-restraint-k",
+                                value=pf_coion_k,
+                                input_type="number",
+                                placeholder="0.0",
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "complex/3.vdw Length (ns)",
+                                "md3-qabfe-vdw-complex-ns",
+                                value=pf_vdw_ns,
+                                input_type="number",
+                                placeholder="auto (e.g. 0.5)",
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "HREX Stages",
+                                "md3-qabfe-hrex-stages",
+                                value=pf_hrex_stages,
+                                placeholder="complex/3.vdw",
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "GCMC Radius (\u00c5)",
+                                "md3-qabfe-gcmc-radius",
+                                value=pf_gcmc_rad,
+                                input_type="number",
+                                placeholder="6.0",
+                            ),
+                            _labeled_input(
+                                html,
+                                dcc,
+                                "GCMC Ghost Waters",
+                                "md3-qabfe-gcmc-ghost-waters",
+                                value=pf_gcmc_ghost,
+                                input_type="number",
+                                placeholder="64",
+                            ),
+                        ],
+                    ),
+                    html.Div(
+                        className="md3-sim-grid",
+                        style={"marginTop": "10px"},
+                        children=[
+                            build_setting_row(
+                                "Enable HREX",
+                                "Hamiltonian replica exchange on selected ABFE stages.",
+                                build_toggle_switch("md3-qabfe-hrex-toggle", value=pf_hrex),
+                            ),
+                            build_setting_row(
+                                "Active-Site GCMC",
+                                "Enable grand canonical Monte Carlo ghost-water insertion/deletion.",
+                                build_toggle_switch("md3-qabfe-gcmc-toggle", value=pf_gcmc),
+                            ),
+                        ],
+                    ),
+                ],
+                open_=False,
+                group_id="qabfe-sampling-group",
+            ),
         ],
         open_=False,
         summary_id="qabfe-step-sim-summary",
@@ -1836,25 +2075,26 @@ def _render_qabfe_diagnostic_tab(
     if tab == "cycle":
         wf_fig = build_cycle_waterfall_figure(data, theme=theme, show_title=False)
         cycle_rows = build_cycle_component_table(data)
-        grid_style = (
-            {"display": "flex", "flexDirection": "column", "gap": "14px"}
-            if in_drawer
-            else {"display": "grid", "gridTemplateColumns": "minmax(0, 54fr) minmax(0, 46fr)", "gap": "16px", "alignItems": "start"}
-        )
+        cycle_children = [
+            dcc.Graph(
+                id="md3-qabfe-waterfall-graph",
+                figure=wf_fig,
+                config=QFEP_GRAPH_CONFIG,
+                style={"height": "390px"},
+            ),
+            html.Div(
+                id="md3-qabfe-cycle-table",
+                children=_render_cycle_table(html, cycle_rows),
+            ),
+        ]
+        if in_drawer:
+            return html.Div(
+                style={"display": "flex", "flexDirection": "column", "gap": "14px"},
+                children=cycle_children,
+            )
         return html.Div(
-            style=grid_style,
-            children=[
-                dcc.Graph(
-                    id="md3-qabfe-waterfall-graph",
-                    figure=wf_fig,
-                    config=QFEP_GRAPH_CONFIG,
-                    style={"height": "390px"},
-                ),
-                html.Div(
-                    id="md3-qabfe-cycle-table",
-                    children=_render_cycle_table(html, cycle_rows),
-                ),
-            ],
+            className="md3-qabfe-cycle-grid",
+            children=cycle_children,
         )
 
     stage_opts, first_stage = _stage_options_for_run(data)
@@ -2604,6 +2844,15 @@ def register_qabfe_callbacks(
             State("md3-qabfe-batch-sdf", "value"),
             State("md3-qabfe-exp-key", "value"),
             State("md3-qabfe-batch-workers", "value"),
+            State("md3-qabfe-membrane", "value"),
+            State("md3-qabfe-neutralize-sphere", "value"),
+            State("md3-qabfe-coion-env-restraint-k", "value"),
+            State("md3-qabfe-vdw-complex-ns", "value"),
+            State("md3-qabfe-hrex-toggle", "value"),
+            State("md3-qabfe-hrex-stages", "value"),
+            State("md3-qabfe-gcmc-toggle", "value"),
+            State("md3-qabfe-gcmc-radius", "value"),
+            State("md3-qabfe-gcmc-ghost-waters", "value"),
         ],
     )
     def _export_setup(
@@ -2651,6 +2900,15 @@ def register_qabfe_callbacks(
         batch_sdf: Optional[str] = None,
         exp_key: Optional[str] = None,
         batch_workers: Optional[int] = None,
+        membrane_preset: Optional[str] = None,
+        neutralize_sphere: Optional[str] = None,
+        coion_env_restraint_k: Any = None,
+        vdw_complex_ns: Any = None,
+        hrex_toggle: Any = None,
+        hrex_stages: Any = None,
+        gcmc_toggle: Any = None,
+        gcmc_radius: Any = None,
+        gcmc_ghost_waters: Any = None,
     ):
         triggered = getattr(callback_context, "triggered", None) or []
         trig_id = triggered[0].get("prop_id", "").split(".", 1)[0] if triggered else ""
@@ -2722,6 +2980,15 @@ def register_qabfe_callbacks(
             "batch_sdf": batch_sdf or ligand_path,
             "exp_key": exp_key or "r_exp_dg",
             "workers": int(batch_workers or 4),
+            "membrane_preset": membrane_preset or "off",
+            "neutralize_sphere": neutralize_sphere or "off",
+            "coion_env_restraint_k": coion_env_restraint_k,
+            "vdw_complex_ns": vdw_complex_ns,
+            "hrex": toggle_is_on(hrex_toggle),
+            "hrex_stages": hrex_stages,
+            "gcmc": toggle_is_on(gcmc_toggle),
+            "gcmc_radius_A": gcmc_radius,
+            "gcmc_ghost_waters": gcmc_ghost_waters,
         }
         review_state = _compute_qabfe_review_and_steps(
             ligand_path=ligand_path,
@@ -2752,6 +3019,17 @@ def register_qabfe_callbacks(
             scratch_dir=scratch_dir,
             hmr_toggle=hmr_toggle,
             hmr_qatoms_toggle=hmr_qatoms_toggle,
+            thermostat=thermostat,
+            tau_t=tau_t,
+            membrane_preset=membrane_preset,
+            neutralize_sphere=neutralize_sphere,
+            coion_env_restraint_k=coion_env_restraint_k,
+            vdw_complex_ns=vdw_complex_ns,
+            hrex_toggle=hrex_toggle,
+            hrex_stages=hrex_stages,
+            gcmc_toggle=gcmc_toggle,
+            gcmc_radius=gcmc_radius,
+            gcmc_ghost_waters=gcmc_ghost_waters,
         )
         params["cli_command"] = review_state["cli_command"]
         if setup_mode == "batch":
@@ -3596,6 +3874,15 @@ def register_qabfe_callbacks(
             Input("md3-qabfe-boresch-store", "data"),
             Input("md3-qabfe-thermostat", "value"),
             Input("md3-qabfe-tau-t", "value"),
+            Input("md3-qabfe-membrane", "value"),
+            Input("md3-qabfe-neutralize-sphere", "value"),
+            Input("md3-qabfe-coion-env-restraint-k", "value"),
+            Input("md3-qabfe-vdw-complex-ns", "value"),
+            Input("md3-qabfe-hrex-toggle", "value"),
+            Input("md3-qabfe-hrex-stages", "value"),
+            Input("md3-qabfe-gcmc-toggle", "value"),
+            Input("md3-qabfe-gcmc-radius", "value"),
+            Input("md3-qabfe-gcmc-ghost-waters", "value"),
         ],
     )
     def _update_qabfe_review_and_steps(
@@ -3630,6 +3917,15 @@ def register_qabfe_callbacks(
         boresch_state,
         thermostat=None,
         tau_t=None,
+        membrane_preset=None,
+        neutralize_sphere=None,
+        coion_env_restraint_k=None,
+        vdw_complex_ns=None,
+        hrex_toggle=None,
+        hrex_stages=None,
+        gcmc_toggle=None,
+        gcmc_radius=None,
+        gcmc_ghost_waters=None,
     ):
         info = _compute_qabfe_review_and_steps(
             ligand_path=ligand_path,
@@ -3663,6 +3959,15 @@ def register_qabfe_callbacks(
             boresch_state=boresch_state,
             thermostat=thermostat,
             tau_t=tau_t,
+            membrane_preset=membrane_preset,
+            neutralize_sphere=neutralize_sphere,
+            coion_env_restraint_k=coion_env_restraint_k,
+            vdw_complex_ns=vdw_complex_ns,
+            hrex_toggle=hrex_toggle,
+            hrex_stages=hrex_stages,
+            gcmc_toggle=gcmc_toggle,
+            gcmc_radius=gcmc_radius,
+            gcmc_ghost_waters=gcmc_ghost_waters,
         )
         sums = info["step_summaries"]
         rows_el = [

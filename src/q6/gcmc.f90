@@ -17,7 +17,11 @@ module gcmc
   implicit none
   private
 
-  real(8), parameter :: GCMC_PI = 3.14159265358979323846_8
+  real(8), parameter :: GCMC_PI                    = 3.14159265358979323846_8
+  real(8), parameter :: GCMC_BOLTZ_F64             = 0.001986_8
+  real(8), parameter :: BULK_WATER_NUMBER_DENSITY  = 0.0333287_8
+  real(8), parameter :: TIP3P_CALIBRATED_MU_EX_300K= -5.85_8
+  real(8), parameter :: OPC3_CALIBRATED_MU_EX_300K = -7.08_8
   integer, parameter :: VDW_GEOMETRIC_LOCAL  = 1
   integer, parameter :: VDW_ARITHMETIC_LOCAL = 2
   integer, parameter :: SC_BEUTLER_LOCAL     = 1
@@ -28,6 +32,9 @@ module gcmc
   logical, public               :: gcmc_has_center = .false.
   real(8), public               :: gcmc_radius = 0.0_8
   real(8), public               :: gcmc_adams_b = 0.0_8
+  logical, public               :: gcmc_has_adams_b = .false.
+  logical, private              :: gcmc_adams_b_resolved = .false.
+  character(len=16), public     :: gcmc_water_model = 'TOPOLOGY'
   integer, public               :: gcmc_trials_per_cycle = 10
   integer, public               :: gcmc_cycle_interval = 100
   integer, public               :: gcmc_seed = 12345
@@ -60,6 +67,7 @@ module gcmc
   integer(int64), private       :: gcmc_rng(4) = (/ 1_int64, 2_int64, 3_int64, 4_int64 /)
 
   public :: parse_gcmc_section
+  public :: gcmc_calibrated_adams_b
   public :: gcmc_init
   public :: gcmc_shutdown
   public :: gcmc_atom_active
@@ -127,6 +135,27 @@ contains
   end function gcmc_randn
 
   !-----------------------------------------------------------------------------
+  ! Calibrated Adams B = mu_ex / (k_B * T) + ln(rho_0 * V) matching rustfep
+  !-----------------------------------------------------------------------------
+  real(8) function gcmc_calibrated_adams_b(model_name, temp_k, radius_a)
+    character(len=*), intent(in) :: model_name
+    real(8), intent(in) :: temp_k, radius_a
+    real(8) :: mu_ex, vol_a3, beta_f64
+
+    select case (trim(adjustl(model_name)))
+    case ('TIP3P', 'TIP3')
+      mu_ex = TIP3P_CALIBRATED_MU_EX_300K
+    case ('OPC3')
+      mu_ex = OPC3_CALIBRATED_MU_EX_300K
+    case default
+      mu_ex = 0.0_8
+    end select
+    vol_a3 = (4.0_8 / 3.0_8) * GCMC_PI * (radius_a ** 3)
+    beta_f64 = 1.0_8 / (GCMC_BOLTZ_F64 * temp_k)
+    gcmc_calibrated_adams_b = beta_f64 * mu_ex + log(BULK_WATER_NUMBER_DENSITY * vol_a3)
+  end function gcmc_calibrated_adams_b
+
+  !-----------------------------------------------------------------------------
   ! Parse optional [GCMC] section from qdyn input file
   !-----------------------------------------------------------------------------
   subroutine parse_gcmc_section(infilename, ok)
@@ -140,6 +169,9 @@ contains
     gcmc_center(:) = 0.0_8
     gcmc_radius = 0.0_8
     gcmc_adams_b = 0.0_8
+    gcmc_has_adams_b = .false.
+    gcmc_adams_b_resolved = .false.
+    gcmc_water_model = 'TOPOLOGY'
     gcmc_trials_per_cycle = 10
     gcmc_cycle_interval = 100
     gcmc_seed = 12345
@@ -179,30 +211,64 @@ contains
       ok = .false.
     end if
 
-    if (.not. prm_get_real8_by_key('adams_b', gcmc_adams_b, 0.0_8)) then
-      write(*,'(a)') '>>> ERROR: [GCMC] invalid adams_b.'
-      ok = .false.
+    if (prm_get_line_by_key('adams_b', line)) then
+      if (.not. prm_get_real8_by_key('adams_b', gcmc_adams_b)) then
+        write(*,'(a)') '>>> ERROR: [GCMC] invalid adams_b.'
+        ok = .false.
+      else
+        gcmc_has_adams_b = .true.
+        gcmc_adams_b_resolved = .true.
+      end if
     end if
 
-    if (.not. prm_get_integer_by_key('trials_per_cycle', gcmc_trials_per_cycle, 10)) then
-      write(*,'(a)') '>>> ERROR: [GCMC] invalid trials_per_cycle.'
-      ok = .false.
-    else if (gcmc_trials_per_cycle < 0) then
+    if (prm_get_line_by_key('trials_per_cycle', line)) then
+      if (.not. prm_get_integer_by_key('trials_per_cycle', gcmc_trials_per_cycle)) then
+        write(*,'(a)') '>>> ERROR: [GCMC] invalid trials_per_cycle.'
+        ok = .false.
+      end if
+    else if (prm_get_line_by_key('moves_per_step', line)) then
+      if (.not. prm_get_integer_by_key('moves_per_step', gcmc_trials_per_cycle)) then
+        write(*,'(a)') '>>> ERROR: [GCMC] invalid moves_per_step.'
+        ok = .false.
+      end if
+    else
+      gcmc_trials_per_cycle = 10
+    end if
+    if (gcmc_trials_per_cycle < 0) then
       write(*,'(a)') '>>> ERROR: [GCMC] trials_per_cycle must be >= 0.'
       ok = .false.
     end if
 
-    if (.not. prm_get_integer_by_key('cycle_interval', gcmc_cycle_interval, 100)) then
-      write(*,'(a)') '>>> ERROR: [GCMC] invalid cycle_interval.'
-      ok = .false.
-    else if (gcmc_cycle_interval < 1) then
+    if (prm_get_line_by_key('cycle_interval', line)) then
+      if (.not. prm_get_integer_by_key('cycle_interval', gcmc_cycle_interval)) then
+        write(*,'(a)') '>>> ERROR: [GCMC] invalid cycle_interval.'
+        ok = .false.
+      end if
+    else if (prm_get_line_by_key('trial_interval', line)) then
+      if (.not. prm_get_integer_by_key('trial_interval', gcmc_cycle_interval)) then
+        write(*,'(a)') '>>> ERROR: [GCMC] invalid trial_interval.'
+        ok = .false.
+      end if
+    else
+      gcmc_cycle_interval = 100
+    end if
+    if (gcmc_cycle_interval < 1) then
       write(*,'(a)') '>>> ERROR: [GCMC] cycle_interval must be >= 1.'
       ok = .false.
     end if
 
-    if (.not. prm_get_integer_by_key('gcmc_seed', gcmc_seed, 12345)) then
-      write(*,'(a)') '>>> ERROR: [GCMC] invalid gcmc_seed.'
-      ok = .false.
+    if (prm_get_line_by_key('gcmc_seed', line)) then
+      if (.not. prm_get_integer_by_key('gcmc_seed', gcmc_seed)) then
+        write(*,'(a)') '>>> ERROR: [GCMC] invalid gcmc_seed.'
+        ok = .false.
+      end if
+    else if (prm_get_line_by_key('seed', line)) then
+      if (.not. prm_get_integer_by_key('seed', gcmc_seed)) then
+        write(*,'(a)') '>>> ERROR: [GCMC] invalid seed.'
+        ok = .false.
+      end if
+    else
+      gcmc_seed = 12345
     end if
 
     if (.not. prm_get_integer_by_key('n_ghost', gcmc_n_ghost, 0)) then
@@ -213,16 +279,35 @@ contains
       ok = .false.
     end if
 
-    if (.not. prm_get_integer_by_key('n_init_active', gcmc_n_init_active, 0)) then
-      write(*,'(a)') '>>> ERROR: [GCMC] invalid n_init_active.'
-      ok = .false.
-    else if (gcmc_n_init_active < 0 .or. gcmc_n_init_active > gcmc_n_ghost) then
+    if (prm_get_line_by_key('n_init_active', line)) then
+      if (.not. prm_get_integer_by_key('n_init_active', gcmc_n_init_active)) then
+        write(*,'(a)') '>>> ERROR: [GCMC] invalid n_init_active.'
+        ok = .false.
+      end if
+    else if (prm_get_line_by_key('initial_active', line)) then
+      if (.not. prm_get_integer_by_key('initial_active', gcmc_n_init_active)) then
+        write(*,'(a)') '>>> ERROR: [GCMC] invalid initial_active.'
+        ok = .false.
+      end if
+    else
+      gcmc_n_init_active = 0
+    end if
+    if (gcmc_n_init_active < 0 .or. gcmc_n_init_active > gcmc_n_ghost) then
       write(*,'(a)') '>>> ERROR: [GCMC] n_init_active must be in [0, n_ghost].'
       ok = .false.
     end if
 
-    if (prm_get_string_by_key('water_model', wmodel, 'TOPOLOGY')) then
+    if (prm_get_string_by_key('water_model', wmodel)) then
       call upcase(wmodel)
+      select case (trim(adjustl(wmodel)))
+      case ('TIP3P', 'TIP3')
+        gcmc_water_model = 'TIP3P'
+      case ('OPC3')
+        gcmc_water_model = 'OPC3'
+      case default
+        write(*,'(a,a)') '>>> ERROR: [GCMC] unknown water_model (expected TIP3P or OPC3): ', trim(adjustl(wmodel))
+        ok = .false.
+      end select
     end if
 
     write(*,'(a)') 'GCMC                = on'
@@ -232,7 +317,16 @@ contains
       write(*,'(a)') 'GCMC sphere center  = default (solvent/box center)'
     end if
     write(*,'(a,f10.3)') 'GCMC radius (A)     =', gcmc_radius
-    write(*,'(a,f10.4)') 'GCMC Adams B        =', gcmc_adams_b
+    if (trim(gcmc_water_model) /= 'TOPOLOGY') then
+      write(*,'(a,a)')   'GCMC water model    = ', trim(gcmc_water_model)
+    end if
+    if (gcmc_has_adams_b) then
+      write(*,'(a,f10.4)') 'GCMC Adams B        =', gcmc_adams_b
+    else if (trim(gcmc_water_model) == 'TIP3P' .or. trim(gcmc_water_model) == 'OPC3') then
+      write(*,'(a,a,a)')   'GCMC Adams B        = auto (calibrated ', trim(gcmc_water_model), ' at runtime temperature)'
+    else
+      write(*,'(a,f10.4)') 'GCMC Adams B        =', gcmc_adams_b
+    end if
     write(*,'(a,i10)')   'GCMC trials/cycle   =', gcmc_trials_per_cycle
     write(*,'(a,i10)')   'GCMC cycle interval =', gcmc_cycle_interval
     write(*,'(a,i10)')   'GCMC seed           =', gcmc_seed
@@ -357,6 +451,7 @@ contains
     gcmc_h2_loc = (/ -0.5_8 * gcmc_d_hh, hy, 0.0_8 /)
 
     call gcmc_seed_rng(gcmc_seed)
+    gcmc_adams_b_resolved = gcmc_has_adams_b
     gcmc_ins_tries = 0
     gcmc_ins_acc   = 0
     gcmc_del_tries = 0
@@ -927,6 +1022,16 @@ contains
 
     any_accepted = .false.
     if (.not. gcmc_enabled) return
+
+    if (.not. gcmc_adams_b_resolved) then
+      if (.not. gcmc_has_adams_b .and. &
+          (trim(gcmc_water_model) == 'TIP3P' .or. trim(gcmc_water_model) == 'OPC3')) then
+        gcmc_adams_b = gcmc_calibrated_adams_b(gcmc_water_model, Temp0, gcmc_radius)
+        write(*,'(a,f10.4,a,a,a,f8.2,a)') 'GCMC resolved Adams B =', gcmc_adams_b, &
+          ' (water_model=', trim(gcmc_water_model), ', Temp0=', Temp0, ' K)'
+      end if
+      gcmc_adams_b_resolved = .true.
+    end if
 
     allocate(in_list(max(1, gcmc_n_ghost)), inact_list(max(1, gcmc_n_ghost)))
     rg2 = gcmc_radius * gcmc_radius

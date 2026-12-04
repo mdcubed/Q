@@ -35,6 +35,29 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+try:
+    import loguru as _loguru  # noqa: F401
+except ModuleNotFoundError:
+    import logging as _logging
+    import types as _types
+
+    class _LoguruShim:
+        def __init__(self) -> None:
+            self._log = _logging.getLogger("QligFEP")
+
+        def remove(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+        def add(self, *_args: object, **_kwargs: object) -> int:
+            return 0
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._log, name)
+
+    _stub = _types.ModuleType("loguru")
+    _stub.logger = _LoguruShim()  # type: ignore[attr-defined]
+    sys.modules["loguru"] = _stub
+
 from QligFEP.forcefields.protein_templates import (  # noqa: E402
     DEFAULT_NAGL_MODEL,
     DEFAULT_ROSEMARY_OFFXML,
@@ -60,6 +83,89 @@ DEFAULT_FLANKS_DIR = SRC_DIR / "QligFEP" / "INPUTS" / "tripeptide_templates"
 COULOMB_CONSTANT_OPENMM = 332.0637
 SCALE_14_OPENFF = 0.833333
 VDW_SCALE_14 = 0.5
+DEFAULT_IONS_OFFXML = "opc3-1.0.1.offxml"
+
+# Structural divalent ions extracted programmatically from OpenFF OPC3 ion OFFXML (FF-05).
+ROSEMARY_DIVALENT_IONS: tuple[tuple[str, str, str], ...] = (
+    ("Mg2+", "[Mg+2]", "MAG"),
+    ("Ca2+", "[Ca+2]", "CAL"),
+    ("Zn2+", "[Zn+2]", "ZIN"),
+)
+
+
+class ExtractedDivalentIon:
+    """Monatomic divalent ion parameters extracted from an OpenFF OPC3 OFFXML via Interchange."""
+
+    __slots__ = ("symbol", "smiles", "q_name", "charge", "mass", "rmin_half", "eps", "vdw_id", "source_offxml")
+
+    def __init__(
+        self,
+        *,
+        symbol: str,
+        smiles: str,
+        q_name: str,
+        charge: float,
+        mass: float,
+        rmin_half: float,
+        eps: float,
+        vdw_id: str,
+        source_offxml: str,
+    ) -> None:
+        self.symbol = symbol
+        self.smiles = smiles
+        self.q_name = q_name
+        self.charge = charge
+        self.mass = mass
+        self.rmin_half = rmin_half
+        self.eps = eps
+        self.vdw_id = vdw_id
+        self.source_offxml = source_offxml
+
+
+def extract_opc3_divalent_ions(
+    ion_offxml: str | Path = DEFAULT_IONS_OFFXML,
+) -> tuple[ExtractedDivalentIon, ...]:
+    """Extract structural divalent ions (``MAG``, ``CAL``, ``ZIN``) from ``opc3-1.0.1.offxml``."""
+    import openmm
+    from openff.interchange import Interchange
+    from openff.toolkit import ForceField, Molecule, Topology
+    from openff.units import unit
+
+    ion_offxml_path = resolve_offxml_path(str(ion_offxml))
+    ff = ForceField(str(ion_offxml_path))
+    sigma_to_rmin_half = (2.0 ** (1.0 / 6.0)) / 2.0
+    extracted: list[ExtractedDivalentIon] = []
+    for symbol, smiles, q_name in ROSEMARY_DIVALENT_IONS:
+        mol = Molecule.from_smiles(smiles)
+        ic = Interchange.from_smirnoff(ff, Topology.from_molecules([mol]))
+        elec = ic["Electrostatics"]
+        _, q_val = next(iter(elec.charges.items()))
+        charge = float(q_val.m_as(unit.elementary_charge))
+
+        vdw = ic["vdW"]
+        vdw_key, vdw_pot_key = next(iter(vdw.key_map.items()))
+        vdw_pot = vdw.potentials[vdw_pot_key]
+        sigma = float(vdw_pot.parameters["sigma"].m_as(unit.angstrom))
+        rmin_half = sigma * sigma_to_rmin_half
+        eps = float(vdw_pot.parameters["epsilon"].m_as(unit.kilocalorie_per_mole))
+
+        omm_sys = ic.to_openmm(combine_nonbonded_forces=False)
+        mass = float(omm_sys.getParticleMass(0).value_in_unit(openmm.unit.dalton))
+
+        extracted.append(
+            ExtractedDivalentIon(
+                symbol=symbol,
+                smiles=smiles,
+                q_name=q_name,
+                charge=charge,
+                mass=mass,
+                rmin_half=rmin_half,
+                eps=eps,
+                vdw_id=str(vdw_pot_key.id or vdw_key),
+                source_offxml=ion_offxml_path.name,
+            )
+        )
+    return tuple(extracted)
 
 # Standard AMBER cap-template remapping used by qresfep (matches registry.py qresfep_caps).
 QRESFEP_CAP_MAP: dict[str, tuple[str, dict[str, str]]] = {
@@ -210,12 +316,18 @@ def render_off300rc1_lib(
     opc3_lib_path: Path,
     offxml_name: str,
     offxml_sha256: str,
+    divalent_ions: Sequence[ExtractedDivalentIon] = (),
 ) -> str:
     """Render complete ``OFF300rc1.lib`` with protein residues, POPC, and OPC3 water/ions."""
     opc3_body, opc3_resnames = _parse_opc3_lib_residues(opc3_lib_path)
     overlap = set(templates.keys()) & opc3_resnames
     if overlap:
         raise RuntimeError(f"Residue name collision between templates and OPC3 fragments: {overlap}")
+    div_resnames = {ion.q_name for ion in divalent_ions}
+    if div_resnames & (set(templates.keys()) | opc3_resnames):
+        raise RuntimeError(
+            f"Divalent ion residue collision: {div_resnames & (set(templates.keys()) | opc3_resnames)}"
+        )
 
     header = provenance_header(
         "scripts/build_rosemary_library.py",
@@ -284,6 +396,15 @@ def render_off300rc1_lib(
         blocks.append(sep)
 
     blocks.append(opc3_body.lstrip("*- \n") if opc3_body.startswith("*---") else opc3_body)
+    for ion in divalent_ions:
+        blocks.append(sep)
+        blocks.append(
+            f"{{{ion.q_name}}}            !charge: {ion.charge:5.2f} || {ion.symbol} OPC3 divalent ion ({ion.source_offxml})\n"
+            "    [atoms]\n"
+            f"         1 {ion.q_name:<6s} {ion.q_name:<8s} {ion.charge:10.6f}\n"
+            "    [charge_groups]\n"
+            f"        {ion.q_name}\n"
+        )
     return "".join(blocks)
 
 
@@ -292,6 +413,7 @@ def render_off300rc1_prm(
     opc3_prm_path: Path,
     offxml_name: str,
     offxml_sha256: str,
+    divalent_ions: Sequence[ExtractedDivalentIon] = (),
 ) -> str:
     """Render complete ``OFF300rc1.prm`` with Rosemary parameters, OPC3 fragments, and ligand markers."""
     opc3_secs = _parse_opc3_prm_sections(opc3_prm_path)
@@ -299,6 +421,11 @@ def render_off300rc1_prm(
     rosemary_type_names = {at.name for at in typed_lib.atom_types}
     if opc3_type_names & rosemary_type_names:
         raise RuntimeError(f"Atom type collision with OPC3: {opc3_type_names & rosemary_type_names}")
+    div_type_names = {ion.q_name for ion in divalent_ions}
+    if div_type_names & (opc3_type_names | rosemary_type_names):
+        raise RuntimeError(
+            f"Divalent ion type collision: {div_type_names & (opc3_type_names | rosemary_type_names)}"
+        )
 
     header = provenance_header(
         "scripts/build_rosemary_library.py",
@@ -328,6 +455,11 @@ def render_off300rc1_prm(
             f"{at.rmin_half:>12.6f}{eps14_s:>15s}{at.mass:>11.6f} ! {at.element} {at.vdw_smirks_id}"
         )
     lines.extend(opc3_secs["atom_types"])
+    for ion in divalent_ions:
+        lines.append(
+            f"{ion.q_name:<10s} {ion.rmin_half:11.6f} {0.0:10.1f} {ion.eps:12.8f} "
+            f"{ion.rmin_half:10.6f} {ion.eps / 2.0:12.9f} {ion.mass:10.6f} ! {ion.symbol} {ion.vdw_id}"
+        )
     lines.extend(["! Ligand vdW parameters", "! End ligand vdW parameters", ""])
 
     lines.extend(["[bonds]", "* i            j            k_b        r_0"])
@@ -407,6 +539,7 @@ def verify_tripeptide_flanks_match(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offxml", default=DEFAULT_ROSEMARY_OFFXML, help="Source OFFXML filename or path")
+    parser.add_argument("--ions-offxml", default=DEFAULT_IONS_OFFXML, help="Source OPC3 ion OFFXML for divalent ions")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="Output directory")
     parser.add_argument("--fragments-dir", type=Path, default=DEFAULT_FRAGMENTS_DIR, help="OPC3 fragments dir")
     parser.add_argument("--check", action="store_true", help="Verify existing OFF300rc1.{lib,prm} match build")
@@ -426,8 +559,22 @@ def main(argv: list[str] | None = None) -> int:
 
     opc3_lib_path = args.fragments_dir / "opc3.lib"
     opc3_prm_path = args.fragments_dir / "opc3.prm"
-    lib_text = render_off300rc1_lib(templates, typed_lib, opc3_lib_path, offxml_path.name, offxml_sha256)
-    prm_text = render_off300rc1_prm(typed_lib, opc3_prm_path, offxml_path.name, offxml_sha256)
+    divalent_ions = extract_opc3_divalent_ions(args.ions_offxml)
+    lib_text = render_off300rc1_lib(
+        templates,
+        typed_lib,
+        opc3_lib_path,
+        offxml_path.name,
+        offxml_sha256,
+        divalent_ions=divalent_ions,
+    )
+    prm_text = render_off300rc1_prm(
+        typed_lib,
+        opc3_prm_path,
+        offxml_path.name,
+        offxml_sha256,
+        divalent_ions=divalent_ions,
+    )
 
     lib_path = args.out_dir / "OFF300rc1.lib"
     prm_path = args.out_dir / "OFF300rc1.prm"

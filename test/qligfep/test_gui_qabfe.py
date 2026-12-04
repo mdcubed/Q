@@ -819,3 +819,236 @@ class TestMD3ComplianceAndDashSmoke:
         assert review_state["cli_command"].startswith("qabfe ")
         assert len(review_state["issues"]) >= 2
         assert review_state["issues"][0]["target_id"] == "md3-qabfe-ligand-path"
+
+    @pytest.mark.skipif(not has_dash(), reason="Dash not installed in base Python environment")
+    def test_wp5_qabfe_gui_physics_controls_cli_and_provenance(self, tmp_path: Path):
+        import shlex
+
+        layout = qabfe_tab.build_qabfe_tab(theme="light", mode="setup")
+        ids = self._collect_ids(layout)
+        for expected_id in (
+            "md3-qabfe-membrane",
+            "md3-qabfe-neutralize-sphere",
+            "md3-qabfe-coion-env-restraint-k",
+            "md3-qabfe-vdw-complex-ns",
+            "md3-qabfe-hrex-toggle",
+            "md3-qabfe-hrex-stages",
+            "md3-qabfe-gcmc-toggle",
+            "md3-qabfe-gcmc-radius",
+            "md3-qabfe-gcmc-ghost-waters",
+        ):
+            assert expected_id in ids, f"Missing WP-5 Q-ABFE Setup ID: {expected_id}"
+
+        lig = tmp_path / "lig.pdb"
+        prot = tmp_path / "prot.pdb"
+        lig.write_text("HETATM    1  C1  LIG L   1       0.000   0.000   0.000  1.00  0.00           C\n", encoding="utf-8")
+        prot.write_text("ATOM      1  CA  ALA A   1       5.000   0.000   0.000  1.00  0.00           C\n", encoding="utf-8")
+
+        review = qabfe_tab._compute_qabfe_review_and_steps(
+            ligand_path=str(lig),
+            protein_pdb=str(prot),
+            out_dir=str(tmp_path / "out"),
+            lig_resname="LIG",
+            center_str="",
+            sphere_radius=28.0,
+            mode_val="abfe",
+            protocol_val="eq",
+            charge_mode="auto",
+            softcore="beutler",
+            ff_val="AMBER14sb",
+            timestep="2fs",
+            hmr_mass="",
+            fast_nonbond_toggle=[],
+            nb_precision="double",
+            cluster_val="ILF_SERIAL",
+            replicates=3,
+            temperature=298.15,
+            n_restr="",
+            n_elec="",
+            n_vdw="",
+            prod_steps=50000,
+            n_switches=100,
+            switch_steps=250000,
+            setup_flags=[],
+            scratch_dir="",
+            hmr_toggle=[],
+            hmr_qatoms_toggle=[],
+            boresch_state={},
+            membrane_preset="on",
+            neutralize_sphere="counterions",
+            coion_env_restraint_k=2.5,
+            vdw_complex_ns=0.75,
+            hrex_toggle=["on"],
+            hrex_stages="complex/3.vdw complex/2.elec",
+            gcmc_toggle=["on"],
+            gcmc_radius=8.5,
+            gcmc_ghost_waters=32,
+        )
+        assert review["issues"] == []
+        toks = shlex.split(review["cli_command"])
+        for flag in (
+            "--membrane",
+            "--neutralize-sphere",
+            "--coion-env-restraint-k",
+            "--vdw-complex-ns",
+            "--hrex",
+            "--hrex-stages",
+            "--gcmc",
+            "--gcmc-radius",
+            "--gcmc-ghost-waters",
+        ):
+            assert flag in toks, f"Expected {flag} in exported CLI: {review['cli_command']}"
+
+        from QligFEP.CLI import qabfe_cli
+
+        parser = qabfe_cli.build_setup_parser()
+        opt_strings = {opt for act in parser._actions for opt in act.option_strings}
+        non_gcmc_review = qabfe_tab._compute_qabfe_review_and_steps(
+            ligand_path=str(lig),
+            protein_pdb=str(prot),
+            out_dir=str(tmp_path / "out2"),
+            lig_resname="LIG",
+            center_str="",
+            sphere_radius=28.0,
+            mode_val="abfe",
+            protocol_val="eq",
+            charge_mode="auto",
+            softcore="beutler",
+            ff_val="AMBER14sb",
+            timestep="2fs",
+            hmr_mass="",
+            fast_nonbond_toggle=[],
+            nb_precision="double",
+            cluster_val="ILF_SERIAL",
+            replicates=3,
+            temperature=298.15,
+            n_restr="",
+            n_elec="",
+            n_vdw="",
+            prod_steps=50000,
+            n_switches=100,
+            switch_steps=250000,
+            setup_flags=[],
+            scratch_dir="",
+            hmr_toggle=[],
+            hmr_qatoms_toggle=[],
+            boresch_state={},
+            membrane_preset="on",
+            neutralize_sphere="counterions",
+            coion_env_restraint_k=2.5,
+            vdw_complex_ns=0.75,
+            hrex_toggle=["on"],
+            hrex_stages="complex/3.vdw",
+        )
+        parsed = parser.parse_args(shlex.split(non_gcmc_review["cli_command"])[1:])
+        assert parsed.membrane == "on"
+        assert parsed.neutralize_sphere == "counterions"
+        assert parsed.coion_env_restraint_k == pytest.approx(2.5)
+        assert parsed.vdw_complex_ns == pytest.approx(0.75)
+        assert parsed.hrex is True
+        assert parsed.hrex_stages == ["complex/3.vdw"]
+        if "--gcmc" in opt_strings:
+            parsed_all = parser.parse_args(toks[1:])
+            assert parsed_all.gcmc is True
+
+        cfg, extra = svc.build_qabfe_config(
+            {
+                "ligand_path": str(lig),
+                "protein_pdb": str(prot),
+                "out_dir": str(tmp_path / "cfg_out"),
+                "membrane_preset": "on",
+                "neutralize_sphere": "counterions",
+                "coion_env_restraint_k": 2.5,
+                "vdw_complex_ns": 0.75,
+                "hrex": True,
+                "hrex_stages": "complex/3.vdw,complex/2.elec",
+                "gcmc": True,
+                "gcmc_radius_A": 8.5,
+                "gcmc_ghost_waters": 32,
+            }
+        )
+        assert cfg.membrane_preset == "on"
+        assert cfg.neutralize_sphere == "counterions"
+        assert cfg.coion_env_restraint_k == pytest.approx(2.5)
+        assert cfg.vdw_complex_ns == pytest.approx(0.75)
+        assert cfg.hrex_stages == ("complex/3.vdw", "complex/2.elec")
+        assert getattr(cfg, "gcmc", extra["gcmc"]) is True
+        assert getattr(cfg, "gcmc_radius_A", extra["gcmc_radius_A"]) == pytest.approx(8.5)
+        assert getattr(cfg, "gcmc_ghost_waters", extra["gcmc_ghost_waters"]) == 32
+
+        asrun_dir = tmp_path / "asrun_proj"
+        asrun_dir.mkdir()
+        (asrun_dir / "qfep_project.json").write_text(
+            json.dumps(
+                {
+                    "workflow": "qabfe",
+                    "setup_params": {
+                        "membrane_preset": "on",
+                        "neutralize_sphere": "counterions",
+                        "coion_env_restraint_k": 2.5,
+                        "vdw_complex_ns": 0.75,
+                        "hrex": True,
+                        "hrex_stages": ["complex/3.vdw"],
+                        "gcmc": True,
+                        "gcmc_radius_A": 8.5,
+                        "gcmc_ghost_waters": 32,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        from dash import dcc, html
+
+        asrun_ui = qabfe_tab._build_qabfe_asrun(
+            html,
+            dcc,
+            theme="light",
+            project_dir=str(asrun_dir),
+            provenance={"fields": {}, "_meta": {}},
+        )
+        rendered_txt = repr(asrun_ui)
+        for label in (
+            "Membrane Preset",
+            "Sphere Neutralization",
+            "Co-ion Env Restraint k",
+            "complex/3.vdw Length",
+            "HREX",
+            "HREX Stages",
+            "Active-Site GCMC",
+            "GCMC Radius",
+            "GCMC Ghost Waters",
+        ):
+            assert label in rendered_txt
+
+    @pytest.mark.skipif(not has_dash(), reason="Dash not installed in base Python environment")
+    def test_wp5_cytoscape_notify_guard_and_narrow_results_overflow(self):
+        from dash import dcc, html
+        from QligFEP.gui import app as gui_app
+        from QligFEP.gui.components import graph_view
+
+        html_doc = gui_app._build_index_string("/*base*/", "data:image/svg+xml,", "Q")
+        assert "_patchCytoscapeLifecycle" in html_doc
+        assert "origEndBatch" in html_doc
+        assert "origResize" in html_doc
+        assert "origLayout" in html_doc
+        assert ".md3-qabfe-cycle-grid" in html_doc
+        assert "@media (max-width: 1099px)" in html_doc
+
+        payload = {
+            "nodes": [{"id": "A"}, {"id": "B"}],
+            "edges": [{"id": "A~B", "from": "A", "to": "B", "ddg_bar": 0.5}],
+        }
+        comp = graph_view.build_perturbation_graph_component(payload, layout_name="cose", mode="analyze")
+        if graph_view.cyto is not None:
+            cyto_el = comp.children[1]
+            assert cyto_el.layout.get("animate") is False
+
+        cycle_div = qabfe_tab._render_qabfe_diagnostic_tab(
+            html,
+            dcc,
+            "cycle",
+            {"protocol": "eq", "mode": "abfe", "stages": {"water/1.elec": {"ddg_mbar": -1.0}}, "dg_total_kcal": -1.0},
+            theme="light",
+            in_drawer=False,
+        )
+        assert cycle_div.className == "md3-qabfe-cycle-grid"

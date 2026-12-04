@@ -435,8 +435,6 @@ def test_run_hrex_standard_softcore_runs_without_warning(tmp_path: Path, caplog,
 @pytest.mark.parametrize(
     ("label", "fep_body", "extra_inp_section"),
     [
-        ("beutler", "[FEP]\nstates 2\nsoftcore_method beutler\n\n[softcore]\n1 1 0\n", ""),
-        ("gapsys", "[FEP]\nstates 2\nsoftcore_method GAPSYS\n\n[softcore]\n1 1 0\n", ""),
         ("fep_lambda_scaling", "[FEP]\nstates 2\n\n[lambda_scaling]\nscaling_parameter 0.0\n", ""),
         (
             "inp_lambda_scaling",
@@ -470,7 +468,7 @@ def test_run_hrex_rejects_nonlinear_softcore_and_lambda_scaling(
         render_md_input(p, "0.000", "1.000", None, "b.re") + extra_inp_section,
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="nonlinear|lambda_scaling"):
+    with pytest.raises(ValueError, match="lambda_scaling"):
         run_hrex(
             HREXConfig(
                 workdir=wdir,
@@ -482,6 +480,74 @@ def test_run_hrex_rejects_nonlinear_softcore_and_lambda_scaling(
                 measure_overhead=False,
             )
         )
+
+
+@pytest.mark.parametrize("method", ["beutler", "gapsys"])
+def test_run_hrex_accepts_nonlinear_softcore_with_fhe(tmp_path: Path, monkeypatch, method: str):
+    import QligFEP.pipeline.hrex_driver as hd
+
+    wdir = tmp_path / f"nl_{method}"
+    wdir.mkdir()
+    (wdir / "FEP1.fep").write_text(
+        f"[FEP]\nstates 2\nsoftcore_method {method}\n\n[atoms]\n1 1\n\n[softcore]\n1 1 0\n",
+        encoding="utf-8",
+    )
+    (wdir / "dualtop.top").write_text("mock-top\n", encoding="utf-8")
+    p = MDParameters(
+        steps=20,
+        stepsize=2.0,
+        temperature=300.0,
+        bath_coupling=100.0,
+        thermostat="csvr",
+        topology="dualtop.top",
+        fep_file="FEP1.fep",
+        interval_energy=10,
+        energy_final=True,
+    )
+    (wdir / "md_1000_0000.inp").write_text(render_md_input(p, "1.000", "0.000", None, "a.re"), encoding="utf-8")
+    (wdir / "md_0000_1000.inp").write_text(render_md_input(p, "0.000", "1.000", None, "b.re"), encoding="utf-8")
+
+    def _fake_qdyn(qdyn_parts, inp_name, cwd, log_path):
+        txt = (cwd / inp_name).read_text(encoding="utf-8")
+        lams = hd.extract_lambdas_from_inp(cwd / inp_name)
+        flams = hd.extract_foreign_lambdas_from_inp(txt)
+        stem = Path(inp_name).stem
+        _write_mock_en(cwd / f"{stem}.en", list(lams), [[-10.0, -11.0], [-10.1, -11.1]])
+        rows = [
+            [0.0 if abs(t - float(lams[1])) < 1e-6 else -0.15 for t in flams],
+            [0.0 if abs(t - float(lams[1])) < 1e-6 else -0.15 for t in flams],
+        ]
+        fhe_lines = [
+            "# Q_FOREIGN_WORKS_V2",
+            "# units kcal/mol",
+            f"# method {method}",
+            f"# target_state2_weights {' '.join(f'{t:.16e}' for t in flams)}",
+            "# columns frame source_lambda1 source_lambda2 W...",
+        ]
+        for fidx, row in enumerate(rows, start=1):
+            fhe_lines.append(
+                f"{fidx:10d} {float(lams[0]):.16e} {float(lams[1]):.16e} "
+                + " ".join(f"{v:.16e}" for v in row)
+            )
+        (cwd / f"{stem}.en.fhe").write_text("\n".join(fhe_lines) + "\n", encoding="utf-8")
+        (cwd / f"{stem}.re").write_bytes(b"MOCK_RESTART")
+        log_path.write_text("terminated normally\n", encoding="utf-8")
+
+    monkeypatch.setattr(hd, "_run_qdyn", _fake_qdyn)
+    res = run_hrex(
+        HREXConfig(
+            workdir=wdir,
+            qdyn_cmd="mock_qdyn",
+            n_segments=2,
+            segment_steps=20,
+            energy_interval=10,
+            temperature=300.0,
+            measure_overhead=False,
+            max_workers=1,
+        )
+    )
+    assert res.nonlinear_fhe is True
+    assert len(res.fhe_files) == 2
 
 
 def test_run_hrex_sh_syntax_and_placeholders():

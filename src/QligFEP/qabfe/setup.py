@@ -8,7 +8,7 @@ import os
 import shutil
 import stat
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -23,6 +23,7 @@ from ..pdb_utils import pdb_parse_in, pdb_parse_out
 from ..settings.settings import CLUSTER_DICT, format_slurm_time_block, resolve_io_options
 from ..templates.md_template import (
     derive_window_seed,
+    format_gcmc_section,
     format_lincs_and_verlet_lines,
     validate_lincs_and_verlet,
 )
@@ -285,6 +286,126 @@ def render_scratch_sync() -> list[str]:
 VALID_HREX_STAGES: frozenset[str] = frozenset(
     {"complex/1.restr", "complex/2.elec", "complex/3.vdw", "water/1.elec", "water/2.vdw"}
 )
+VALID_GCMC_STAGES: frozenset[str] = VALID_HREX_STAGES
+
+
+def normalize_gcmc_stages(raw_stages: Any, *, gcmc_enabled: bool = True) -> tuple[str, ...]:
+    """Validate and normalize stage selectors for GCMC solvent sampling."""
+    if raw_stages is None:
+        return ("complex/3.vdw",) if gcmc_enabled else ()
+    if isinstance(raw_stages, str):
+        tokens = [s.strip() for s in raw_stages.split(",") if s.strip()]
+    else:
+        tokens = []
+        for item in raw_stages:
+            for tok in str(item).split(","):
+                tok_s = tok.strip()
+                if tok_s:
+                    tokens.append(tok_s)
+    if not tokens and gcmc_enabled:
+        tokens = ["complex/3.vdw"]
+    bad = [s for s in tokens if s not in VALID_GCMC_STAGES]
+    if bad:
+        raise ValueError(
+            f"Unsupported gcmc_stages {bad!r}; expected subset of {sorted(VALID_GCMC_STAGES)}"
+        )
+    return tuple(dict.fromkeys(tokens))
+
+
+def resolve_gcmc_water_model(forcefield: str, water_model_name: str | None = None) -> str:
+    """Resolve canonical Q6/RustFEP ``[GCMC] water_model`` token (``TIP3P`` or ``OPC3``)."""
+    tok = str(water_model_name or forcefield or "").strip().upper()
+    if "OPC" in tok:
+        return "OPC3"
+    return "TIP3P"
+
+
+def pad_ghost_waters_pdb(
+    pdb_in: Path,
+    pdb_out: Path,
+    *,
+    n_ghost: int,
+    center: Sequence[float],
+    sphere_radius: float,
+    water_resname: str = "HOH",
+    spacing_A: float = 3.5,
+) -> int:
+    """Append ``n_ghost`` rigid 3-site reservoir waters at the tail of ``pdb_in``.
+
+    Reservoir waters are placed on a 3D lattice outside ``sphere_radius`` so ``qprep``
+    marks them ``excluded`` during non-GCMC stages and equilibration, while
+    ``q6`` ``gcmc_init`` automatically promotes the trailing ``n_ghost`` waters to
+    the inactive ghost pool whenever ``[GCMC]`` is active.
+    """
+    n_add = int(n_ghost)
+    if n_add < 0:
+        raise ValueError(f"n_ghost must be >= 0, got {n_ghost}")
+    raw_lines = pdb_in.read_text(encoding="utf-8").splitlines()
+    atom_lines = [ln for ln in raw_lines if ln.startswith(("ATOM  ", "HETATM"))]
+    max_serial = 0
+    max_resseq = 0
+    for ln in atom_lines:
+        try:
+            max_serial = max(max_serial, int(ln[6:11].strip()))
+        except ValueError:
+            pass
+        try:
+            max_resseq = max(max_resseq, int(ln[22:26].strip()))
+        except ValueError:
+            pass
+
+    out_lines = list(atom_lines)
+    if n_add > 0:
+        cx, cy, cz = (float(center[0]), float(center[1]), float(center[2]))
+        # Place reservoir lattice outside the simulation sphere so non-GCMC runs freeze them
+        x0 = cx + float(sphere_radius) + 8.0
+        n_side = max(1, int(math.ceil(n_add ** (1.0 / 3.0))))
+        y0 = cy - 0.5 * (n_side - 1) * float(spacing_A)
+        z0 = cz - 0.5 * (n_side - 1) * float(spacing_A)
+        d_oh = 0.9572
+        half_ang = math.radians(104.52 * 0.5)
+        hx = d_oh * math.sin(half_ang)
+        hy = d_oh * math.cos(half_ang)
+        res_tok = f"{water_resname:<4s}"[:4]
+
+        serial = max_serial
+        resseq = max_resseq
+        for idx in range(n_add):
+            ix = idx // (n_side * n_side)
+            rem = idx % (n_side * n_side)
+            iy = rem // n_side
+            iz = rem % n_side
+            ox = x0 + ix * float(spacing_A)
+            oy = y0 + iy * float(spacing_A)
+            oz = z0 + iz * float(spacing_A)
+            resseq += 1
+            for aname, elem, dx, dy, dz in (
+                ("O", " O", 0.0, 0.0, 0.0),
+                ("H1", " H", hx, hy, 0.0),
+                ("H2", " H", -hx, hy, 0.0),
+            ):
+                serial += 1
+                rec = [
+                    "ATOM  ",
+                    serial,
+                    aname,
+                    " ",
+                    res_tok.strip(),
+                    " ",
+                    resseq,
+                    " ",
+                    ox + dx,
+                    oy + dy,
+                    oz + dz,
+                    1.0,
+                    0.0,
+                    elem,
+                    "  ",
+                ]
+                out_lines.append(pdb_parse_out(rec))
+
+    pdb_out.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    return n_add
 
 
 @dataclass
@@ -317,6 +438,14 @@ class QABFEConfig:
     hrex_stages: tuple[str, ...] = ()
     hrex_swap_ps: float = 2.5
     hrex_workers: int | None = None
+    gcmc: bool = False
+    gcmc_stages: tuple[str, ...] | list[str] = ("complex/3.vdw",)
+    gcmc_radius_A: float = 6.0
+    gcmc_ghost_waters: int = 64
+    gcmc_interval: int = 100
+    gcmc_trials: int = 10
+    gcmc_adams_b: float | None = None
+    gcmc_center: tuple[float, float, float] | None = None
 
     cluster: str = "ILF"
     q_bin: Path | None = None
@@ -427,6 +556,29 @@ class QABFEConfig:
             self.hrex_workers = int(self.hrex_workers)
             if self.hrex_workers < 1:
                 raise ValueError(f"hrex_workers must be >= 1, got {self.hrex_workers!r}")
+
+        self.gcmc = bool(self.gcmc)
+        self.gcmc_stages = normalize_gcmc_stages(self.gcmc_stages, gcmc_enabled=self.gcmc)
+        self.gcmc_radius_A = float(self.gcmc_radius_A)
+        if not np.isfinite(self.gcmc_radius_A) or self.gcmc_radius_A <= 0.0:
+            raise ValueError(f"gcmc_radius_A must be > 0, got {self.gcmc_radius_A!r}")
+        self.gcmc_ghost_waters = int(self.gcmc_ghost_waters)
+        if self.gcmc_ghost_waters < 1:
+            raise ValueError(f"gcmc_ghost_waters must be >= 1, got {self.gcmc_ghost_waters!r}")
+        self.gcmc_interval = int(self.gcmc_interval)
+        if self.gcmc_interval < 1:
+            raise ValueError(f"gcmc_interval must be >= 1, got {self.gcmc_interval!r}")
+        self.gcmc_trials = int(self.gcmc_trials)
+        if self.gcmc_trials < 0:
+            raise ValueError(f"gcmc_trials must be >= 0, got {self.gcmc_trials!r}")
+        if self.gcmc_adams_b is not None:
+            self.gcmc_adams_b = float(self.gcmc_adams_b)
+            if not np.isfinite(self.gcmc_adams_b):
+                raise ValueError(f"gcmc_adams_b must be finite, got {self.gcmc_adams_b!r}")
+        if self.gcmc_center is not None:
+            if len(self.gcmc_center) != 3:
+                raise ValueError(f"gcmc_center must have 3 coordinates, got {self.gcmc_center!r}")
+            self.gcmc_center = tuple(float(v) for v in self.gcmc_center)
 
         if self.born_dielectric is None:
             self.born_dielectric = resolve_born_dielectric(self.forcefield)
@@ -678,7 +830,7 @@ class QABFESetup:
         cwt_info: dict[str, Any] | None = None,
         linear_hrex: bool = False,
     ) -> None:
-        eff_softcore = "standard" if (stage_kind == "vdw" and linear_hrex) else self.cfg.softcore_method
+        eff_softcore = self.cfg.softcore_method
         lines = [
             f"! QABFE stage={stage_kind} softcore={eff_softcore}",
             "[FEP]",
@@ -687,14 +839,7 @@ class QABFESetup:
         ]
         if stage_kind == "vdw":
             lines.append("softcore_use_max_potential off")
-            if linear_hrex:
-                logger.info(
-                    f"Using linear-lambda standard softcore in {out_path} for HREX compatibility "
-                    f"(overriding nonlinear softcore_method={self.cfg.softcore_method!r})."
-                )
-                lines.append("softcore_method standard")
-            else:
-                lines.append(f"softcore_method {self.cfg.softcore_method}")
+            lines.append(f"softcore_method {self.cfg.softcore_method}")
         else:
             lines.append("softcore_use_max_potential off")
         lines.append("")
@@ -820,6 +965,7 @@ class QABFESetup:
         verlet_skin: float | None = None,
         polarization_adaptation: bool | None = None,
         polarization_window_steps: int | None = None,
+        gcmc_section: str | None = None,
     ) -> str:
         constrain_h = "on" if self.cfg.timestep != "1fs" and not is_eq1 else "off"
         if is_eq1:
@@ -867,6 +1013,7 @@ class QABFESetup:
             "\n[foreign_lambdas]\n" + "\n".join(foreign_lambdas) + "\n" if foreign_lambdas else ""
         )
         boresch_sec = f"\n[boresch_restraints]\n{boresch_line}\n" if boresch_line else ""
+        gcmc_sec = f"\n{gcmc_section.rstrip()}\n" if gcmc_section else ""
         emit_born_eps = (
             self.ff_spec.ligand_offxml is not None
             or abs(float(self.cfg.born_dielectric) - BORN_DIELECTRIC_DEFAULT) > 1e-6
@@ -950,7 +1097,7 @@ class QABFESetup:
             f"{foreign_sec}\n"
             f"[sequence_restraints]\n"
             f"{seq_restraints}\n"
-            f"{boresch_sec}"
+            f"{boresch_sec}{gcmc_sec}"
         )
 
     def _write_stage_files(
@@ -976,9 +1123,12 @@ class QABFESetup:
         prev_final_re: str | None = None,
         prod_steps_override: int | None = None,
         extra_seq_restraints: list[tuple[int, float]] | None = None,
+        pad_gcmc_ghost_waters: int = 0,
+        gcmc_center: Sequence[float] | None = None,
     ) -> dict[str, Any]:
         stage_key = f"{leg_name}/{stage_dir.name}"
         is_hrex = stage_key in self.cfg.hrex_stages
+        is_gcmc = bool(self.cfg.gcmc and stage_key in self.cfg.gcmc_stages)
         resolved_extra_seq = list(extra_seq_restraints) if extra_seq_restraints else []
         inputdir = stage_dir / "inputfiles"
         inputdir.mkdir(parents=True, exist_ok=True)
@@ -1036,6 +1186,60 @@ class QABFESetup:
             qprep_exe = Path(bins["QPREP"])
             if not qprep_exe.exists():
                 raise FileNotFoundError(f"qprep binary not found: {qprep_exe}")
+            if int(pad_gcmc_ghost_waters) > 0:
+                pass1_lines = [
+                    f"rl {self.ff_lib}",
+                    *([f"rl cwt.lib"] if cwt_info is not None else []),
+                    f"rl {self.cfg.ligand_lib.name}",
+                    "rprm abfe_merged.prm",
+                    "rp system_abfe.pdb",
+                    "set solvent_pack 2.3",
+                    f"set solute_density {solute_density:.5f}",
+                    f"boundary 1 {center[0]:.3f} {center[1]:.3f} {center[2]:.3f} {self.cfg.sphere_radius:.1f}",
+                    f"solvate {center[0]:.3f} {center[1]:.3f} {center[2]:.3f} {self.cfg.sphere_radius:.1f} {solvate_cmd}",
+                ]
+                if cysbonds:
+                    pass1_lines.append(cysbonds.rstrip())
+                pass1_lines.extend(["maketop ABFE_p", "wp _solvated_base.pdb y", "q"])
+                (inputdir / "_qprep_pass1.inp").write_text("\n".join(pass1_lines) + "\n")
+                with (inputdir / "_qprep_pass1.inp").open() as fin, (inputdir / "_qprep_pass1.out").open("w") as fout:
+                    proc1 = subprocess.run(
+                        [str(qprep_exe)], stdin=fin, stdout=fout, stderr=subprocess.STDOUT, cwd=str(inputdir)
+                    )
+                if proc1.returncode != 0 or not (inputdir / "_solvated_base.pdb").exists():
+                    raise RuntimeError(
+                        f"qprep pass 1 failed while building GCMC reservoir in {inputdir} (rc={proc1.returncode})"
+                    )
+                pad_ghost_waters_pdb(
+                    inputdir / "_solvated_base.pdb",
+                    inputdir / "system_abfe.pdb",
+                    n_ghost=int(pad_gcmc_ghost_waters),
+                    center=center,
+                    sphere_radius=self.cfg.sphere_radius,
+                )
+                pass2_lines = [
+                    f"rl {self.ff_lib}",
+                    *([f"rl cwt.lib"] if cwt_info is not None else []),
+                    f"rl {self.cfg.ligand_lib.name}",
+                    "rprm abfe_merged.prm",
+                    "rp system_abfe.pdb",
+                    f"boundary 1 {center[0]:.3f} {center[1]:.3f} {center[2]:.3f} {self.cfg.sphere_radius:.1f}",
+                ]
+                if cysbonds:
+                    pass2_lines.append(cysbonds.rstrip())
+                pass2_lines.extend(
+                    [
+                        "maketop ABFE_p",
+                        "writetop dualtop.top",
+                        "wp top_p.pdb y",
+                        "rt dualtop.top",
+                        "mask none",
+                        "mask not excluded",
+                        "wp complexnotexcluded.pdb y",
+                        "q",
+                    ]
+                )
+                (inputdir / "qprep.inp").write_text("\n".join(pass2_lines) + "\n")
             with (inputdir / "qprep.inp").open() as fin, (inputdir / "qprep.out").open("w") as fout:
                 proc = subprocess.run([str(qprep_exe)], stdin=fin, stdout=fout, stderr=subprocess.STDOUT, cwd=str(inputdir))
             if proc.returncode != 0:
@@ -1228,6 +1432,24 @@ class QABFESetup:
             stage_prod_steps = (
                 int(prod_steps_override) if prod_steps_override is not None else int(self.cfg.prod_steps)
             )
+            gcmc_sec_txt: str | None = None
+            if is_gcmc:
+                eff_gcmc_center = (
+                    self.cfg.gcmc_center
+                    if self.cfg.gcmc_center is not None
+                    else (gcmc_center if gcmc_center is not None else center)
+                )
+                gcmc_sec_txt = format_gcmc_section(
+                    center=eff_gcmc_center,
+                    radius_A=self.cfg.gcmc_radius_A,
+                    water_model=resolve_gcmc_water_model(self.cfg.forcefield, self.ff_spec.water_model),
+                    adams_b=self.cfg.gcmc_adams_b,
+                    cycle_interval=self.cfg.gcmc_interval,
+                    trials_per_cycle=self.cfg.gcmc_trials,
+                    n_ghost=self.cfg.gcmc_ghost_waters,
+                    n_init_active=0,
+                    gcmc_seed=derive_window_seed(1, idx_w + 1, self.cfg.random_seed),
+                )
             inp_txt = self._render_inp(
                 steps=stage_prod_steps,
                 stepsize=stepsize,
@@ -1247,6 +1469,7 @@ class QABFESetup:
                 random_seed=win_seed,
                 lincs_tol=prod_lincs_tol,
                 verlet_skin=prod_verlet_skin,
+                gcmc_section=gcmc_sec_txt,
             )
             (inputdir / f"{stem}.inp").write_text(inp_txt)
             md_files.append(stem)
@@ -1279,6 +1502,9 @@ class QABFESetup:
         }
         if is_hrex:
             stage_res["hrex"] = True
+        if is_gcmc:
+            stage_res["gcmc"] = True
+            stage_res["gcmc_ghost_waters"] = int(self.cfg.gcmc_ghost_waters)
         return stage_res
 
     def _write_run_script(
@@ -1421,7 +1647,7 @@ class QABFESetup:
                     '    if [ "${ARCHIVE_LOGS:-0}" -eq 1 ]; then',
                     '        tar -czf "logs_rep${run_num}.tar.gz" eq*.log hrex_win_*/seg_*.log 2>/dev/null || true',
                     "    fi",
-                    "    rm -rf -- hrex_win_*/seg_*.dcd hrex_win_*/seg_*.en hrex_win_*/seg_*.inp hrex_win_*/seg_*.log 2>/dev/null || true",
+                    "    rm -rf -- hrex_win_*/seg_*.dcd hrex_win_*/seg_*.en hrex_win_*/seg_*.en.fhe hrex_win_*/seg_*.inp hrex_win_*/seg_*.log 2>/dev/null || true",
                     "    for gf in *.dcd *.en *.top *.inp *.fep; do",
                     '        if [ -e "$gf" ]; then rm -f -- "$gf"; fi',
                     "    done",
@@ -1596,6 +1822,23 @@ class QABFESetup:
             manifest["hrex_swap_ps"] = float(self.cfg.hrex_swap_ps)
             if self.cfg.hrex_workers is not None:
                 manifest["hrex_workers"] = int(self.cfg.hrex_workers)
+        if self.cfg.gcmc:
+            eff_gcmc_center = (
+                list(self.cfg.gcmc_center) if self.cfg.gcmc_center is not None else center.tolist()
+            )
+            manifest["gcmc"] = True
+            manifest["gcmc_stages"] = list(self.cfg.gcmc_stages)
+            manifest["gcmc_center"] = [float(v) for v in eff_gcmc_center]
+            manifest["gcmc_radius_A"] = float(self.cfg.gcmc_radius_A)
+            manifest["gcmc_water_model"] = resolve_gcmc_water_model(
+                self.cfg.forcefield, self.ff_spec.water_model
+            )
+            manifest["gcmc_ghost_waters"] = int(self.cfg.gcmc_ghost_waters)
+            manifest["gcmc_interval"] = int(self.cfg.gcmc_interval)
+            manifest["gcmc_trials"] = int(self.cfg.gcmc_trials)
+            manifest["gcmc_adams_b"] = (
+                float(self.cfg.gcmc_adams_b) if self.cfg.gcmc_adams_b is not None else None
+            )
 
         # Build water leg PDB (ligand + optional coion water at matched r_ion)
         water_leg_dir = out_dir / "water"
@@ -2001,6 +2244,11 @@ class QABFESetup:
                 else None
             )
             solute_density = 0.045 if membrane_slab is not None else 0.05794
+            leg_pad_complex = (
+                int(self.cfg.gcmc_ghost_waters)
+                if (self.cfg.gcmc and any(s.startswith("complex/") for s in self.cfg.gcmc_stages))
+                else 0
+            )
 
             s_restr = self._write_stage_files(
                 complex_dir / "1.restr",
@@ -2021,6 +2269,8 @@ class QABFESetup:
                 cysbonds=cysbond_str,
                 water_pdb_src=water_pdb_for_stages,
                 extra_seq_restraints=extra_seq_restraints,
+                pad_gcmc_ghost_waters=leg_pad_complex,
+                gcmc_center=center,
             )
             s_celec = self._write_stage_files(
                 complex_dir / "2.elec",
@@ -2043,6 +2293,8 @@ class QABFESetup:
                 prev_stage_dir=complex_dir / "1.restr",
                 prev_final_re=s_restr["final_re"],
                 extra_seq_restraints=extra_seq_restraints,
+                pad_gcmc_ghost_waters=leg_pad_complex,
+                gcmc_center=center,
             )
             s_cvdw = self._write_stage_files(
                 complex_dir / "3.vdw",
@@ -2066,6 +2318,8 @@ class QABFESetup:
                 prev_final_re=s_celec["final_re"],
                 prod_steps_override=vdw_complex_steps,
                 extra_seq_restraints=extra_seq_restraints,
+                pad_gcmc_ghost_waters=leg_pad_complex,
+                gcmc_center=center,
             )
             manifest["stages"]["complex/1.restr"] = s_restr
             manifest["stages"]["complex/2.elec"] = s_celec
@@ -2116,6 +2370,11 @@ class QABFESetup:
 
         water_merged_pdb.write_text("\n".join(water_lines) + "\n")
 
+        leg_pad_water = (
+            int(self.cfg.gcmc_ghost_waters)
+            if (self.cfg.gcmc and any(s.startswith("water/") for s in self.cfg.gcmc_stages))
+            else 0
+        )
         s_welec = self._write_stage_files(
             water_leg_dir / "1.elec",
             stage_kind="elec",
@@ -2132,6 +2391,8 @@ class QABFESetup:
             cwt_serials=water_cwt_serials,
             cwt_info=cwt_info,
             boresch_params=None,
+            pad_gcmc_ghost_waters=leg_pad_water,
+            gcmc_center=center,
         )
         s_wvdw = self._write_stage_files(
             water_leg_dir / "2.vdw",
@@ -2151,6 +2412,8 @@ class QABFESetup:
             boresch_params=None,
             prev_stage_dir=water_leg_dir / "1.elec",
             prev_final_re=s_welec["final_re"],
+            pad_gcmc_ghost_waters=leg_pad_water,
+            gcmc_center=center,
         )
         manifest["stages"]["water/1.elec"] = s_welec
         manifest["stages"]["water/2.vdw"] = s_wvdw
@@ -2242,6 +2505,17 @@ class QABFESetup:
                     manifest["dg_charge_water_kcal"] = pb_wat["dg_pb_outer_kcal"]
                     if self.cfg.mode == "abfe":
                         prot_heavy, lipid_hydro, _ = extract_protein_and_lipid_coords(self.cfg.protein_pdb)
+                        env_dist_pqr = (
+                            extract_interior_solute_pqr(
+                                complex_qprep_out.parent / "dualtop.top",
+                                complex_qprep_out.parent / "top_p.pdb",
+                                center=center,
+                                sphere_radius=apbs_r_complex,
+                                exclude_resnames=(self.cfg.lig_resname, "LID", "CWT"),
+                            )
+                            if self.cfg.env_charge_mode == "distributed"
+                            else None
+                        )
                         pb_cpx = compute_pb_outer_sphere_correction(
                             pqr_rows,
                             center=center,
@@ -2251,8 +2525,9 @@ class QABFESetup:
                             membrane_slab=membrane_slab,
                             exterior_protein_coords=prot_heavy,
                             interior_lipid_coords=lipid_hydro,
-                            env_net_charge=complex_env_charge,
+                            env_net_charge=0.0 if self.cfg.env_charge_mode == "distributed" else complex_env_charge,
                             env_charge_mode=self.cfg.env_charge_mode,
+                            env_distributed_pqr=env_dist_pqr,
                             subtract_isotropic_born=True,
                             temperature=self.cfg.temperature,
                             apbs_bin=self.cfg.apbs_bin,
@@ -2370,6 +2645,18 @@ class QABFESetup:
             if k == "hrex_swap_ps" and not self.cfg.hrex_stages and v == 2.5:
                 continue
             if k == "hrex_workers" and not self.cfg.hrex_stages and v is None:
+                continue
+            if k == "gcmc" and not v:
+                continue
+            if not self.cfg.gcmc and k in {
+                "gcmc_stages",
+                "gcmc_radius_A",
+                "gcmc_ghost_waters",
+                "gcmc_interval",
+                "gcmc_trials",
+                "gcmc_adams_b",
+                "gcmc_center",
+            }:
                 continue
             cfg_dict[k] = str(v) if isinstance(v, Path) else v
         manifest["config"] = cfg_dict

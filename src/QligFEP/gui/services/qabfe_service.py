@@ -421,6 +421,70 @@ def _resolve_ligand_sources(
     return lig_sdf, resolved_pdb, resolved_lib, resolved_prm
 
 
+def _normalize_hrex_stages(raw: Any, *, enabled: bool) -> Tuple[str, ...]:
+    """Parse stage key list/CSV into a deduplicated tuple when HREX is enabled."""
+    if not raw:
+        return ("complex/3.vdw",) if enabled else ()
+    if isinstance(raw, str):
+        items = [tok.strip() for tok in raw.replace(",", " ").split() if tok.strip()]
+    elif isinstance(raw, (list, tuple, set)):
+        items = [tok.strip() for item in raw for tok in str(item).replace(",", " ").split() if tok.strip()]
+    else:
+        items = []
+    if not items and enabled:
+        return ("complex/3.vdw",)
+    return tuple(dict.fromkeys(items))
+
+
+def _resolve_optional_physics_params(params: Mapping[str, Any]) -> Dict[str, Any]:
+    """Normalize WP-3/WP-4/WP-5 membrane, neutralization, HREX, and GCMC options."""
+    raw_mem = params.get("membrane_preset") if params.get("membrane_preset") not in (None, "") else params.get("membrane")
+    if isinstance(raw_mem, bool):
+        membrane_preset = "on" if raw_mem else "off"
+    elif raw_mem in (None, ""):
+        membrane_preset = "off"
+    else:
+        mem_s = str(raw_mem).strip().lower()
+        if mem_s in ("on", "true", "1", "yes"):
+            membrane_preset = "on"
+        elif mem_s in ("off", "false", "0", "no"):
+            membrane_preset = "off"
+        elif mem_s == "auto":
+            membrane_preset = "auto"
+        else:
+            raise ValueError(f"Unsupported membrane_preset {raw_mem!r}; expected auto, on, or off")
+
+    coion_k_raw = params.get("coion_env_restraint_k")
+    coion_k = float(coion_k_raw) if coion_k_raw not in (None, "") else 0.0
+    vdw_ns_raw = params.get("vdw_complex_ns")
+    vdw_complex_ns = float(vdw_ns_raw) if vdw_ns_raw not in (None, "") else None
+    hrex = bool(params.get("hrex", False))
+    hrex_stages = _normalize_hrex_stages(params.get("hrex_stages"), enabled=hrex)
+    if hrex_stages and not params.get("hrex") and params.get("hrex") is not False:
+        hrex = True
+
+    gcmc = bool(params.get("gcmc", False))
+    gcmc_rad_raw = params.get("gcmc_radius_A") if params.get("gcmc_radius_A") not in (None, "") else params.get("gcmc_radius")
+    gcmc_radius_A = float(gcmc_rad_raw) if gcmc_rad_raw not in (None, "") else (6.0 if gcmc else None)
+    gcmc_ghost_raw = params.get("gcmc_ghost_waters")
+    gcmc_ghost_waters = int(gcmc_ghost_raw) if gcmc_ghost_raw not in (None, "") else (64 if gcmc else None)
+
+    neut_raw = params.get("neutralize_sphere")
+    neutralize_sphere = str(neut_raw).strip().lower() if neut_raw not in (None, "") else None
+
+    return {
+        "membrane_preset": membrane_preset,
+        "coion_env_restraint_k": coion_k,
+        "vdw_complex_ns": vdw_complex_ns,
+        "hrex": hrex,
+        "hrex_stages": hrex_stages,
+        "gcmc": gcmc,
+        "gcmc_radius_A": gcmc_radius_A,
+        "gcmc_ghost_waters": gcmc_ghost_waters,
+        "neutralize_sphere": neutralize_sphere,
+    }
+
+
 def build_qabfe_config(
     params: Mapping[str, Any],
     *,
@@ -497,6 +561,9 @@ def build_qabfe_config(
         else None
     )
 
+    raw_radius = params.get("sphere_radius")
+    phys = _resolve_optional_physics_params(params)
+
     common: Dict[str, Any] = {
         "ligand_sdf": lig_sdf,
         "ligand_pdb": lig_pdb,
@@ -510,7 +577,7 @@ def build_qabfe_config(
         "forcefield": str(params.get("forcefield") or QABFE_FORCE_FIELD),
         "charge_mode": str(params.get("charge_mode") or "auto"),
         "softcore_method": str(params.get("softcore_method") or "beutler"),
-        "sphere_radius": float(params.get("sphere_radius", 25.0) or 25.0),
+        "sphere_radius": float(raw_radius) if raw_radius not in (None, "") else (None if protocol == "eq" else 25.0),
         "center": center,
         "cluster": cluster_name,
         "q_bin": Path(q_bin_raw) if q_bin_raw else None,
@@ -546,6 +613,8 @@ def build_qabfe_config(
             common["compact_outputs"] = compact_outputs
         if "scratch_dir" in neq_fields:
             common["scratch_dir"] = scratch_dir
+        if common.get("sphere_radius") is None:
+            common["sphere_radius"] = 25.0
         cfg: Any = QNEQABFEConfig(**common)
         if params.get("eq_prod_steps") not in (None, ""):
             cfg.eq_prod_steps = int(params["eq_prod_steps"])
@@ -555,6 +624,22 @@ def build_qabfe_config(
             common["compact_outputs"] = compact_outputs
         if "scratch_dir" in eq_fields:
             common["scratch_dir"] = scratch_dir
+        if "neutralize_sphere" in eq_fields and phys["neutralize_sphere"] is not None:
+            common["neutralize_sphere"] = phys["neutralize_sphere"]
+        if "membrane_preset" in eq_fields:
+            common["membrane_preset"] = phys["membrane_preset"]
+        if "coion_env_restraint_k" in eq_fields:
+            common["coion_env_restraint_k"] = phys["coion_env_restraint_k"]
+        if "vdw_complex_ns" in eq_fields and phys["vdw_complex_ns"] is not None:
+            common["vdw_complex_ns"] = phys["vdw_complex_ns"]
+        if "hrex_stages" in eq_fields and (phys["hrex"] or phys["hrex_stages"]):
+            common["hrex_stages"] = phys["hrex_stages"]
+        if "gcmc" in eq_fields:
+            common["gcmc"] = phys["gcmc"]
+        if "gcmc_radius_A" in eq_fields and phys["gcmc_radius_A"] is not None:
+            common["gcmc_radius_A"] = phys["gcmc_radius_A"]
+        if "gcmc_ghost_waters" in eq_fields and phys["gcmc_ghost_waters"] is not None:
+            common["gcmc_ghost_waters"] = phys["gcmc_ghost_waters"]
         cfg = QABFEConfig(**common)
         if params.get("prod_steps") not in (None, ""):
             cfg.prod_steps = int(params["prod_steps"])
@@ -588,6 +673,15 @@ def build_qabfe_config(
         "nb_precision": cfg.nb_precision,
         "compact_outputs": getattr(cfg, "compact_outputs", compact_outputs),
         "scratch_dir": getattr(cfg, "scratch_dir", scratch_dir),
+        "neutralize_sphere": getattr(cfg, "neutralize_sphere", phys["neutralize_sphere"] or "off"),
+        "membrane_preset": getattr(cfg, "membrane_preset", phys["membrane_preset"]),
+        "coion_env_restraint_k": getattr(cfg, "coion_env_restraint_k", phys["coion_env_restraint_k"]),
+        "vdw_complex_ns": getattr(cfg, "vdw_complex_ns", phys["vdw_complex_ns"]),
+        "hrex": bool(getattr(cfg, "hrex_stages", phys["hrex_stages"])),
+        "hrex_stages": list(getattr(cfg, "hrex_stages", phys["hrex_stages"]) or ()),
+        "gcmc": getattr(cfg, "gcmc", phys["gcmc"]),
+        "gcmc_radius_A": getattr(cfg, "gcmc_radius_A", phys["gcmc_radius_A"]),
+        "gcmc_ghost_waters": getattr(cfg, "gcmc_ghost_waters", phys["gcmc_ghost_waters"]),
         "scheduler_resources": resources,
     }
     return cfg, extra
@@ -837,6 +931,15 @@ def export_qabfe_cluster_bundle(
         "switch_steps": getattr(cfg, "switch_steps", None),
         "compact_outputs": extra.get("compact_outputs"),
         "scratch_dir": extra.get("scratch_dir"),
+        "neutralize_sphere": extra.get("neutralize_sphere"),
+        "membrane_preset": extra.get("membrane_preset"),
+        "coion_env_restraint_k": extra.get("coion_env_restraint_k"),
+        "vdw_complex_ns": extra.get("vdw_complex_ns"),
+        "hrex": extra.get("hrex"),
+        "hrex_stages": extra.get("hrex_stages"),
+        "gcmc": extra.get("gcmc"),
+        "gcmc_radius_A": extra.get("gcmc_radius_A"),
+        "gcmc_ghost_waters": extra.get("gcmc_ghost_waters"),
         "scheduler_resources": dict(resources),
     }
     project_manifest_path = save_project_manifest(
@@ -858,6 +961,15 @@ def export_qabfe_cluster_bundle(
             "interval_non_bond": cfg.interval_non_bond,
             "compact_outputs": extra.get("compact_outputs"),
             "scratch_dir": extra.get("scratch_dir"),
+            "neutralize_sphere": extra.get("neutralize_sphere"),
+            "membrane_preset": extra.get("membrane_preset"),
+            "coion_env_restraint_k": extra.get("coion_env_restraint_k"),
+            "vdw_complex_ns": extra.get("vdw_complex_ns"),
+            "hrex": extra.get("hrex"),
+            "hrex_stages": extra.get("hrex_stages"),
+            "gcmc": extra.get("gcmc"),
+            "gcmc_radius_A": extra.get("gcmc_radius_A"),
+            "gcmc_ghost_waters": extra.get("gcmc_ghost_waters"),
             "cli_command": params.get("cli_command"),
             "setup_params": qabfe_setup_params,
             "scheduler_resources": dict(resources),
@@ -2936,6 +3048,7 @@ def export_qabfe_batch_bundle(
 
     from .run_config import render_submit_wrapper, scheduler_resources
 
+    phys = _resolve_optional_physics_params(params)
     resources = scheduler_resources(cluster)
 
     cli_tokens = [
@@ -2977,6 +3090,24 @@ def export_qabfe_batch_bundle(
         cli_tokens += ["--thermostat", str(thermostat)]
     if tau_t not in (None, ""):
         cli_tokens += ["--tau-t", f"{float(tau_t):g}"]
+    if phys["neutralize_sphere"]:
+        cli_tokens += ["--neutralize-sphere", phys["neutralize_sphere"]]
+    if phys["membrane_preset"] != "off":
+        cli_tokens += ["--membrane", phys["membrane_preset"]]
+    if phys["coion_env_restraint_k"] > 0.0:
+        cli_tokens += ["--coion-env-restraint-k", f"{phys['coion_env_restraint_k']:g}"]
+    if phys["vdw_complex_ns"] is not None:
+        cli_tokens += ["--vdw-complex-ns", f"{phys['vdw_complex_ns']:g}"]
+    if phys["hrex"]:
+        cli_tokens.append("--hrex")
+        if phys["hrex_stages"]:
+            cli_tokens += ["--hrex-stages", *phys["hrex_stages"]]
+    if phys["gcmc"]:
+        cli_tokens.append("--gcmc")
+        if phys["gcmc_radius_A"] is not None:
+            cli_tokens += ["--gcmc-radius", f"{phys['gcmc_radius_A']:g}"]
+        if phys["gcmc_ghost_waters"] is not None:
+            cli_tokens += ["--gcmc-ghost-waters", str(phys["gcmc_ghost_waters"])]
     if dry_run:
         cli_tokens.append("--dry-run")
 
@@ -3014,6 +3145,14 @@ def export_qabfe_batch_bundle(
                 "hmr_mass": hmr_mass,
                 "thermostat": thermostat,
                 "tau_t": float(tau_t) if tau_t not in (None, "") else None,
+                "neutralize_sphere": phys["neutralize_sphere"],
+                "membrane_preset": phys["membrane_preset"],
+                "coion_env_restraint_k": phys["coion_env_restraint_k"] if phys["coion_env_restraint_k"] > 0.0 else None,
+                "vdw_complex_ns": phys["vdw_complex_ns"],
+                "hrex_stages": phys["hrex_stages"] if phys["hrex"] else None,
+                "gcmc": phys["gcmc"] if phys["gcmc"] else None,
+                "gcmc_radius_A": phys["gcmc_radius_A"],
+                "gcmc_ghost_waters": phys["gcmc_ghost_waters"],
                 "dry_run": dry_run,
             }
             filtered = {k: v for k, v in candidate_kwargs.items() if k in sig.parameters and v is not None}
