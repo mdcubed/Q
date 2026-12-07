@@ -206,11 +206,11 @@ def test_q6_fast_nonbond_keeps_simd_wording_and_optional_default(tmp_path: Path)
 
     fast_nb_row = next(row for row in qligfep_tab.SIM_TOGGLES if row[0] == "qlig-fast-nonbond")
     assert "SIMD" in fast_nb_row[1]
-    assert "ignored by rustfep" not in fast_nb_row[2].lower()
+    assert "ignored" not in fast_nb_row[2].lower()
     assert "legacy" not in fast_nb_row[1].lower()
     assert fast_nb_row[3] is True
     for k in ("qlig.setup.fast_nonbond", "qres.setup.fast_nonbond", "qabfe.setup.fast_nonbond"):
-        assert "ignored by rustfep" not in HINTS[k].lower()
+        assert "ignored" not in HINTS[k].lower()
 
     net = {"nodes": [{"name": "A"}, {"name": "B"}], "edges": [{"from": "A", "to": "B"}]}
     plan_default = qligfep_service.build_qligfep_setup_plan(tmp_path / "p_default", net, cluster="ILF_SERIAL")

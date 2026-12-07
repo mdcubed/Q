@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 from loguru import logger
 
+pytest.importorskip("openff.toolkit")
+
 from QligFEP.chemIO import MoleculeIO
 
 RESOURCES_DIR = Path(__file__).parent / "resources"

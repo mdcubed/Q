@@ -133,6 +133,55 @@
     }
   }, true);
 
+  function _syncAccessibleNames(root) {
+    var scope = root && root.querySelectorAll ? root : document;
+    var rows = scope.querySelectorAll(".md3-setting-row");
+    for (var i = 0; i < rows.length; i += 1) {
+      var row = rows[i];
+      var lbl = row.getAttribute("data-a11y-label");
+      if (!lbl) {
+        var lblEl = row.querySelector(".md3-setting-label");
+        lbl = lblEl ? (lblEl.textContent || "").trim() : "";
+      }
+      if (!lbl) { continue; }
+      var inputs = row.querySelectorAll("input, textarea, select, [role='combobox']");
+      for (var j = 0; j < inputs.length; j += 1) {
+        var inp = inputs[j];
+        if (!inp.getAttribute("aria-label") && !inp.getAttribute("aria-labelledby")) {
+          inp.setAttribute("aria-label", lbl);
+        }
+      }
+    }
+    var toggles = scope.querySelectorAll(".md3-toggle-switch[data-a11y-label] input[type='checkbox']");
+    for (var k = 0; k < toggles.length; k += 1) {
+      var t = toggles[k];
+      if (!t.getAttribute("aria-label")) {
+        var wrap = t.closest(".md3-toggle-switch");
+        if (wrap) {
+          t.setAttribute("aria-label", wrap.getAttribute("data-a11y-label") || "");
+        }
+      }
+    }
+  }
+
+  function _initA11yObserver() {
+    if (!document.body) { return; }
+    _syncAccessibleNames(document.body);
+    if (typeof MutationObserver === "function" && !document.body._qfepA11yObserved) {
+      document.body._qfepA11yObserved = true;
+      var obs = new MutationObserver(function () {
+        _syncAccessibleNames(document.body);
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", _initA11yObserver);
+  } else {
+    _initA11yObserver();
+  }
+
   window.__qfepHints = {
     isEnabled: readHintsPref,
     setEnabled: writeHintsPref,

@@ -562,12 +562,19 @@ def test_off300rc1_registry_and_popc_charge_group_fix() -> None:
         elif pop_sec == "[charge_groups]":
             pop_cgs.append(c.split())
     assert len(pop_atoms) == 134
-    assert [len(g) for g in pop_cgs] == [44, 43, 47]
+    assert [len(g) for g in pop_cgs] == [38, 46, 50]
     flat_pop_cg = [a for g in pop_cgs for a in g]
     assert len(flat_pop_cg) == 134 and set(flat_pop_cg) == set(pop_atoms)
     for g in pop_cgs:
         g_sum = sum(pop_atoms[a] for a in g)
         assert abs(g_sum - round(g_sum)) <= 1e-5
+
+
+def test_off300rc1_lib_sha256_regression() -> None:
+    import hashlib
+
+    digest = hashlib.sha256(OFF300_LIB.read_bytes()).hexdigest()
+    assert digest == "74ac15ba7466dd1fac2115ba8ccd93a6d4926abe2b95b1b0759177952146e9d1"
 
 
 # ---------------------------------------------------------------------------

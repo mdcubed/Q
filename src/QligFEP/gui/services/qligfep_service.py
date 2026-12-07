@@ -2977,7 +2977,7 @@ def build_qligfep_setup_plan(
     *,
     force_field: str = QLIGFEP_FORCE_FIELD,
     protocol: str = "eq",
-    cluster: str = "ILF_SERIAL",
+    cluster: str = "ILF",
     replicates: int = 5,
     windows: int = 11,
     sampling: str = "sigmoidal",
@@ -2989,6 +2989,7 @@ def build_qligfep_setup_plan(
     water_radius: Optional[float] = None,
     sphere_center: Optional[Sequence[float]] = None,
     hmr_mass: float = 0.0,
+    hmr_qatoms: bool = False,
     fast_nonbond: Optional[bool] = None,
     nb_precision: str = "double",
     thermostat: Optional[str] = None,
@@ -3042,9 +3043,14 @@ def build_qligfep_setup_plan(
         raise ValueError("Start lambda must be '1' or '0.5', got " + repr(start))
 
     eff_hmr = float(hmr_mass or 0.0)
+    hmr_qatoms_flag = bool(hmr_qatoms)
     eff_thermostat = str(thermostat).strip().lower() if thermostat else None
     eff_tau_t = float(tau_t) if tau_t not in (None, "") else None
     if ts_clean == "4fs":
+        if not hmr_qatoms_flag:
+            raise ValueError(
+                "4fs timestep requires hmr_qatoms=True (--hmr-qatoms) so perturbed Q-atoms are repartitioned."
+            )
         if eff_hmr <= 0.0:
             eff_hmr = 3.024
         if eff_thermostat is None:
@@ -3053,6 +3059,7 @@ def build_qligfep_setup_plan(
             eff_tau_t = 100.0
     elif eff_thermostat == "csvr" and eff_tau_t is None:
         eff_tau_t = 100.0
+    effective_hmr_qatoms = bool(hmr_qatoms_flag and eff_hmr > 0.0)
     if eff_thermostat is not None and eff_thermostat not in ("berendsen", "csvr"):
         raise ValueError("Unsupported thermostat: " + repr(thermostat))
 
@@ -3079,10 +3086,13 @@ def build_qligfep_setup_plan(
 
     common = ["-T", _fmt_num(temp_val), "-r", _fmt_num(sphere_radius), "-R", str(int(replicates))]
     if parsed_center is not None:
-        common += [
-            "--sphere-center",
-            "{0},{1},{2}".format(_fmt_num(parsed_center[0]), _fmt_num(parsed_center[1]), _fmt_num(parsed_center[2])),
-        ]
+        ctr_csv = "{0},{1},{2}".format(
+            _fmt_num(parsed_center[0]), _fmt_num(parsed_center[1]), _fmt_num(parsed_center[2])
+        )
+        if ctr_csv.startswith("-"):
+            common.append(f"--sphere-center={ctr_csv}")
+        else:
+            common += ["--sphere-center", ctr_csv]
         center_arr = np.asarray(parsed_center, dtype=float)
         proj_root = Path(project_dir)
         ligand_pdb_map = {}  # type: Dict[str, Path]
@@ -3120,6 +3130,8 @@ def build_qligfep_setup_plan(
         ]
     if eff_hmr > 0.0:
         common += ["--hmr-mass", _fmt_num(eff_hmr)]
+        if effective_hmr_qatoms:
+            common.append("--hmr-qatoms")
     if fast_nonbond is not None:
         common += ["--fast-nonbond", "on" if fast_nonbond else "off"]
         if fast_nonbond and nb_precision == "mixed":
@@ -3206,6 +3218,7 @@ def build_qligfep_setup_plan(
         "cysbonds": cysbond_clean,
         "wath": wath_val,
         "hmr_mass": eff_hmr,
+        "hmr_qatoms": effective_hmr_qatoms,
         "fast_nonbond": None if fast_nonbond is None else bool(fast_nonbond),
         "nb_precision": nb_precision,
         "thermostat": eff_thermostat,

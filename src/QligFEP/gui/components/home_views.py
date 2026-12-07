@@ -308,6 +308,21 @@ def toggle_is_on(value: Any) -> bool:
         return False
 
 
+def _extract_setting_control_id(control: Any) -> Optional[str]:
+    cid = getattr(control, "id", None)
+    if isinstance(cid, str) and cid:
+        return cid
+    children = getattr(control, "children", None)
+    if isinstance(children, (list, tuple)):
+        for ch in children:
+            found = _extract_setting_control_id(ch)
+            if found:
+                return found
+    elif children is not None:
+        return _extract_setting_control_id(children)
+    return None
+
+
 def build_setting_row(
     label: str,
     help_text: str,
@@ -320,8 +335,16 @@ def build_setting_row(
     """Return a compact 40 px labeled setting row with explanation moved into a hover hint."""
     html = get_dash_modules()["html"]
     kwargs = {"id": row_id} if row_id else {}
+    if label:
+        kwargs["data-a11y-label"] = label
+    ctrl_id = _extract_setting_control_id(control)
+    lbl_inner = (
+        html.Label(label, htmlFor=ctrl_id, className="md3-setting-label")
+        if ctrl_id
+        else html.Span(label, className="md3-setting-label")
+    )
     label_node = with_hint(
-        html.Span(label, className="md3-setting-label"),
+        lbl_inner,
         hint_key,
         text=(None if hint_key else (help_text or label)),
     )
@@ -1138,8 +1161,9 @@ _CITATION_TEXT = (
 )
 
 
-def _load_offline_docs_markdown() -> str:
+def _load_offline_docs_markdown(*, version: str = "") -> str:
     """Read ``docs/qfep_gui.md`` offline from repo root if available."""
+    ver_label = f"v{version}" if version else "Workbench"
     try:
         docs_path = Path(__file__).resolve().parents[4] / "docs" / "qfep_gui.md"
         if docs_path.is_file():
@@ -1149,11 +1173,14 @@ def _load_offline_docs_markdown() -> str:
                 idx = raw.find("</p>")
                 if idx != -1:
                     raw = raw[idx + 4 :].lstrip()
+            if version:
+                raw = raw.replace("Q-FEP GUI v3.0", f"Q-FEP {ver_label}")
+                raw = raw.replace("Q-FEP v3.0", f"Q-FEP {ver_label}")
             return raw
     except Exception:
         pass
     return (
-        "# Q-FEP Workbench Guide\n\n"
+        f"# Q-FEP {ver_label} \u2014 Interactive Workbench User Guide\n\n"
         "Use **New Project** to set up QligFEP, QresFEP or Q-ABFE bundles, or **Open Project** "
         "to inspect finished results, convergence diagnostics and resubmission plans."
     )
@@ -1165,7 +1192,7 @@ def build_help_modals(*, version: str = "") -> List[Any]:
     html = mods["html"]
     dcc = mods["dcc"]
 
-    docs_md = _load_offline_docs_markdown()
+    docs_md = _load_offline_docs_markdown(version=version)
     ver_txt = f"v{version}" if version else "Workbench"
 
     def _dialog(modal_id: str, close_id: str, title: str, body: Sequence[Any], *, narrow: bool = False, footer: Optional[Sequence[Any]] = None) -> Any:

@@ -693,7 +693,7 @@ def validate_qresfep_setup_plan(
     mutations: Union[Sequence[str], str],
     chain: str = "A",
     force_field: str = QRESFEP_FORCE_FIELD,
-    cluster: str = "ILF_SERIAL",
+    cluster: str = "ILF",
     sphere_mode: str = "per_mutation",
     radius: float = 25.0,
     center: Optional[Sequence[float]] = None,
@@ -705,6 +705,7 @@ def validate_qresfep_setup_plan(
     start: str = "1",
     timestep: str = "2fs",
     hmr_mass: float = 0.0,
+    hmr_qatoms: bool = False,
     fast_nonbond: Optional[str] = None,
     nb_precision: Optional[str] = None,
     thermostat: Optional[str] = None,
@@ -742,6 +743,11 @@ def validate_qresfep_setup_plan(
 
     errors = []  # type: List[str]
     warnings = []  # type: List[str]
+    hmr_qatoms_flag = bool(hmr_qatoms)
+    if str(timestep) == "4fs" and not hmr_qatoms_flag:
+        errors.append(
+            "4fs timestep requires hmr_qatoms=True (--hmr-qatoms) so perturbed Q-atoms are repartitioned."
+        )
     mut_tokens = _parse_mutation_text(mutations)
     if not mut_tokens:
         errors.append("Specify at least one mutation (e.g. LEU39ALA or use Alanine Scan).")
@@ -921,8 +927,11 @@ def validate_qresfep_setup_plan(
         cli_tokens += ["-cog", *(f"{v:.3f}" for v in shared_center)]
     if eq5_steps is not None and int(eq5_steps) > 0:
         cli_tokens += ["-eqs", str(int(eq5_steps))]
+    effective_hmr_qatoms = bool(hmr_qatoms_flag and float(hmr_mass) > 0.0)
     if float(hmr_mass) > 0.0:
         cli_tokens += ["--hmr-mass", f"{float(hmr_mass):g}"]
+        if effective_hmr_qatoms:
+            cli_tokens.append("--hmr-qatoms")
     if fast_nonbond in {"on", "off"}:
         cli_tokens += ["--fast-nonbond", fast_nonbond]
     if nb_precision in {"double", "mixed"}:
@@ -968,6 +977,8 @@ def validate_qresfep_setup_plan(
         qresfep_options += ["-sc", str(softcore_method)]
     if float(hmr_mass) > 0.0:
         qresfep_options += ["--hmr-mass", f"{float(hmr_mass):g}"]
+        if effective_hmr_qatoms:
+            qresfep_options.append("--hmr-qatoms")
     if fast_nonbond in {"on", "off"}:
         qresfep_options += ["--fast-nonbond", fast_nonbond]
     if nb_precision in {"double", "mixed"}:
@@ -1034,6 +1045,7 @@ def validate_qresfep_setup_plan(
         "thermostat": thermostat,
         "tau_t": float(tau_t) if tau_t is not None else None,
         "hmr_mass": float(hmr_mass) if float(hmr_mass) > 0.0 else None,
+        "hmr_qatoms": effective_hmr_qatoms,
         "fast_nonbond": fast_nonbond,
         "nb_precision": nb_precision,
         "temperature": str(temperature),

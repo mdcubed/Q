@@ -258,7 +258,7 @@ def format_gcmc_section(
     n_init_active: int = 0,
     gcmc_seed: int = 42,
 ) -> str:
-    """Render a canonical unified ``[GCMC]`` section (compatible with Fortran ``q6`` and ``rustfep``)."""
+    """Render a canonical unified ``[GCMC]`` section for Fortran ``q6``."""
     if len(center) != 3:
         raise ValueError(f"GCMC center must have 3 coordinates, got {center!r}")
     cx, cy, cz = (float(center[0]), float(center[1]), float(center[2]))

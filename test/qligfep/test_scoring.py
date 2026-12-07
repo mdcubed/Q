@@ -6,6 +6,11 @@ from pathlib import Path
 import pytest
 from rdkit import Chem
 
+pytest.importorskip("gufe")
+pytest.importorskip("kartograf")
+pytest.importorskip("lomap")
+pytest.importorskip("openff.toolkit")
+
 from QligFEP.scoring import (
     RestraintLomapScorer,
     RestraintScorer,

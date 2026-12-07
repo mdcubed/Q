@@ -644,3 +644,129 @@ def test_aud040_and_aud041_4fs_ramping_hmr_qatoms_and_modules_source(tmp_path: P
         )
     ).run()
     assert "hmr_qatoms                on" in (out_optin / "water" / "1.elec" / "inputfiles" / "eq5.inp").read_text()
+
+
+def test_qabfe_legacy_4dec_manifest_3dec_windows_matching_and_guards(tmp_path: Path, qabfe_pkg):
+    from QligFEP.qabfe.analysis import _find_missing_expected_windows, analyze_stage
+    from QligFEP.qabfe.setup import _default_windows
+
+    # 1. Legacy 4-decimal expected_windows vs 3-decimal observed windows -> complete, no INCOMPLETE_WINDOWS
+    legacy_4dec = [round(float(x), 4) for x in np.linspace(0.0, 1.0, 15)]
+    obs_3dec = [round(float(x), 3) for x in np.linspace(0.0, 1.0, 15)]
+    assert _find_missing_expected_windows(legacy_4dec, obs_3dec) == []
+
+    rng = np.random.default_rng(77)
+    sdir = tmp_path / "water_1_elec"
+    rdir = sdir / "FEP1" / "298.15" / "1"
+    for w in obs_3dec:
+        stem = f"md_{round(1.0 - w, 3):.3f}".replace(".", "") + "_" + f"{w:.3f}".replace(".", "")
+        _write_fhe(rdir / f"{stem}.fhe", w, obs_3dec, rng)
+
+    res = analyze_stage(sdir, temperature=298.15, skip=0, expected_windows=legacy_4dec, expected_replicates=1)
+    assert res["complete"] is True
+    assert "INCOMPLETE_WINDOWS" not in res["qc_flags"]
+
+    # 2. Missing window (0.071), shifted interior window (0.501 vs 0.5), and missing 0.0 endpoint
+    missing_one = [w for w in obs_3dec if w != 0.071]
+    assert _find_missing_expected_windows(legacy_4dec, missing_one) == [0.0714]
+
+    sdir_missing = tmp_path / "water_1_elec_missing"
+    rdir_m = sdir_missing / "FEP1" / "298.15" / "1"
+    for w in missing_one:
+        stem = f"md_{round(1.0 - w, 3):.3f}".replace(".", "") + "_" + f"{w:.3f}".replace(".", "")
+        _write_fhe(rdir_m / f"{stem}.fhe", w, missing_one, rng)
+    res_m = analyze_stage(sdir_missing, temperature=298.15, skip=0, expected_windows=legacy_4dec, expected_replicates=1)
+    assert res_m["complete"] is False
+    assert "INCOMPLETE_WINDOWS" in res_m["qc_flags"]
+
+    shifted = [0.501 if w == 0.5 else w for w in obs_3dec]
+    assert _find_missing_expected_windows(legacy_4dec, shifted) == [0.5]
+
+    assert _find_missing_expected_windows([0.0, 0.5, 1.0], [0.0004, 0.5, 1.0]) == [0.0]
+
+    # 3. Close expected windows cannot cross-match 0.0 twice (one-to-one enforcement)
+    assert _find_missing_expected_windows([0.0, 0.0004, 0.5, 1.0], [0.0, 0.5, 1.0]) == [0.0004]
+
+    # 4. _default_windows(15) matches 3-decimal formatting identically
+    w15 = _default_windows(15)
+    assert w15 == [float(f"{w:.3f}") for w in w15]
+
+
+def test_qabfe_precomputed_foreign_bar_and_gui_guard(tmp_path: Path, qabfe_pkg):
+    import json
+    import time
+    from QligFEP.gui.services.qabfe_service import load_qabfe_run
+    from QligFEP.qabfe.analysis import analyze_abfe, analyze_stage
+
+    hyd = tmp_path / "hyd_gui_guard"
+    manifest = {
+        "mode": "hydration",
+        "protocol": "eq",
+        "temperature_K": 298.15,
+        "dg_charge_water_kcal": 0.0,
+        "config": {"replicates": 1},
+        "stages": {
+            "water/1.elec": {"lambdas": [0.0, 1.0]},
+            "water/2.vdw": {"lambdas": [0.0, 1.0]},
+        },
+    }
+    hyd.mkdir(parents=True, exist_ok=True)
+    (hyd / "run_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    rng = np.random.default_rng(11)
+    for st in ("1.elec", "2.vdw"):
+        rdir = hyd / "water" / st / "FEP1" / "298.15" / "1"
+        _write_fhe(rdir / "md_1000_0000.fhe", 0.0, [0.0, 1.0], rng, n_frames=24)
+        _write_fhe(rdir / "md_0000_1000.fhe", 1.0, [0.0, 1.0], rng, n_frames=24)
+
+    # Exceeding auto_compute_max_mb triggers needs_compute guard instead of heavy raw-.fhe MBAR
+    guarded = load_qabfe_run(hyd, cache=False, recompute=False, auto_compute_max_mb=0.0001)
+    assert guarded["status"] == "needs_compute"
+    assert guarded["needs_recompute"] is True
+    assert "NEEDS_COMPUTE" in guarded["qc_flags"]
+    assert guarded["dg_total_kcal"] is None
+
+    # Adding fresh foreign_bar.json enables instant BAR_PRECOMPUTED analysis & bypasses raw guard
+    time.sleep(0.02)
+    for st, dg_val in (("1.elec", -4.0), ("2.vdw", 1.5)):
+        rdir = hyd / "water" / st / "FEP1" / "298.15" / "1"
+        fb_payload = {
+            "temperature_K": 298.15,
+            "frame_selection": {"skip": 0, "stride": 1},
+            "windows": [0.0, 1.0],
+            "total_delta_g_kcal": dg_val,
+            "total_delta_g_sem_kcal": 0.12,
+            "adjacent": [
+                {
+                    "lambda2_i": 0.0,
+                    "lambda2_j": 1.0,
+                    "delta_g_kcal": dg_val,
+                    "delta_g_sem_kcal": 0.12,
+                    "overlap_gap_kT": 0.25,
+                    "fermi_acceptance_forward": 0.41,
+                    "fermi_acceptance_reverse": 0.40,
+                }
+            ],
+        }
+        (rdir / "foreign_bar.json").write_text(json.dumps(fb_payload), encoding="utf-8")
+
+    st_res = analyze_stage(
+        hyd / "water" / "1.elec",
+        temperature=298.15,
+        skip=0,
+        expected_windows=[0.0, 1.0],
+        expected_replicates=1,
+        prefer_precomputed=True,
+    )
+    assert st_res["replicates"][0]["estimator"] == "BAR_PRECOMPUTED"
+    assert st_res["replicates"][0]["source"] == "foreign_bar.json"
+    assert st_res["mean_dg_kcal"] == pytest.approx(-4.0)
+
+    loaded = load_qabfe_run(hyd, cache=False, recompute=False, auto_compute_max_mb=0.0001)
+    assert loaded["status"] == "complete"
+    assert loaded["needs_recompute"] is False
+    assert loaded["dg_total_kcal"] == pytest.approx(2.5)
+
+    # Full analyze_abfe with prefer_precomputed=True works directly as well
+    abfe_pre = analyze_abfe(hyd, temperature=298.15, prefer_precomputed=True)
+    assert abfe_pre["dG_hyd_kcal"] == pytest.approx(2.5)

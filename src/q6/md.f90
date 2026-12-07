@@ -2782,6 +2782,8 @@ subroutine init_nodes
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast nqlib')
   call MPI_Bcast(decouple_only, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
   if (ierr .ne. 0) call die('init_nodes/MPI_Bcast decouple_only')
+  call MPI_Bcast(decouple_intra_library_charges, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+  if (ierr .ne. 0) call die('init_nodes/MPI_Bcast decouple_intra_library_charges')
 
   !Setting all vars not sent to slaves to 2147483647. To avoid hidden bugs.
   if (nodeid .ne. 0) then
@@ -4809,7 +4811,7 @@ logical function initialize()
           initialize = .false.
         end if
       end do
-      write(*,'(a,i0,a,20f8.5)') 'Foreign Hamiltonian targets (',n_foreign_lambda, &
+      write(*,'(a,i0,a,*(f8.5))') 'Foreign Hamiltonian targets (',n_foreign_lambda, &
                                   ' state-2 weights): ',foreign_lambda
       select case(foreign_hamiltonian_mode)
       case(FOREIGN_CORRECTION)
@@ -11962,8 +11964,9 @@ subroutine nbqp_count(nqp, nqpcgp)
   integer                                         :: nqpcgp(:)
 
   ! local variables
-  integer                                         :: ig,ia,i,j,iq,i3
+  integer                                         :: ig,ia,i,j,iq,i3,j3
   real(8)                                         :: rcut2,r2
+  logical                                         :: inside
 
   !******PWadded variables 2001-10-01
 
@@ -12002,18 +12005,46 @@ subroutine nbqp_count(nqp, nqpcgp)
       r2 = ( x(i3+1) - xpcent(1) )**2 &
         +( x(i3+2) - xpcent(2) )**2 &
         +( x(i3+3) - xpcent(3) )**2
+      inside = ( r2 .le. rcut2 )
     else
-      dx = x(i3+1) - x(3*qswitch-2)
-      dy = x(i3+2) - x(3*qswitch-1)
-      dz = x(i3+3) - x(3*qswitch)
-      dx = dx - boxlength(1)*nint( dx*inv_boxl(1) )
-      dy = dy - boxlength(2)*nint( dy*inv_boxl(2) )
-      dz = dz - boxlength(3)*nint( dz*inv_boxl(3) )
-      r2 = dx**2 + dy**2 + dz**2
+      inside = .false.
+      if (iuse_switch_atom == 1) then
+        do iq = 1, nqat
+          j3 = 3*iqseq(iq)-3
+          dx = x(i3+1) - x(j3+1)
+          dy = x(i3+2) - x(j3+2)
+          dz = x(i3+3) - x(j3+3)
+          dx = dx - boxlength(1)*nint( dx*inv_boxl(1) )
+          dy = dy - boxlength(2)*nint( dy*inv_boxl(2) )
+          dz = dz - boxlength(3)*nint( dz*inv_boxl(3) )
+          if (dx*dx + dy*dy + dz*dz .le. rcut2) then
+            inside = .true.
+            exit
+          end if
+        end do
+      else
+        do j = cgp(ig)%first, cgp(ig)%last
+          i3 = 3*cgpatom(j)-3
+          do iq = 1, nqat
+            j3 = 3*iqseq(iq)-3
+            dx = x(i3+1) - x(j3+1)
+            dy = x(i3+2) - x(j3+2)
+            dz = x(i3+3) - x(j3+3)
+            dx = dx - boxlength(1)*nint( dx*inv_boxl(1) )
+            dy = dy - boxlength(2)*nint( dy*inv_boxl(2) )
+            dz = dz - boxlength(3)*nint( dz*inv_boxl(3) )
+            if (dx*dx + dy*dy + dz*dz .le. rcut2) then
+              inside = .true.
+              exit
+            end if
+          end do
+          if (inside) exit
+        end do
+      end if
     end if
 
     ! skip if outside cutoff
-    if ( r2 .gt. rcut2 ) cycle igloop
+    if ( .not. inside ) cycle igloop
 
     ialoop: do ia = cgp(ig)%first, cgp(ig)%last
       i = cgpatom(ia)
@@ -12038,8 +12069,9 @@ subroutine nbqw_count(nqw, nqwmol)
   integer                                         :: nqwmol(:)
 
   ! local variables
-  integer                                         :: ig,ia,i,j,iq,i3
+  integer                                         :: ig,ia,i,j,iq,i3,j3
   real(8)                                         :: rcut2,r2
+  logical                                         :: inside
 
   !******PWadded variables
 
@@ -12068,18 +12100,26 @@ subroutine nbqw_count(nqw, nqwmol)
       r2 = ( x(i3+1) - xpcent(1) )**2 &
         +( x(i3+2) - xpcent(2) )**2 &
         +( x(i3+3) - xpcent(3) )**2
+      inside = ( r2 <= rcut2 )
     else
-      dx = x(i3+1) - x(3*qswitch-2)
-      dy = x(i3+2) - x(3*qswitch-1)
-      dz = x(i3+3) - x(3*qswitch)
-      dx = dx - boxlength(1)*nint( dx*inv_boxl(1) )
-      dy = dy - boxlength(2)*nint( dy*inv_boxl(2) )
-      dz = dz - boxlength(3)*nint( dz*inv_boxl(3) )
-      r2 = dx**2 + dy**2 + dz**2
+      inside = .false.
+      do iq = 1, nqat
+        j3 = 3*iqseq(iq)-3
+        dx = x(i3+1) - x(j3+1)
+        dy = x(i3+2) - x(j3+2)
+        dz = x(i3+3) - x(j3+3)
+        dx = dx - boxlength(1)*nint( dx*inv_boxl(1) )
+        dy = dy - boxlength(2)*nint( dy*inv_boxl(2) )
+        dz = dz - boxlength(3)*nint( dz*inv_boxl(3) )
+        if (dx*dx + dy*dy + dz*dz <= rcut2) then
+          inside = .true.
+          exit
+        end if
+      end do
     end if
 
     ! skip if outside cutoff
-    if ( r2 <= rcut2 ) then
+    if ( inside ) then
       nqw = nqw + 1
       nqwmol(ig) = 3*nqat
     end if
@@ -12236,28 +12276,32 @@ subroutine nbqplis2_box
   igloop: do ig = calculation_assignment%qp%start, calculation_assignment%qp%end
     ! for every assigned charge group:
 
-    ! check cutoff
+    ! check cutoff against ANY Q atom
     inside = 0
     ig_atom = cgp(ig)%first
     do while ((ig_atom .le. cgp(ig)%last) .and. (inside .eq. 0))
       i = cgpatom(ig_atom)
       i3 = 3*i-3
 
-      dx = x(i3+1) - x(3*qswitch-2)
-      dy = x(i3+2) - x(3*qswitch-1)
-      dz = x(i3+3) - x(3*qswitch)
-      dx = dx - boxlength(1)*nint( dx*inv_boxl(1) )
-      dy = dy - boxlength(2)*nint( dy*inv_boxl(2) )
-      dz = dz - boxlength(3)*nint( dz*inv_boxl(3) )
-      r2 = dx**2 + dy**2 + dz**2
+      do iq = 1, nqat
+        j = 3*iqseq(iq)-3
+        dx = x(i3+1) - x(j+1)
+        dy = x(i3+2) - x(j+2)
+        dz = x(i3+3) - x(j+3)
+        dx = dx - boxlength(1)*nint( dx*inv_boxl(1) )
+        dy = dy - boxlength(2)*nint( dy*inv_boxl(2) )
+        dz = dz - boxlength(3)*nint( dz*inv_boxl(3) )
+        r2 = dx**2 + dy**2 + dz**2
 
-      if ( r2 .le. rcut2 ) then
-        inside = 1
+        if ( r2 .le. rcut2 ) then
+          inside = 1
 
-        if(nbqp_cgp_pair .eq. size(nbqp_cgp, 1) ) call reallocate_nbqp_cgp
-        nbqp_cgp_pair = nbqp_cgp_pair + 1
-        nbqp_cgp(nbqp_cgp_pair)%i = i !leave %j empty, equals qswitch
-      end if
+          if(nbqp_cgp_pair .eq. size(nbqp_cgp, 1) ) call reallocate_nbqp_cgp
+          nbqp_cgp_pair = nbqp_cgp_pair + 1
+          nbqp_cgp(nbqp_cgp_pair)%i = cgp(ig)%iswitch
+          exit
+        end if
+      end do
 
       ig_atom = ig_atom + 1 !ia = ia + 1
     end do
@@ -12398,11 +12442,12 @@ end subroutine nbqplist
 !******PWadded 2001-10-18
 subroutine nbqplist_box
    ! local variables
-  integer                                               :: ig,ia,i,j,iq,i3,nl,ig_sw
+  integer                                               :: ig,ia,i,j,iq,i3,j3,nl,ig_sw
   real(8)                                               :: rcut2,r2
   integer                                               ::      xspec
   real(8)                                               :: dx, dy, dz
   integer                                               :: ga, gb
+  logical                                               :: inside
 
 #if defined (PROFILING)
   real(8)                                         :: start_loop_time
@@ -12435,16 +12480,24 @@ subroutine nbqplist_box
     ig_sw = cgp(ig)%iswitch
 
     i3 = 3*ig_sw-3
-    dx = x(i3+1) - x(3*qswitch-2)
-    dy = x(i3+2) - x(3*qswitch-1)
-    dz = x(i3+3) - x(3*qswitch)
-    dx = dx - boxlength(1)*nint( dx*inv_boxl(1) )
-    dy = dy - boxlength(2)*nint( dy*inv_boxl(2) )
-    dz = dz - boxlength(3)*nint( dz*inv_boxl(3) )
-    r2 = dx**2 + dy**2 + dz**2
+    inside = .false.
+    do iq = 1, nqat
+      j3 = 3*iqseq(iq)-3
+      dx = x(i3+1) - x(j3+1)
+      dy = x(i3+2) - x(j3+2)
+      dz = x(i3+3) - x(j3+3)
+      dx = dx - boxlength(1)*nint( dx*inv_boxl(1) )
+      dy = dy - boxlength(2)*nint( dy*inv_boxl(2) )
+      dz = dz - boxlength(3)*nint( dz*inv_boxl(3) )
+      r2 = dx**2 + dy**2 + dz**2
+      if ( r2 .le. rcut2 ) then
+        inside = .true.
+        exit
+      end if
+    end do
 
     ! skip if outside cutoff
-    if ( r2 .gt. rcut2 ) cycle igloop
+    if ( .not. inside ) cycle igloop
 
     if( nbqp_cgp_pair .eq. size(nbqp_cgp, 1) ) call reallocate_nbqp_cgp
 
@@ -12556,9 +12609,10 @@ end subroutine nbqwlist
 subroutine nbqwlist_box
 
    ! local variables
-  integer                                               :: ig,ia,i,i3
+  integer                                               :: ig,ia,i,i3,iq,j3
   real(8)                                               :: rcut2,r2
   real(8)                                               :: dx, dy, dz
+  logical                                               :: inside
 
   !     This routine makes a list of water molecules within rcq from xswitch,
   ! i.e. the q-atom - water non-bond lists which implicitly includes all
@@ -12582,16 +12636,24 @@ subroutine nbqwlist_box
     ia = nat_solute + 3*ig-2
     i3 = 3*ia-3
 
-    dx = x(i3+1) - x(3*qswitch-2)
-    dy = x(i3+2) - x(3*qswitch-1)
-    dz = x(i3+3) - x(3*qswitch)
-    dx = dx - boxlength(1)*nint( dx*inv_boxl(1) )
-    dy = dy - boxlength(2)*nint( dy*inv_boxl(2) )
-    dz = dz - boxlength(3)*nint( dz*inv_boxl(3) )
-    r2 = dx**2 + dy**2 + dz**2
+    inside = .false.
+    do iq = 1, nqat
+      j3 = 3*iqseq(iq)-3
+      dx = x(i3+1) - x(j3+1)
+      dy = x(i3+2) - x(j3+2)
+      dz = x(i3+3) - x(j3+3)
+      dx = dx - boxlength(1)*nint( dx*inv_boxl(1) )
+      dy = dy - boxlength(2)*nint( dy*inv_boxl(2) )
+      dz = dz - boxlength(3)*nint( dz*inv_boxl(3) )
+      r2 = dx**2 + dy**2 + dz**2
+      if ( r2 <= rcut2 ) then
+        inside = .true.
+        exit
+      end if
+    end do
 
     ! store if inside cutoff
-    if ( r2 <= rcut2 ) then
+    if ( inside ) then
       nbqw_pair = nbqw_pair + 1
       nbqw(nbqw_pair) = nat_solute + 3*ig-2
     end if
@@ -13310,8 +13372,20 @@ subroutine nonbond_monitor
           bLJi=iaclib(iaci)%bvdw(LJ_code)
           aLJj=iaclib(iacj)%avdw(LJ_code)
           bLJj=iaclib(iacj)%bvdw(LJ_code)
-          if (qatomi /= 0) qi = merge(real(qcrg(qatomi,1),8), qeff(qatomi,istate), intra_decoupled)
-          if (qatomj /= 0) qj = merge(real(qcrg(qatomj,1),8), qeff(qatomj,istate), intra_decoupled)
+          if (qatomi /= 0) then
+            if (intra_decoupled .and. decouple_intra_library_charges) then
+              qi = real(crg(atomi), 8)
+            else
+              qi = merge(real(qcrg(qatomi,1),8), qeff(qatomi,istate), intra_decoupled)
+            end if
+          end if
+          if (qatomj /= 0) then
+            if (intra_decoupled .and. decouple_intra_library_charges) then
+              qj = real(crg(atomj), 8)
+            else
+              qj = merge(real(qcrg(qatomj,1),8), qeff(qatomj,istate), intra_decoupled)
+            end if
+          end if
           if (qvdw_flag) then
             if (qatomi/=0) then
               iaci = qiac(qatomi,merge(1,istate,intra_decoupled))
@@ -13878,7 +13952,11 @@ subroutine nonbon2_qq
       j3   = j*3-3
       iLJ  = nbqq(ip,istate)%LJcod
       intra_decoupled = is_intramolecular_decoupled_pair(iq, jq)
-      qi   = merge(real(qcrg(iq,1),8), qeff(iq,istate), intra_decoupled)
+      if (intra_decoupled .and. decouple_intra_library_charges) then
+        qi = real(crg(i), 8)
+      else
+        qi = merge(real(qcrg(iq,1),8), qeff(iq,istate), intra_decoupled)
+      end if
       el_scale = nbqq(ip,istate)%el_scale
 
 
@@ -13888,7 +13966,11 @@ subroutine nonbon2_qq
         aLJ  = iaclib(iaci)%avdw(iLJ)+iaclib(iacj)%avdw(iLJ)
         bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
         if ( jq /= 0) then
-          qj = merge(real(qcrg(jq,1),8), qeff(jq,istate), intra_decoupled)
+          if (intra_decoupled .and. decouple_intra_library_charges) then
+            qj = real(crg(j), 8)
+          else
+            qj = merge(real(qcrg(jq,1),8), qeff(jq,istate), intra_decoupled)
+          end if
         else
           qj = crg(j)
         end if
@@ -13898,7 +13980,11 @@ subroutine nonbon2_qq
         bLJ  = qbvdw(iaci,iLJ)
         if ( jq /= 0) then
           iacj = qiac(jq,merge(1,istate,intra_decoupled))
-          qj   = merge(real(qcrg(jq,1),8), qeff(jq,istate), intra_decoupled)
+          if (intra_decoupled .and. decouple_intra_library_charges) then
+            qj = real(crg(j), 8)
+          else
+            qj = merge(real(qcrg(jq,1),8), qeff(jq,istate), intra_decoupled)
+          end if
           if ( iLJ .eq. 2 ) then
             aLJ = aLJ*qavdw(iacj,iLJ)
           else
@@ -15214,25 +15300,11 @@ subroutine nonbon2_qp_box
   real(8)                                               :: aLJ,bLJ,dx1,dx2,dx3,r2,r,r6,r6_hc
   real(8)                                               :: Vel,V_a,V_b,dv
   integer                                               :: group, gr, ia
+  real(8)                                               :: bsx, bsy, bsz
 
   ! global variables used:
   !  iqseq, iac, crg, x, nstates, qvdw_flag, iaclib, qiac, qavdw, qbvdw, qcrg, el14_scale, EQ, d, nat_solute
 
-
-  !compute the peridocal shift for every charge group pair
-  do gr = 1, nbqp_cgp_pair
-    ia = nbqp_cgp(gr)%i !atom index for the atom
-
-    !the distance between the two switching atoms
-    dx1 = x(3*ia-2) - x(3*qswitch-2)
-    dx2 = x(3*ia-1) - x(3*qswitch-1)
-    dx3 = x(3*ia  ) - x(3*qswitch  )
-
-    nbqp_cgp(gr)%x = boxlength(1)*nint( dx1*inv_boxl(1) )
-    nbqp_cgp(gr)%y = boxlength(2)*nint( dx2*inv_boxl(2) )   
-    nbqp_cgp(gr)%z = boxlength(3)*nint( dx3*inv_boxl(3) )
-
-  end do
 
   do ip = 1, nbqp_pair
     ! for every assigned q-s pair:
@@ -15246,13 +15318,15 @@ subroutine nonbon2_qp_box
     iacj = iac(j)
     iLJ  = nbqp(ip)%LJcod
     group = nbqp(ip)%cgp_pair
+    ia   = nbqp_cgp(group)%i
 
-    dx1  = x(j3+1) - x(i3+1)
-    dx2  = x(j3+2) - x(i3+2)
-    dx3  = x(j3+3) - x(i3+3)
-    dx1 = dx1 - nbqp_cgp(group)%x  
-    dx2 = dx2 - nbqp_cgp(group)%y  
-    dx3 = dx3 - nbqp_cgp(group)%z  
+    bsx = boxlength(1)*nint((x(3*ia-2) - x(i3+1))*inv_boxl(1))
+    bsy = boxlength(2)*nint((x(3*ia-1) - x(i3+2))*inv_boxl(2))
+    bsz = boxlength(3)*nint((x(3*ia  ) - x(i3+3))*inv_boxl(3))
+
+    dx1  = (x(j3+1) - x(i3+1)) - bsx
+    dx2  = (x(j3+2) - x(i3+2)) - bsy
+    dx3  = (x(j3+3) - x(i3+3)) - bsz
 
 
     r2   = dx1*dx1 + dx2*dx2 + dx3*dx3
@@ -16156,35 +16230,24 @@ subroutine nonbon2_qw_box
   do jw = 1, nbqw_pair
     j = nbqw(jw) !top. # of O in water iw
 
-    !compute the periodical shift
-    dx = x(3*j-2) - x(3*qswitch-2)
-    dy = x(3*j-1) - x(3*qswitch-1)
-    dz = x(3*j  ) - x(3*qswitch  )
-    boxshiftx = boxlength(1)*nint(dx*inv_boxl(1))
-    boxshifty = boxlength(2)*nint(dy*inv_boxl(2))
-    boxshiftz = boxlength(3)*nint(dz*inv_boxl(3))
-
     !loop over all q-atoms
     do iq = 1, nqat
       i = iqseq(iq)
-      dxO  = x(3*j-2) - x(3*i-2)
-      dyO  = x(3*j-1) - x(3*i-1)
-      dzO  = x(3*j  ) - x(3*i  )
-      dxH1 = x(3*j+1) - x(3*i-2)
-      dyH1 = x(3*j+2) - x(3*i-1)
-      dzH1 = x(3*j+3) - x(3*i  )
-      dxH2 = x(3*j+4) - x(3*i-2)
-      dyH2 = x(3*j+5) - x(3*i-1)
-      dzH2 = x(3*j+6) - x(3*i  )
-      dxO = dxO - boxshiftx
-      dyO = dyO - boxshifty
-      dzO = dzO - boxshiftz
-      dxH1 = dxH1 - boxshiftx
-      dyH1 = dyH1 - boxshifty
-      dzH1 = dzH1 - boxshiftz
-      dxH2 = dxH2 - boxshiftx
-      dyH2 = dyH2 - boxshifty
-      dzH2 = dzH2 - boxshiftz
+      dx = x(3*j-2) - x(3*i-2)
+      dy = x(3*j-1) - x(3*i-1)
+      dz = x(3*j  ) - x(3*i  )
+      boxshiftx = boxlength(1)*nint(dx*inv_boxl(1))
+      boxshifty = boxlength(2)*nint(dy*inv_boxl(2))
+      boxshiftz = boxlength(3)*nint(dz*inv_boxl(3))
+      dxO  = dx - boxshiftx
+      dyO  = dy - boxshifty
+      dzO  = dz - boxshiftz
+      dxH1 = x(3*j+1) - x(3*i-2) - boxshiftx
+      dyH1 = x(3*j+2) - x(3*i-1) - boxshifty
+      dzH1 = x(3*j+3) - x(3*i  ) - boxshiftz
+      dxH2 = x(3*j+4) - x(3*i-2) - boxshiftx
+      dyH2 = x(3*j+5) - x(3*i-1) - boxshifty
+      dzH2 = x(3*j+6) - x(3*i  ) - boxshiftz
       r2O  = 1._8/(dxO*dxO + dyO*dyO + dzO*dzO)
       r2H1 = 1._8/(dxH1*dxH1 + dyH1*dyH1 + dzH1*dzH1)
       r2H2 = 1._8/(dxH2*dxH2 + dyH2*dyH2 + dzH2*dzH2)
@@ -17000,7 +17063,11 @@ subroutine nonbond_qq
       j3   = j*3-3
       iLJ  = nbqq(ip,istate)%LJcod
       intra_decoupled = is_intramolecular_decoupled_pair(iq, jq)
-      qi   = merge(real(qcrg(iq,1),8), qeff(iq,istate), intra_decoupled)
+      if (intra_decoupled .and. decouple_intra_library_charges) then
+        qi = real(crg(i), 8)
+      else
+        qi = merge(real(qcrg(iq,1),8), qeff(iq,istate), intra_decoupled)
+      end if
       el_scale = nbqq(ip,istate)%el_scale
 
       if (.not. qvdw_flag) then
@@ -17010,7 +17077,11 @@ subroutine nonbond_qq
         bLJ  = iaclib(iaci)%bvdw(iLJ)*iaclib(iacj)%bvdw(iLJ)
 
         if (jq /= 0) then
-          qj = merge(real(qcrg(jq,1),8), qeff(jq,istate), intra_decoupled)
+          if (intra_decoupled .and. decouple_intra_library_charges) then
+            qj = real(crg(j), 8)
+          else
+            qj = merge(real(qcrg(jq,1),8), qeff(jq,istate), intra_decoupled)
+          end if
         else
           qj = crg(j)
         end if
@@ -17022,7 +17093,11 @@ subroutine nonbond_qq
           iacj = qiac(jq,merge(1,istate,intra_decoupled))
           aLJ = aLJ*qavdw(iacj,iLJ)
           bLJ = bLJ*qbvdw(iacj,iLJ)
-          qj = merge(real(qcrg(jq,1),8), qeff(jq,istate), intra_decoupled)
+          if (intra_decoupled .and. decouple_intra_library_charges) then
+            qj = real(crg(j), 8)
+          else
+            qj = merge(real(qcrg(jq,1),8), qeff(jq,istate), intra_decoupled)
+          end if
         else
           if ( iLJ .eq. 2 ) then
             aLJ  = qavdw(iaci,1)
@@ -17289,25 +17364,10 @@ subroutine nonbond_qp_box
   real(8)                                               :: aLJ,bLJ,dx1,dx2,dx3,r2,r,r6
   real(8)                                               :: Vel,V_a,V_b,dv
   integer                                               :: group, gr, ia
+  real(8)                                               :: bsx, bsy, bsz
   ! global variables used:
   !  iqseq, iac, crg, x, nstates, qvdw_flag, iaclib, qiac, qavdw, qbvdw,
   ! qcrg, el14_scale, EQ, d, nat_solute
-
-
-  !compute the peridocal shift for every charge group pair
-  do gr = 1, nbqp_cgp_pair
-    ia = nbqp_cgp(gr)%i !atom index for the switching atom
-
-    !the distance between the two switching atoms
-    dx1 = x(3*ia-2) - x(3*qswitch-2)
-    dx2 = x(3*ia-1) - x(3*qswitch-1)
-    dx3 = x(3*ia  ) - x(3*qswitch  )
-
-    nbqp_cgp(gr)%x = boxlength(1)*nint( dx1*inv_boxl(1) )
-    nbqp_cgp(gr)%y = boxlength(2)*nint( dx2*inv_boxl(2) )   
-    nbqp_cgp(gr)%z = boxlength(3)*nint( dx3*inv_boxl(3) )
-
-  end do
 
 
   do ip = 1, nbqp_pair
@@ -17321,12 +17381,13 @@ subroutine nonbond_qp_box
     iacj = iac(j)
     iLJ  = nbqp(ip)%LJcod
     group = nbqp(ip)%cgp_pair
-    dx1  = x(j3+1) - x(i3+1)
-    dx2  = x(j3+2) - x(i3+2)
-    dx3  = x(j3+3) - x(i3+3)
-    dx1 = dx1 - nbqp_cgp(group)%x  
-    dx2 = dx2 - nbqp_cgp(group)%y  
-    dx3 = dx3 - nbqp_cgp(group)%z  
+    ia   = nbqp_cgp(group)%i
+    bsx  = boxlength(1)*nint((x(3*ia-2) - x(i3+1))*inv_boxl(1))
+    bsy  = boxlength(2)*nint((x(3*ia-1) - x(i3+2))*inv_boxl(2))
+    bsz  = boxlength(3)*nint((x(3*ia  ) - x(i3+3))*inv_boxl(3))
+    dx1  = (x(j3+1) - x(i3+1)) - bsx
+    dx2  = (x(j3+2) - x(i3+2)) - bsy
+    dx3  = (x(j3+3) - x(i3+3)) - bsz
 
     r2   = dx1*dx1 + dx2*dx2 + dx3*dx3
     r2   = 1./r2
@@ -17445,26 +17506,11 @@ subroutine nonbond_qp_qvdw_box
   real(8)                                               :: aLJ,bLJ,dx1,dx2,dx3,r2,r,r6
   real(8)                                               :: Vel,V_a,V_b,dv,r6_sc
   integer                                               :: group, gr, ia
+  real(8)                                               :: bsx, bsy, bsz
 
 
   ! global variables used:
   !  iqseq, iac, crg, x, nstates, qvdw_flag, iaclib, qiac, qavdw, qbvdw, qcrg, el14_scale, EQ, d, nat_solute
-
-
-  !compute the peridocal shift for every charge group pair
-  do gr = 1, nbqp_cgp_pair
-    ia = nbqp_cgp(gr)%i !atom index for the atom
-
-    !the distance between the two switching atoms
-    dx1 = x(3*ia-2) - x(3*qswitch-2)
-    dx2 = x(3*ia-1) - x(3*qswitch-1)
-    dx3 = x(3*ia  ) - x(3*qswitch  )
-
-    nbqp_cgp(gr)%x = boxlength(1)*nint( dx1*inv_boxl(1) )
-    nbqp_cgp(gr)%y = boxlength(2)*nint( dx2*inv_boxl(2) )   
-    nbqp_cgp(gr)%z = boxlength(3)*nint( dx3*inv_boxl(3) )
-
-  end do
 
 
   do ip = 1, nbqp_pair
@@ -17480,13 +17526,15 @@ subroutine nonbond_qp_qvdw_box
     iLJ  = nbqp(ip)%LJcod
     qLJ  = nbqp(ip)%qLJcod
     group = nbqp(ip)%cgp_pair
+    ia   = nbqp_cgp(group)%i
 
-    dx1  = x(j3+1) - x(i3+1)
-    dx2  = x(j3+2) - x(i3+2)
-    dx3  = x(j3+3) - x(i3+3)
-    dx1 = dx1 - nbqp_cgp(group)%x  
-    dx2 = dx2 - nbqp_cgp(group)%y  
-    dx3 = dx3 - nbqp_cgp(group)%z  
+    bsx  = boxlength(1)*nint((x(3*ia-2) - x(i3+1))*inv_boxl(1))
+    bsy  = boxlength(2)*nint((x(3*ia-1) - x(i3+2))*inv_boxl(2))
+    bsz  = boxlength(3)*nint((x(3*ia  ) - x(i3+3))*inv_boxl(3))
+
+    dx1  = (x(j3+1) - x(i3+1)) - bsx
+    dx2  = (x(j3+2) - x(i3+2)) - bsy
+    dx3  = (x(j3+3) - x(i3+3)) - bsz
 
     r2   = dx1*dx1 + dx2*dx2 + dx3*dx3
 
@@ -17672,35 +17720,24 @@ subroutine nonbond_qw_spc_box
   do jw = 1, nbqw_pair
     j = nbqw(jw) !top. # of O in water iw
 
-    !compute the periodical shift
-    dx = x(3*j-2) - x(3*qswitch-2)
-    dy = x(3*j-1) - x(3*qswitch-1)
-    dz = x(3*j  ) - x(3*qswitch  )
-    boxshiftx = boxlength(1)*nint(dx*inv_boxl(1))
-    boxshifty = boxlength(2)*nint(dy*inv_boxl(2))
-    boxshiftz = boxlength(3)*nint(dz*inv_boxl(3))   
-
     !loop over all q-atoms
     do iq = 1, nqat
       i = iqseq(iq)
-      dxO  = x(3*j-2) - x(3*i-2)
-      dyO  = x(3*j-1) - x(3*i-1)
-      dzO  = x(3*j  ) - x(3*i  )
-      dxH1 = x(3*j+1) - x(3*i-2)
-      dyH1 = x(3*j+2) - x(3*i-1)
-      dzH1 = x(3*j+3) - x(3*i  )
-      dxH2 = x(3*j+4) - x(3*i-2)
-      dyH2 = x(3*j+5) - x(3*i-1)
-      dzH2 = x(3*j+6) - x(3*i  )
-      dxO = dxO - boxshiftx
-      dyO = dyO - boxshifty
-      dzO = dzO - boxshiftz
-      dxH1 = dxH1 - boxshiftx
-      dyH1 = dyH1 - boxshifty
-      dzH1 = dzH1 - boxshiftz
-      dxH2 = dxH2 - boxshiftx
-      dyH2 = dyH2 - boxshifty
-      dzH2 = dzH2 - boxshiftz
+      dx = x(3*j-2) - x(3*i-2)
+      dy = x(3*j-1) - x(3*i-1)
+      dz = x(3*j  ) - x(3*i  )
+      boxshiftx = boxlength(1)*nint(dx*inv_boxl(1))
+      boxshifty = boxlength(2)*nint(dy*inv_boxl(2))
+      boxshiftz = boxlength(3)*nint(dz*inv_boxl(3))
+      dxO  = dx - boxshiftx
+      dyO  = dy - boxshifty
+      dzO  = dz - boxshiftz
+      dxH1 = x(3*j+1) - x(3*i-2) - boxshiftx
+      dyH1 = x(3*j+2) - x(3*i-1) - boxshifty
+      dzH1 = x(3*j+3) - x(3*i  ) - boxshiftz
+      dxH2 = x(3*j+4) - x(3*i-2) - boxshiftx
+      dyH2 = x(3*j+5) - x(3*i-1) - boxshifty
+      dzH2 = x(3*j+6) - x(3*i  ) - boxshiftz
 
       r2O = dxO*dxO + dyO*dyO + dzO*dzO
       rH1 = sqrt(1._8/(dxH1*dxH1 + dyH1*dyH1 + dzH1*dzH1))
@@ -17940,35 +17977,24 @@ subroutine nonbond_qw_3atom_box
   do jw = 1, nbqw_pair
     j = nbqw(jw) !top. # of O in water iw
 
-    !compute the periodical shift
-    dx = x(3*j-2) - x(3*qswitch-2)
-    dy = x(3*j-1) - x(3*qswitch-1)
-    dz = x(3*j  ) - x(3*qswitch  )
-    boxshiftx = boxlength(1)*nint(dx*inv_boxl(1))
-    boxshifty = boxlength(2)*nint(dy*inv_boxl(2))
-    boxshiftz = boxlength(3)*nint(dz*inv_boxl(3))
-
     !loop over all q-atoms
     do iq = 1, nqat
       i = iqseq(iq)
-      dx1 = x(3*j-2) - x(3*i-2)
-      dy1 = x(3*j-1) - x(3*i-1)
-      dz1 = x(3*j  ) - x(3*i  )
-      dx2 = x(3*j+1) - x(3*i-2)
-      dy2 = x(3*j+2) - x(3*i-1)
-      dz2 = x(3*j+3) - x(3*i  )
-      dx3 = x(3*j+4) - x(3*i-2)
-      dy3 = x(3*j+5) - x(3*i-1)
-      dz3 = x(3*j+6) - x(3*i  )
-      dx1 = dx1 - boxshiftx
-      dy1 = dy1 - boxshifty
-      dz1 = dz1 - boxshiftz
-      dx2 = dx2 - boxshiftx
-      dy2 = dy2 - boxshifty
-      dz2 = dz2 - boxshiftz
-      dx3 = dx3 - boxshiftx
-      dy3 = dy3 - boxshifty
-      dz3 = dz3 - boxshiftz
+      dx = x(3*j-2) - x(3*i-2)
+      dy = x(3*j-1) - x(3*i-1)
+      dz = x(3*j  ) - x(3*i  )
+      boxshiftx = boxlength(1)*nint(dx*inv_boxl(1))
+      boxshifty = boxlength(2)*nint(dy*inv_boxl(2))
+      boxshiftz = boxlength(3)*nint(dz*inv_boxl(3))
+      dx1 = dx - boxshiftx
+      dy1 = dy - boxshifty
+      dz1 = dz - boxshiftz
+      dx2 = x(3*j+1) - x(3*i-2) - boxshiftx
+      dy2 = x(3*j+2) - x(3*i-1) - boxshifty
+      dz2 = x(3*j+3) - x(3*i  ) - boxshiftz
+      dx3 = x(3*j+4) - x(3*i-2) - boxshiftx
+      dy3 = x(3*j+5) - x(3*i-1) - boxshifty
+      dz3 = x(3*j+6) - x(3*i  ) - boxshiftz
 
       r2_1 = dx1*dx1 + dy1*dy1 + dz1*dz1
       r2_2 = dx2*dx2 + dy2*dy2 + dz2*dz2
@@ -20410,6 +20436,9 @@ subroutine prep_sim
   if (restart .and. gcmc_enabled) then
     call gcmc_read_restart(2, nwat)
   end if
+  if (gcmc_enabled) then
+    call gcmc_park_inactive(nwat, x, v, d)
+  end if
   if (restart .and. trim(thermostat) == 'csvr') then
     call csvr_read_restart(2)
   end if
@@ -22425,7 +22454,7 @@ subroutine MC_volume()
   real(8)                                                                 :: old_V, new_V, deltaLength
   real(8)                                                                 :: deltaV, deltaE, deltaW
   real(8)                                                                 :: box_min
-  integer                                                                 :: starten, slutet, i, j, sw_no !indeces
+  integer                                                                 :: starten, slutet, i, j, sw_no, n_active_mol !indeces
   real(8)                                                                 :: randomno !random number
   real(8)                                                                 :: new_x, new_y, new_z
   real(8)                                                                 :: move_x, move_y, move_z
@@ -22508,30 +22537,18 @@ subroutine MC_volume()
 10    format('Old boxlength', 3f10.3)
 2     format('New boxlength ', 3f10.3)
 
-      !compare cut-offs with new boxsize
+      !compare cut-offs with new boxsize; reject undersized trial box cleanly
       box_min = min( boxlength(1), boxlength(2), boxlength(3) )
-      !Solute-solute cut-off radii
-      if( .not. (box_min .gt. Rcpp*2) ) then
-        write(*,*) 'Solute-solute cut-off radii too large', Rcpp
-        call die('Solute-solute cut-off radii too large')
-         !Solvent-solvent
-      else if( .not. (box_min .gt. Rcww*2) ) then
-        write(*,*) 'Solvent-solvent cut-off radii too large', Rcww
-        call die('Solvent-solvent cut-off radii too large')
-         !Solute-solvent
-      else if( .not. (box_min .gt. Rcpw*2) ) then
-        write(*,*) 'Solute-solvent cut-off radii too large', Rcpw
-        call die('Solute-solvent cut-off radii too large')
-         !Q-atom
-      else if( .not. (box_min .gt. Rcq*2) ) then
-        write(*,*) 'Q-atom cut-off radii too large', Rcq
-        call die('Q-atom cut-off radii too large')
-         !LRF
-      else if( .not. (box_min .gt. RcLRF*2) ) then
-        write(*,*) 'LRF cut-off radii too large', RcLRF
-        call die('LRF cut-off radii too large')
+      if ( (box_min <= Rcpp*2.0_8) .or. (box_min <= Rcww*2.0_8) .or. &
+           (box_min <= Rcpw*2.0_8) .or. (box_min <= Rcq*2.0_8) .or. &
+           (use_LRF .and. (box_min <= RcLRF*2.0_8)) ) then
+        write(*,'(a,f10.3)') 'Volume change rejected (undersized trial box_min <= 2*rc): ', box_min
+        boxlength(:) = old_boxl(:)
+        inv_boxl(:) = old_inv(:)
+        valid_vol = .false.
       end if
 
+      if (valid_vol) then
       !compute new coordinates after molecules and center of mass
       do i=1,nmol-1 !looping over all molecules but the last one
         cm(:) =0.0
@@ -22573,6 +22590,7 @@ subroutine MC_volume()
         x(j*3-1) = x(j*3-1) + move_y
         x(j*3  ) = x(j*3  ) + move_z
       end do
+      end if ! valid_vol (box_min > 2*rc)
     end if ! valid_vol
   end if !nodeid .eq. 0
 
@@ -22624,8 +22642,10 @@ subroutine MC_volume()
 
   if (nodeid .eq. 0) then
     !Jamfor nya med gamla
+    n_active_mol = nmol
+    if (gcmc_enabled) n_active_mol = max(0, nmol - gcmc_inactive_count(nwat))
     deltaE = E%potential - old_E%potential
-    deltaW = deltaE + pressure * deltaV - nmol*boltz*Temp0*log(new_V/old_V)
+    deltaW = deltaE + pressure * deltaV - real(n_active_mol, 8)*boltz*Temp0*log(new_V/old_V)
     write(*,4) 'old', 'new', 'delta'
     write(*,6) 'Potential', old_E%potential, E%potential, deltaE
     write(*,*)

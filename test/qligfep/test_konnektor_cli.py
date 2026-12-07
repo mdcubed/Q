@@ -9,6 +9,10 @@ import networkx as nx
 import pytest
 from rdkit import Chem
 
+pytest.importorskip("gufe")
+pytest.importorskip("kartograf")
+pytest.importorskip("openff.toolkit")
+
 from QligFEP.CLI.konnektor_cli import KonnektorWrap
 
 RESOURCES_DIR = Path(__file__).parent / "resources"

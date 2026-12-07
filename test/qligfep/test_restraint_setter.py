@@ -8,6 +8,9 @@ from pathlib import Path
 import pytest
 from rdkit import Chem
 
+pytest.importorskip("kartograf")
+pytest.importorskip("openff.toolkit")
+
 from QligFEP.restraints.restraint_setter import RestraintSetter
 
 

@@ -100,6 +100,7 @@ QABFE_FLAG_DEFS = (
     ("high_hyst", "High hysteresis"),
     ("extend_switch", "Extend switching"),
     ("incomplete_reps", "Incomplete reps"),
+    ("implausible_dg", "Implausible |dG_bind| > 20"),
     ("excluded", "Excluded"),
 )
 
@@ -208,11 +209,20 @@ def _render_cycle_table(html: Any, rows: Sequence[Mapping[str, Any]]) -> Any:
 
 def _qabfe_batch_strip_stats(stats_payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
     metrics = stats_payload.get("metrics") or {}
+    mode_lbl = str(metrics.get("mode") or "binding")
+    by_mode = stats_payload.get("by_mode") or {}
+    hyd_m = by_mode.get("hydration") or {}
+    hyd_n = int(hyd_m.get("n_with_exp") or 0)
     n_exp = int(metrics.get("n_with_exp") or 0)
     pr = metrics.get("pearson_r")
     r_note = f" \u00b7 Pearson r = {pr:.2f}" if pr is not None and math.isfinite(float(pr)) else ""
+    hyd_note = (
+        f"; Hydration N = {hyd_n} (RMSE={_fmt_num(hyd_m.get('rmse_kcal'))})"
+        if mode_lbl == "binding" and hyd_n > 0
+        else ""
+    )
     tip = (
-        f"N = {n_exp} complete targets with experimental \u0394G{r_note}"
+        f"{mode_lbl.capitalize()} N = {n_exp} complete targets with experimental \u0394G{r_note}{hyd_note}"
         if n_exp > 0
         else "Attach experimental CSV/JSON via Project menu to compute validation stats"
     )
@@ -311,8 +321,10 @@ def format_qabfe_batch_table_rows(
         run_rec = runs.get(nm) if isinstance(runs, Mapping) else None
         dg_c = row.get("dg_calc_kcal")
         sem = row.get("sem_kcal")
+        is_hyd = str(row.get("mode") or "abfe").strip().lower() == "hydration"
+        impl_tag = " [!]" if (not is_hyd and dg_c is not None and abs(float(dg_c)) > 20.0) else ""
         dg_txt = (
-            f"{_fmt_num(dg_c, signed=True)} \u00b1 {_fmt_num(sem)}"
+            f"{_fmt_num(dg_c, signed=True)} \u00b1 {_fmt_num(sem)}{impl_tag}"
             if dg_c is not None
             else "\u2014"
         )
@@ -321,7 +333,11 @@ def format_qabfe_batch_table_rows(
         out.append(
             {
                 "name": nm,
+                "mode": "hydration" if is_hyd else "abfe",
+                "mode_label": "Hyd" if is_hyd else "Bind",
                 "dg_calc_sem": dg_txt,
+                "dg_bind_sem": "\u2014" if is_hyd else dg_txt,
+                "dg_hyd_sem": dg_txt if is_hyd else "\u2014",
                 "dg_exp": _fmt_num(row.get("dg_exp_kcal"), signed=True),
                 "error": _fmt_num(row.get("residual_kcal"), signed=True),
                 "stages": f"{row.get('n_stages_present', 0)}/{row.get('n_stages_expected', 0)}",
@@ -336,33 +352,100 @@ def format_qabfe_batch_table_rows(
     return out
 
 
-def build_qabfe_ag_grid_columns() -> List[Dict[str, Any]]:
+def _batch_table_mode(targets: Sequence[Mapping[str, Any]]) -> str:
+    has_bind = any(str(r.get("mode") or "abfe").strip().lower() != "hydration" for r in targets)
+    has_hyd = any(str(r.get("mode") or "abfe").strip().lower() == "hydration" for r in targets)
+    if has_bind and has_hyd:
+        return "mixed"
+    if has_hyd:
+        return "hydration"
+    return "abfe"
+
+
+def build_qabfe_ag_grid_columns(*, mode: str = "abfe") -> List[Dict[str, Any]]:
     """Return AG Grid column definitions fitting 45% pane at 1440 px with zero horizontal scroll."""
-    cell_pad = {"paddingLeft": "6px", "paddingRight": "6px", "fontSize": "12px"}
+    cell_pad = {"paddingLeft": "5px", "paddingRight": "5px", "fontSize": "12px"}
     num = {
         "sortable": True,
         "type": "rightAligned",
         "cellClass": "md3-num",
         "cellStyle": cell_pad,
     }
+    name_col = {
+        "field": "name",
+        "headerName": "Target",
+        "headerTooltip": hint_text("table.col.id"),
+        "checkboxSelection": True,
+        "headerCheckboxSelection": True,
+        "sortable": True,
+        "pinned": "left",
+        "minWidth": 108,
+        "flex": 1.25,
+        "cellStyle": {"paddingLeft": "4px", "paddingRight": "5px", "fontSize": "12px"},
+    }
+    status_col = {
+        "field": "status_display",
+        "headerName": "Status",
+        "headerTooltip": hint_text("table.col.status"),
+        "tooltipField": "status_reason_full",
+        "sortable": True,
+        "minWidth": 82,
+        "flex": 1.05,
+        "cellStyle": cell_pad,
+    }
+    if mode == "mixed":
+        return [
+            name_col,
+            dict(
+                num,
+                field="dg_bind_sem",
+                headerName="\u0394G bind (kcal/mol)",
+                headerTooltip=hint_text("table.col.dg_bind"),
+                minWidth=86,
+                flex=1.0,
+                wrapHeaderText=True,
+            ),
+            dict(
+                num,
+                field="dg_hyd_sem",
+                headerName="\u0394G hyd (kcal/mol)",
+                headerTooltip="Calculated hydration free energy (\u0394G_hyd \u00b1 SEM)",
+                minWidth=84,
+                flex=1.0,
+                wrapHeaderText=True,
+            ),
+            dict(
+                num,
+                field="dg_exp",
+                headerName="Exp",
+                headerTooltip=hint_text("table.col.exp"),
+                minWidth=48,
+                flex=0.55,
+                wrapHeaderText=True,
+            ),
+            dict(num, field="error", headerName="Error", headerTooltip=hint_text("table.col.error"), minWidth=48, flex=0.55),
+            dict(
+                num,
+                field="stages",
+                headerName="Stages",
+                headerTooltip=hint_text("table.col.stages"),
+                minWidth=50,
+                flex=0.55,
+                wrapHeaderText=True,
+            ),
+            status_col,
+        ]
+    dg_hdr = "\u0394G hyd (kcal/mol)" if mode == "hydration" else "\u0394G bind (kcal/mol)"
+    dg_tip = "Calculated hydration free energy (\u0394G_hyd \u00b1 SEM)" if mode == "hydration" else hint_text("table.col.dg_bind")
     return [
-        {
-            "field": "name",
-            "headerName": "Target",
-            "headerTooltip": hint_text("table.col.id"),
-            "checkboxSelection": True,
-            "headerCheckboxSelection": True,
-            "sortable": True,
-            "pinned": "left",
-            "minWidth": 148,
-            "cellStyle": {"paddingLeft": "4px", "paddingRight": "6px", "fontSize": "12px"},
-        },
+        name_col,
         dict(
             num,
             field="dg_calc_sem",
-            headerName="\u0394G bind (kcal/mol)",
-            headerTooltip=hint_text("table.col.dg_bind"),
-            minWidth=104,
+            headerName=dg_hdr,
+            headerTooltip=dg_tip,
+            minWidth=92,
+            flex=1.05,
             wrapHeaderText=True,
         ),
         dict(
@@ -370,38 +453,30 @@ def build_qabfe_ag_grid_columns() -> List[Dict[str, Any]]:
             field="dg_exp",
             headerName="Exp",
             headerTooltip=hint_text("table.col.exp"),
-            minWidth=56,
-            flex=0.70,
+            minWidth=48,
+            flex=0.60,
             wrapHeaderText=True,
         ),
-        dict(num, field="error", headerName="Error", headerTooltip=hint_text("table.col.error"), minWidth=56, flex=0.65),
+        dict(num, field="error", headerName="Error", headerTooltip=hint_text("table.col.error"), minWidth=48, flex=0.60),
         dict(
             num,
             field="stages",
             headerName="Stages",
             headerTooltip=hint_text("table.col.stages"),
-            minWidth=62,
-            flex=0.75,
+            minWidth=52,
+            flex=0.65,
             wrapHeaderText=True,
         ),
         dict(
             num,
             field="min_overlap",
-            headerName="Min overlap",
+            headerName="Min ov.",
             headerTooltip=hint_text("table.col.min_overlap"),
-            minWidth=86,
+            minWidth=58,
+            flex=0.65,
             wrapHeaderText=True,
         ),
-        {
-            "field": "status_display",
-            "headerName": "Status",
-            "headerTooltip": hint_text("table.col.status"),
-            "tooltipField": "status_reason_full",
-            "sortable": True,
-            "minWidth": 88,
-            "flex": 1.15,
-            "cellStyle": cell_pad,
-        },
+        status_col,
     ]
 
 
@@ -436,6 +511,7 @@ def _render_batch_table(
                 ]
             )
         return empty
+    table_mode = _batch_table_mode(targets)
     formatted = format_qabfe_batch_table_rows(
         batch_data,
         targets_subset=targets,
@@ -451,7 +527,7 @@ def _render_batch_table(
             "headerHeight": 42,
             "wrapHeaderText": True,
             "autoHeaderHeight": True,
-            "autoSizeStrategy": {"type": "fitCellContents"},
+            "autoSizeStrategy": {"type": "fitGridWidth"},
             "tooltipShowDelay": 600,
             "tooltipHideDelay": 100,
         }
@@ -460,8 +536,8 @@ def _render_batch_table(
         grid_kwargs = dict(
             id="qabfe-triage-grid",
             rowData=formatted,
-            columnDefs=build_qabfe_ag_grid_columns(),
-            columnSize="autoSize",
+            columnDefs=build_qabfe_ag_grid_columns(mode=table_mode),
+            columnSize="responsiveSizeToFit",
             defaultColDef={"resizable": True, "sortable": True, "suppressMenuHide": True, "wrapHeaderText": True, "autoHeaderHeight": True},
             getRowId="params.data.name",
             rowClassRules={
@@ -478,15 +554,27 @@ def _render_batch_table(
                 grid_kwargs.pop(key, None)
             return dag.AgGrid(**grid_kwargs)
 
-    headers = [
-        ("Target", ""),
-        ("\u0394G_bind \u00b1 SEM (kcal/mol)", "md3-num md3-greek"),
-        ("\u0394G exp (kcal/mol)", "md3-num md3-greek"),
-        ("Error", "md3-num"),
-        ("Stages complete", "md3-num"),
-        ("Min overlap", "md3-num"),
-        ("Status", ""),
-    ]
+    if table_mode == "mixed":
+        headers = [
+            ("Target", ""),
+            ("\u0394G_bind \u00b1 SEM (kcal/mol)", "md3-num md3-greek"),
+            ("\u0394G_hyd \u00b1 SEM (kcal/mol)", "md3-num md3-greek"),
+            ("\u0394G exp (kcal/mol)", "md3-num md3-greek"),
+            ("Error", "md3-num"),
+            ("Stages", "md3-num"),
+            ("Status", ""),
+        ]
+    else:
+        dg_col_hdr = "\u0394G_hyd \u00b1 SEM (kcal/mol)" if table_mode == "hydration" else "\u0394G_bind \u00b1 SEM (kcal/mol)"
+        headers = [
+            ("Target", ""),
+            (dg_col_hdr, "md3-num md3-greek"),
+            ("\u0394G exp (kcal/mol)", "md3-num md3-greek"),
+            ("Error", "md3-num"),
+            ("Stages", "md3-num"),
+            ("Min ov.", "md3-num"),
+            ("Status", ""),
+        ]
     body_rows = []
     for row in formatted:
         cls = []
@@ -494,6 +582,23 @@ def _render_batch_table(
             cls.append("is-excluded")
         if row.get("selected"):
             cls.append("is-selected")
+        val_cells = (
+            [
+                html.Td(row["dg_bind_sem"], className="md3-num md3-greek"),
+                html.Td(row["dg_hyd_sem"], className="md3-num md3-greek"),
+                html.Td(row["dg_exp"], className="md3-num md3-greek"),
+                html.Td(row["error"], className="md3-num"),
+                html.Td(row["stages"], className="md3-num"),
+            ]
+            if table_mode == "mixed"
+            else [
+                html.Td(row["dg_calc_sem"], className="md3-num md3-greek"),
+                html.Td(row["dg_exp"], className="md3-num md3-greek"),
+                html.Td(row["error"], className="md3-num"),
+                html.Td(row["stages"], className="md3-num"),
+                html.Td(row["min_overlap"], className="md3-num"),
+            ]
+        )
         body_rows.append(
             html.Tr(
                 className=" ".join(cls),
@@ -511,11 +616,7 @@ def _render_batch_table(
                             text="Inspect target diagnostics",
                         )
                     ),
-                    html.Td(row["dg_calc_sem"], className="md3-num md3-greek"),
-                    html.Td(row["dg_exp"], className="md3-num md3-greek"),
-                    html.Td(row["error"], className="md3-num"),
-                    html.Td(row["stages"], className="md3-num"),
-                    html.Td(row["min_overlap"], className="md3-num"),
+                    *val_cells,
                     html.Td(
                         with_hint(
                             html.Span(
@@ -620,10 +721,18 @@ def _labeled_input(
     input_type: str = "text",
     placeholder: str = "",
     hint_key: Optional[str] = None,
+    disabled: bool = False,
+    wrapper_id: Optional[str] = None,
+    wrapper_style: Optional[Dict[str, Any]] = None,
 ) -> Any:
     lbl = html.Label(label, htmlFor=comp_id, style={"fontSize": "0.82rem", "fontWeight": "700"})
     if hint_key:
         lbl = with_hint(lbl, hint_key)
+    wrap_kw = {}  # type: Dict[str, Any]
+    if wrapper_id:
+        wrap_kw["id"] = wrapper_id
+    if wrapper_style is not None:
+        wrap_kw["style"] = wrapper_style
     return html.Div(
         children=[
             lbl,
@@ -632,10 +741,12 @@ def _labeled_input(
                 type=input_type,
                 value=value,
                 placeholder=placeholder,
+                disabled=disabled,
                 className="md3-input",
                 style={"width": "100%", "boxSizing": "border-box"},
             ),
-        ]
+        ],
+        **wrap_kw,
     )
 
 
@@ -649,10 +760,18 @@ def _labeled_dropdown(
     value: Any,
     clearable: bool = False,
     hint_key: Optional[str] = None,
+    disabled: bool = False,
+    wrapper_id: Optional[str] = None,
+    wrapper_style: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    lbl = html.Label(label, style={"fontSize": "0.82rem", "fontWeight": "700"})
+    lbl = html.Label(label, htmlFor=comp_id, style={"fontSize": "0.82rem", "fontWeight": "700"})
     if hint_key:
         lbl = with_hint(lbl, hint_key)
+    wrap_kw = {}  # type: Dict[str, Any]
+    if wrapper_id:
+        wrap_kw["id"] = wrapper_id
+    if wrapper_style is not None:
+        wrap_kw["style"] = wrapper_style
     return html.Div(
         children=[
             lbl,
@@ -661,8 +780,10 @@ def _labeled_dropdown(
                 options=list(options),
                 value=value,
                 clearable=clearable,
+                disabled=disabled,
             ),
-        ]
+        ],
+        **wrap_kw,
     )
 
 
@@ -773,7 +894,7 @@ def _compute_qabfe_review_and_steps(
     mode_clean = str(mode_val or "abfe").lower()
     proto_clean = str(protocol_val or "eq").lower()
     ff_clean = str(ff_val or QABFE_FORCE_FIELD)
-    cluster_clean = str(cluster_val or "ILF_SERIAL")
+    cluster_clean = str(cluster_val or "ILF")
     rep_val = int(replicates or 5)
     temp_val = float(temperature or 298.15)
     radius_val = float(sphere_radius or 25.0)
@@ -802,6 +923,13 @@ def _compute_qabfe_review_and_steps(
             issues.append({"message": "Sphere center must be 3 numbers (X Y Z)", "target_id": "md3-qabfe-center"})
     if hmr_on and mass_val <= 0:
         issues.append({"message": "HMR mass must be positive when HMR is enabled", "target_id": "md3-qabfe-hmr-mass"})
+    if ts_val == "4fs" and not toggle_is_on(hmr_qatoms_toggle):
+        issues.append(
+            {
+                "message": "4 fs timestep requires HMR on Q-atoms (--hmr-qatoms)",
+                "target_id": "md3-qabfe-hmr-qatoms-toggle",
+            }
+        )
 
     coion_k_val: float = 0.0
     if coion_env_restraint_k not in (None, ""):
@@ -886,7 +1014,7 @@ def _compute_qabfe_review_and_steps(
         cli_tokens.extend(["--thermostat", str(eff_thermostat)])
     if eff_tau_t is not None:
         cli_tokens.extend(["--tau-t", f"{eff_tau_t:g}"])
-    if hmr_on:
+    if mass_val > 0.0:
         cli_tokens.extend(["--hmr-mass", f"{mass_val:g}"])
         if toggle_is_on(hmr_qatoms_toggle):
             cli_tokens.append("--hmr-qatoms")
@@ -1240,7 +1368,7 @@ def _build_qabfe_setup_children(
 ) -> List[Any]:
     profiles = get_all_profiles(user_path=user_path)
     cluster_options = [{"label": name, "value": name} for name in sorted(profiles)]
-    default_cluster = "ILF_SERIAL" if "ILF_SERIAL" in profiles else next(iter(profiles), "ILF")
+    default_cluster = "ILF" if "ILF" in profiles else next(iter(profiles), "ILF")
     default_compact = bool((profiles.get(default_cluster) or {}).get("COMPACT_OUTPUTS", True))
 
     pf = prefill or {}
@@ -1273,7 +1401,9 @@ def _build_qabfe_setup_children(
     pf_tau_t = _qabfe_prov_val(pf, "tau_t", None)
     pf_hmr = _qabfe_prov_val(pf, "hmr_mass", "")
     pf_hmr_on = bool(pf_hmr) if pf else False
-    pf_hmr_q = bool(_qabfe_prov_val(pf, "hmr_qatoms", False)) if pf else False
+    pf_hmr_q = bool(_qabfe_prov_val(pf, "hmr_qatoms", pf_ts == "4fs")) if pf else (pf_ts == "4fs")
+    if pf_ts == "auto":
+        pf_ts = "3fs" if pf_hmr_on else "2fs"
     pf_fast = bool(_qabfe_prov_val(pf, "fast_nonbond", True)) if pf else True
     pf_comp = bool(_qabfe_prov_val(pf, "compact_outputs", default_compact)) if pf else default_compact
     pf_scratch = str(_qabfe_prov_val(pf, "scratch_dir", "") or "")
@@ -1623,7 +1753,33 @@ def _build_qabfe_setup_children(
                         ),
                         hint_key="qabfe.setup.temperature",
                     ),
+                    build_setting_row(
+                        "Timestep & HMR",
+                        "Unified timestep and HMR preset (4 fs auto-enables Q-atom HMR + CSVR).",
+                        dcc.Dropdown(
+                            id="md3-qabfe-timestep",
+                            options=[
+                                {"label": "1.0 fs", "value": "1fs"},
+                                {"label": "2.0 fs (qualified default)", "value": "2fs"},
+                                {"label": "3.0 fs HMR (experimental / unqualified)", "value": "3fs"},
+                                {"label": "4.0 fs HMR (experimental / unqualified \u2014 CSVR)", "value": "4fs"},
+                            ],
+                            value=pf_ts,
+                            clearable=False,
+                        ),
+                        hint_key="qabfe.setup.timestep",
+                    ),
+                    build_setting_row(
+                        "HMR on Q-atoms",
+                        "Also repartition perturbed ligand hydrogens (required for 4 fs).",
+                        build_toggle_switch("md3-qabfe-hmr-qatoms-toggle", value=pf_hmr_q),
+                        hint_key="qabfe.setup.hmr_qatoms",
+                    ),
                 ],
+            ),
+            html.Div(
+                style={"display": "none"},
+                children=[build_toggle_switch("md3-qabfe-hmr-toggle", value=pf_hmr_on)],
             ),
             build_folded_group(
                 "Performance & storage",
@@ -1682,20 +1838,6 @@ def _build_qabfe_setup_children(
                         className="md3-form-grid",
                         style={"gridTemplateColumns": "repeat(auto-fit, minmax(140px, 1fr))"},
                         children=[
-                            _labeled_dropdown(
-                                html,
-                                dcc,
-                                "Timestep / HMR",
-                                "md3-qabfe-timestep",
-                                [
-                                    {"label": "Auto (from HMR)", "value": "auto"},
-                                    {"label": "1.0 fs", "value": "1fs"},
-                                    {"label": "2.0 fs (qualified default)", "value": "2fs"},
-                                    {"label": "3.0 fs HMR (experimental / unqualified)", "value": "3fs"},
-                                    {"label": "4.0 fs HMR (experimental / unqualified \u2014 CSVR)", "value": "4fs"},
-                                ],
-                                value=pf_ts,
-                            ),
                             _labeled_dropdown(
                                 html,
                                 dcc,
@@ -1788,6 +1930,9 @@ def _build_qabfe_setup_children(
                                 "md3-qabfe-prod-steps",
                                 value=33333,
                                 input_type="number",
+                                disabled=(pf_proto == "neq"),
+                                wrapper_id="md3-qabfe-wrap-prod-steps",
+                                wrapper_style={"display": "none"} if pf_proto == "neq" else {},
                             ),
                             _labeled_input(
                                 html,
@@ -1796,6 +1941,9 @@ def _build_qabfe_setup_children(
                                 "md3-qabfe-n-switches",
                                 value=100,
                                 input_type="number",
+                                disabled=(pf_proto == "eq"),
+                                wrapper_id="md3-qabfe-wrap-n-switches",
+                                wrapper_style={"display": "none"} if pf_proto == "eq" else {},
                             ),
                             _labeled_input(
                                 html,
@@ -1804,6 +1952,9 @@ def _build_qabfe_setup_children(
                                 "md3-qabfe-switch-steps",
                                 value=250000,
                                 input_type="number",
+                                disabled=(pf_proto == "eq"),
+                                wrapper_id="md3-qabfe-wrap-switch-steps",
+                                wrapper_style={"display": "none"} if pf_proto == "eq" else {},
                             ),
                         ],
                     ),
@@ -1896,6 +2047,9 @@ def _build_qabfe_setup_children(
                                 value=pf_gcmc_rad,
                                 input_type="number",
                                 placeholder="6.0",
+                                disabled=(not pf_gcmc or pf_bmode == "pbc"),
+                                wrapper_id="md3-qabfe-wrap-gcmc-radius",
+                                wrapper_style={"display": "none"} if (not pf_gcmc or pf_bmode == "pbc") else {},
                             ),
                             _labeled_input(
                                 html,
@@ -1905,6 +2059,9 @@ def _build_qabfe_setup_children(
                                 value=pf_gcmc_ghost,
                                 input_type="number",
                                 placeholder="64",
+                                disabled=(not pf_gcmc or pf_bmode == "pbc"),
+                                wrapper_id="md3-qabfe-wrap-gcmc-ghost-waters",
+                                wrapper_style={"display": "none"} if (not pf_gcmc or pf_bmode == "pbc") else {},
                             ),
                         ],
                     ),
@@ -2252,12 +2409,14 @@ def _build_qabfe_analyze_children(
         stats_payload = compute_qabfe_batch_summary_stats(initial_batch)
         status_counts, flag_opts = qabfe_status_and_flag_counts(targets)
         has_exp = int((stats_payload.get("metrics") or {}).get("n_with_exp") or 0) > 0
-        has_abfe = any(str(r.get("mode", "abfe")) != "hydration" for r in targets)
-        bar_title = (
-            [html.Span(["\u0394G", html.Sub("bind"), " by Target"])]
-            if has_abfe
-            else [html.Span(["\u0394G", html.Sub("hyd"), " by Target"])]
-        )
+        has_abfe = any(str(r.get("mode", "abfe")).lower() != "hydration" for r in targets)
+        has_hyd = any(str(r.get("mode", "abfe")).lower() == "hydration" for r in targets)
+        if has_abfe and has_hyd:
+            bar_title = [html.Span(["\u0394G", html.Sub("bind"), " & \u0394G", html.Sub("hyd"), " by Target"])]
+        elif has_abfe:
+            bar_title = [html.Span(["\u0394G", html.Sub("bind"), " by Target"])]
+        else:
+            bar_title = [html.Span(["\u0394G", html.Sub("hyd"), " by Target"])]
 
         summary_strip = build_summary_strip(
             "qabfe",
@@ -2423,10 +2582,16 @@ def _build_qabfe_analyze_children(
                     ],
                 ),
                 html.Div(id="md3-qabfe-compare-metrics", className="md3-kpi-strip"),
-                dcc.Graph(
-                    id="md3-qabfe-compare-graph",
-                    figure=build_abfe_vs_rbfe_figure(None, theme=theme),
-                    config=QFEP_GRAPH_CONFIG,
+                html.Div(
+                    id="md3-qabfe-compare-graph-wrap",
+                    style={"display": "none"},
+                    children=[
+                        dcc.Graph(
+                            id="md3-qabfe-compare-graph",
+                            figure=build_abfe_vs_rbfe_figure(None, theme=theme),
+                            config=QFEP_GRAPH_CONFIG,
+                        ),
+                    ],
                 ),
             ],
         )
@@ -2791,6 +2956,8 @@ def register_qabfe_callbacks(
             Input("md3-qabfe-timestep", "value"),
             Input("md3-membrane-result-store", "data"),
             Input("md3-qabfe-setup-mode", "value"),
+            Input("md3-qabfe-gcmc-toggle", "value"),
+            Input("md3-qabfe-protocol", "value"),
         ]
     )
 
@@ -2802,6 +2969,17 @@ def register_qabfe_callbacks(
             Output("md3-qabfe-tau-t", "value"),
             Output("md3-qabfe-protein-pdb", "value"),
             Output("md3-qabfe-batch-panel", "style"),
+            Output("md3-qabfe-hmr-qatoms-toggle", "value"),
+            Output("md3-qabfe-wrap-gcmc-radius", "style"),
+            Output("md3-qabfe-gcmc-radius", "disabled"),
+            Output("md3-qabfe-wrap-gcmc-ghost-waters", "style"),
+            Output("md3-qabfe-gcmc-ghost-waters", "disabled"),
+            Output("md3-qabfe-wrap-prod-steps", "style"),
+            Output("md3-qabfe-prod-steps", "disabled"),
+            Output("md3-qabfe-wrap-n-switches", "style"),
+            Output("md3-qabfe-n-switches", "disabled"),
+            Output("md3-qabfe-wrap-switch-steps", "style"),
+            Output("md3-qabfe-switch-steps", "disabled"),
         ],
         export_inputs,
         [
@@ -2818,7 +2996,6 @@ def register_qabfe_callbacks(
             State("md3-qabfe-center", "value"),
             State("md3-qabfe-sphere-radius", "value"),
             State("md3-qabfe-mode", "value"),
-            State("md3-qabfe-protocol", "value"),
             State("md3-qabfe-charge-mode", "value"),
             State("md3-qabfe-softcore", "value"),
             State("md3-qabfe-ff", "value"),
@@ -2850,7 +3027,6 @@ def register_qabfe_callbacks(
             State("md3-qabfe-vdw-complex-ns", "value"),
             State("md3-qabfe-hrex-toggle", "value"),
             State("md3-qabfe-hrex-stages", "value"),
-            State("md3-qabfe-gcmc-toggle", "value"),
             State("md3-qabfe-gcmc-radius", "value"),
             State("md3-qabfe-gcmc-ghost-waters", "value"),
         ],
@@ -2861,6 +3037,8 @@ def register_qabfe_callbacks(
         timestep: Optional[str] = None,
         mem_result: Optional[Dict[str, Any]] = None,
         setup_mode: Optional[str] = None,
+        gcmc_toggle: Any = None,
+        protocol_val: Optional[str] = None,
         ligand_path: Optional[str] = None,
         ligand_pdb: Optional[str] = None,
         ligand_lib: Optional[str] = None,
@@ -2874,7 +3052,6 @@ def register_qabfe_callbacks(
         center_str: Optional[str] = None,
         sphere_radius: Optional[float] = None,
         mode_val: Optional[str] = None,
-        protocol_val: Optional[str] = None,
         charge_mode: Optional[str] = None,
         softcore: Optional[str] = None,
         ff_val: Optional[str] = None,
@@ -2906,32 +3083,47 @@ def register_qabfe_callbacks(
         vdw_complex_ns: Any = None,
         hrex_toggle: Any = None,
         hrex_stages: Any = None,
-        gcmc_toggle: Any = None,
         gcmc_radius: Any = None,
         gcmc_ghost_waters: Any = None,
     ):
+        _no11 = (no_update,) * 11
+        _no10 = (no_update,) * 10
         triggered = getattr(callback_context, "triggered", None) or []
         trig_id = triggered[0].get("prop_id", "").split(".", 1)[0] if triggered else ""
+        if trig_id in ("md3-qabfe-gcmc-toggle", "md3-qabfe-protocol"):
+            is_gcmc = bool(gcmc_toggle and "on" in gcmc_toggle)
+            is_neq = str(protocol_val or "eq").lower() == "neq"
+            gcmc_style = {} if is_gcmc else {"display": "none"}
+            eq_style = {"display": "none"} if is_neq else {}
+            neq_style = {} if is_neq else {"display": "none"}
+            return (
+                no_update, no_update, no_update, no_update, no_update, no_update, no_update,
+                gcmc_style, not is_gcmc,
+                gcmc_style, not is_gcmc,
+                eq_style, is_neq,
+                neq_style, not is_neq,
+                neq_style, not is_neq,
+            )
         if trig_id == "md3-qabfe-timestep":
             if timestep == "4fs":
-                return no_update, no_update, "csvr", 100.0, no_update, no_update
-            return no_update, no_update, no_update, no_update, no_update, no_update
+                return (no_update, no_update, "csvr", 100.0, no_update, no_update, ["on"]) + _no10
+            return (no_update,) * 6 + _no11
         if trig_id == "md3-membrane-result-store":
             if isinstance(mem_result, dict) and mem_result.get("pdb_path") and mem_result.get("target_tab") == "qabfe":
-                return no_update, no_update, no_update, no_update, str(mem_result["pdb_path"]), no_update
-            return no_update, no_update, no_update, no_update, no_update, no_update
+                return (no_update, no_update, no_update, no_update, str(mem_result["pdb_path"]), no_update) + _no11
+            return (no_update,) * 6 + _no11
         if trig_id == "md3-qabfe-setup-mode":
             panel_style = (
                 {"display": "block", "marginBottom": "12px"}
                 if setup_mode == "batch"
                 else {"display": "none", "marginBottom": "12px"}
             )
-            return no_update, no_update, no_update, no_update, no_update, panel_style
+            return (no_update, no_update, no_update, no_update, no_update, panel_style) + _no11
         if not (n_clicks or write_clicks) or trig_id not in (
             "md3-qabfe-export-btn",
             "md3-qabfe-write-only-btn",
         ):
-            return html.Span("Ready to configure Q-ABFE."), no_update, no_update, no_update, no_update, no_update
+            return (html.Span("Ready to configure Q-ABFE."), no_update, no_update, no_update, no_update, no_update) + _no11
         flags = set(setup_flags or [])
         hmr_on = toggle_is_on(hmr_toggle)
         ts_val, mass_val = _resolve_qabfe_hmr(hmr_on, timestep, hmr_mass)
@@ -2958,7 +3150,7 @@ def register_qabfe_callbacks(
             "forcefield": ff_val or QABFE_FORCE_FIELD,
             "timestep": ts_val,
             "hmr_mass": mass_val,
-            "hmr_qatoms": bool((hmr_on or ts_val == "4fs") and toggle_is_on(hmr_qatoms_toggle)),
+            "hmr_qatoms": bool(mass_val > 0.0 and toggle_is_on(hmr_qatoms_toggle)),
             "thermostat": eff_thermostat,
             "tau_t": eff_tau_t,
             "compact_outputs": toggle_is_on(compact_toggle),
@@ -3043,7 +3235,7 @@ def register_qabfe_callbacks(
                     no_update,
                     no_update,
                     no_update,
-                )
+                ) + _no11
             status = html.Span(
                 f"Wrote Q-ABFE Batch ({bres['n_ligands']} ligands) to {bres['out_dir']} | "
                 f"timestep={bres['timestep']}, thermostat={bres.get('thermostat') or 'default'}"
@@ -3053,7 +3245,7 @@ def register_qabfe_callbacks(
                 [Path(bres["batch_manifest"]).name, Path(bres["submit_batch"]).name, "qfep_project.json"],
                 str(bres["out_dir"]),
             )
-            return status, postwrite, no_update, no_update, no_update, no_update
+            return (status, postwrite, no_update, no_update, no_update, no_update) + _no11
         try:
             res = export_qabfe_cluster_bundle(
                 params,
@@ -3068,7 +3260,7 @@ def register_qabfe_callbacks(
                 no_update,
                 no_update,
                 no_update,
-            )
+            ) + _no11
         if job_runner is not None and hasattr(job_runner, "append_log"):
             try:
                 job_runner.append_log(f"[CLI] {review_state['cli_command']}")
@@ -3090,7 +3282,7 @@ def register_qabfe_callbacks(
             )
             if p.exists()
         ] or ["run_manifest.json", "qfep_project.json", "submit_all.sh"]
-        return status, _render_qabfe_postwrite(html, written_files, str(res["out_dir"])), no_update, no_update, no_update, no_update
+        return (status, _render_qabfe_postwrite(html, written_files, str(res["out_dir"])), no_update, no_update, no_update, no_update) + _no11
 
     @app.callback(
         [
@@ -3568,6 +3760,7 @@ def register_qabfe_callbacks(
         [
             Output("md3-qabfe-compare-metrics", "children"),
             Output("md3-qabfe-compare-graph", "figure"),
+            Output("md3-qabfe-compare-graph-wrap", "style"),
         ],
         [
             Input("md3-qabfe-compare-btn", "n_clicks"),
@@ -3579,27 +3772,31 @@ def register_qabfe_callbacks(
         compare_clicks: Optional[int],
         batch_data: Optional[Mapping[str, Any]],
         qligfep_dir: Optional[str],
-    ) -> Tuple[Any, Any]:
+    ) -> Tuple[Any, Any, Dict[str, str]]:
         triggered = getattr(callback_context, "triggered", None) or []
         trig_id = triggered[0].get("prop_id", "").split(".", 1)[0] if triggered else ""
         if trig_id == "md3-qabfe-compare-btn" and compare_clicks:
             if batch_data and qligfep_dir and str(qligfep_dir).strip():
                 try:
                     cmp_res = compare_qabfe_vs_qligfep(batch_data, str(qligfep_dir).strip())
+                    has_pairs = bool(cmp_res.get("n_edges", 0))
                     return (
                         format_kpi_cards(cmp_res.get("kpis") or {"n": 0}, html=html),
                         build_abfe_vs_rbfe_figure(cmp_res, theme="light"),
+                        {"display": "block" if has_pairs else "none"},
                     )
                 except Exception as exc:
                     return (
                         html.Span(f"Comparison error: {exc}", className="md3-caption"),
                         build_abfe_vs_rbfe_figure(None, theme="light"),
+                        {"display": "none"},
                     )
             return (
                 html.Span("Load a Q-ABFE batch and specify a companion QligFEP directory.", className="md3-caption"),
                 build_abfe_vs_rbfe_figure(None, theme="light"),
+                {"display": "none"},
             )
-        return [], build_abfe_vs_rbfe_figure(None, theme="light")
+        return [], build_abfe_vs_rbfe_figure(None, theme="light"), {"display": "none"}
 
     @app.callback(
         Output("md3-qabfe-report-status", "children"),

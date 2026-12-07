@@ -32,6 +32,7 @@ from ..qabfe.analysis import (
 )
 from ..qabfe.charge_correction import has_membrane_lipids
 from ..qabfe.neq import QNEQABFEConfig, QNEQABFESetup, analyze_neq_abfe
+from ..qabfe.neutralize import audit_batch_neutralization_consistency
 from ..qabfe.setup import QABFEConfig, QABFESetup, _default_windows, _parse_pdb_coords
 from ..restraints.hydrogen_utils import are_hydrogens_at_end, reindex_hydrogens_to_end
 
@@ -512,6 +513,7 @@ def run_qabfe_batch(
     eq_steps: int | None = None,
     eq_final_steps: int | None = None,
     prod_steps: int | None = None,
+    interval_energy: int | None = None,
     vdw_complex_ns: float | None = None,
     eq_prod_steps: int | None = None,
     n_restr_windows: int | None = None,
@@ -723,6 +725,9 @@ def run_qabfe_batch(
                     cfg.eq_final_steps = eq_final_steps
                 if prod_steps is not None:
                     cfg.prod_steps = prod_steps
+                if interval_energy is not None:
+                    cfg.interval_energy = int(interval_energy)
+                    cfg.auto_scale_energy_interval = False
                 if n_restr_windows is not None:
                     cfg.restr_lambdas = _default_windows(n_restr_windows)
                 if n_elec_windows is not None:
@@ -778,6 +783,26 @@ def run_qabfe_batch(
     }
     _write_experimental_sidecars(out_root, exp_map)
 
+    neutralization_consistency: dict[str, Any] | None = None
+    if mode == "abfe":
+        lig_neuts: dict[str, Any] = {}
+        for rec in target_records:
+            if rec["status"] not in {"prepared", "resumed"}:
+                continue
+            man_file = Path(rec["project_dir"]) / "run_manifest.json"
+            if man_file.is_file():
+                try:
+                    man_payload = json.loads(man_file.read_text(encoding="utf-8"))
+                    neut_meta = man_payload.get("neutralization") or man_payload.get("neutralization_report")
+                    if isinstance(neut_meta, dict):
+                        lig_neuts[str(rec["name"])] = neut_meta
+                except (OSError, ValueError):
+                    pass
+        if lig_neuts:
+            neutralization_consistency = audit_batch_neutralization_consistency(lig_neuts)
+            for wmsg in neutralization_consistency["warnings"]:
+                logger.warning(wmsg)
+
     now = _utc_now_iso()
     manifest_path = out_root / BATCH_MANIFEST_NAME
     prev_created = now
@@ -808,6 +833,7 @@ def run_qabfe_batch(
         "membrane_preset_active": bool(membrane_active),
         "neutralize_sphere": neutralize_sphere,
         "neutralize_protect_radius_A": float(neutralize_protect_radius_A),
+        "neutralization_consistency": neutralization_consistency,
         "coion_env_restraint_k": float(coion_env_restraint_k),
         "hrex_stages": list(hrex_stages),
         "hrex_swap_ps": float(hrex_swap_ps),

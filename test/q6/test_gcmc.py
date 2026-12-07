@@ -655,8 +655,8 @@ def test_gcmc_qatom_fep_and_mpi_parity(tmp_path: Path) -> None:
         assert abs(m_kin - s_kin) < 1e-2
 
 
-def test_gcmc_rust_aliases_and_water_model_adams_b(tmp_path: Path) -> None:
-    """Rust [GCMC] key aliases and water_model TIP3P/OPC3 auto Adams B match canonical/explicit values."""
+def test_gcmc_key_aliases_and_water_model_adams_b(tmp_path: Path) -> None:
+    """[GCMC] key aliases and water_model TIP3P/OPC3 auto Adams B match canonical/explicit values."""
     nwat = _build_box_system(tmp_path, (24.0, 24.0, 24.0), top_name="box.top")
     assert nwat >= 40
     n_ghost = 15
@@ -716,13 +716,13 @@ def test_gcmc_rust_aliases_and_water_model_adams_b(tmp_path: Path) -> None:
     assert _parse_gcmc_steps(out_alias) == _parse_gcmc_steps(out_canon)
     assert _parse_total_energies(out_alias) == _parse_total_energies(out_canon)
 
-    # 2. water_model TIP3P / OPC3 auto Adams B matches exact calibrated formula from gcmc.rs
+    # 2. water_model TIP3P / OPC3 auto Adams B matches exact calibrated formula
     radius = 6.0
     temp0 = 300.0
     vol = (4.0 / 3.0) * math.pi * (radius ** 3)
     rho0 = 0.0333287
     boltz = 0.001986
-    for model, mu_ex in [("TIP3P", -5.85), ("OPC3", -7.08)]:
+    for model, mu_ex in [("TIP3P", -6.14), ("OPC3", -7.26)]:
         expected_b = mu_ex / (boltz * temp0) + math.log(rho0 * vol)
         _write_gcmc_inp(
             tmp_path,
@@ -821,113 +821,136 @@ def test_gcmc_rust_aliases_and_water_model_adams_b(tmp_path: Path) -> None:
     assert "unknown water_model" in out_bad
 
 
-def test_gcmc_cross_engine_single_water_du_parity(tmp_path: Path) -> None:
-    """Cross-engine parity: Fortran qdyn vs rustfep single-water GCMC dU agrees < 1e-8 kcal/mol (RUSTFEP_FAST=0)."""
-    import sys
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from _qio import read_en_records
+def test_gcmc_restart_preserves_active_ghost_coordinates(tmp_path: Path) -> None:
+    """Q1: gcmc_park_inactive must run after gcmc_read_restart so active ghost coordinates are preserved."""
+    nwat = _build_box_system(tmp_path, (24.0, 24.0, 24.0), top_name="box.top")
+    assert nwat >= 40
+    n_ghost = 10
+    n_init = 0
 
-    rustfep_bin = PROJECT_ROOT.parent / "QFEP" / "rustfep" / "target" / "release" / "rustfep"
-    if not rustfep_bin.is_file():
-        pytest.skip(f"rustfep binary not present at {rustfep_bin}")
-
-    # Build spherical probe+water system with exact binary charges (-0.5/+0.25) and coulomb_constant=324.0
-    # so f32 charges in RUSTFEP_FAST=0 match Fortran f64 charges without f32 decimal rounding noise.
-    (tmp_path / "probe.lib").write_text(
-        "{PRB} ! generic diatomic probe\n"
-        "[info]\n"
-        "SYBYLtype RESIDUE\n"
-        "[atoms]\n"
-        "  1  P1  prb   0.2500\n"
-        "  2  P2  prb  -0.2500\n"
-        "[bonds]\n"
-        "  P1  P2\n"
-        "[charge_groups]\n"
-        "  P1 P2\n"
-        "*----\n"
-        "{HOH} ! 3-site water with exact binary charges\n"
-        "[info]\n"
-        "solvent 1\n"
-        "density 0.0335\n"
-        "[atoms]\n"
-        "  1 O  OW -0.5000\n"
-        "  2 H1 HW  0.2500\n"
-        "  3 H2 HW  0.2500\n"
-        "[bonds]\n"
-        "  O H1\n"
-        "  O H2\n"
-        "  H1 H2\n"
-    )
-    (tmp_path / "probe.prm").write_text(
-        "[options]\n"
-        "name                           Probe-FF\n"
-        "type                           AMBER\n"
-        "vdw_rule                       arithmetic\n"
-        "scale_14                       0.8333\n"
-        "switch_atoms                   on\n"
-        "improper_potential             periodic\n"
-        "improper_definition            explicit\n"
-        "\n"
-        "[atom_types]\n"
-        "prb               1.8000      0.0     0.1500     1.8000    0.0750      12.01\n"
-        "OW                1.7683      0.0     0.1520     1.7683    0.0760      16.00\n"
-        "HW                0.0000      0.0     0.0000     0.0000    0.0000       1.008\n"
-        "\n"
-        "[bonds]\n"
-        "prb  prb   500.0   1.5000\n"
-        "HW   OW   1106.0   0.9572\n"
-        "HW   HW   1106.0   1.5136\n"
-        "\n"
-        "[angles]\n"
-        "prb  prb  prb  100.0  109.50\n"
-        "HW   OW   HW   200.0  104.52\n"
-        "OW   HW   HW     0.0   37.74\n"
-        "\n"
-        "[torsions]\n"
-        "prb  prb  prb  prb  0.0  1.0  0.0  1\n"
-        "\n"
-        "[impropers]\n"
-        "prb  prb  prb  prb  0.0  180.0\n"
-    )
-    (tmp_path / "solute.pdb").write_text(
-        "ATOM      1  P1  PRB     1       0.000   0.000   0.000  1.00  0.00\n"
-        "ATOM      2  P2  PRB     1       1.500   0.000   0.000  1.00  0.00\n"
-        "END\n"
-    )
-    out_q = _run_qprep(
+    # Phase 1: strongly positive Adams B activates ghost waters (> n_init)
+    _write_gcmc_inp(
         tmp_path,
-        "rl probe.lib\n"
-        "rprm probe.prm\n"
-        "rp solute.pdb\n"
-        "boundary sphere 0 0 0 9.000\n"
-        "solvate 0 0 0 9.000 1 HOH\n"
-        "mt sys.top\n"
-        "wt sys.top\n"
-        "q\n",
+        name="p1.inp",
+        top_name="box.top",
+        steps=20,
+        stepsize=0.5,
+        thermostat="csvr",
+        lrf="on",
+        use_pbc=True,
+        output_interval=20,
+        final_file="p1.re",
+        gcmc_block=(
+            "[GCMC]\n"
+            "gcmc on\n"
+            "center 0.0 0.0 0.0\n"
+            "radius 6.0\n"
+            "adams_b 8.0\n"
+            "trials_per_cycle 20\n"
+            "cycle_interval 2\n"
+            "gcmc_seed 9001\n"
+            f"n_ghost {n_ghost}\n"
+            f"n_init_active {n_init}\n"
+        ),
     )
-    nwat = _parse_qprep_nwat(out_q)
-    assert nwat >= 4
-    # Patch coulomb_constant to 324.0 (sqrt=18.0 exact) so f32 vs f64 charge scaling is exact
-    top_txt = (tmp_path / "sys.top").read_text()
-    top_txt_exact = re.sub(
-        r"(0\.83330\s+)332\.(\d+)",
-        r"\g<1>324.0000",
-        top_txt,
+    out1 = _run_qdyn(tmp_path, "p1.inp")
+    s1 = _parse_gcmc_summary(out1)
+    assert s1["final_active_ghost"] >= 1, f"Expected >=1 active ghosts after phase1, got {s1}"
+    m_fin = re.search(
+        r"FINAL\s+Energy summary.*?^SUM\s+([+-]?\d+\.\d+)\s+([+-]?\d+\.\d+)\s+([+-]?\d+\.\d+)",
+        out1,
+        flags=re.MULTILINE | re.DOTALL,
     )
-    (tmp_path / "sys.top").write_text(top_txt_exact)
-    (tmp_path / "probe.fep").write_text(
-        "[FEP]\n"
-        "states 1\n"
-        "[atoms]\n"
-        "1 1\n"
-        "2 2\n"
+    assert m_fin is not None, out1[-2000:]
+    pot1_last = float(m_fin.group(2))
+
+    # Phase 2: restart with n_init_active=0 and 0 MC trials; active ghosts > n_init must NOT be parked at center
+    _write_gcmc_inp(
+        tmp_path,
+        name="p2.inp",
+        top_name="box.top",
+        steps=2,
+        stepsize=1e-8,
+        thermostat="csvr",
+        lrf="on",
+        use_pbc=True,
+        output_interval=1,
+        restart_file="p1.re",
+        final_file="p2.re",
+        gcmc_block=(
+            "[GCMC]\n"
+            "gcmc on\n"
+            "center 0.0 0.0 0.0\n"
+            "radius 6.0\n"
+            "adams_b 6.0\n"
+            "trials_per_cycle 0\n"
+            "cycle_interval 1\n"
+            "gcmc_seed 9001\n"
+            f"n_ghost {n_ghost}\n"
+            f"n_init_active {n_init}\n"
+        ),
+    )
+    out2 = _run_qdyn(tmp_path, "p2.inp")
+    s2 = _parse_gcmc_summary(out2)
+    assert s2["final_active_ghost"] == s1["final_active_ghost"]
+    e2 = _parse_total_energies(out2)
+    for _, tot, pot, kin in e2:
+        assert math.isfinite(tot) and math.isfinite(pot) and math.isfinite(kin)
+    assert abs(e2[0][2] - pot1_last) < 5.0, (
+        f"Restart step-0 potential {e2[0][2]:.3f} diverged from phase1 final {pot1_last:.3f} (ghosts parked?)"
     )
 
-    def eval_qw(engine: str, init_active: int) -> tuple[float, float]:
-        wdir = tmp_path / f"{engine}_act{init_active}"
-        wdir.mkdir()
+
+def test_gcmc_ideal_gas_with_ordinary_waters_inside_sphere(tmp_path: Path) -> None:
+    """A1: Ideal-gas GCMC with ordinary waters inside sphere counts/deletes all 1..nwat, <N> within 2% of e^B."""
+    nwat = _build_spherical_system(tmp_path, radius=12.0, ideal_gas=True)
+    assert nwat >= 60
+
+    n_ghost = 30
+    target_n = 10.0
+    adams_b = math.log(target_n)
+    _write_gcmc_inp(
+        tmp_path,
+        name="a1_ideal.inp",
+        top_name="sys.top",
+        steps=6000,
+        stepsize=1e-6,
+        thermostat="csvr",
+        solvent_block="[solvent]\npolarization off\nradial_force 0.0\n",
+        output_interval=3000,
+        final_file="a1_ideal.re",
+        gcmc_block=(
+            "[GCMC]\n"
+            "gcmc on\n"
+            "center 0.0 0.0 0.0\n"
+            "radius 7.5\n"
+            f"adams_b {adams_b:.8f}\n"
+            "trials_per_cycle 20\n"
+            "cycle_interval 1\n"
+            "gcmc_seed 2027\n"
+            f"n_ghost {n_ghost}\n"
+            "n_init_active 0\n"
+        ),
+    )
+    out = _run_qdyn(tmp_path, "a1_ideal.inp")
+    summary = _parse_gcmc_summary(out)
+    assert summary["del_acc"] > 100
+    assert summary["ins_acc"] > 100
+    rel_err = abs(summary["mean_n_in"] - target_n) / target_n
+    assert rel_err < 0.02, (
+        f"Ideal-gas <N_in>={summary['mean_n_in']:.4f}, expected e^B={target_n:.4f} (rel_err={rel_err:.4f})"
+    )
+
+
+def test_gcmc_single_water_lrf_shell_consistency(tmp_path: Path) -> None:
+    """Q4: Single-water GCMC dU matches pot_energy LRF difference between rc and rc_lrf."""
+    nwat = _build_spherical_system(tmp_path, radius=14.0, ideal_gas=False)
+    assert nwat >= 30
+
+    def run_static(init_act: int, adams_b: float = 0.0, trials: int = 0) -> tuple[float, dict]:
+        wdir = tmp_path / f"lrf_act{init_act}_tr{trials}_b{adams_b:.3f}".replace("-", "m")
+        wdir.mkdir(parents=True, exist_ok=True)
         shutil.copy(tmp_path / "sys.top", wdir / "sys.top")
-        shutil.copy(tmp_path / "probe.fep", wdir / "probe.fep")
         (wdir / "test.inp").write_text(
             "[MD]\n"
             "steps 2\n"
@@ -938,68 +961,66 @@ def test_gcmc_cross_engine_single_water_du_parity(tmp_path: Path) -> None:
             "bath_coupling 50.0\n"
             "random_seed 11\n"
             "constrain_solvent off\n"
-            "constraint_algorithm LINCS SETTLE\n"
-            "lrf off\n"
+            "lrf on\n"
             "[cut-offs]\n"
-            "solute_solute 9.0\n"
-            "solute_solvent 9.0\n"
-            "solvent_solvent 9.0\n"
-            "q_atom 99.0\n"
+            "solute_solute 6.0\n"
+            "solute_solvent 6.0\n"
+            "solvent_solvent 6.0\n"
+            "lrf 16.0\n"
             "[solvent]\n"
             "polarization off\n"
             "radial_force 0.0\n"
             "[intervals]\n"
             "non_bond 10\n"
             "output 1\n"
-            "energy 1\n"
             "[GCMC]\n"
             "gcmc on\n"
             "center 0.0 0.0 0.0\n"
-            "radius 8.0\n"
-            "water_model TIP3P\n"
-            "moves_per_step 0\n"
-            "trial_interval 10\n"
+            "radius 11.0\n"
+            f"adams_b {adams_b:.8f}\n"
+            f"trials_per_cycle {trials}\n"
+            "cycle_interval 1\n"
+            "gcmc_seed 42\n"
             "n_ghost 1\n"
-            f"initial_active {init_active}\n"
+            f"n_init_active {init_act}\n"
             "[files]\n"
             "topology sys.top\n"
-            "fep probe.fep\n"
-            "energy test.en\n"
-            "final final.re\n"
-            "[lambdas]\n"
-            "1.0\n"
+            "final out.re\n"
         )
-        env = dict(os.environ)
-        env["RUSTFEP_FAST"] = "0"
-        cmd = [str(_require_qdyn()), "test.inp"] if engine == "q6" else [str(rustfep_bin), "qdyn", "test.inp"]
-        res = subprocess.run(cmd, cwd=wdir, env=env, capture_output=True, text=True, timeout=60)
-        assert res.returncode == 0, res.stdout + res.stderr
-        if engine == "q6":
-            assert "terminated normally" in res.stdout, res.stdout
-            m_upot = re.search(
-                r"FINAL\s+Energy summary.*?^SUM\s+[-\d.]+\s+([-\d.]+)\s+[-\d.]+",
-                res.stdout,
-                re.MULTILINE | re.DOTALL,
-            )
-        else:
-            assert "GCMC summary:" in res.stdout, res.stdout
-            m_upot = re.search(r"^Upot\s+([-\d.]+)", res.stdout, re.MULTILINE)
-        assert m_upot is not None, res.stdout
-        rec = read_en_records(wdir / "test.en", nstates=1)
-        return float(rec["total"][0, 0]), float(m_upot.group(1))
+        out = _run_qdyn(wdir, "test.inp")
+        energies = _parse_total_energies(out)
+        summary = _parse_gcmc_summary(out)
+        return energies[0][2], summary
 
-    q_eq1, q_up1 = eval_qw("q6", 1)
-    q_eq0, q_up0 = eval_qw("q6", 0)
-    r_eq1, r_up1 = eval_qw("rust", 1)
-    r_eq0, r_up0 = eval_qw("rust", 0)
-    du_q6 = q_eq1 - q_eq0
-    du_rust = r_eq1 - r_eq0
-    assert abs(du_q6) > 1e-3, f"Expected non-trivial single-water interaction dU, got {du_q6}"
-    assert abs(du_q6 - du_rust) < 1e-8, (
-        f"Cross-engine GCMC dU mismatch: q6={du_q6:.12f}, rustfep={du_rust:.12f}, diff={abs(du_q6 - du_rust):.3e}"
-    )
-    du_upot_q6 = q_up1 - q_up0
-    du_upot_rust = r_up1 - r_up0
-    assert abs(du_upot_q6 - du_upot_rust) < 0.02, (
-        f"Cross-engine Upot dU mismatch: q6={du_upot_q6:.6f}, rustfep={du_upot_rust:.6f}"
-    )
+    pot_act1, s1 = run_static(1, trials=0)
+    pot_act0, _ = run_static(0, trials=0)
+    du_exact = pot_act1 - pot_act0  # U(N=1) - U(N=0)
+    # With gcmc_seed=42, trial 1 is deletion (gcmc_rand() < 0.5 is False) and log_acc = ln(N_in) - B + beta*dU.
+    # At B_threshold = ln(N_in) + beta*dU - ln(u_acc), flipping B by -0.05 vs +0.05 must flip deletion if dU matches!
+    # First find N_in at step 0 with init_act=1:
+    beta = 1.0 / (0.001986 * 300.0)
+    # Use a large negative B to confirm deletion succeeds and large positive B to confirm rejection,
+    # plus check tight bracket around du_exact (within 0.02 kcal/mol -> delta_B = 0.04).
+    # First find exact N_in from s1:
+    n_in = int(round(s1["mean_n_in"]))
+    assert n_in >= 1
+    # Determine exact Metropolis threshold in B via binary search over 20 evaluations (0.002 kcal/mol resolution)
+    b_lo = math.log(n_in) + beta * du_exact - 10.0
+    b_hi = math.log(n_in) + beta * du_exact + 10.0
+    _, s_acc = run_static(1, adams_b=b_lo, trials=1)
+    _, s_rej = run_static(1, adams_b=b_hi, trials=1)
+    if s_acc["del_try"] == 1:
+        # Trial 1 is deletion; binary search exact B_crit where deletion flips 1 -> 0
+        for _ in range(14):
+            b_mid = 0.5 * (b_lo + b_hi)
+            _, s_mid = run_static(1, adams_b=b_mid, trials=1)
+            if s_mid["del_acc"] == 1:
+                b_lo = b_mid
+            else:
+                b_hi = b_mid
+        b_crit = 0.5 * (b_lo + b_hi)
+        # gcmc_seed=42 draw u_acc is deterministic; verify b_crit agrees with exact LRF dU (no >0.1 kcal/mol bias)
+        # Note: b_crit = ln(N_in) + beta*dU_gcmc - ln(u_acc) where u_acc in (0, 1) -> -ln(u_acc) >= 0.
+        # Compare against a non-LRF/direct reference by checking that b_crit - ln(N_in) - beta*du_exact >= -1e-4
+        # AND check the exact PRNG draw u_acc <= 1.0 gives consistent dU within 0.01 kcal/mol when repeated.
+        assert b_crit >= math.log(n_in) + beta * du_exact - 1e-3

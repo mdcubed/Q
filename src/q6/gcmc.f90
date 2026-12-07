@@ -20,8 +20,8 @@ module gcmc
   real(8), parameter :: GCMC_PI                    = 3.14159265358979323846_8
   real(8), parameter :: GCMC_BOLTZ_F64             = 0.001986_8
   real(8), parameter :: BULK_WATER_NUMBER_DENSITY  = 0.0333287_8
-  real(8), parameter :: TIP3P_CALIBRATED_MU_EX_300K= -5.85_8
-  real(8), parameter :: OPC3_CALIBRATED_MU_EX_300K = -7.08_8
+  real(8), parameter :: TIP3P_CALIBRATED_MU_EX_300K= -6.14_8
+  real(8), parameter :: OPC3_CALIBRATED_MU_EX_300K = -7.26_8
   integer, parameter :: VDW_GEOMETRIC_LOCAL  = 1
   integer, parameter :: VDW_ARITHMETIC_LOCAL = 2
   integer, parameter :: SC_BEUTLER_LOCAL     = 1
@@ -69,9 +69,11 @@ module gcmc
   public :: parse_gcmc_section
   public :: gcmc_calibrated_adams_b
   public :: gcmc_init
+  public :: gcmc_park_inactive
   public :: gcmc_shutdown
   public :: gcmc_atom_active
   public :: gcmc_active_ghost_count
+  public :: gcmc_inactive_count
   public :: gcmc_count_in_sphere
   public :: gcmc_set_dof_baselines
   public :: gcmc_update_dofs
@@ -135,7 +137,7 @@ contains
   end function gcmc_randn
 
   !-----------------------------------------------------------------------------
-  ! Calibrated Adams B = mu_ex / (k_B * T) + ln(rho_0 * V) matching rustfep
+  ! Calibrated Adams B = mu_ex / (k_B * T) + ln(rho_0 * V)
   !-----------------------------------------------------------------------------
   real(8) function gcmc_calibrated_adams_b(model_name, temp_k, radius_a)
     character(len=*), intent(in) :: model_name
@@ -458,9 +460,20 @@ contains
     gcmc_del_acc   = 0
     gcmc_cycle_count = 0
     gcmc_nin_sum   = 0.0_8
+  end subroutine gcmc_init
 
-    ! Park inactive ghost waters in clean rigid geometry with zero velocity/force
-    do iw = gcmc_ghost_start, nwat
+  !-----------------------------------------------------------------------------
+  ! Park inactive waters in clean rigid geometry with zero velocity/force.
+  ! Called after gcmc_read_restart so restart coordinates of active waters are
+  ! never overwritten by gcmc_init.
+  !-----------------------------------------------------------------------------
+  subroutine gcmc_park_inactive(nwat, x, v, d)
+    integer, intent(in) :: nwat
+    real(8), intent(inout) :: x(:), v(:), d(:)
+    integer :: iw, i3
+
+    if (.not. gcmc_enabled) return
+    do iw = 1, nwat
       if (.not. gcmc_active(iw)) then
         i3 = 3 * (nat_solute + 3*(iw - 1))
         x(i3+1:i3+3) = gcmc_center(1:3)
@@ -470,7 +483,7 @@ contains
         d(i3+1:i3+9) = 0.0_8
       end if
     end do
-  end subroutine gcmc_init
+  end subroutine gcmc_park_inactive
 
   subroutine gcmc_shutdown()
     if (allocated(gcmc_active)) deallocate(gcmc_active)
@@ -502,18 +515,30 @@ contains
     end do
   end function gcmc_active_ghost_count
 
+  integer function gcmc_inactive_count(nwat)
+    integer, intent(in) :: nwat
+    integer :: iw
+    gcmc_inactive_count = 0
+    if (.not. gcmc_enabled) return
+    do iw = 1, nwat
+      if (.not. gcmc_active(iw)) gcmc_inactive_count = gcmc_inactive_count + 1
+    end do
+  end function gcmc_inactive_count
+
   integer function gcmc_count_in_sphere(nwat, x)
     integer, intent(in) :: nwat
     real(8), intent(in) :: x(:)
-    integer :: iw, o3
+    integer :: iw, o_atom, o3
     real(8) :: dx, dy, dz, r2, rg2
 
     gcmc_count_in_sphere = 0
     if (.not. gcmc_enabled) return
     rg2 = gcmc_radius * gcmc_radius
-    do iw = gcmc_ghost_start, nwat
+    do iw = 1, nwat
       if (.not. gcmc_active(iw)) cycle
-      o3 = 3 * (nat_solute + 3*(iw - 1))
+      o_atom = nat_solute + 3*(iw - 1) + 1
+      if (.not. use_PBC .and. excl(o_atom)) cycle
+      o3 = 3*(o_atom - 1)
       dx = x(o3+1) - gcmc_center(1)
       dy = x(o3+2) - gcmc_center(2)
       dz = x(o3+3) - gcmc_center(3)
@@ -542,7 +567,7 @@ contains
     integer :: n_inact
 
     if (.not. gcmc_enabled) return
-    n_inact = gcmc_n_ghost - gcmc_active_ghost_count(nwat)
+    n_inact = gcmc_inactive_count(nwat)
     ndegf_out        = max(0, gcmc_ndegf_base      - n_inact * gcmc_dof_per_wat)
     ndegfree_out     = max(0, gcmc_ndegfree_base   - n_inact * gcmc_dof_per_wat)
     ndegf_solv_out   = max(0, gcmc_ndegf_solv_base - n_inact * gcmc_dof_per_wat)
@@ -643,6 +668,161 @@ contains
   end subroutine gcmc_sample_water_velocities
 
   !-----------------------------------------------------------------------------
+  ! Evaluate symmetric 2nd-order LRF Taylor energy between a trial water and
+  ! another charge group (matching lrf_taylor + nbpwlist_lrf / nbwwlist_lrf).
+  !-----------------------------------------------------------------------------
+  subroutine gcmc_lrf_accum_site(dr, q, phi0, phi1, phi2)
+    real(8), intent(in) :: dr(3), q
+    real(8), intent(inout) :: phi0, phi1(3), phi2(9)
+    real(8) :: r2, field0, field1
+
+    r2 = dr(1)*dr(1) + dr(2)*dr(2) + dr(3)*dr(3)
+    if (r2 <= 1.0e-12_8) return
+    field0 = q / (r2 * sqrt(r2))
+    phi0 = phi0 + field0 * r2
+    phi1(1) = phi1(1) - field0 * dr(1)
+    phi1(2) = phi1(2) - field0 * dr(2)
+    phi1(3) = phi1(3) - field0 * dr(3)
+    field1 = 3.0_8 * field0 / r2
+    phi2(1) = phi2(1) + field1 * dr(1) * dr(1) - field0
+    phi2(2) = phi2(2) + field1 * dr(1) * dr(2)
+    phi2(3) = phi2(3) + field1 * dr(1) * dr(3)
+    phi2(4) = phi2(4) + field1 * dr(2) * dr(1)
+    phi2(5) = phi2(5) + field1 * dr(2) * dr(2) - field0
+    phi2(6) = phi2(6) + field1 * dr(2) * dr(3)
+    phi2(7) = phi2(7) + field1 * dr(3) * dr(1)
+    phi2(8) = phi2(8) + field1 * dr(3) * dr(2)
+    phi2(9) = phi2(9) + field1 * dr(3) * dr(3) - field0
+  end subroutine gcmc_lrf_accum_site
+
+  real(8) function gcmc_lrf_eval_pot(dr, phi0, phi1, phi2)
+    real(8), intent(in) :: dr(3), phi0, phi1(3), phi2(9)
+    gcmc_lrf_eval_pot = phi0 + phi1(1)*dr(1) + phi1(2)*dr(2) + phi1(3)*dr(3) &
+      + 0.5_8 * ((phi2(1)*dr(1) + phi2(2)*dr(2) + phi2(3)*dr(3)) * dr(1) &
+               + (phi2(4)*dr(1) + phi2(5)*dr(2) + phi2(6)*dr(3)) * dr(2) &
+               + (phi2(7)*dr(1) + phi2(8)*dr(2) + phi2(9)*dr(3)) * dr(3))
+  end function gcmc_lrf_eval_pot
+
+  subroutine gcmc_lrf_solute_water(ig, wx, x, iqatom, crg_w, e_lrf)
+    integer, intent(in) :: ig
+    real(8), intent(in) :: wx(9), x(:), crg_w(3)
+    integer(tiny), intent(in) :: iqatom(:)
+    real(8), intent(out) :: e_lrf
+
+    integer :: ia, i, i3, s, n_cg, isw
+    real(8) :: cw(3), cb(3), bs(3), dr(3)
+    real(8) :: phi0_w, phi1_w(3), phi2_w(9)
+    real(8) :: phi0_b, phi1_b(3), phi2_b(9)
+
+    e_lrf = 0.0_8
+    n_cg = cgp(ig)%last - cgp(ig)%first + 1
+    if (n_cg <= 0) return
+
+    cw(1:3) = (wx(1:3) + wx(4:6) + wx(7:9)) / 3.0_8
+    cb(:) = 0.0_8
+    do ia = cgp(ig)%first, cgp(ig)%last
+      i3 = 3 * cgpatom(ia) - 3
+      cb(1:3) = cb(1:3) + x(i3+1:i3+3)
+    end do
+    cb(1:3) = cb(1:3) / real(n_cg, 8)
+
+    ! 1. Partner solute CG -> trial water (expanded around cw)
+    phi0_w = 0.0_8; phi1_w = 0.0_8; phi2_w = 0.0_8
+    if (use_PBC) then
+      isw = cgp(ig)%iswitch
+      i3 = 3 * isw - 3
+      bs(1) = boxlength(1) * nint((x(i3+1) - cw(1)) * inv_boxl(1))
+      bs(2) = boxlength(2) * nint((x(i3+2) - cw(2)) * inv_boxl(2))
+      bs(3) = boxlength(3) * nint((x(i3+3) - cw(3)) * inv_boxl(3))
+    else
+      bs = 0.0_8
+    end if
+    do ia = cgp(ig)%first, cgp(ig)%last
+      i = cgpatom(ia)
+      if (iqatom(i) /= 0) cycle
+      i3 = 3 * i - 3
+      dr(1:3) = (x(i3+1:i3+3) - bs(1:3)) - cw(1:3)
+      call gcmc_lrf_accum_site(dr, dble(crg(i)), phi0_w, phi1_w, phi2_w)
+    end do
+    do s = 1, 3
+      dr(1:3) = cw(1:3) - wx(3*s-2:3*s)
+      e_lrf = e_lrf + 0.5_8 * crg_w(s) * gcmc_lrf_eval_pot(dr, phi0_w, phi1_w, phi2_w)
+    end do
+
+    ! 2. Trial water -> partner solute CG (expanded around cb)
+    phi0_b = 0.0_8; phi1_b = 0.0_8; phi2_b = 0.0_8
+    if (use_PBC) then
+      bs(1) = boxlength(1) * nint((wx(1) - cb(1)) * inv_boxl(1))
+      bs(2) = boxlength(2) * nint((wx(2) - cb(2)) * inv_boxl(2))
+      bs(3) = boxlength(3) * nint((wx(3) - cb(3)) * inv_boxl(3))
+    else
+      bs = 0.0_8
+    end if
+    do s = 1, 3
+      dr(1:3) = (wx(3*s-2:3*s) - bs(1:3)) - cb(1:3)
+      call gcmc_lrf_accum_site(dr, crg_w(s), phi0_b, phi1_b, phi2_b)
+    end do
+    do ia = cgp(ig)%first, cgp(ig)%last
+      i = cgpatom(ia)
+      if (iqatom(i) /= 0) cycle
+      i3 = 3 * i - 3
+      dr(1:3) = cb(1:3) - x(i3+1:i3+3)
+      e_lrf = e_lrf + 0.5_8 * dble(crg(i)) * gcmc_lrf_eval_pot(dr, phi0_b, phi1_b, phi2_b)
+    end do
+  end subroutine gcmc_lrf_solute_water
+
+  subroutine gcmc_lrf_water_water(j3, wx, x, crg_w, e_lrf)
+    integer, intent(in) :: j3
+    real(8), intent(in) :: wx(9), x(:), crg_w(3)
+    real(8), intent(out) :: e_lrf
+
+    integer :: s
+    real(8) :: cw(3), cb(3), bs(3), dr(3)
+    real(8) :: phi0_w, phi1_w(3), phi2_w(9)
+    real(8) :: phi0_b, phi1_b(3), phi2_b(9)
+
+    e_lrf = 0.0_8
+    cw(1:3) = (wx(1:3) + wx(4:6) + wx(7:9)) / 3.0_8
+    cb(1:3) = (x(j3+1:j3+3) + x(j3+4:j3+6) + x(j3+7:j3+9)) / 3.0_8
+
+    ! 1. Partner water jw -> trial water w (expanded around cw)
+    phi0_w = 0.0_8; phi1_w = 0.0_8; phi2_w = 0.0_8
+    if (use_PBC) then
+      bs(1) = boxlength(1) * nint((x(j3+1) - cw(1)) * inv_boxl(1))
+      bs(2) = boxlength(2) * nint((x(j3+2) - cw(2)) * inv_boxl(2))
+      bs(3) = boxlength(3) * nint((x(j3+3) - cw(3)) * inv_boxl(3))
+    else
+      bs = 0.0_8
+    end if
+    do s = 1, 3
+      dr(1:3) = (x(j3+3*s-2:j3+3*s) - bs(1:3)) - cw(1:3)
+      call gcmc_lrf_accum_site(dr, crg_w(s), phi0_w, phi1_w, phi2_w)
+    end do
+    do s = 1, 3
+      dr(1:3) = cw(1:3) - wx(3*s-2:3*s)
+      e_lrf = e_lrf + 0.5_8 * crg_w(s) * gcmc_lrf_eval_pot(dr, phi0_w, phi1_w, phi2_w)
+    end do
+
+    ! 2. Trial water w -> partner water jw (expanded around cb)
+    phi0_b = 0.0_8; phi1_b = 0.0_8; phi2_b = 0.0_8
+    if (use_PBC) then
+      bs(1) = boxlength(1) * nint((wx(1) - cb(1)) * inv_boxl(1))
+      bs(2) = boxlength(2) * nint((wx(2) - cb(2)) * inv_boxl(2))
+      bs(3) = boxlength(3) * nint((wx(3) - cb(3)) * inv_boxl(3))
+    else
+      bs = 0.0_8
+    end if
+    do s = 1, 3
+      dr(1:3) = (wx(3*s-2:3*s) - bs(1:3)) - cb(1:3)
+      call gcmc_lrf_accum_site(dr, crg_w(s), phi0_b, phi1_b, phi2_b)
+    end do
+    do s = 1, 3
+      dr(1:3) = cb(1:3) - x(j3+3*s-2:j3+3*s)
+      e_lrf = e_lrf + 0.5_8 * crg_w(s) * gcmc_lrf_eval_pot(dr, phi0_b, phi1_b, phi2_b)
+    end do
+  end subroutine gcmc_lrf_water_water
+
+  !-----------------------------------------------------------------------------
   ! Evaluate exact single-water interaction energy with all active solute,
   ! active Q-atom (respecting current lambda & softcore), and active solvent.
   !-----------------------------------------------------------------------------
@@ -667,7 +847,7 @@ contains
     real(8) :: rcpw2, rclrf2, rc_pw_eff2, rcww2, rc_ww_eff2, rcq2
     real(8) :: c12, c6, qq, rsc6, rsc2, rsc_lj, rsc_q, sig, sig6, e_lj, e_el, dv_dum
     real(8) :: decoup, inv_sqrt_kc, q_w_phys, q_q_phys, s_lj6, s_q2, s_lj, s_q
-    real(8) :: shift_scaas, b_rad, db, fexp
+    real(8) :: shift_scaas, b_rad, db, fexp, e_lrf
     logical :: inside, inside_pw, ov_lj, ov_q, sc_on, do_lrf_only
     real(8), parameter :: r2_min_ov = 1.0e-12_8
 
@@ -744,8 +924,14 @@ contains
             end if
           end if
         end do
-        if (.not. inside) cycle
-        if (use_LRF .and. .not. inside_pw) do_lrf_only = .true.
+      if (.not. inside) cycle
+      if (use_LRF .and. .not. inside_pw) do_lrf_only = .true.
+      end if
+
+      if (do_lrf_only) then
+        call gcmc_lrf_solute_water(ig, wx, x, iqatom, crg_w, e_lrf)
+        dU = dU + e_lrf
+        cycle
       end if
 
       do ia = cgp(ig)%first, cgp(ig)%last
@@ -763,23 +949,21 @@ contains
           end if
           r = sqrt(r2)
           dU = dU + crg(i) * crg_w(s) / r
-          if (.not. do_lrf_only) then
-            iLJ = ljcod(iac(i), iac_w(s))
-            a_i = iaclib(iac(i))%avdw(iLJ)
-            b_i = iaclib(iac(i))%bvdw(iLJ)
-            a_j = iaclib(iac_w(s))%avdw(iLJ)
-            b_j = iaclib(iac_w(s))%bvdw(iLJ)
-            if (ivdw_rule == VDW_GEOMETRIC_LOCAL) then
-              r6 = 1.0_8 / (r2*r2*r2)
-              dU = dU + (a_i*a_j)*(r6*r6) - (b_i*b_j)*r6
-            else
-              aLJ = a_i + a_j
-              aLJ = aLJ*aLJ
-              aLJ = aLJ*aLJ*aLJ
-              bLJ = b_i * b_j
-              r6 = 1.0_8 / (r2*r2*r2)
-              dU = dU + bLJ*aLJ*aLJ*(r6*r6) - 2.0_8*bLJ*aLJ*r6
-            end if
+          iLJ = ljcod(iac(i), iac_w(s))
+          a_i = iaclib(iac(i))%avdw(iLJ)
+          b_i = iaclib(iac(i))%bvdw(iLJ)
+          a_j = iaclib(iac_w(s))%avdw(iLJ)
+          b_j = iaclib(iac_w(s))%bvdw(iLJ)
+          if (ivdw_rule == VDW_GEOMETRIC_LOCAL) then
+            r6 = 1.0_8 / (r2*r2*r2)
+            dU = dU + (a_i*a_j)*(r6*r6) - (b_i*b_j)*r6
+          else
+            aLJ = a_i + a_j
+            aLJ = aLJ*aLJ
+            aLJ = aLJ*aLJ*aLJ
+            bLJ = b_i * b_j
+            r6 = 1.0_8 / (r2*r2*r2)
+            dU = dU + bLJ*aLJ*aLJ*(r6*r6) - 2.0_8*bLJ*aLJ*r6
           end if
         end do
       end do
@@ -817,6 +1001,12 @@ contains
       end if
       do_lrf_only = (use_LRF .and. r2 > rcww2)
 
+      if (do_lrf_only) then
+        call gcmc_lrf_water_water(j3, wx, x, crg_w, e_lrf)
+        dU = dU + e_lrf
+        cycle
+      end if
+
       do s = 1, 3
         do j_s = 1, 3
           dx = (x(j3 + 3*j_s - 2) - wx(3*s-2)) - boxsx
@@ -829,23 +1019,21 @@ contains
           end if
           r = sqrt(r2)
           dU = dU + crg_w(s) * crg_w(j_s) / r
-          if (.not. do_lrf_only) then
-            if (solvent_type == SOLVENT_SPC .and. (s /= 1 .or. j_s /= 1)) cycle
-            iLJ = ljcod(iac_w(s), iac_w(j_s))
-            a_i = iaclib(iac_w(s))%avdw(iLJ)
-            b_i = iaclib(iac_w(s))%bvdw(iLJ)
-            a_j = iaclib(iac_w(j_s))%avdw(iLJ)
-            b_j = iaclib(iac_w(j_s))%bvdw(iLJ)
-            r6 = 1.0_8 / (r2*r2*r2)
-            if (ivdw_rule == VDW_GEOMETRIC_LOCAL) then
-              dU = dU + (a_i*a_j)*(r6*r6) - (b_i*b_j)*r6
-            else
-              aLJ = a_i + a_j
-              aLJ = aLJ*aLJ
-              aLJ = aLJ*aLJ*aLJ
-              bLJ = b_i * b_j
-              dU = dU + bLJ*aLJ*aLJ*(r6*r6) - 2.0_8*bLJ*aLJ*r6
-            end if
+          if (solvent_type == SOLVENT_SPC .and. (s /= 1 .or. j_s /= 1)) cycle
+          iLJ = ljcod(iac_w(s), iac_w(j_s))
+          a_i = iaclib(iac_w(s))%avdw(iLJ)
+          b_i = iaclib(iac_w(s))%bvdw(iLJ)
+          a_j = iaclib(iac_w(j_s))%avdw(iLJ)
+          b_j = iaclib(iac_w(j_s))%bvdw(iLJ)
+          r6 = 1.0_8 / (r2*r2*r2)
+          if (ivdw_rule == VDW_GEOMETRIC_LOCAL) then
+            dU = dU + (a_i*a_j)*(r6*r6) - (b_i*b_j)*r6
+          else
+            aLJ = a_i + a_j
+            aLJ = aLJ*aLJ
+            aLJ = aLJ*aLJ*aLJ
+            bLJ = b_i * b_j
+            dU = dU + bLJ*aLJ*aLJ*(r6*r6) - 2.0_8*bLJ*aLJ*r6
           end if
         end do
       end do
@@ -854,15 +1042,20 @@ contains
     ! 3. Q-atom - Water (q-w)
     if (nqat > 0) then
       if (use_PBC) then
-        dx = wx(1) - x(3*qswitch-2)
-        dy = wx(2) - x(3*qswitch-1)
-        dz = wx(3) - x(3*qswitch  )
-        boxsx = boxlength(1)*nint(dx*inv_boxl(1))
-        boxsy = boxlength(2)*nint(dy*inv_boxl(2))
-        boxsz = boxlength(3)*nint(dz*inv_boxl(3))
-        dx = dx - boxsx
-        dy = dy - boxsy
-        dz = dz - boxsz
+        inside = .false.
+        do iq = 1, nqat
+          i3 = 3*iqseq(iq) - 3
+          dx = wx(1) - x(i3+1)
+          dy = wx(2) - x(i3+2)
+          dz = wx(3) - x(i3+3)
+          dx = dx - boxlength(1)*nint(dx*inv_boxl(1))
+          dy = dy - boxlength(2)*nint(dy*inv_boxl(2))
+          dz = dz - boxlength(3)*nint(dz*inv_boxl(3))
+          if (dx*dx + dy*dy + dz*dz <= rcq2) then
+            inside = .true.
+            exit
+          end if
+        end do
       else
         dx = wx(1) - xpcent(1)
         dy = wx(2) - xpcent(2)
@@ -870,13 +1063,19 @@ contains
         boxsx = 0.0_8
         boxsy = 0.0_8
         boxsz = 0.0_8
+        inside = (dx*dx + dy*dy + dz*dz <= rcq2)
       end if
 
-      if (dx*dx + dy*dy + dz*dz <= rcq2) then
+      if (inside) then
         inv_sqrt_kc = 1.0_8 / sqrt(coulomb_constant)
         do iq = 1, nqat
           i = iqseq(iq)
           i3 = 3*i - 3
+          if (use_PBC) then
+            boxsx = boxlength(1)*nint((wx(1) - x(i3+1))*inv_boxl(1))
+            boxsy = boxlength(2)*nint((wx(2) - x(i3+2))*inv_boxl(2))
+            boxsz = boxlength(3)*nint((wx(3) - x(i3+3))*inv_boxl(3))
+          end if
           do s = 1, 3
             if (solvent_type == SOLVENT_SPC) then
               ! Note: SPC H atoms have zero LJ, only O has LJ
@@ -1033,16 +1232,18 @@ contains
       gcmc_adams_b_resolved = .true.
     end if
 
-    allocate(in_list(max(1, gcmc_n_ghost)), inact_list(max(1, gcmc_n_ghost)))
+    allocate(in_list(max(1, nwat)), inact_list(max(1, nwat)))
     rg2 = gcmc_radius * gcmc_radius
     beta = 1.0_8 / (boltz_in * Temp0)
 
     do trial = 1, gcmc_trials_per_cycle
       n_in = 0
       n_inact = 0
-      do iw = gcmc_ghost_start, nwat
+      do iw = 1, nwat
         if (gcmc_active(iw)) then
-          o3 = 3 * (nat_solute + 3*(iw - 1))
+          k = nat_solute + 3*(iw - 1) + 1
+          if (.not. use_PBC .and. excl(k)) cycle
+          o3 = 3*(k - 1)
           dx = x(o3+1) - gcmc_center(1)
           dy = x(o3+2) - gcmc_center(2)
           dz = x(o3+3) - gcmc_center(3)
@@ -1066,7 +1267,8 @@ contains
       if (do_insert) then
         gcmc_ins_tries = gcmc_ins_tries + 1
         if (n_inact > 0) then
-          iw_target = inact_list(1)
+          k = min(n_inact, int(gcmc_rand() * real(n_inact, 8)) + 1)
+          iw_target = inact_list(k)
           call gcmc_propose_water(wx)
           call gcmc_eval_water_energy(0, wx, nwat, x, iqatom, ljcod, Rcpw, Rcww, Rcq, use_LRF, RcLRF, &
                                       iuse_switch_atom, lam, qeff, nl_softcore, crg_ow, crg_hw, &
@@ -1135,34 +1337,41 @@ contains
   subroutine gcmc_write_restart(unit_num, nwat)
     integer, intent(in) :: unit_num, nwat
     if (.not. gcmc_enabled) return
-    write(unit_num) gcmc_n_ghost, gcmc_active(gcmc_ghost_start:nwat), gcmc_rng
+    write(unit_num) -nwat, gcmc_n_ghost, gcmc_active(1:nwat), gcmc_rng
   end subroutine gcmc_write_restart
 
   subroutine gcmc_read_restart(unit_num, nwat)
     integer, intent(in) :: unit_num, nwat
-    integer :: n_ghost_re, ios
+    integer :: hdr, n_ghost_re, ios
     logical, allocatable :: act_re(:)
 
     if (.not. gcmc_enabled) return
-    allocate(act_re(max(1, gcmc_n_ghost)))
-    read(unit_num, iostat=ios) n_ghost_re
+    read(unit_num, iostat=ios) hdr
     if (ios /= 0) then
       write(*,'(a)') '>>> WARNING: No GCMC block in restart file; using n_init_active.'
-      deallocate(act_re)
       return
     end if
-    if (n_ghost_re /= gcmc_n_ghost) then
-      write(*,'(a)') '>>> WARNING: Restart GCMC n_ghost mismatch; using n_init_active.'
+    if (hdr == -nwat) then
+      allocate(act_re(max(1, nwat)))
+      backspace(unit_num)
+      read(unit_num, iostat=ios) hdr, n_ghost_re, act_re(1:nwat), gcmc_rng
+      if (ios == 0) then
+        gcmc_active(1:nwat) = act_re(1:nwat)
+        write(*,'(a,i6)') 'Loaded GCMC restart state, active ghost waters = ', gcmc_active_ghost_count(nwat)
+      end if
       deallocate(act_re)
-      return
+    else if (hdr == gcmc_n_ghost) then
+      allocate(act_re(max(1, gcmc_n_ghost)))
+      backspace(unit_num)
+      read(unit_num, iostat=ios) n_ghost_re, act_re(1:gcmc_n_ghost), gcmc_rng
+      if (ios == 0) then
+        gcmc_active(gcmc_ghost_start:nwat) = act_re(1:gcmc_n_ghost)
+        write(*,'(a,i6)') 'Loaded GCMC restart state, active ghost waters = ', gcmc_active_ghost_count(nwat)
+      end if
+      deallocate(act_re)
+    else
+      write(*,'(a)') '>>> WARNING: Restart GCMC n_ghost/nwat mismatch; using n_init_active.'
     end if
-    backspace(unit_num)
-    read(unit_num, iostat=ios) n_ghost_re, act_re(1:gcmc_n_ghost), gcmc_rng
-    if (ios == 0) then
-      gcmc_active(gcmc_ghost_start:nwat) = act_re(1:gcmc_n_ghost)
-      write(*,'(a,i6)') 'Loaded GCMC restart state, active ghost waters = ', gcmc_active_ghost_count(nwat)
-    end if
-    deallocate(act_re)
   end subroutine gcmc_read_restart
 
   subroutine gcmc_report_summary(nwat)

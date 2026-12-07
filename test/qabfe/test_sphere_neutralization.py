@@ -446,3 +446,50 @@ def test_batch_shared_series_center_default_and_per_ligand_opt_out(tmp_path: Pat
     p1 = json.loads((out_per / "lig_one" / "run_manifest.json").read_text())["sphere_center"]
     p2 = json.loads((out_per / "lig_two" / "run_manifest.json").read_text())["sphere_center"]
     assert np.linalg.norm(np.asarray(p1) - np.asarray(p2)) > 5.0
+
+
+def test_fixed_titration_residues_and_batch_consistency_audit(tmp_path: Path) -> None:
+    from QligFEP.qabfe.neutralize import audit_batch_neutralization_consistency, neutralize_sphere
+
+    ff = get_forcefield("AMBER14sb")
+    lib_defs = parse_ff_lib_residues(ff.lib)
+    lines: list[str] = []
+    serial = 1
+    for resseq, rname, pos in ((1, "ASP", (20.0, 0.0, 0.0)), (2, "GLU", (0.0, 21.0, 0.0))):
+        for r in _residue_records_from_lib(rname, resseq, pos, lib_defs, chain="A"):
+            lines.append(_fmt_pdb(serial, str(r[2]).strip(), str(r[4]).strip(), "A", resseq, (r[8], r[9], r[10]), str(r[13]).strip()).rstrip("\n"))
+            serial += 1
+    pdb_path = tmp_path / "fixed_prot.pdb"
+    pdb_path.write_text("\n".join(lines) + "\nEND\n")
+
+    res = neutralize_sphere(
+        pdb_path,
+        center=(0.0, 0.0, 0.0),
+        sphere_radius=25.0,
+        mode="boundary_titrate",
+        forcefield="AMBER14sb",
+        ligand_coords=np.array([[0.0, 0.0, 0.0]]),
+        fixed_titration_residues=[("A", 1, "")],
+    )
+    assert len(res.modified_residues) == 1
+    assert res.modified_residues[0]["resseq"] == 1
+    assert res.modified_residues[0]["new_resname"] == "ASH"
+    assert res.final_env_charge == pytest.approx(-1.0, abs=1e-6)
+
+    consistent = audit_batch_neutralization_consistency(
+        {
+            "ligA": {"initial_env_charge": -3.0, "modified_residues": [{"chain": "R", "resseq": 6, "icode": "", "original_resname": "GLU", "new_resname": "GLH"}]},
+            "ligB": {"initial_env_charge": -3.0, "modified_residues": [{"chain": "R", "resseq": 6, "icode": "", "original_resname": "GLU", "new_resname": "GLH"}]},
+        }
+    )
+    assert consistent["consistent"] is True
+    assert consistent["warnings"] == []
+
+    inconsistent = audit_batch_neutralization_consistency(
+        {
+            "DESOXY": {"initial_env_charge": -4.0, "modified_residues": [{"chain": "R", "resseq": 150, "icode": "", "original_resname": "ASP", "new_resname": "ASH"}]},
+            "Psi_2C_P": {"initial_env_charge": -3.0, "modified_residues": [{"chain": "R", "resseq": 105, "icode": "", "original_resname": "ASP", "new_resname": "ASH"}]},
+        }
+    )
+    assert inconsistent["consistent"] is False
+    assert len(inconsistent["warnings"]) == 2

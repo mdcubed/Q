@@ -159,17 +159,20 @@ def build_summary_strip(
     left_group = []  # type: List[Any]
     if est_opts:
         default_est = selected_estimator or est_opts[0].get("value")
+        est_label = "Display estimator" if prefix == "qlig" else "Estimator"
         left_group.append(
             html.Div(
+                className="md3-strip-labeled-dropdown",
                 style={"minWidth": "150px"},
                 children=[
+                    html.Label(est_label, htmlFor=f"{prefix}-estimator-select", className="md3-strip-dropdown-label"),
                     dcc.Dropdown(
                         id=f"{prefix}-estimator-select",
                         options=est_opts,
                         value=default_est,
                         clearable=False,
                         placeholder="Estimator",
-                    )
+                    ),
                 ],
             )
         )

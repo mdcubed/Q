@@ -326,3 +326,34 @@ def test_qabfe_4fs_defaults_and_explicit_lincs_verlet_overrides(tmp_path: Path):
     assert kv["lincs_max_iter"] == "8"
     assert float(kv["lincs_tol"]) == pytest.approx(1e-5)
     assert kv["verlet_skin"] == "0.5"
+
+
+def test_qligfep_write_qprep_forwards_hmr_mass_for_3fs_and_4fs(tmp_path: Path):
+    """QligFEP.write_qprep must pass hmr_mass to get_production_config for 3fs/4fs."""
+    for ts, hmr in (("3fs", 2.5), ("4fs", 3.024)):
+        wdir = tmp_path / ts
+        wdir.mkdir(parents=True)
+        merged_pdb = wdir / "ligA_ligB.pdb"
+        merged_pdb.write_text(
+            "ATOM      1  C1  LIG     1       0.000   0.000   0.000  1.00  0.00           C\n"
+            "ATOM      2  C1  LID     2       0.500   0.000   0.000  1.00  0.00           C\n"
+            "END\n"
+        )
+        ql = QligFEP(
+            lig1="ligA",
+            lig2="ligB",
+            FF="AMBER14sb",
+            system="water",
+            cluster="ILF",
+            timestep=ts,
+            hmr_mass=hmr,
+            hmr_qatoms=True,
+            thermostat="csvr",
+            tau_t=100.0,
+        )
+        ql.pdb_fname = "ligA_ligB.pdb"
+        ql.merged_prm = "ligA_ligB.prm"
+        ql.merged_lib = "ligA_ligB.lib"
+        ql._get_cog_from_water = lambda _wdir: [0.0, 0.0, 0.0]
+        ql.write_qprep(str(wdir))
+        assert (wdir / "qprep.inp").is_file()

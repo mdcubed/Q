@@ -247,6 +247,15 @@ def test_qligfep_plan2_controls_and_4fs_csvr(tmp_path):
     setup_sh = Path(exported["setup_script"]).read_text(encoding="utf-8")
     assert "--thermostat csvr" in setup_sh
     assert "--tau-t 100" in setup_sh
+    assert "--hmr-qatoms" in setup_sh
+    with pytest.raises(ValueError, match="hmr_qatoms"):
+        qligfep_service.build_qligfep_setup_plan(
+            tmp_path / "qlig_bad_4fs",
+            net,
+            timestep="4fs",
+            hmr_mass=3.024,
+            hmr_qatoms=False,
+        )
     assert "--water-radius 20" in setup_sh
     assert "--parallel-chains" in setup_sh
     assert "--lambda-file custom_lam.txt" in setup_sh
@@ -398,6 +407,7 @@ def test_qresfep2_p11_and_alascan_delegation(tmp_path, monkeypatch):
         softcore_method="beutler",
         timestep="4fs",
         hmr_mass=3.024,
+        hmr_qatoms=True,
         workdir=tmp_path / "qres_out",
     )
     assert plan["ok"] is True
@@ -407,7 +417,20 @@ def test_qresfep2_p11_and_alascan_delegation(tmp_path, monkeypatch):
     assert "-t Z" in plan["cli_command"]
     assert "--thermostat csvr" in plan["cli_command"]
     assert "--tau-t 100" in plan["cli_command"]
+    assert "--hmr-qatoms" in plan["cli_command"]
     assert any("P1.1" in w for w in plan["warnings"])
+
+    bad_4fs = qresfep_service.validate_qresfep_setup_plan(
+        structure_path=pdb,
+        mutations="ARG11ALA",
+        chain="A",
+        timestep="4fs",
+        hmr_mass=3.024,
+        hmr_qatoms=False,
+        workdir=tmp_path / "qres_bad_4fs",
+    )
+    assert bad_4fs["ok"] is False
+    assert any("hmr_qatoms" in e for e in bad_4fs["errors"])
 
     fake_alascan = types.ModuleType("QligFEP.CLI.alascan_cli")
     fake_alascan.plan_alanine_scan = lambda pdb_path, chain="A", cutoff=5.0: {
@@ -439,6 +462,7 @@ def test_qabfe_batch_and_compare_vs_qligfep(tmp_path):
             "exp_key": "r_exp_dg",
             "workers": 4,
             "timestep": "4fs",
+            "hmr_qatoms": True,
             "dry_run": True,
         }
     )
@@ -447,6 +471,19 @@ def test_qabfe_batch_and_compare_vs_qligfep(tmp_path):
     assert Path(res["submit_batch"]).is_file()
     assert "--thermostat csvr" in res["cli_command"]
     assert "--tau-t 100" in res["cli_command"]
+    assert "--hmr-qatoms" in res["cli_command"]
+
+    with pytest.raises(ValueError, match="hmr_qatoms"):
+        qabfe_service.export_qabfe_batch_bundle(
+            {
+                "batch_sdf": str(sdf),
+                "protein_pdb": str(pdb),
+                "out_dir": str(tmp_path / "abfe_batch_bad4fs"),
+                "timestep": "4fs",
+                "hmr_qatoms": False,
+                "dry_run": True,
+            }
+        )
 
     batch_data = {
         "targets": [

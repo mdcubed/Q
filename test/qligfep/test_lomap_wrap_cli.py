@@ -6,6 +6,9 @@ from pathlib import Path
 
 import pytest
 
+pytest.importorskip("lomap")
+pytest.importorskip("openff.toolkit")
+
 from QligFEP.CLI.lomap_wrap_cli import LomapWrap
 
 RESOURCES_DIR = Path(__file__).parent / "resources"

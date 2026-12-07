@@ -57,7 +57,7 @@ def get_qabfe_forcefield_options() -> List[Dict[str, str]]:
 def _default_windows(n: int) -> List[float]:
     if n < 2:
         raise ValueError(f"Window count must be >= 2, got {n}")
-    return [round(float(x), 4) for x in np.linspace(0.0, 1.0, n)]
+    return [round(float(x), 3) for x in np.linspace(0.0, 1.0, n)]
 
 
 def _ensure_logger_fallback() -> None:
@@ -278,6 +278,8 @@ def format_qabfe_status_reason(target_or_run: Mapping[str, Any], *, short: bool 
         "INCOMPLETE_REPLICATES": "incomplete replicates",
         "INCOMPLETE_WINDOWS": "incomplete windows",
         "FAILED_SWITCHES": "failed NEQ switches",
+        "IMPLAUSIBLE_DG_BIND": "implausible |\u0394G_bind| > 20 kcal/mol",
+        "NEEDS_COMPUTE": "large raw energy tables — click Recompute",
         "MISSING_PROJECT": "missing directory",
     }
     if not flags:
@@ -321,31 +323,26 @@ def qabfe_target_flags(row: Mapping[str, Any], *, is_excluded: bool = False) -> 
         out.append("extend_switch")
     if raw & {"MISSING_REPLICATES", "INCOMPLETE_REPLICATES", "INCOMPLETE_WINDOWS", "FAILED_SWITCHES"}:
         out.append("incomplete_reps")
+    if "IMPLAUSIBLE_DG_BIND" in raw or (
+        str(row.get("mode") or "abfe").strip().lower() != "hydration"
+        and row.get("dg_calc_kcal") is not None
+        and abs(float(row["dg_calc_kcal"])) > 20.0
+    ):
+        out.append("implausible_dg")
     if is_excluded:
         out.append("excluded")
     return out
 
 
-def compute_qabfe_batch_summary_stats(
-    batch_data: Mapping[str, Any],
-    excluded_targets: Sequence[str] = (),
-) -> Dict[str, Any]:
-    """Compute counts and experimental correlation metrics over non-excluded Q-ABFE targets (read-only)."""
-    excl_set = set(str(t) for t in (excluded_targets or ()))
-    targets = list(batch_data.get("targets") or [])
-    active = [r for r in targets if str(r.get("name")) not in excl_set]
-    n_good = sum(1 for r in active if str(r.get("grade") or "").lower() == "good")
-    n_fair = sum(1 for r in active if str(r.get("grade") or "").lower() == "fair")
-    n_bad = sum(1 for r in active if str(r.get("grade") or "").lower() == "bad")
-    n_missing = sum(1 for r in active if str(r.get("grade") or "").lower() == "missing")
+def _is_hydration_row(row: Mapping[str, Any]) -> bool:
+    return str(row.get("mode") or "abfe").strip().lower() == "hydration"
 
-    paired = [
-        r
-        for r in active
-        if r.get("status", "complete") == "complete"
-        and r.get("dg_calc_kcal") is not None
-        and r.get("dg_exp_kcal") is not None
-    ]
+
+def _compute_mode_metrics(
+    paired: Sequence[Mapping[str, Any]],
+    *,
+    include_bootstrap: bool = False,
+) -> Dict[str, Any]:
     metrics: Dict[str, Any] = {
         "n_with_exp": len(paired),
         "rmse_kcal": None,
@@ -355,20 +352,68 @@ def compute_qabfe_batch_summary_stats(
         "kendall_tau": None,
         "spearman_rho": None,
     }
-    if paired:
-        calc_arr = np.asarray([float(r["dg_calc_kcal"]) for r in paired], dtype=float)
-        exp_arr = np.asarray([float(r["dg_exp_kcal"]) for r in paired], dtype=float)
-        diff = calc_arr - exp_arr
-        metrics["rmse_kcal"] = float(np.sqrt(np.mean(diff**2)))
-        metrics["mue_kcal"] = float(np.mean(np.abs(diff)))
-        if len(paired) >= 2 and np.std(calc_arr) > 1e-12 and np.std(exp_arr) > 1e-12:
-            pr, _ = pearsonr(exp_arr, calc_arr)
-            kt, _ = kendalltau(exp_arr, calc_arr)
-            sr, _ = spearmanr(exp_arr, calc_arr)
-            metrics["pearson_r"] = float(pr)
-            metrics["r2"] = float(pr * pr)
-            metrics["kendall_tau"] = float(kt)
-            metrics["spearman_rho"] = float(sr)
+    if not paired:
+        return metrics
+    calc_arr = np.asarray([float(r["dg_calc_kcal"]) for r in paired], dtype=float)
+    exp_arr = np.asarray([float(r["dg_exp_kcal"]) for r in paired], dtype=float)
+    diff = calc_arr - exp_arr
+    metrics["rmse_kcal"] = float(np.sqrt(np.mean(diff**2)))
+    metrics["mue_kcal"] = float(np.mean(np.abs(diff)))
+    if len(paired) >= 2 and np.std(calc_arr) > 1e-12 and np.std(exp_arr) > 1e-12:
+        pr, _ = pearsonr(exp_arr, calc_arr)
+        kt, _ = kendalltau(exp_arr, calc_arr)
+        sr, _ = spearmanr(exp_arr, calc_arr)
+        metrics["pearson_r"] = float(pr)
+        metrics["r2"] = float(pr * pr)
+        metrics["kendall_tau"] = float(kt)
+        metrics["spearman_rho"] = float(sr)
+    if include_bootstrap and len(paired) >= 2:
+        from QligFEP.gui.reports import compute_benchmark_metrics_summary
+
+        metrics["bootstrap"] = compute_benchmark_metrics_summary(exp_arr, calc_arr)
+    return metrics
+
+
+def compute_qabfe_batch_summary_stats(
+    batch_data: Mapping[str, Any],
+    excluded_targets: Sequence[str] = (),
+) -> Dict[str, Any]:
+    """Compute counts and per-mode experimental metrics over non-excluded Q-ABFE targets (never mixing dG_bind and dG_hyd)."""
+    excl_set = set(str(t) for t in (excluded_targets or ()))
+    targets = list(batch_data.get("targets") or [])
+    active = [r for r in targets if str(r.get("name")) not in excl_set]
+    n_good = sum(1 for r in active if str(r.get("grade") or "").lower() == "good")
+    n_fair = sum(1 for r in active if str(r.get("grade") or "").lower() == "fair")
+    n_bad = sum(1 for r in active if str(r.get("grade") or "").lower() == "bad")
+    n_missing = sum(1 for r in active if str(r.get("grade") or "").lower() == "missing")
+
+    paired_bind = [
+        r
+        for r in active
+        if not _is_hydration_row(r)
+        and r.get("status", "complete") == "complete"
+        and r.get("dg_calc_kcal") is not None
+        and r.get("dg_exp_kcal") is not None
+    ]
+    paired_hyd = [
+        r
+        for r in active
+        if _is_hydration_row(r)
+        and r.get("status", "complete") == "complete"
+        and r.get("dg_calc_kcal") is not None
+        and r.get("dg_exp_kcal") is not None
+    ]
+    bind_metrics = _compute_mode_metrics(paired_bind)
+    hyd_metrics = _compute_mode_metrics(paired_hyd)
+    if paired_bind:
+        metrics = dict(bind_metrics)
+        stats_mode = "binding"
+    elif paired_hyd:
+        metrics = dict(hyd_metrics)
+        stats_mode = "hydration"
+    else:
+        metrics = dict(bind_metrics)
+        stats_mode = "none"
 
     return {
         "total": len(targets),
@@ -378,7 +423,13 @@ def compute_qabfe_batch_summary_stats(
         "fair": n_fair,
         "bad": n_bad,
         "missing": n_missing,
+        "stats_mode": stats_mode,
         "metrics": metrics,
+        "by_mode": {"binding": bind_metrics, "hydration": hyd_metrics},
+        "mode_counts": {
+            "binding": sum(1 for r in active if not _is_hydration_row(r)),
+            "hydration": sum(1 for r in active if _is_hydration_row(r)),
+        },
     }
 
 
@@ -386,7 +437,14 @@ def _grade_from_flags(qc_flags: Sequence[str], *, present: bool = True) -> str:
     if not present:
         return "missing"
     flags = set(qc_flags)
-    if flags & {"MISSING_STAGES", "MISSING_REPLICATES", "INCOMPLETE_WINDOWS", "FAILED_SWITCHES", "COLLINEAR_RISK"}:
+    if flags & {
+        "MISSING_STAGES",
+        "MISSING_REPLICATES",
+        "INCOMPLETE_WINDOWS",
+        "FAILED_SWITCHES",
+        "COLLINEAR_RISK",
+        "IMPLAUSIBLE_DG_BIND",
+    }:
         return "bad"
     if flags & {"LOW_OVERLAP", "HIGH_HYSTERESIS", "EXTEND_SWITCHING_TIME", "CROOKS_SLOPE_DEVIATION", "INCOMPLETE_REPLICATES"}:
         return "fair"
@@ -537,6 +595,10 @@ def build_qabfe_config(
     tau_t_raw = params.get("tau_t")
     tau_t = float(tau_t_raw) if tau_t_raw not in (None, "") else None
     if timestep == "4fs":
+        if not hmr_qatoms:
+            raise ValueError(
+                "4fs timestep requires hmr_qatoms=True (--hmr-qatoms) so perturbed Q-atoms are repartitioned."
+            )
         if hmr_mass <= 0.0:
             hmr_mass = 3.024
         if thermostat is None:
@@ -1222,6 +1284,32 @@ def _emit_progress(
         pass
 
 
+AUTO_COMPUTE_MAX_RAW_FHE_MB: float = 25.0
+
+
+def _inspect_raw_energy_tables(root: Path) -> Tuple[int, int, int]:
+    """Return ``(total_bytes, n_rep_dirs, n_rep_with_foreign_bar)`` across stage replicate trees."""
+    total_bytes = 0
+    rep_dirs_with_raw: set[Path] = set()
+    rep_dirs_with_fb: set[Path] = set()
+    for leg in ("water", "complex", "1.water", "2.complex"):
+        ldir = root / leg
+        if not ldir.is_dir():
+            continue
+        for pat in ("*.fhe", "energy_table.csv"):
+            for raw_path in ldir.rglob(pat):
+                if not raw_path.is_file():
+                    continue
+                try:
+                    total_bytes += int(raw_path.stat().st_size)
+                except OSError:
+                    continue
+                rep_dirs_with_raw.add(raw_path.parent)
+                if (raw_path.parent / "foreign_bar.json").is_file():
+                    rep_dirs_with_fb.add(raw_path.parent)
+    return total_bytes, len(rep_dirs_with_raw), len(rep_dirs_with_fb)
+
+
 def load_qabfe_run(
     project_dir: Union[Path, str],
     *,
@@ -1230,6 +1318,7 @@ def load_qabfe_run(
     temperature: Optional[float] = None,
     skip: int = 0,
     stride: int = 1,
+    auto_compute_max_mb: float = AUTO_COMPUTE_MAX_RAW_FHE_MB,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
 ) -> Dict[str, Any]:
     """Safely load a single QABFE run (Eq or NEQ, complete, partial, or setup-only)."""
@@ -1255,7 +1344,7 @@ def load_qabfe_run(
 
     _emit_progress(progress_cb, 1, 4, f"Scanning Q-ABFE directory ({root.name})")
     sources = _collect_cache_sources(root)
-    cache_key = f"qabfe_run_v2_{int(recompute)}_{temperature}_{skip}_{stride}"
+    cache_key = f"qabfe_run_v3_{int(recompute)}_{temperature}_{skip}_{stride}_{float(auto_compute_max_mb):g}"
     if cache and not recompute and sources:
         pcache = ProjectCache(root)
         cached = pcache.get(cache_key, sources)
@@ -1335,20 +1424,61 @@ def load_qabfe_run(
             results = enforce_neq_cycle_completeness(dict(results), ctx, output_dir=None)
     else:
         res_json = _safe_read_json(root / "abfe_results.json")
-        if recompute or res_json is None:
+        if res_json is not None and not recompute:
+            results = dict(res_json)
+        elif not recompute:
+            raw_bytes, n_raw, n_fb = _inspect_raw_energy_tables(root)
+            all_have_foreign_bar = n_raw > 0 and n_fb == n_raw
+            limit_bytes = int(float(auto_compute_max_mb) * 1024 * 1024)
+            if not all_have_foreign_bar and raw_bytes > limit_bytes:
+                raw_mb = round(raw_bytes / (1024 * 1024), 1)
+                warnings.append(
+                    f"Found {raw_mb:.1f} MB across {n_raw} raw .fhe/energy directory(s) without pre-computed "
+                    "abfe_results.json or foreign_bar.json; click 'Recompute estimators' or run "
+                    "`qabfe_analyze` on the cluster."
+                )
+                results = {
+                    "status": "needs_compute",
+                    "complete": False,
+                    "needs_recompute": True,
+                    "raw_energy_table_mb": raw_mb,
+                    "qc_flags": ["NEEDS_COMPUTE"],
+                    "stages": {},
+                }
+            else:
+                try:
+                    from QligFEP.qabfe.analysis import analyze_abfe
+
+                    results = analyze_abfe(
+                        root,
+                        temperature=temperature,
+                        skip=skip,
+                        stride=stride,
+                        prefer_precomputed=all_have_foreign_bar,
+                    )
+                except QABFEAnalysisContextError as exc:
+                    context_error = str(exc)
+                    warnings.append(context_error)
+                    results = {"status": "incomplete", "complete": False, "qc_flags": ["CONTEXT_CONFLICT"]}
+                except (FileNotFoundError, ValueError):
+                    results = _analyze_partial_eq_stages(root, manifest, mode, temp_val, skip, stride)
+        else:
             try:
                 from QligFEP.qabfe.analysis import analyze_abfe
 
-                results = analyze_abfe(root, temperature=temperature, skip=skip, stride=stride)
+                results = analyze_abfe(
+                    root,
+                    temperature=temperature,
+                    skip=skip,
+                    stride=stride,
+                    prefer_precomputed=False,
+                )
             except QABFEAnalysisContextError as exc:
                 context_error = str(exc)
                 warnings.append(context_error)
                 results = {"status": "incomplete", "complete": False, "qc_flags": ["CONTEXT_CONFLICT"]}
             except (FileNotFoundError, ValueError):
-                partial_res = _analyze_partial_eq_stages(root, manifest, mode, temp_val, skip, stride)
-                results = partial_res
-        else:
-            results = dict(res_json)
+                results = _analyze_partial_eq_stages(root, manifest, mode, temp_val, skip, stride)
 
     if ctx is None and results.get("mode"):
         mode = str(results["mode"])
@@ -1415,7 +1545,9 @@ def load_qabfe_run(
             and result_is_publishable({**results, "mode": mode})
         )
 
-    if has_result:
+    if results.get("status") == "needs_compute":
+        status = "needs_compute"
+    elif has_result:
         status = "complete"
     elif present_count > 0 or bool(stages_dict or legs_dict):
         status = "partial"
@@ -1428,8 +1560,17 @@ def load_qabfe_run(
     if status != "complete":
         dg_total = None
         sem_total = None
-        if protocol == "eq" and context_error is None and "MISSING_STAGES" not in qc_flags and not incomplete_stages:
+        if (
+            protocol == "eq"
+            and status != "needs_compute"
+            and context_error is None
+            and "MISSING_STAGES" not in qc_flags
+            and not incomplete_stages
+        ):
             qc_flags.append("MISSING_STAGES")
+    elif mode != "hydration" and dg_total is not None and abs(float(dg_total)) > 20.0:
+        if "IMPLAUSIBLE_DG_BIND" not in qc_flags:
+            qc_flags.append("IMPLAUSIBLE_DG_BIND")
 
     payload: Dict[str, Any] = {
         "exists": True,
@@ -1439,6 +1580,8 @@ def load_qabfe_run(
         "mode": mode,
         "status": status,
         "complete": status == "complete",
+        "needs_recompute": bool(results.get("needs_recompute", False)),
+        "raw_energy_table_mb": results.get("raw_energy_table_mb"),
         "temperature_K": temp_val,
         "result_label": result_label,
         "dg_total_kcal": float(dg_total) if dg_total is not None else None,
@@ -1589,6 +1732,8 @@ def load_qabfe_batch(
         dg_calc = run_info.get("dg_total_kcal") if run_info.get("status") == "complete" else None
         sem_val = run_info.get("sem_kcal") if run_info.get("status") == "complete" else None
         residual = (float(dg_calc) - float(dg_exp)) if (dg_calc is not None and dg_exp is not None) else None
+        is_hyd = str(run_info.get("mode") or "abfe").strip().lower() == "hydration"
+        implausible = bool(not is_hyd and dg_calc is not None and abs(float(dg_calc)) > 20.0)
         rows.append(
             {
                 "name": name,
@@ -1597,6 +1742,9 @@ def load_qabfe_batch(
                 "mode": run_info["mode"],
                 "status": run_info["status"],
                 "dg_calc_kcal": dg_calc,
+                "dg_bind_kcal": None if is_hyd else dg_calc,
+                "dg_hyd_kcal": dg_calc if is_hyd else None,
+                "implausible_dg_bind": implausible,
                 "sem_kcal": sem_val,
                 "dg_exp_kcal": dg_exp,
                 "err_exp_kcal": err_exp,
@@ -1608,41 +1756,34 @@ def load_qabfe_batch(
             }
         )
 
-    paired = [
+    paired_bind = [
         r
         for r in rows
-        if r["status"] == "complete" and r["dg_calc_kcal"] is not None and r["dg_exp_kcal"] is not None
+        if not _is_hydration_row(r)
+        and r["status"] == "complete"
+        and r["dg_calc_kcal"] is not None
+        and r["dg_exp_kcal"] is not None
     ]
+    paired_hyd = [
+        r
+        for r in rows
+        if _is_hydration_row(r)
+        and r["status"] == "complete"
+        and r["dg_calc_kcal"] is not None
+        and r["dg_exp_kcal"] is not None
+    ]
+    bind_metrics = _compute_mode_metrics(paired_bind, include_bootstrap=True)
+    hyd_metrics = _compute_mode_metrics(paired_hyd, include_bootstrap=True)
+    primary_metrics = bind_metrics if paired_bind else hyd_metrics
     metrics: Dict[str, Any] = {
         "n_total": len(rows),
         "n_complete": sum(1 for r in rows if r["status"] == "complete"),
         "n_partial": sum(1 for r in rows if r["status"] in {"partial", "setup_only"}),
-        "n_with_exp": len(paired),
-        "rmse_kcal": None,
-        "mue_kcal": None,
-        "r2": None,
-        "pearson_r": None,
-        "kendall_tau": None,
-        "spearman_rho": None,
+        "n_binding": sum(1 for r in rows if not _is_hydration_row(r)),
+        "n_hydration": sum(1 for r in rows if _is_hydration_row(r)),
+        **primary_metrics,
+        "by_mode": {"binding": bind_metrics, "hydration": hyd_metrics},
     }
-    if paired:
-        from QligFEP.gui.reports import compute_benchmark_metrics_summary
-
-        calc_arr = np.asarray([float(r["dg_calc_kcal"]) for r in paired], dtype=float)
-        exp_arr = np.asarray([float(r["dg_exp_kcal"]) for r in paired], dtype=float)
-        diff = calc_arr - exp_arr
-        metrics["rmse_kcal"] = float(np.sqrt(np.mean(diff**2)))
-        metrics["mue_kcal"] = float(np.mean(np.abs(diff)))
-        if len(paired) >= 2 and np.std(calc_arr) > 1e-12 and np.std(exp_arr) > 1e-12:
-            pr, _ = pearsonr(exp_arr, calc_arr)
-            kt, _ = kendalltau(exp_arr, calc_arr)
-            sr, _ = spearmanr(exp_arr, calc_arr)
-            metrics["pearson_r"] = float(pr)
-            metrics["r2"] = float(pr * pr)
-            metrics["kendall_tau"] = float(kt)
-            metrics["spearman_rho"] = float(sr)
-        if len(paired) >= 2:
-            metrics["bootstrap"] = compute_benchmark_metrics_summary(exp_arr, calc_arr)
 
     _emit_progress(progress_cb, total_steps, total_steps, "Q-ABFE batch ready")
     return {
@@ -2556,8 +2697,8 @@ def build_batch_dg_bar_figure(
     excluded_targets: Optional[Sequence[str]] = None,
     show_title: bool = True,
 ) -> go.Figure:
-    """Build value-sorted horizontal dot-and-whisker ``ΔG<sub>bind</sub> ± SEM`` chart for Q-ABFE batch overview."""
-    go, _, _ = _import_plotly()
+    """Build value-sorted horizontal dot-and-whisker ``ΔG ± SEM`` chart, splitting binding vs hydration."""
+    go, _, make_subplots = _import_plotly()
     tok = _theme_tokens(theme)
     excl_set = set(str(t) for t in (excluded_targets or ()))
     raw_rows = list(batch_data.get("targets") or [])
@@ -2579,80 +2720,131 @@ def build_batch_dg_bar_figure(
             height=460,
         )
 
-    rows = sorted(
-        raw_rows,
-        key=lambda r: (
-            r.get("dg_calc_kcal") is None,
-            float(r["dg_calc_kcal"]) if r.get("dg_calc_kcal") is not None else 0.0,
-        ),
-        reverse=True,
-    )
-    names = [str(r["name"]) for r in rows]
-    x_vals = [float(r["dg_calc_kcal"]) if r.get("dg_calc_kcal") is not None else 0.0 for r in rows]
-    sem_vals = [float(r["sem_kcal"] or 0.0) for r in rows]
-    colors: List[str] = []
-    sizes: List[int] = []
-    line_widths: List[float] = []
-    line_colors: List[str] = []
-    hover_texts: List[str] = []
-    for r in rows:
-        nm = str(r["name"])
-        grade = str(r.get("grade") or "missing").lower()
-        is_excl = nm in excl_set
-        is_sel = selected_target is not None and nm == selected_target
-        if is_excl:
-            colors.append(GRADE_COLORS["missing"])
-        elif r.get("dg_calc_kcal") is None:
-            colors.append(GRADE_COLORS["missing"])
-        else:
-            colors.append(GRADE_COLORS.get(grade, GRADE_COLORS["missing"]))
-        sizes.append(13 if is_sel else 10)
-        line_widths.append(2.5 if is_sel else 1.0)
-        line_colors.append(tok["heading_color"] if is_sel else tok["paper_bgcolor"])
-        dg_txt = (
-            f"{_fmt_minus_kcal(r['dg_calc_kcal'])} \u00b1 {float(r.get('sem_kcal') or 0.0):.2f} kcal/mol"
-            if r.get("dg_calc_kcal") is not None
-            else "pending"
+    def _sort_rows(subset: Sequence[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
+        return sorted(
+            subset,
+            key=lambda r: (
+                r.get("dg_calc_kcal") is None,
+                float(r["dg_calc_kcal"]) if r.get("dg_calc_kcal") is not None else 0.0,
+            ),
+            reverse=True,
         )
-        exp_txt = (
-            f" \u00b7 Exp {_fmt_minus_kcal(r['dg_exp_kcal'])}"
-            if r.get("dg_exp_kcal") is not None
-            else ""
-        )
-        stages_txt = f"{r.get('n_stages_present', 0)}/{r.get('n_stages_expected', 0)} stages"
-        excl_tag = " [EXCLUDED]" if is_excl else ""
-        hover_texts.append(f"{nm} \u00b7 \u0394G {dg_txt}{exp_txt} \u00b7 {stages_txt}{excl_tag}")
 
-    fig = go.Figure()
-    fig.add_trace(
-        go.Scatter(
-            x=x_vals,
-            y=names,
-            customdata=names,
-            mode="markers",
-            error_x={"type": "data", "array": sem_vals, "visible": True, "color": tok["heading_color"], "thickness": 1.6},
-            marker={"color": colors, "size": sizes, "line": {"color": line_colors, "width": line_widths}},
-            name="Calculated \u0394G<sub>bind</sub>",
-            hovertext=hover_texts,
-            hoverinfo="text",
-        )
-    )
+    bind_rows = _sort_rows([r for r in raw_rows if not _is_hydration_row(r)])
+    hyd_rows = _sort_rows([r for r in raw_rows if _is_hydration_row(r)])
 
-    exp_pts = [(str(r["name"]), float(r["dg_exp_kcal"])) for r in rows if r.get("dg_exp_kcal") is not None]
-    if exp_pts:
-        fig.add_trace(
-            go.Scatter(
-                x=[p[1] for p in exp_pts],
-                y=[p[0] for p in exp_pts],
-                customdata=[p[0] for p in exp_pts],
-                mode="markers",
-                name="Experimental \u0394G<sub>bind</sub>",
-                marker={"symbol": "diamond-open", "size": 10, "color": tok["heading_color"], "line": {"width": 2}},
-                hovertext=[f"{p[0]} \u00b7 Exp \u0394G {_fmt_minus_kcal(p[1])} kcal/mol" for p in exp_pts],
-                hoverinfo="text",
+    def _add_mode_traces(
+        fig_obj: Any,
+        rows: Sequence[Mapping[str, Any]],
+        *,
+        is_hyd: bool,
+        row_idx: Optional[int] = None,
+        show_legend: bool = True,
+    ) -> None:
+        names = [str(r["name"]) for r in rows]
+        x_vals = [float(r["dg_calc_kcal"]) if r.get("dg_calc_kcal") is not None else 0.0 for r in rows]
+        sem_vals = [float(r["sem_kcal"] or 0.0) for r in rows]
+        colors: List[str] = []
+        sizes: List[int] = []
+        line_widths: List[float] = []
+        line_colors: List[str] = []
+        hover_texts: List[str] = []
+        for r in rows:
+            nm = str(r["name"])
+            grade = str(r.get("grade") or "missing").lower()
+            is_excl = nm in excl_set
+            is_sel = selected_target is not None and nm == selected_target
+            is_implaus = (not is_hyd) and r.get("dg_calc_kcal") is not None and abs(float(r["dg_calc_kcal"])) > 20.0
+            if is_excl or r.get("dg_calc_kcal") is None:
+                colors.append(GRADE_COLORS["missing"])
+            elif is_implaus:
+                colors.append(GRADE_COLORS["bad"])
+            else:
+                colors.append(GRADE_COLORS.get(grade, GRADE_COLORS["missing"]))
+            sizes.append(13 if is_sel else 10)
+            line_widths.append(2.5 if is_sel else 1.0)
+            line_colors.append(tok["heading_color"] if is_sel else tok["paper_bgcolor"])
+            dg_txt = (
+                f"{_fmt_minus_kcal(r['dg_calc_kcal'])} \u00b1 {float(r.get('sem_kcal') or 0.0):.2f} kcal/mol"
+                if r.get("dg_calc_kcal") is not None
+                else "pending"
             )
-        )
+            exp_txt = (
+                f" \u00b7 Exp {_fmt_minus_kcal(r['dg_exp_kcal'])}"
+                if r.get("dg_exp_kcal") is not None
+                else ""
+            )
+            stages_txt = f"{r.get('n_stages_present', 0)}/{r.get('n_stages_expected', 0)} stages"
+            excl_tag = " [EXCLUDED]" if is_excl else ""
+            impl_tag = " [IMPLAUSIBLE |\u0394G_bind| > 20]" if is_implaus else ""
+            lbl = "\u0394G_hyd" if is_hyd else "\u0394G_bind"
+            hover_texts.append(f"{nm} \u00b7 {lbl} {dg_txt}{exp_txt} \u00b7 {stages_txt}{excl_tag}{impl_tag}")
 
+        sub = "\u0394G<sub>hyd</sub>" if is_hyd else "\u0394G<sub>bind</sub>"
+        trace_kw: Dict[str, Any] = {"row": row_idx, "col": 1} if row_idx is not None else {}
+        fig_obj.add_trace(
+            go.Scatter(
+                x=x_vals,
+                y=names,
+                customdata=names,
+                mode="markers",
+                error_x={"type": "data", "array": sem_vals, "visible": True, "color": tok["heading_color"], "thickness": 1.6},
+                marker={"color": colors, "size": sizes, "line": {"color": line_colors, "width": line_widths}},
+                name=f"Calculated {sub}",
+                showlegend=show_legend,
+                hovertext=hover_texts,
+                hoverinfo="text",
+            ),
+            **trace_kw,
+        )
+        exp_pts = [(str(r["name"]), float(r["dg_exp_kcal"])) for r in rows if r.get("dg_exp_kcal") is not None]
+        if exp_pts:
+            fig_obj.add_trace(
+                go.Scatter(
+                    x=[p[1] for p in exp_pts],
+                    y=[p[0] for p in exp_pts],
+                    customdata=[p[0] for p in exp_pts],
+                    mode="markers",
+                    name=f"Experimental {sub}",
+                    showlegend=show_legend,
+                    marker={"symbol": "diamond-open", "size": 10, "color": tok["heading_color"], "line": {"width": 2}},
+                    hovertext=[f"{p[0]} \u00b7 Exp {sub} {_fmt_minus_kcal(p[1])} kcal/mol" for p in exp_pts],
+                    hoverinfo="text",
+                ),
+                **trace_kw,
+            )
+
+    if bind_rows and hyd_rows:
+        tot = max(2, len(bind_rows) + len(hyd_rows))
+        h_bind = max(0.28, len(bind_rows) / tot)
+        h_hyd = max(0.28, len(hyd_rows) / tot)
+        fig = make_subplots(
+            rows=2,
+            cols=1,
+            shared_xaxes=False,
+            vertical_spacing=0.20,
+            row_heights=[h_bind, h_hyd],
+            subplot_titles=("\u0394G<sub>bind</sub> by Target", "\u0394G<sub>hyd</sub> by Target"),
+        )
+        _add_mode_traces(fig, bind_rows, is_hyd=False, row_idx=1, show_legend=True)
+        _add_mode_traces(fig, hyd_rows, is_hyd=True, row_idx=2, show_legend=True)
+        fig.add_vline(x=0.0, line_color=tok["muted_color"], line_width=1.1, line_dash="dash")
+        fig.update_xaxes(title_text="\u0394G<sub>bind</sub> (kcal/mol)", row=1, col=1)
+        fig.update_xaxes(title_text="\u0394G<sub>hyd</sub> (kcal/mol)", row=2, col=1)
+        fig.update_layout(clickmode="event+select")
+        fig = _apply_md3_layout(
+            fig,
+            title="Batch \u0394G<sub>bind</sub> & \u0394G<sub>hyd</sub> by Target" if show_title else "",
+            theme=theme,
+            height=520,
+        )
+        fig.update_yaxes(automargin=True)
+        return fig
+
+    only_hyd = bool(hyd_rows and not bind_rows)
+    active_rows = hyd_rows if only_hyd else bind_rows
+    fig = go.Figure()
+    _add_mode_traces(fig, active_rows, is_hyd=only_hyd, row_idx=None, show_legend=True)
     fig.add_shape(
         type="line",
         xref="x",
@@ -2663,12 +2855,12 @@ def build_batch_dg_bar_figure(
         y1=1.0,
         line={"color": tok["muted_color"], "width": 1.1, "dash": "dash"},
     )
-    has_abfe = any(str(r.get("mode", "abfe")) != "hydration" for r in rows)
-    xaxis_lbl = "\u0394G<sub>bind</sub> (kcal/mol)" if has_abfe else "\u0394G<sub>hyd</sub> (kcal/mol)"
+    xaxis_lbl = "\u0394G<sub>hyd</sub> (kcal/mol)" if only_hyd else "\u0394G<sub>bind</sub> (kcal/mol)"
+    title_lbl = "Batch \u0394G<sub>hyd</sub> by Target" if only_hyd else "Batch \u0394G<sub>bind</sub> by Target"
     fig.update_layout(clickmode="event+select")
     fig = _apply_md3_layout(
         fig,
-        title="Batch \u0394G<sub>bind</sub> by Target" if show_title else "",
+        title=title_lbl if show_title else "",
         theme=theme,
         xaxis_title=xaxis_lbl,
         yaxis_title="",
@@ -2695,14 +2887,91 @@ def build_batch_correlation_figure(
     tok = _theme_tokens(theme)
     excl_set = set(str(t) for t in (excluded_targets or ()))
     rows = batch_data.get("targets", []) or []
-    paired = [
+    paired_bind = [
         r
         for r in rows
-        if r.get("status", "complete") == "complete"
+        if not _is_hydration_row(r)
+        and r.get("status", "complete") == "complete"
         and r.get("dg_calc_kcal") is not None
         and r.get("dg_exp_kcal") is not None
         and str(r.get("name")) not in excl_set
     ]
+    paired_hyd = [
+        r
+        for r in rows
+        if _is_hydration_row(r)
+        and r.get("status", "complete") == "complete"
+        and r.get("dg_calc_kcal") is not None
+        and r.get("dg_exp_kcal") is not None
+        and str(r.get("name")) not in excl_set
+    ]
+    # Never mix binding dG_bind and hydration dG_hyd in one regression/correlation plot.
+    if paired_bind and paired_hyd:
+        go, _, make_subplots = _import_plotly()
+        fig = make_subplots(
+            rows=1,
+            cols=2,
+            horizontal_spacing=0.14,
+            subplot_titles=("Binding \u0394G<sub>bind</sub>", "Hydration \u0394G<sub>hyd</sub>"),
+        )
+        for col_idx, subset in ((1, paired_bind), (2, paired_hyd)):
+            ev = np.asarray([float(r["dg_exp_kcal"]) for r in subset], dtype=float)
+            cv = np.asarray([float(r["dg_calc_kcal"]) for r in subset], dtype=float)
+            lo_s = float(min(ev.min(), cv.min())) - 1.5
+            hi_s = float(max(ev.max(), cv.max())) + 1.5
+            g_s = np.array([lo_s, hi_s], dtype=float)
+            fig.add_trace(
+                go.Scatter(
+                    x=g_s.tolist(),
+                    y=g_s.tolist(),
+                    mode="lines",
+                    name="y = x",
+                    showlegend=(col_idx == 1),
+                    line={"color": tok["heading_color"], "width": 1.4, "dash": "dash"},
+                ),
+                row=1,
+                col=col_idx,
+            )
+            if show_ols and len(subset) >= 2 and np.std(ev) > 1e-12:
+                sl, ic = np.polyfit(ev, cv, 1)
+                fig.add_trace(
+                    go.Scatter(
+                        x=g_s.tolist(),
+                        y=(sl * g_s + ic).tolist(),
+                        mode="lines",
+                        name=f"OLS (slope={sl:.2f})",
+                        line={"color": tok["accent_color"], "width": 1.8},
+                    ),
+                    row=1,
+                    col=col_idx,
+                )
+            fig.add_trace(
+                go.Scatter(
+                    x=ev.tolist(),
+                    y=cv.tolist(),
+                    customdata=[str(r["name"]) for r in subset],
+                    mode="markers+text",
+                    text=[str(r["name"]) if (not hover_only_labels or str(r["name"]) == selected_target) else "" for r in subset],
+                    textposition="top center",
+                    name="Binding" if col_idx == 1 else "Hydration",
+                    marker={"size": 10, "color": tok["accent_color"] if col_idx == 1 else GRADE_COLORS["good"]},
+                ),
+                row=1,
+                col=col_idx,
+            )
+        fig.update_xaxes(title_text="\u0394G<sub>bind,exp</sub> (kcal/mol)", row=1, col=1)
+        fig.update_yaxes(title_text="\u0394G<sub>bind,calc</sub> (kcal/mol)", row=1, col=1)
+        fig.update_xaxes(title_text="\u0394G<sub>hyd,exp</sub> (kcal/mol)", row=1, col=2)
+        fig.update_yaxes(title_text="\u0394G<sub>hyd,calc</sub> (kcal/mol)", row=1, col=2)
+        fig.update_layout(clickmode="event+select")
+        return _apply_md3_layout(
+            fig,
+            title="Batch \u0394G<sub>calc</sub> vs \u0394G<sub>exp</sub> Correlation" if show_title else "",
+            theme=theme,
+            height=420,
+        )
+
+    paired = paired_bind if paired_bind else paired_hyd
 
     if not paired:
         fig = go.Figure()
@@ -3024,6 +3293,18 @@ def export_qabfe_batch_bundle(
         raise ValueError("Specify a multi-ligand SDF path for Batch ABFE setup.")
     sdf_path = Path(sdf_raw)
     prot_raw = str(params.get("protein_pdb") or "").strip()
+    water_raw = str(params.get("water_pdb") or params.get("water") or "").strip()
+    center_raw = params.get("sphere_center") if params.get("sphere_center") not in (None, "") else params.get("center")
+    batch_center: Optional[Tuple[float, float, float]] = None
+    if isinstance(center_raw, (list, tuple)) and len(center_raw) == 3:
+        batch_center = (float(center_raw[0]), float(center_raw[1]), float(center_raw[2]))
+    elif isinstance(center_raw, str) and center_raw.strip():
+        c_parts = [float(tok) for tok in center_raw.replace(",", " ").split() if tok.strip()]
+        if len(c_parts) != 3:
+            raise ValueError(f"sphere_center must have 3 coordinates (X Y Z), got {center_raw!r}")
+        batch_center = (c_parts[0], c_parts[1], c_parts[2])
+    prod_steps_raw = params.get("prod_steps")
+    prod_steps_val: Optional[int] = int(prod_steps_raw) if prod_steps_raw not in (None, "") else None
     exp_key = str(params.get("exp_key") or "r_exp_dg").strip() or "r_exp_dg"
     workers = max(1, int(params.get("workers") or 4))
     forcefield = str(params.get("forcefield") or QABFE_FORCE_FIELD)
@@ -3040,6 +3321,12 @@ def export_qabfe_batch_bundle(
     softcore_method = params.get("softcore_method") or None
     timestep = str(params.get("timestep") or "2fs")
     hmr_mass = float(params.get("hmr_mass") or (3.024 if timestep == "4fs" else (2.5 if timestep == "3fs" else 0.0)))
+    hmr_qatoms = bool(params.get("hmr_qatoms", False))
+    if timestep == "4fs" and not hmr_qatoms:
+        raise ValueError(
+            "4fs timestep requires hmr_qatoms=True (--hmr-qatoms) so perturbed Q-atoms are repartitioned."
+        )
+    effective_hmr_qatoms = bool(hmr_qatoms and hmr_mass > 0.0)
     thermostat = params.get("thermostat") or ("csvr" if timestep == "4fs" else None)
     tau_t = params.get("tau_t")
     if tau_t in (None, "") and thermostat == "csvr":
@@ -3084,8 +3371,19 @@ def export_qabfe_batch_bundle(
         cli_tokens += ["--softcore-method", str(softcore_method)]
     if prot_raw:
         cli_tokens += ["--protein", prot_raw]
+    if water_raw:
+        cli_tokens += ["--water", water_raw]
+    if batch_center is not None:
+        cli_tokens += [
+            "--sphere-center",
+            f"{batch_center[0]:g},{batch_center[1]:g},{batch_center[2]:g}",
+        ]
+    if prod_steps_val is not None:
+        cli_tokens += ["--prod-steps", str(prod_steps_val)]
     if hmr_mass > 0.0:
         cli_tokens += ["--hmr-mass", f"{hmr_mass:g}"]
+        if effective_hmr_qatoms:
+            cli_tokens.append("--hmr-qatoms")
     if thermostat:
         cli_tokens += ["--thermostat", str(thermostat)]
     if tau_t not in (None, ""):
@@ -3124,9 +3422,12 @@ def export_qabfe_batch_bundle(
         fn = getattr(batch_mod, "run_qabfe_batch", None)
         if fn is not None:
             sig = inspect.signature(fn)
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
             candidate_kwargs: Dict[str, Any] = {
                 "ligands": sdf_path,
                 "protein_pdb": Path(prot_raw) if prot_raw else None,
+                "water_pdb": Path(water_raw) if water_raw else None,
+                "center": batch_center,
                 "sdf_path": sdf_path,
                 "ligands_sdf": sdf_path,
                 "out_dir": out_dir,
@@ -3143,6 +3444,8 @@ def export_qabfe_batch_bundle(
                 "softcore_method": softcore_method,
                 "timestep": timestep,
                 "hmr_mass": hmr_mass,
+                "hmr_qatoms": effective_hmr_qatoms,
+                "prod_steps": prod_steps_val,
                 "thermostat": thermostat,
                 "tau_t": float(tau_t) if tau_t not in (None, "") else None,
                 "neutralize_sphere": phys["neutralize_sphere"],
@@ -3155,7 +3458,11 @@ def export_qabfe_batch_bundle(
                 "gcmc_ghost_waters": phys["gcmc_ghost_waters"],
                 "dry_run": dry_run,
             }
-            filtered = {k: v for k, v in candidate_kwargs.items() if k in sig.parameters and v is not None}
+            filtered = {
+                k: v
+                for k, v in candidate_kwargs.items()
+                if v is not None and (has_var_kw or k in sig.parameters)
+            }
             res = fn(**filtered)
             if isinstance(res, Mapping):
                 target_names = [
@@ -3184,6 +3491,7 @@ def export_qabfe_batch_bundle(
                     "out_dir": str(out_dir),
                     "cli_command": cli_cmd,
                     "temperature": temperature,
+                    "hmr_qatoms": effective_hmr_qatoms,
                     "scheduler_resources": dict(resources),
                     "source": "qabfe_batch",
                 }
@@ -3221,6 +3529,8 @@ def export_qabfe_batch_bundle(
         "batch_dir": str(out_dir),
         "sdf_path": str(sdf_path),
         "protein_pdb": prot_raw or None,
+        "water_pdb": water_raw or None,
+        "center": list(batch_center) if batch_center is not None else None,
         "exp_key": exp_key,
         "workers": workers,
         "forcefield": forcefield,
@@ -3230,6 +3540,8 @@ def export_qabfe_batch_bundle(
         "temperature": temperature,
         "timestep": timestep,
         "hmr_mass": hmr_mass,
+        "hmr_qatoms": effective_hmr_qatoms,
+        "prod_steps": prod_steps_val,
         "thermostat": thermostat,
         "tau_t": float(tau_t) if tau_t not in (None, "") else None,
         "scheduler_resources": dict(resources),
@@ -3269,6 +3581,7 @@ def export_qabfe_batch_bundle(
             "temperature": temperature,
             "timestep": timestep,
             "hmr_mass": hmr_mass,
+            "hmr_qatoms": effective_hmr_qatoms,
             "thermostat": thermostat,
             "tau_t": float(tau_t) if tau_t not in (None, "") else None,
             "scheduler_resources": dict(resources),
@@ -3292,6 +3605,7 @@ def export_qabfe_batch_bundle(
         "temperature": temperature,
         "timestep": timestep,
         "hmr_mass": hmr_mass,
+        "hmr_qatoms": effective_hmr_qatoms,
         "thermostat": thermostat,
         "tau_t": float(tau_t) if tau_t not in (None, "") else None,
         "scheduler_resources": dict(resources),
@@ -3317,6 +3631,8 @@ def compare_qabfe_vs_qligfep(
     abfe_map: Dict[str, float] = {}
     abfe_sem_map: Dict[str, float] = {}
     for t in abfe_batch.get("targets") or []:
+        if _is_hydration_row(t):
+            continue
         name = str(t.get("name") or "")
         dg = t.get("dg_calc_kcal")
         if name and dg is not None and math.isfinite(float(dg)):

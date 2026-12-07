@@ -579,6 +579,7 @@ def _build_qligfep_provenance(root: Path, manifest: Optional[Mapping[str, Any]])
             meta["cli_reconstructed"] = False
         elif meta["edges"]:
             rebuilt = []  # type: List[str]
+            sys_leg = "protein" if (root / "2.protein").is_dir() else ("water" if (root / "1.water").is_dir() else None)
             for ename in meta["edges"][:20]:
                 parts = ename[4:].split("_", 1) if ename.startswith("FEP_") else []
                 cmd_toks = ["qligfep"]
@@ -586,6 +587,8 @@ def _build_qligfep_provenance(root: Path, manifest: Optional[Mapping[str, Any]])
                     cmd_toks += ["-l1", parts[0], "-l2", parts[1]]
                 if fields["force_field"]["value"]:
                     cmd_toks += ["-FF", str(fields["force_field"]["value"])]
+                if sys_leg:
+                    cmd_toks += ["-s", sys_leg]
                 if fields["cluster"]["value"]:
                     cmd_toks += ["-c", str(fields["cluster"]["value"])]
                 if fields["replicates"]["value"] and not fields["replicates"]["mixed"]:
@@ -765,6 +768,10 @@ def _build_qresfep_provenance(root: Path, manifest: Optional[Mapping[str, Any]])
             toks += ["-i", str(fields["structure"]["value"])]
         if meta["mutations"]:
             toks += ["-m"] + list(meta["mutations"])
+        if fields["force_field"]["value"]:
+            toks += ["-FF", str(fields["force_field"]["value"])]
+        if fields["chain"]["value"]:
+            toks += ["-mc", str(fields["chain"]["value"])]
         if fields["cluster"]["value"]:
             toks += ["-c", str(fields["cluster"]["value"])]
         if fields["sphere_radius"]["value"] is not None:
@@ -777,7 +784,7 @@ def _build_qresfep_provenance(root: Path, manifest: Optional[Mapping[str, Any]])
             toks += ["-T", str(fields["temperature"]["value"])]
         if fields["replicates"]["value"] is not None and not fields["replicates"]["mixed"]:
             toks += ["-R", str(fields["replicates"]["value"])]
-        meta["cli_commands"] = [" ".join(toks)]
+        meta["cli_commands"] = [" ".join(shlex.quote(t) if " " in t else t for t in toks)]
         meta["cli_reconstructed"] = True
 
     res = dict(fields)
@@ -834,23 +841,48 @@ def _scan_qabfe_single_target(root: Path, run_dir: Path, qproj: Optional[Mapping
                     break
 
     if rm is not None:
-        proto_val = rm.get("protocol") or ("neq" if isinstance(rm.get("legs"), Mapping) else "eq")
+        rm_cfg = rm.get("config") if isinstance(rm.get("config"), Mapping) else {}
+
+        def _rm_get(*keys: str) -> Any:
+            for rk in keys:
+                val = rm_cfg.get(rk)
+                if val is not None and val != "":
+                    return val
+                val = rm.get(rk)
+                if val is not None and val != "":
+                    return val
+            return None
+
+        proto_val = _rm_get("protocol") or ("neq" if isinstance(rm.get("legs"), Mapping) else "eq")
         _put("protocol", proto_val, "recorded", origin_rm)
-        for k, rk in (
-            ("mode", "mode"),
-            ("force_field", "forcefield"),
-            ("charge_mode", "charge_mode"),
-            ("softcore_method", "softcore_method"),
-            ("sphere_radius", "sphere_radius_A"),
-            ("center", "center"),
-            ("temperature", "temperature_K"),
-            ("cluster", "cluster"),
-            ("replicates", "replicates"),
-            ("n_switches", "n_switches_per_rep"),
-            ("switch_steps", "switch_steps"),
+        for k, rks in (
+            ("mode", ("mode",)),
+            ("force_field", ("forcefield", "ff", "force_field")),
+            ("charge_mode", ("charge_mode",)),
+            ("softcore_method", ("softcore_method", "softcore")),
+            ("sphere_radius", ("sphere_radius_A", "sphere_radius")),
+            ("center", ("center",)),
+            ("temperature", ("temperature_K", "temperature")),
+            ("cluster", ("cluster",)),
+            ("replicates", ("replicates",)),
+            ("timestep", ("timestep",)),
+            ("hmr_mass", ("hmr_mass",)),
+            ("hmr_qatoms", ("hmr_qatoms",)),
+            ("fast_nonbond", ("fast_nonbond",)),
+            ("nb_precision", ("nb_precision",)),
+            ("compact_outputs", ("compact_outputs",)),
+            ("scratch_dir", ("scratch_dir",)),
+            ("lig_resname", ("lig_resname",)),
+            ("cysbond", ("cysbond",)),
+            ("ligand_path", ("ligand_path", "ligand_sdf", "ligand_pdb")),
+            ("protein_pdb", ("protein_pdb",)),
+            ("n_switches", ("n_switches_per_rep", "n_switches")),
+            ("switch_steps", ("switch_steps",)),
+            ("prod_steps", ("prod_steps",)),
         ):
-            if rm.get(rk) not in (None, ""):
-                _put(k, rm.get(rk), "recorded", origin_rm)
+            val = _rm_get(*rks)
+            if val is not None and val != "":
+                _put(k, val, "recorded", origin_rm)
 
     if bor is not None:
         _put("boresch_anchors", "present", "inferred", _rel(root, bor_path))
@@ -954,20 +986,40 @@ def _build_qabfe_provenance(root: Path, manifest: Optional[Mapping[str, Any]], w
         setup_date = _oldest_file_date(root, date_candidates)
 
     if not cli_cmds and target_dirs:
-        toks = ["qabfe"]
+        toks = ["qabfe", "--out", str(root)]
         for k, flag in (
+            ("ligand_path", "--ligand"),
+            ("protein_pdb", "--protein"),
             ("mode", "--mode"),
             ("protocol", "--protocol"),
-            ("force_field", "--forcefield"),
+            ("force_field", "--ff"),
+            ("lig_resname", "--lig-resname"),
+            ("charge_mode", "--charge-mode"),
+            ("softcore_method", "--softcore-method"),
             ("cluster", "--cluster"),
             ("replicates", "--replicates"),
             ("temperature", "--temperature"),
             ("sphere_radius", "--sphere-radius"),
+            ("timestep", "--timestep"),
+            ("hmr_mass", "--hmr-mass"),
+            ("prod_steps", "--prod-steps"),
+            ("n_switches", "--n-switches"),
+            ("switch_steps", "--switch-steps"),
         ):
             entry = fields.get(k) or {}
             if entry.get("value") is not None and not entry.get("mixed"):
                 toks += [flag, str(entry["value"])]
-        cli_cmds = [" ".join(toks)]
+        hmr_q_entry = fields.get("hmr_qatoms") or {}
+        if hmr_q_entry.get("value") is True and not hmr_q_entry.get("mixed"):
+            toks.append("--hmr-qatoms")
+        cys_entry = fields.get("cysbond") or {}
+        if isinstance(cys_entry.get("value"), str) and cys_entry.get("value") and not cys_entry.get("mixed"):
+            toks += ["--cysbond", cys_entry["value"]]
+        ctr_entry = fields.get("center") or {}
+        ctr_val = ctr_entry.get("value")
+        if isinstance(ctr_val, (list, tuple)) and len(ctr_val) == 3 and not ctr_entry.get("mixed"):
+            toks += ["--center", str(ctr_val[0]), str(ctr_val[1]), str(ctr_val[2])]
+        cli_cmds = [" ".join(shlex.quote(t) if (" " in t or "\t" in t) else t for t in toks)]
         cli_reconstructed = True
 
     meta = {

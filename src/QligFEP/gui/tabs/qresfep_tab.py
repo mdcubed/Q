@@ -294,7 +294,7 @@ def build_qresfep_ag_grid_columns() -> List[Dict[str, Any]]:
             "headerCheckboxSelection": True,
             "sortable": True,
             "pinned": "left",
-            "minWidth": 112,
+            "minWidth": 96,
             "cellStyle": {"paddingLeft": "4px", "paddingRight": "6px", "fontSize": "12px"},
         },
         dict(
@@ -302,7 +302,7 @@ def build_qresfep_ag_grid_columns() -> List[Dict[str, Any]]:
             field="ddg_calc_sem",
             headerName="\u0394\u0394G calc (kcal/mol)",
             headerTooltip=hint_text("table.col.ddg"),
-            minWidth=96,
+            minWidth=84,
             flex=1.15,
             wrapHeaderText=True,
         ),
@@ -311,17 +311,17 @@ def build_qresfep_ag_grid_columns() -> List[Dict[str, Any]]:
             field="ddg_exp",
             headerName="Exp",
             headerTooltip=hint_text("table.col.exp"),
-            minWidth=56,
+            minWidth=46,
             flex=0.70,
             wrapHeaderText=True,
         ),
-        dict(num, field="error", headerName="Error", headerTooltip=hint_text("table.col.error"), minWidth=56, flex=0.65),
+        dict(num, field="error", headerName="Error", headerTooltip=hint_text("table.col.error"), minWidth=46, flex=0.65),
         dict(
             num,
             field="max_hyst",
             headerName="Max hyst.",
             headerTooltip=hint_text("table.col.hyst"),
-            minWidth=68,
+            minWidth=56,
             flex=0.80,
             wrapHeaderText=True,
         ),
@@ -330,7 +330,7 @@ def build_qresfep_ag_grid_columns() -> List[Dict[str, Any]]:
             field="replicates",
             headerName="Reps (P \u00b7 T)",
             headerTooltip=hint_text("table.col.reps_pt"),
-            minWidth=78,
+            minWidth=64,
             flex=0.95,
             wrapHeaderText=True,
         ),
@@ -340,7 +340,7 @@ def build_qresfep_ag_grid_columns() -> List[Dict[str, Any]]:
             "headerTooltip": hint_text("table.col.status"),
             "tooltipField": "status_reason_full",
             "sortable": True,
-            "minWidth": 88,
+            "minWidth": 78,
             "flex": 1.15,
             "cellStyle": cell_pad,
         },
@@ -391,7 +391,7 @@ def _render_triage_table(
             "headerHeight": 42,
             "wrapHeaderText": True,
             "autoHeaderHeight": True,
-            "autoSizeStrategy": {"type": "fitCellContents"},
+            "autoSizeStrategy": {"type": "fitGridWidth"},
             "tooltipShowDelay": 600,
             "tooltipHideDelay": 100,
         }
@@ -401,7 +401,7 @@ def _render_triage_table(
             id="qresfep-triage-grid",
             rowData=formatted,
             columnDefs=build_qresfep_ag_grid_columns(),
-            columnSize="autoSize",
+            columnSize="responsiveSizeToFit",
             defaultColDef={"resizable": True, "sortable": True, "suppressMenuHide": True, "wrapHeaderText": True, "autoHeaderHeight": True},
             getRowId="params.data.mutation",
             rowClassRules={
@@ -669,6 +669,21 @@ def _render_structure_tab_body(
     return html.Div(children=[header_row, viewer_node])
 
 
+def _extract_qres_control_id(control: Any) -> Optional[str]:
+    cid = getattr(control, "id", None)
+    if isinstance(cid, str) and cid:
+        return cid
+    children = getattr(control, "children", None)
+    if isinstance(children, (list, tuple)):
+        for ch in children:
+            found = _extract_qres_control_id(ch)
+            if found:
+                return found
+    elif children is not None:
+        return _extract_qres_control_id(children)
+    return None
+
+
 def _qresfep_field(
     html: Any,
     label: str,
@@ -677,8 +692,14 @@ def _qresfep_field(
     *,
     hint_key: Optional[str] = None,
 ) -> Any:
+    ctrl_id = _extract_qres_control_id(control)
+    lbl_inner = (
+        html.Label(label, htmlFor=ctrl_id, className="md3-field-label")
+        if ctrl_id
+        else html.Span(label, className="md3-field-label")
+    )
     lbl = with_hint(
-        html.Span(label, className="md3-field-label"),
+        lbl_inner,
         hint_key,
         text=(None if hint_key else (help_text or label)),
     )
@@ -800,13 +821,14 @@ def _compute_qresfep_review_and_steps(
     thermostat: Optional[str] = None,
     tau_t: Optional[float] = None,
     user_clusters_path: Optional[Union[Path, str]] = None,
+    hmr_qatoms_toggle: Any = None,
 ) -> Dict[str, Any]:
     pdb_clean = str(pdb_path or "").strip()
     chain_clean = str(chain or "A").strip() or "A"
     mut_raw = str(mutations_text or "").strip()
     mut_tokens = [tok for tok in mut_raw.replace(",", " ").split() if tok.strip()]
     ff_clean = str(ff or QRESFEP_FORCE_FIELD)
-    cluster_clean = str(cluster or "ILF_SERIAL")
+    cluster_clean = str(cluster or "ILF")
     workdir_clean = str(workdir or "./qresfep_run").strip() or "./qresfep_run"
     sphere_clean = str(sphere_mode or "per_mutation")
     radius_val = float(radius or 25.0)
@@ -842,6 +864,7 @@ def _compute_qresfep_review_and_steps(
             start=start_lambda or "1",
             timestep=ts_val,
             hmr_mass=mass_val,
+            hmr_qatoms=toggle_is_on(hmr_qatoms_toggle),
             fast_nonbond="on" if toggle_is_on(fast_nonbond_toggle) else None,
             nb_precision=None if nb_precision in (None, "default") else nb_precision,
             thermostat=eff_thermostat,
@@ -865,7 +888,7 @@ def _compute_qresfep_review_and_steps(
     for warn in plan.get("warnings") or ():
         issues.append({"message": str(warn), "target_id": _qresfep_issue_target_id(str(warn))})
 
-    hmr_label = f"{ts_val} HMR" if hmr_on else ts_val
+    hmr_label = f"{ts_val} HMR" if (hmr_on or mass_val > 0.0) else ts_val
     sphere_lbl = "Shared -cog" if sphere_clean == "shared_cog" else "Per-mutation"
     pdb_name = Path(pdb_clean).name if pdb_clean else ""
     struct_sum = f"{pdb_name} \u00b7 Chain {chain_clean}" if pdb_clean else ""
@@ -1143,7 +1166,7 @@ def _build_qresfep_mode_a(
         {"label": f"{name} ({cfg.get('_source', 'builtin')})", "value": name}
         for name, cfg in clusters.items()
     ]
-    default_cluster = "ILF_SERIAL" if "ILF_SERIAL" in clusters else next(iter(clusters), "LOCAL")
+    default_cluster = "ILF" if "ILF" in clusters else next(iter(clusters), "LOCAL")
     default_compact = _default_compact_for_cluster(clusters, default_cluster)
     full = {"width": "100%"}
 
@@ -1181,6 +1204,9 @@ def _build_qresfep_mode_a(
     pf_workdir = str(copy_dir or "./qresfep_run")
     pf_hmr = _qresfep_prov_val(pf, "hmr_mass", None)
     pf_hmr_on = bool(pf_hmr and float(pf_hmr) > 0)
+    pf_hmr_q = bool(_qresfep_prov_val(pf, "hmr_qatoms", pf_ts == "4fs"))
+    if pf_ts == "auto":
+        pf_ts = "3fs" if pf_hmr_on else "2fs"
     pf_comp = _qresfep_prov_val(pf, "compact_outputs", default_compact)
     pf_fast = str(_qresfep_prov_val(pf, "fast_nonbond", "") or "").lower() == "on"
     pf_scratch = str(_qresfep_prov_val(pf, "scratch_dir", "") or "")
@@ -1220,6 +1246,7 @@ def _build_qresfep_mode_a(
         compact_toggle=["on"] if pf_comp else [],
         scratch_dir=pf_scratch,
         hmr_toggle=["on"] if pf_hmr_on else [],
+        hmr_qatoms_toggle=["on"] if pf_hmr_q else [],
         protocol_preset=pf_preset,
         thermostat=pf_thermostat,
         tau_t=pf_tau_t,
@@ -1591,7 +1618,33 @@ def _build_qresfep_mode_a(
                         ),
                         hint_key="qres.setup.temperature",
                     ),
+                    build_setting_row(
+                        "Timestep & HMR",
+                        "Unified timestep and HMR preset (4 fs auto-enables Q-atom HMR + CSVR).",
+                        dcc.Dropdown(
+                            id="qresfep-timestep",
+                            options=[
+                                {"label": "1.0 fs", "value": "1fs"},
+                                {"label": "2.0 fs (qualified default)", "value": "2fs"},
+                                {"label": "3.0 fs HMR (experimental / unqualified)", "value": "3fs"},
+                                {"label": "4.0 fs HMR (experimental / unqualified \u2014 CSVR)", "value": "4fs"},
+                            ],
+                            value=pf_ts,
+                            clearable=False,
+                        ),
+                        hint_key="qres.setup.timestep",
+                    ),
+                    build_setting_row(
+                        "HMR on Q-atoms",
+                        "Also repartition perturbed Q-atom hydrogens (required for 4 fs).",
+                        build_toggle_switch("qresfep-hmr-qatoms-toggle", value=pf_hmr_q),
+                        hint_key="qres.setup.hmr",
+                    ),
                 ],
+            ),
+            html.Div(
+                style={"display": "none"},
+                children=[build_toggle_switch("qresfep-hmr-toggle", value=pf_hmr_on)],
             ),
             build_folded_group(
                 "Performance & storage",
@@ -1644,23 +1697,6 @@ def _build_qresfep_mode_a(
                         className="md3-form-grid",
                         style={"gridTemplateColumns": "repeat(auto-fit, minmax(140px, 1fr))"},
                         children=[
-                            _qresfep_field(
-                                html,
-                                "Timestep / HMR",
-                                dcc.Dropdown(
-                                    id="qresfep-timestep",
-                                    options=[
-                                        {"label": "Auto (from HMR)", "value": "auto"},
-                                        {"label": "1.0 fs", "value": "1fs"},
-                                        {"label": "2.0 fs (qualified default)", "value": "2fs"},
-                                        {"label": "3.0 fs HMR (experimental / unqualified)", "value": "3fs"},
-                                        {"label": "4.0 fs HMR (experimental / unqualified \u2014 CSVR)", "value": "4fs"},
-                                    ],
-                                    value=pf_ts,
-                                    clearable=False,
-                                ),
-                                hint_key="qres.setup.timestep",
-                            ),
                             _qresfep_field(
                                 html,
                                 "Thermostat",
@@ -2248,6 +2284,7 @@ def register_qresfep_callbacks(
             Output("qresfep-prod-steps", "value"),
             Output("qresfep-thermostat", "value"),
             Output("qresfep-tau-t", "value"),
+            Output("qresfep-hmr-qatoms-toggle", "value"),
         ],
         mode_a_inputs,
         [
@@ -2287,6 +2324,7 @@ def register_qresfep_callbacks(
             State("qresfep-setup-mol-spec-store", "data"),
             State("qresfep-thermostat", "value"),
             State("qresfep-tau-t", "value"),
+            State("qresfep-hmr-qatoms-toggle", "value"),
         ],
     )
     def _handle_mode_a(
@@ -2334,6 +2372,7 @@ def register_qresfep_callbacks(
         viewer_spec: Optional[Dict[str, Any]] = None,
         thermostat: Optional[str] = None,
         tau_t: Optional[float] = None,
+        hmr_qatoms_toggle: Any = None,
     ) -> Tuple[Any, ...]:
         no_update = dash_mods["no_update"]
         cur_theme = "light"
@@ -2356,25 +2395,26 @@ def register_qresfep_callbacks(
                     defaults.get("production_steps", no_update),
                     no_update,
                     no_update,
+                    no_update,
                 )
-            return (no_update,) * 16
+            return (no_update,) * 17
 
         if trigger_id == "qresfep-timestep":
             if timestep == "4fs":
-                return (no_update,) * 14 + ("csvr", 100.0)
-            return (no_update,) * 16
+                return (no_update,) * 14 + ("csvr", 100.0, ["on"])
+            return (no_update,) * 17
 
         if trigger_id == "md3-membrane-result-store":
             if isinstance(mem_result, dict) and mem_result.get("pdb_path") and mem_result.get("target_tab") == "qresfep":
-                return (no_update,) * 9 + (str(mem_result["pdb_path"]),) + (no_update,) * 6
-            return (no_update,) * 16
+                return (no_update,) * 9 + (str(mem_result["pdb_path"]),) + (no_update,) * 7
+            return (no_update,) * 17
 
         if trigger_id == "qresfep-setup-mol-reset-btn":
             if not reset_clicks:
-                return (no_update,) * 16
+                return (no_update,) * 17
             return (no_update,) * 5 + (
                 _render_qresfep_viewer(html, viewer_spec, theme=cur_theme, nonce=reset_clicks),
-            ) + (no_update,) * 10
+            ) + (no_update,) * 11
 
         if trigger_id == "qresfep-parse-pdb-btn":
             new_spec = None  # type: Optional[Dict[str, Any]]
@@ -2411,7 +2451,7 @@ def register_qresfep_callbacks(
                 new_spec,
                 no_update,
                 no_update,
-            ) + (no_update,) * 7
+            ) + (no_update,) * 8
 
         if trigger_id == "qresfep-alascan-btn":
             try:
@@ -2459,7 +2499,7 @@ def register_qresfep_callbacks(
                 no_update,
                 no_update,
                 no_update,
-            ) + (no_update,) * 7
+            ) + (no_update,) * 8
 
         if trigger_id in {"qresfep-export-btn", "qresfep-write-only-btn"} and (exp_clicks or write_clicks):
             center_arg = (
@@ -2477,7 +2517,7 @@ def register_qresfep_callbacks(
                 mutations=cur_muts,
                 chain=cur_chain,
                 force_field=ff or QRESFEP_FORCE_FIELD,
-                cluster=cluster or "ILF_SERIAL",
+                cluster=cluster or "ILF",
                 sphere_mode=sphere_mode or "per_mutation",
                 radius=float(radius or 25.0),
                 center=center_arg,
@@ -2489,6 +2529,7 @@ def register_qresfep_callbacks(
                 start=start_lambda or "1",
                 timestep=ts_val,
                 hmr_mass=mass_val,
+                hmr_qatoms=toggle_is_on(hmr_qatoms_toggle),
                 fast_nonbond="on" if toggle_is_on(fast_nonbond_toggle) else None,
                 nb_precision=None if nb_precision in (None, "default") else nb_precision,
                 thermostat=eff_thermostat,
@@ -2549,9 +2590,9 @@ def register_qresfep_callbacks(
                 new_spec,
                 guide,
                 postwrite,
-            ) + (no_update,) * 7
+            ) + (no_update,) * 8
 
-        return (no_update,) * 16
+        return (no_update,) * 17
 
     @app.callback(
         Output("qresfep-triage-store", "data"),
@@ -3158,6 +3199,7 @@ def register_qresfep_callbacks(
             Input("qresfep-protocol-preset", "value"),
             Input("qresfep-thermostat", "value"),
             Input("qresfep-tau-t", "value"),
+            Input("qresfep-hmr-qatoms-toggle", "value"),
         ],
     )
     def _update_qresfep_review_and_steps(
@@ -3191,6 +3233,7 @@ def register_qresfep_callbacks(
         protocol_preset: Optional[str] = None,
         thermostat: Optional[str] = None,
         tau_t: Optional[float] = None,
+        hmr_qatoms_toggle: Any = None,
     ) -> Tuple[Any, ...]:
         info = _compute_qresfep_review_and_steps(
             pdb_path=pdb_path,
@@ -3220,6 +3263,7 @@ def register_qresfep_callbacks(
             compact_toggle=compact_toggle,
             scratch_dir=scratch_dir,
             hmr_toggle=hmr_toggle,
+            hmr_qatoms_toggle=hmr_qatoms_toggle,
             protocol_preset=protocol_preset,
             thermostat=thermostat,
             tau_t=tau_t,

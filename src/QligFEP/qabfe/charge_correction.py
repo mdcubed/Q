@@ -2455,6 +2455,7 @@ def neutralize_sphere_boundary_titrate(
     boundary_margin_A: float = 1.5,
     protected_resseqs: set[int] | None = None,
     use_switch_atom: bool = True,
+    fixed_titration_residues: Sequence[tuple[str, int, str] | tuple[str, int] | Mapping[str, Any]] | None = None,
 ) -> tuple[list[list[Any]], dict[str, Any]]:
     """Neutralize interior sphere environment via outermost boundary residue titration.
 
@@ -2476,7 +2477,7 @@ def neutralize_sphere_boundary_titrate(
         prot_solute_records, lib_defs, cen, sphere_radius, use_switch_atom=use_switch_atom
     )
     q_int = int(round(initial_q))
-    if abs(initial_q) < 0.5 or q_int == 0:
+    if (abs(initial_q) < 0.5 or q_int == 0) and fixed_titration_residues is None:
         return [list(r) for r in prot_solute_records], {
             "mode": "boundary_titrate",
             "protect_radius_A": float(protect_radius_A),
@@ -2487,56 +2488,80 @@ def neutralize_sphere_boundary_titrate(
             "neutralizing_ions": [],
         }
 
-    remap_table = _TITRATE_NEG_TO_NEUTRAL if q_int < 0 else _TITRATE_POS_TO_NEUTRAL
-    n_needed = abs(q_int)
-
+    remap_all = {**_TITRATE_NEG_TO_NEUTRAL, **_TITRATE_POS_TO_NEUTRAL}
     groups = _group_records_by_residue(prot_solute_records)
     lig_arr = np.asarray(lig_heavy_coords, dtype=float)
     lig_tree = cKDTree(lig_arr) if lig_arr.size > 0 else None
 
-    candidates: list[tuple[float, int, int, str, str, float]] = []
-    for grp_idx, ((chain, resseq, resname), recs) in enumerate(groups):
-        if resname not in remap_table:
-            continue
-        new_resname = remap_table[resname]
-        if new_resname not in lib_defs:
-            continue
-        if resseq in prot_set:
-            continue
-        # Must actually contribute non-zero interior charge inside sphere_radius
-        if abs(float(per_res[grp_idx]["interior_charge"])) < 0.5:
-            continue
-        r_cg = _residue_cg_distance(recs, resname, cen)
-        if not (r_min_cg <= r_cg < r_max_cg):
-            continue
-        heavy_pts = np.asarray(
-            [
-                [float(r[8]), float(r[9]), float(r[10])]
-                for r in recs
-                if is_heavy_atom_record(r)
-            ],
-            dtype=float,
-        )
-        if lig_tree is not None and heavy_pts.size > 0:
-            d_lig = float(np.min(lig_tree.query(heavy_pts, k=1)[0]))
-        else:
-            d_lig = float("inf")
-        if d_lig < float(min_lig_dist_A):
-            continue
-        candidates.append((r_cg, resseq, grp_idx, resname, new_resname, d_lig))
+    if fixed_titration_residues is not None:
+        fixed_keys: set[tuple[str, int]] = set()
+        for item in fixed_titration_residues:
+            if isinstance(item, Mapping):
+                fixed_keys.add((str(item.get("chain", "")).strip(), int(item["resseq"])))
+            else:
+                fixed_keys.add((str(item[0]).strip(), int(item[1])))
+        chosen = []
+        for grp_idx, ((chain, resseq, resname), recs) in enumerate(groups):
+            if (str(chain).strip(), int(resseq)) not in fixed_keys:
+                continue
+            new_resname = remap_all.get(resname)
+            if new_resname is None or new_resname not in lib_defs:
+                continue
+            r_cg = _residue_cg_distance(recs, resname, cen)
+            heavy_pts = np.asarray(
+                [[float(r[8]), float(r[9]), float(r[10])] for r in recs if is_heavy_atom_record(r)],
+                dtype=float,
+            )
+            d_lig = float(np.min(lig_tree.query(heavy_pts, k=1)[0])) if (lig_tree is not None and heavy_pts.size > 0) else float("inf")
+            chosen.append((r_cg, resseq, grp_idx, resname, new_resname, d_lig))
+        chosen_by_idx = {item[2]: item for item in chosen}
+    else:
+        remap_table = _TITRATE_NEG_TO_NEUTRAL if q_int < 0 else _TITRATE_POS_TO_NEUTRAL
+        n_needed = abs(q_int)
 
-    # Outermost first (largest r_CG), deterministic tie-break on resseq
-    candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
-    if len(candidates) < n_needed:
-        raise ValueError(
-            f"Insufficient outer ionizable residues for boundary_titrate: need {n_needed} "
-            f"({'ASP/GLU' if q_int < 0 else 'LYS/ARG/HIP'}) in [{r_min_cg:.1f}, {r_max_cg:.1f}) A "
-            f"with ligand distance >= {min_lig_dist_A:.1f} A, found {len(candidates)} "
-            f"(initial env_net_charge={initial_q:+.2f})."
-        )
+        candidates: list[tuple[float, int, int, str, str, float]] = []
+        for grp_idx, ((chain, resseq, resname), recs) in enumerate(groups):
+            if resname not in remap_table:
+                continue
+            new_resname = remap_table[resname]
+            if new_resname not in lib_defs:
+                continue
+            if resseq in prot_set:
+                continue
+            # Must actually contribute non-zero interior charge inside sphere_radius
+            if abs(float(per_res[grp_idx]["interior_charge"])) < 0.5:
+                continue
+            r_cg = _residue_cg_distance(recs, resname, cen)
+            if not (r_min_cg <= r_cg < r_max_cg):
+                continue
+            heavy_pts = np.asarray(
+                [
+                    [float(r[8]), float(r[9]), float(r[10])]
+                    for r in recs
+                    if is_heavy_atom_record(r)
+                ],
+                dtype=float,
+            )
+            if lig_tree is not None and heavy_pts.size > 0:
+                d_lig = float(np.min(lig_tree.query(heavy_pts, k=1)[0]))
+            else:
+                d_lig = float("inf")
+            if d_lig < float(min_lig_dist_A):
+                continue
+            candidates.append((r_cg, resseq, grp_idx, resname, new_resname, d_lig))
 
-    chosen = candidates[:n_needed]
-    chosen_by_idx = {item[2]: item for item in chosen}
+        # Outermost first (largest r_CG), deterministic tie-break on resseq
+        candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
+        if len(candidates) < n_needed:
+            raise ValueError(
+                f"Insufficient outer ionizable residues for boundary_titrate: need {n_needed} "
+                f"({'ASP/GLU' if q_int < 0 else 'LYS/ARG/HIP'}) in [{r_min_cg:.1f}, {r_max_cg:.1f}) A "
+                f"with ligand distance >= {min_lig_dist_A:.1f} A, found {len(candidates)} "
+                f"(initial env_net_charge={initial_q:+.2f})."
+            )
+
+        chosen = candidates[:n_needed]
+        chosen_by_idx = {item[2]: item for item in chosen}
 
     new_records: list[list[Any]] = []
     neutralized_log: list[dict[str, Any]] = []

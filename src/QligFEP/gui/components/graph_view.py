@@ -973,7 +973,7 @@ def build_perturbation_graph_component(
             minZoom=0.15,
             maxZoom=3.0,
         )
-        return html.Div([store, graph], className="md3-graph-canvas")
+        return html.Div([store, graph], className="md3-graph-canvas", **{"data-qfep-cy-guard": "true"})
 
     fig = build_network_fallback_figure(
         project_payload,

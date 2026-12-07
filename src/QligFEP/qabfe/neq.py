@@ -831,6 +831,7 @@ class QNEQABFESetup:
             "softcore_use_max_potential off",
         ]
         if stage_mode == "combined":
+            lines.append("decouple_intra_charges    library")
             lines.append(f"softcore_method {self.cfg.softcore_method}")
         lines.append("")
 
@@ -1268,6 +1269,9 @@ class QNEQABFESetup:
                 '    if grep -q \'^random_seed[[:space:]]\' "$inp_f" 2>/dev/null; then',
                 '        awk -v rep="$run_num" -v rseed="$seed" \'/^random_seed[[:space:]]+/ { if (rep > 1) { val = (($2 + (rep - 1) * 1000003 + rseed * 7919) % 2147483646) + 1; printf "random_seed               %d\\n", val; next } } {print}\' "$inp_f" > "$inp_f.tmp" && mv "$inp_f.tmp" "$inp_f"',
                 '    fi',
+                '    if grep -q \'^gcmc_seed[[:space:]]\' "$inp_f" 2>/dev/null; then',
+                '        awk -v rep="$run_num" -v rseed="$seed" \'/^gcmc_seed[[:space:]]+/ { if (rep > 1) { val = (($2 + (rep - 1) * 1000003 + rseed * 7919) % 2147483646) + 1; printf "gcmc_seed                 %d\\n", val; next } } {print}\' "$inp_f" > "$inp_f.tmp" && mv "$inp_f.tmp" "$inp_f"',
+                '    fi',
                 'done',
                 "",
             ]
@@ -1403,6 +1407,9 @@ class QNEQABFESetup:
                 'sed -i "s/T_VAR/$temperature/g" switch.inp',
                 'sed -i "s/FEP_VAR/FEP1.fep/g" switch.inp',
                 'sed -i "s/SEED_VAR/$seed/g" switch.inp',
+                'if grep -q \'^gcmc_seed[[:space:]]\' switch.inp 2>/dev/null; then',
+                '    awk -v rep="$rep" -v sw="$sw" -v rseed="$seed" \'/^gcmc_seed[[:space:]]+/ { if (rep > 1 || sw > 1) { val = (($2 + (rep - 1) * 1000003 + rseed * 7919) % 2147483646) + 1; printf "gcmc_seed                 %d\\n", val; next } } {print}\' switch.inp > switch.inp.tmp && mv switch.inp.tmp switch.inp',
+                'fi',
                 "",
                 "# Run serial qdyn with zero MPI overhead",
                 "$qdyn switch.inp > switch.log",

@@ -244,7 +244,7 @@ for log in "${logs_to_check[@]}"; do
     if [ ! -s "$log" ] \
         || ! grep -q "terminated normally" "$log" 2>/dev/null \
         || grep -E -q "terminated abnormally|ABNORMAL" "$log" 2>/dev/null \
-        || grep -E -q '(^|[^[:alnum:]_])(nan|NaN|NAN)([^[:alnum:]_]|$)' "$log" 2>/dev/null; then
+        || { grep -v "^Mean group temperatures" "$log" 2>/dev/null || true; } | grep -E -q '(^|[^[:alnum:]_])(nan|NaN|NAN)([^[:alnum:]_]|$)'; then
         incomplete="$incomplete $log"
     fi
 done

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -364,6 +364,7 @@ def neutralize_sphere(
     lig_resname: str = "LIG",
     counterion_restraint_k: float = COUNTERION_RESTRAINT_K_DEFAULT,
     min_counterion_clearance_A: float = COUNTERION_MIN_CLEARANCE_A,
+    fixed_titration_residues: Sequence[tuple[str, int, str] | Mapping[str, Any]] | None = None,
 ) -> NeutralizationResult:
     """Neutralize excess interior sphere charge via boundary titration or outer-cap counterions.
 
@@ -421,7 +422,7 @@ def neutralize_sphere(
     )
     q_int = int(round(initial_q))
 
-    if mode == "off" or q_int == 0:
+    if mode == "off" or (q_int == 0 and fixed_titration_residues is None):
         return NeutralizationResult(
             mode=mode,
             applied=False,
@@ -438,63 +439,121 @@ def neutralize_sphere(
         )
 
     if mode == "boundary_titrate":
-        target_sign = -1 if q_int < 0 else +1
-        n_needed = abs(q_int)
         upper_r = radius - float(outer_margin_A)
         res_groups = _group_residues(raw_records)
 
-        candidates: list[dict[str, Any]] = []
-        for g_idx, grp in enumerate(res_groups):
-            resname = str(grp[0][4]).strip()
-            spec = TITRATABLE_RESIDUES.get(resname)
-            if spec is None:
-                continue
-            new_name, formal_q, q_delta = spec
-            if formal_q != target_sign:
-                continue
-            if resname not in lib or new_name not in lib:
-                logger.warning(
-                    f"Skipping titration candidate {resname} -> {new_name}: missing in {ff_name}.lib"
+        if fixed_titration_residues is not None:
+            fixed_keys: set[tuple[str, int, str]] = set()
+            for item in fixed_titration_residues:
+                if isinstance(item, Mapping):
+                    fixed_keys.add(
+                        (
+                            str(item.get("chain", "")).strip(),
+                            int(item["resseq"]),
+                            str(item.get("icode", "")).strip(),
+                        )
+                    )
+                else:
+                    ch = str(item[0]).strip()
+                    rs = int(item[1])
+                    ic = str(item[2]).strip() if len(item) > 2 else ""
+                    fixed_keys.add((ch, rs, ic))
+            chosen = []
+            matched_keys: set[tuple[str, int, str]] = set()
+            for g_idx, grp in enumerate(res_groups):
+                key = (str(grp[0][5]).strip(), int(grp[0][6]), str(grp[0][7]).strip())
+                if key not in fixed_keys:
+                    continue
+                resname = str(grp[0][4]).strip()
+                spec = TITRATABLE_RESIDUES.get(resname)
+                if spec is None or resname not in lib or spec[0] not in lib:
+                    logger.warning(f"Skipping fixed titration residue {key} ({resname}): not titratable in {ff_name}.lib")
+                    continue
+                new_name, formal_q, q_delta = spec
+                r_cg = _select_ion_group_r_cg(grp, lib[resname], formal_q, center_arr, switch_atoms=switch_atoms)
+                res_pts = np.array(
+                    [[float(r[8]), float(r[9]), float(r[10])] for r in grp if is_heavy_atom_record(r)],
+                    dtype=float,
                 )
-                continue
-            r_cg = _select_ion_group_r_cg(grp, lib[resname], formal_q, center_arr, switch_atoms=switch_atoms)
-            if not (protect_r <= r_cg < upper_r):
-                continue
+                if res_pts.size == 0:
+                    res_pts = np.array([[float(r[8]), float(r[9]), float(r[10])] for r in grp], dtype=float)
+                if lig_heavy.size > 0:
+                    dist_to_lig = float(np.linalg.norm(res_pts[:, None, :] - lig_heavy[None, :, :], axis=2).min())
+                else:
+                    dist_to_lig = float(np.linalg.norm(res_pts - center_arr[None, :], axis=1).min())
+                matched_keys.add(key)
+                chosen.append(
+                    {
+                        "group_idx": g_idx,
+                        "chain": key[0],
+                        "resseq": key[1],
+                        "icode": key[2],
+                        "original_resname": resname,
+                        "new_resname": new_name,
+                        "r_cg_A": float(r_cg),
+                        "dist_to_ligand_A": float(dist_to_lig),
+                        "charge_delta": float(q_delta),
+                    }
+                )
+            missing_fixed = sorted(fixed_keys - matched_keys)
+            if missing_fixed:
+                logger.warning(f"Fixed titration residue(s) not found in receptor PDB: {missing_fixed}")
+            chosen_by_idx = {c["group_idx"]: c for c in chosen}
+        else:
+            target_sign = -1 if q_int < 0 else +1
+            n_needed = abs(q_int)
+            candidates: list[dict[str, Any]] = []
+            for g_idx, grp in enumerate(res_groups):
+                resname = str(grp[0][4]).strip()
+                spec = TITRATABLE_RESIDUES.get(resname)
+                if spec is None:
+                    continue
+                new_name, formal_q, q_delta = spec
+                if formal_q != target_sign:
+                    continue
+                if resname not in lib or new_name not in lib:
+                    logger.warning(
+                        f"Skipping titration candidate {resname} -> {new_name}: missing in {ff_name}.lib"
+                    )
+                    continue
+                r_cg = _select_ion_group_r_cg(grp, lib[resname], formal_q, center_arr, switch_atoms=switch_atoms)
+                if not (protect_r <= r_cg < upper_r):
+                    continue
 
-            res_pts = np.array(
-                [[float(r[8]), float(r[9]), float(r[10])] for r in grp if is_heavy_atom_record(r)],
-                dtype=float,
+                res_pts = np.array(
+                    [[float(r[8]), float(r[9]), float(r[10])] for r in grp if is_heavy_atom_record(r)],
+                    dtype=float,
+                )
+                if res_pts.size == 0:
+                    res_pts = np.array([[float(r[8]), float(r[9]), float(r[10])] for r in grp], dtype=float)
+                if lig_heavy.size > 0:
+                    d_mat = np.linalg.norm(res_pts[:, None, :] - lig_heavy[None, :, :], axis=2)
+                    dist_to_lig = float(d_mat.min())
+                else:
+                    dist_to_lig = float(np.linalg.norm(res_pts - center_arr[None, :], axis=1).min())
+                if dist_to_lig < float(active_site_exclusion_A):
+                    continue
+
+                candidates.append(
+                    {
+                        "group_idx": g_idx,
+                        "chain": str(grp[0][5]).strip(),
+                        "resseq": int(grp[0][6]),
+                        "icode": str(grp[0][7]).strip(),
+                        "original_resname": resname,
+                        "new_resname": new_name,
+                        "r_cg_A": float(r_cg),
+                        "dist_to_ligand_A": float(dist_to_lig),
+                        "charge_delta": float(q_delta),
+                    }
+                )
+
+            # Neutralize outermost excess residues first
+            candidates.sort(
+                key=lambda c: (-c["r_cg_A"], -c["dist_to_ligand_A"], c["chain"], c["resseq"], c["icode"])
             )
-            if res_pts.size == 0:
-                res_pts = np.array([[float(r[8]), float(r[9]), float(r[10])] for r in grp], dtype=float)
-            if lig_heavy.size > 0:
-                d_mat = np.linalg.norm(res_pts[:, None, :] - lig_heavy[None, :, :], axis=2)
-                dist_to_lig = float(d_mat.min())
-            else:
-                dist_to_lig = float(np.linalg.norm(res_pts - center_arr[None, :], axis=1).min())
-            if dist_to_lig < float(active_site_exclusion_A):
-                continue
-
-            candidates.append(
-                {
-                    "group_idx": g_idx,
-                    "chain": str(grp[0][5]).strip(),
-                    "resseq": int(grp[0][6]),
-                    "icode": str(grp[0][7]).strip(),
-                    "original_resname": resname,
-                    "new_resname": new_name,
-                    "r_cg_A": float(r_cg),
-                    "dist_to_ligand_A": float(dist_to_lig),
-                    "charge_delta": float(q_delta),
-                }
-            )
-
-        # Neutralize outermost excess residues first
-        candidates.sort(
-            key=lambda c: (-c["r_cg_A"], -c["dist_to_ligand_A"], c["chain"], c["resseq"], c["icode"])
-        )
-        chosen = candidates[:n_needed]
-        chosen_by_idx = {c["group_idx"]: c for c in chosen}
+            chosen = candidates[:n_needed]
+            chosen_by_idx = {c["group_idx"]: c for c in chosen}
 
         out_records: list[list[Any]] = []
         modified_meta: list[dict[str, Any]] = []
@@ -751,3 +810,58 @@ def neutralize_sphere(
         counterions_placed=counterions_meta,
         restraints=restraints_meta,
     )
+
+
+def audit_batch_neutralization_consistency(
+    ligand_neutralizations: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Audit whether all ligands in a batch share identical initial Q_env and neutralized residues."""
+    initial_q_by_lig: dict[str, int] = {}
+    modified_by_lig: dict[str, list[str]] = {}
+    res_keys_by_lig: dict[str, tuple[tuple[str, int, str, str, str], ...]] = {}
+
+    for lig, neut in sorted(ligand_neutralizations.items()):
+        if not isinstance(neut, Mapping):
+            continue
+        raw_q = neut.get("initial_env_charge", neut.get("initial_env_net_charge", 0.0))
+        initial_q_by_lig[str(lig)] = int(round(float(raw_q)))
+        mods = neut.get("modified_residues") or neut.get("neutralized_residues") or []
+        norm_tuples = tuple(
+            sorted(
+                (
+                    str(m.get("chain", "")).strip(),
+                    int(m["resseq"]),
+                    str(m.get("icode", "")).strip(),
+                    str(m.get("original_resname", m.get("old_resname", ""))).strip(),
+                    str(m.get("new_resname", "")).strip(),
+                )
+                for m in mods
+                if isinstance(m, Mapping) and "resseq" in m
+            )
+        )
+        res_keys_by_lig[str(lig)] = norm_tuples
+        modified_by_lig[str(lig)] = [
+            f"{t[0]}:{t[3]}{t[1]}{t[2]}->{t[4]}" for t in norm_tuples
+        ]
+
+    distinct_initial_q = sorted(set(initial_q_by_lig.values()))
+    distinct_sets = sorted(set(res_keys_by_lig.values()))
+    warnings: list[str] = []
+    if len(distinct_initial_q) > 1:
+        warnings.append(
+            f"Inconsistent initial_env_charge across batch ligands ({initial_q_by_lig}); "
+            "use a shared apo receptor conformation (--apo-ref) so interior protein/lipid atoms match."
+        )
+    if len(distinct_sets) > 1:
+        warnings.append(
+            f"Inconsistent boundary-titrated residues across batch ligands ({modified_by_lig}); "
+            "pass neutralize_fixed_residues or a shared receptor frame to keep electrostatic backgrounds identical."
+        )
+    return {
+        "consistent": len(distinct_initial_q) <= 1 and len(distinct_sets) <= 1,
+        "n_ligands_audited": len(initial_q_by_lig),
+        "initial_env_charge_by_ligand": initial_q_by_lig,
+        "modified_residues_by_ligand": modified_by_lig,
+        "distinct_initial_env_charges": distinct_initial_q,
+        "warnings": warnings,
+    }

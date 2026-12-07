@@ -72,7 +72,7 @@ from .restraint_math import (
 def _default_windows(n: int) -> list[float]:
     if n < 2:
         raise ValueError(f"Window count must be >= 2, got {n}")
-    return [round(float(x), 4) for x in np.linspace(0.0, 1.0, n)]
+    return [round(float(x), 3) for x in np.linspace(0.0, 1.0, n)]
 
 
 TIMESTEP_FS: dict[str, float] = {"1fs": 1.0, "2fs": 2.0, "3fs": 3.0, "4fs": 4.0}
@@ -313,7 +313,7 @@ def normalize_gcmc_stages(raw_stages: Any, *, gcmc_enabled: bool = True) -> tupl
 
 
 def resolve_gcmc_water_model(forcefield: str, water_model_name: str | None = None) -> str:
-    """Resolve canonical Q6/RustFEP ``[GCMC] water_model`` token (``TIP3P`` or ``OPC3``)."""
+    """Resolve canonical Q6 ``[GCMC] water_model`` token (``TIP3P`` or ``OPC3``)."""
     tok = str(water_model_name or forcefield or "").strip().upper()
     if "OPC" in tok:
         return "OPC3"
@@ -408,6 +408,22 @@ def pad_ghost_waters_pdb(
     return n_add
 
 
+def resolve_stage_energy_interval(
+    stage_steps: int,
+    base_interval: int,
+    *,
+    auto_scale: bool = True,
+    target_frames_per_window: int = 2500,
+    max_auto_interval: int = 100,
+) -> int:
+    """Scale `[intervals] energy` with stage length while preserving ~2500 frames/window."""
+    base = int(base_interval)
+    if not auto_scale or base <= 0 or int(stage_steps) <= 0:
+        return base
+    scaled = int(stage_steps) // int(target_frames_per_window)
+    return max(base, min(int(max_auto_interval), scaled))
+
+
 @dataclass
 class QABFEConfig:
     """Configuration for staged equilibrium ABFE or hydration free energy setup."""
@@ -475,7 +491,7 @@ class QABFEConfig:
         default_factory=lambda: [0.0, 0.05, 0.15, 0.3, 0.5, 0.75, 1.0]
     )
     elec_lambdas: list[float] = field(
-        default_factory=lambda: [round(float(x), 4) for x in np.linspace(0.0, 1.0, 11)]
+        default_factory=lambda: [round(float(x), 3) for x in np.linspace(0.0, 1.0, 11)]
     )
     vdw_lambdas: list[float] = field(
         default_factory=lambda: [
@@ -491,8 +507,10 @@ class QABFEConfig:
     vdw_complex_ns: float | None = None
     interval_output: int = 25
     interval_energy: int = 10
+    auto_scale_energy_interval: bool = True
     interval_trajectory: int = 500
     interval_non_bond: int | None = None
+    neutralize_fixed_residues: tuple[tuple[str, int, str], ...] | list[Any] | None = None
 
     # Boresch parameters
     kr: float = 10.0
@@ -629,6 +647,8 @@ class QABFEConfig:
         )
         if self.cluster not in CLUSTER_DICT:
             raise ValueError(f"Unknown cluster {self.cluster!r}; expected one of {sorted(CLUSTER_DICT)}")
+        if int(self.interval_energy) < 0:
+            raise ValueError(f"interval_energy must be >= 0, got {self.interval_energy!r}")
         if self.smoke:
             self.restr_lambdas = [0.0, 0.5, 1.0]
             self.elec_lambdas = [0.0, 0.5, 1.0]
@@ -638,6 +658,7 @@ class QABFEConfig:
             self.prod_steps = 500
             self.interval_output = 10
             self.interval_energy = 5
+            self.auto_scale_energy_interval = False
             self.interval_trajectory = 100
             self.replicates = min(self.replicates, 2)
 
@@ -838,6 +859,7 @@ class QABFESetup:
             "decouple_only on",
         ]
         if stage_kind == "vdw":
+            lines.append("decouple_intra_charges    library")
             lines.append("softcore_use_max_potential off")
             lines.append(f"softcore_method {self.cfg.softcore_method}")
         else:
@@ -966,6 +988,7 @@ class QABFESetup:
         polarization_adaptation: bool | None = None,
         polarization_window_steps: int | None = None,
         gcmc_section: str | None = None,
+        energy_interval: int | None = None,
     ) -> str:
         constrain_h = "on" if self.cfg.timestep != "1fs" and not is_eq1 else "off"
         if is_eq1:
@@ -1004,7 +1027,8 @@ class QABFESetup:
             lincs_tol=self.cfg.lincs_tol if lincs_tol is None else lincs_tol,
             verlet_skin=self.cfg.verlet_skin if verlet_skin is None else verlet_skin,
         )
-        ene_int = f"energy                    {self.cfg.interval_energy}\n" if energy_file else ""
+        eff_energy_int = int(self.cfg.interval_energy if energy_interval is None else energy_interval)
+        ene_int = f"energy                    {eff_energy_int}\n" if energy_file else ""
         traj_int = self.cfg.interval_trajectory if trajectory_file else 0
         rst_line = f"restart                   {restart_file}\n" if restart_file else ""
         ene_line = f"energy                    {energy_file}\n" if energy_file else ""
@@ -1382,11 +1406,26 @@ class QABFESetup:
                 f"Unsupported foreign_targets={self.cfg.foreign_targets!r}; expected 'all' or 'adjacent'"
             )
         md_files: list[str] = []
-        lam_strs = [f"{w:.3f}" for w in lambdas]
+        effective_lambdas = [round(float(w), 3) for w in lambdas]
+        lam_strs = [f"{w:.3f}" for w in effective_lambdas]
+        if len(set(lam_strs)) != len(effective_lambdas):
+            raise ValueError(
+                "Lambda schedule has duplicate values after 3-decimal formatting; "
+                "space windows by at least 0.001"
+            )
+        stage_prod_steps_eff = (
+            int(prod_steps_override) if prod_steps_override is not None else int(self.cfg.prod_steps)
+        )
+        stage_energy_interval = resolve_stage_energy_interval(
+            stage_prod_steps_eff,
+            self.cfg.interval_energy,
+            auto_scale=self.cfg.auto_scale_energy_interval,
+        )
         prev_re = "eq5.re"
-        for idx_w, l2_val in enumerate(lambdas):
+        for idx_w, l2_val in enumerate(effective_lambdas):
             l2_s = f"{l2_val:.3f}"
-            l1_s = f"{1.0 - l2_val:.3f}"
+            l1_val = round(1.0 - l2_val, 3)
+            l1_s = f"{l1_val:.3f}"
             stem = f"md_{l1_s.replace('.', '')}_{l2_s.replace('.', '')}"
 
             if self.cfg.foreign_targets == "adjacent":
@@ -1470,15 +1509,13 @@ class QABFESetup:
                 lincs_tol=prod_lincs_tol,
                 verlet_skin=prod_verlet_skin,
                 gcmc_section=gcmc_sec_txt,
+                energy_interval=stage_energy_interval,
             )
             (inputdir / f"{stem}.inp").write_text(inp_txt)
             md_files.append(stem)
             prev_re = f"{stem}.re"
 
         # Write SLURM run script (ILFGrid --cpus-per-task=2 aware via CLUSTER_DICT)
-        stage_prod_steps_eff = (
-            int(prod_steps_override) if prod_steps_override is not None else int(self.cfg.prod_steps)
-        )
         self._write_run_script(
             stage_dir,
             leg_name,
@@ -1490,13 +1527,15 @@ class QABFESetup:
             prev_final_re=prev_final_re,
             is_hrex=is_hrex,
             prod_steps=stage_prod_steps_eff,
+            energy_interval=stage_energy_interval,
         )
 
         stage_res: dict[str, Any] = {
             "stage_dir": str(stage_dir),
             "stage_kind": stage_kind,
-            "n_windows": len(lambdas),
-            "lambdas": lambdas,
+            "n_windows": len(effective_lambdas),
+            "energy_interval": int(stage_energy_interval),
+            "lambdas": list(effective_lambdas),
             "md_files": md_files,
             "final_re": f"{md_files[-1]}.re" if md_files else "eq5.re",
         }
@@ -1519,6 +1558,7 @@ class QABFESetup:
         prev_final_re: str | None = None,
         is_hrex: bool = False,
         prod_steps: int | None = None,
+        energy_interval: int | None = None,
     ) -> None:
         cluster_cfg = dict(CLUSTER_DICT[self.cfg.cluster])
         rng = np.random.default_rng(self.cfg.random_seed)
@@ -1580,6 +1620,9 @@ class QABFESetup:
                 '    if grep -q \'^random_seed[[:space:]]\' "$inp_f" 2>/dev/null; then',
                 '        awk -v rep="$run_num" -v rseed="$seed" \'/^random_seed[[:space:]]+/ { if (rep > 1) { val = (($2 + (rep - 1) * 1000003 + rseed * 7919) % 2147483646) + 1; printf "random_seed               %d\\n", val; next } } {print}\' "$inp_f" > "$inp_f.tmp" && mv "$inp_f.tmp" "$inp_f"',
                 '    fi',
+                '    if grep -q \'^gcmc_seed[[:space:]]\' "$inp_f" 2>/dev/null; then',
+                '        awk -v rep="$run_num" -v rseed="$seed" \'/^gcmc_seed[[:space:]]+/ { if (rep > 1) { val = (($2 + (rep - 1) * 1000003 + rseed * 7919) % 2147483646) + 1; printf "gcmc_seed                 %d\\n", val; next } } {print}\' "$inp_f" > "$inp_f.tmp" && mv "$inp_f.tmp" "$inp_f"',
+                '    fi',
                 'done',
                 "",
             ]
@@ -1623,7 +1666,7 @@ class QABFESetup:
                     '    --qdyn "$qdyn_hrex"',
                     f"    --segments {n_segments}",
                     f"    --segment-steps {seg_steps}",
-                    f"    --energy-interval {int(self.cfg.interval_energy)}",
+                    f"    --energy-interval {int(self.cfg.interval_energy if energy_interval is None else energy_interval)}",
                     '    --temperature "$temperature"',
                     f"    --thermostat {prod_thermo}",
                     f"    --tau-t {prod_bc:g}",
@@ -1910,6 +1953,7 @@ class QABFESetup:
                     min_lig_dist_A=12.0,
                     protected_resseqs=protected_resseqs,
                     use_switch_atom=use_switch_atom,
+                    fixed_titration_residues=self.cfg.neutralize_fixed_residues,
                 )
                 manifest["neutralization_report"] = neutralization_report
 

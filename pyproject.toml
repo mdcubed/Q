@@ -132,6 +132,8 @@ markers = [
     "tutorial: marks tests that run tutorial workflow steps",
     "golden: marks golden file regression tests",
     "fep_setup: marks FEP setup specific tests",
+    "openff: marks tests requiring the OpenFF stack (openff-toolkit, openff-interchange, openmm)",
+    "visual: marks visual regression tests",
 ]
 filterwarnings = [
     "ignore::DeprecationWarning",

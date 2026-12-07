@@ -495,7 +495,7 @@ def build_ag_grid_column_defs() -> List[Dict[str, Any]]:
             "headerCheckboxSelection": True,
             "sortable": True,
             "pinned": "left",
-            "minWidth": 148,
+            "minWidth": 112,
             "cellStyle": {"paddingLeft": "4px", "paddingRight": "6px", "fontSize": "12px"},
         },
         dict(
@@ -503,7 +503,7 @@ def build_ag_grid_column_defs() -> List[Dict[str, Any]]:
             field="ddg_calc",
             headerName="\u0394\u0394G calc (kcal/mol)",
             headerTooltip=hint_text("table.col.ddg"),
-            minWidth=104,
+            minWidth=86,
             flex=1.05,
         ),
         dict(
@@ -511,7 +511,7 @@ def build_ag_grid_column_defs() -> List[Dict[str, Any]]:
             field="ddg_exp",
             headerName="Exp",
             headerTooltip=hint_text("table.col.exp"),
-            minWidth=56,
+            minWidth=48,
             flex=0.62,
         ),
         dict(
@@ -519,7 +519,7 @@ def build_ag_grid_column_defs() -> List[Dict[str, Any]]:
             field="error",
             headerName="Error",
             headerTooltip=hint_text("table.col.error"),
-            minWidth=56,
+            minWidth=48,
             flex=0.62,
         ),
         dict(num, field="hysteresis", headerName="Hyst. (kcal/mol)", headerTooltip=hint_text("table.col.hyst"), minWidth=76, hide=True),
@@ -532,8 +532,8 @@ def build_ag_grid_column_defs() -> List[Dict[str, Any]]:
             "sortable": True,
             "cellClass": "md3-status-cell",
             "tooltipField": "status_display",
-            "minWidth": 146,
-            "flex": 1.3,
+            "minWidth": 96,
+            "flex": 1.25,
             "cellStyle": cell_pad,
         },
     ]
@@ -557,7 +557,7 @@ def _render_triage_table(
             "headerHeight": 42,
             "wrapHeaderText": True,
             "autoHeaderHeight": True,
-            "autoSizeStrategy": {"type": "fitCellContents"},
+            "autoSizeStrategy": {"type": "fitGridWidth"},
             "tooltipShowDelay": 600,
             "tooltipHideDelay": 100,
         }
@@ -567,7 +567,7 @@ def _render_triage_table(
             id="qlig-triage-grid",
             rowData=list(rows),
             columnDefs=build_ag_grid_column_defs(),
-            columnSize="autoSize",
+            columnSize="responsiveSizeToFit",
             defaultColDef={"resizable": True, "sortable": True, "wrapHeaderText": True, "autoHeaderHeight": True},
             getRowId="params.data.edge_id",
             rowClassRules={"is-excluded": "params.data.excluded", "is-selected": "params.data.selected"},
@@ -678,6 +678,7 @@ def resolve_md_settings(
     hrex: Any = (),
     softcore_method: Optional[str] = None,
     include_intermediates: Any = (),
+    hmr_qatoms: Any = None,
 ) -> Dict[str, Any]:
     """Map Simulation Settings toggles onto ``build_qligfep_setup_plan`` keyword arguments."""
     hmr_on = toggle_on(list(hmr) if isinstance(hmr, tuple) else hmr)
@@ -698,6 +699,11 @@ def resolve_md_settings(
         eff_thermostat = str(thermostat).strip().lower() if thermostat else None
         eff_tau_t = float(tau_t) if tau_t not in (None, "") else None
 
+    if hmr_qatoms is None:
+        hmr_qatoms_on = timestep == "4fs"
+    else:
+        hmr_qatoms_on = toggle_on(list(hmr_qatoms) if isinstance(hmr_qatoms, tuple) else hmr_qatoms)
+
     out: Dict[str, Any] = {
         "timestep": timestep,
         "hmr_mass": hmr_mass,
@@ -706,6 +712,10 @@ def resolve_md_settings(
         "minimize": toggle_on(list(fire) if isinstance(fire, tuple) else fire),
         "production": toggle_on(list(production) if isinstance(production, tuple) else production),
     }
+    if hmr_qatoms_on and hmr_mass > 0.0:
+        out["hmr_qatoms"] = True
+    elif hmr_qatoms is not None and timestep == "4fs":
+        out["hmr_qatoms"] = False
     if eff_thermostat is not None:
         out["thermostat"] = eff_thermostat
     if eff_tau_t is not None:
@@ -946,12 +956,30 @@ def _eyebrow(html: Any, text: str) -> Any:
     return html.Div(className="md3-eyebrow", children=[html.Span(className="md3-eyebrow-rule"), html.Span(text)])
 
 
-def _toggle(dcc: Any, component_id: str, on: bool) -> Any:
+def _extract_control_id(control: Any) -> Optional[str]:
+    """Return the underlying Dash input/dropdown/checklist ``id`` wrapped inside a control."""
+    cid = getattr(control, "id", None)
+    if isinstance(cid, str) and cid:
+        return cid
+    children = getattr(control, "children", None)
+    if isinstance(children, (list, tuple)):
+        for ch in children:
+            found = _extract_control_id(ch)
+            if found:
+                return found
+    elif children is not None:
+        return _extract_control_id(children)
+    return None
+
+
+def _toggle(dcc: Any, component_id: str, on: bool, *, aria_label: str = "") -> Any:
+    kw = {"data-a11y-label": aria_label} if aria_label else {}
     return dcc.Checklist(
         id=component_id,
         className="md3-toggle-switch",
         options=[{"label": "", "value": "on"}],
         value=["on"] if on else [],
+        **kw,
     )
 
 
@@ -974,17 +1002,25 @@ def _setting_row(
     hint_key: Optional[str] = None,
 ) -> Any:
     cls = "md3-setting-row md3-setting-row--compact" + (" is-wide" if wide else "")
+    ctrl_id = _extract_control_id(control)
+    lbl_node = (
+        html.Label(label, htmlFor=ctrl_id, className="md3-setting-label")
+        if ctrl_id
+        else html.Span(label, className="md3-setting-label")
+    )
     label_node = with_hint(
-        html.Span(label, className="md3-setting-label"),
+        lbl_node,
         hint_key,
         text=(None if hint_key else (help_text or label)),
     )
+    row_kw = {"data-a11y-label": label} if ctrl_id else {}
     return html.Div(
         className=cls,
         children=[
             html.Div(className="md3-setting-text", children=[label_node]),
             control,
         ],
+        **row_kw,
     )
 
 
@@ -1300,9 +1336,10 @@ def compute_qlig_setup_summary(
     softcore_method: Optional[str] = None,
     include_intermediates: Any = (),
     scratch_dir: Optional[str] = None,
-    cluster: Optional[str] = "ILF_SERIAL",
+    cluster: Optional[str] = "ILF",
     output_dir: Optional[str] = None,
     project_dir: Optional[str] = None,
+    hmr_qatoms: Any = None,
 ) -> Dict[str, Any]:
     """Build unified step summaries, Review & Write rows, issues, and live CLI preview."""
     net = network or dict(EMPTY_NETWORK)
@@ -1356,13 +1393,14 @@ def compute_qlig_setup_summary(
         hrex=hrex,
         softcore_method=softcore_method,
         include_intermediates=include_intermediates,
+        hmr_qatoms=hmr_qatoms,
     )
     hmr_lbl = "HMR {0}".format(md_cfg["timestep"]) if float(md_cfg.get("hmr_mass") or 0.0) > 0 else md_cfg["timestep"]
     step3_sum = "{0} \u00b7 {1} \u00b7 {2}\u00d7{3} \u03bb \u00b7 {4}".format(
         ff_clean, proto_lbl, rep_i, win_i, temp_str
     )
 
-    cluster_clean = str(cluster or "ILF_SERIAL")
+    cluster_clean = str(cluster or "ILF")
     resolved_out = str(output_dir or "").strip() or str(project_dir or "").strip()
     out_lbl = Path(resolved_out).name if resolved_out else "./qfep_run"
     step4_sum = "{0} \u00b7 {1}".format(cluster_clean, out_lbl)
@@ -1376,6 +1414,8 @@ def compute_qlig_setup_summary(
         issues.append({"message": "{0} disconnected map components".format(n_comp), "target_id": "qlig-step-map"})
     if not resolved_out:
         issues.append({"message": "Set output directory or open workspace", "target_id": "qlig-step-cluster"})
+    if md_cfg["timestep"] == "4fs" and not md_cfg.get("hmr_qatoms"):
+        issues.append({"message": "4 fs timestep requires HMR on Q-atoms (--hmr-qatoms)", "target_id": "qlig-hmr-qatoms"})
 
     try:
         plan_net = net if n_edges > 0 else {"nodes": [{"name": "lig1"}, {"name": "lig2"}], "edges": [{"from": "<lig1>", "to": "<lig2>"}]}
@@ -1782,7 +1822,7 @@ def _build_extend_plan_data(
     states: Mapping[str, Mapping[str, Any]],
     prov: Mapping[str, Any],
     *,
-    default_cluster: str = "ILF_SERIAL",
+    default_cluster: str = "ILF",
 ) -> Dict[str, Any]:
     """Compute setup_edges, submit_only_edges, CLI commands, and confirmation gate flags."""
     fields = dict((prov or {}).get("fields") or {})
@@ -1832,6 +1872,8 @@ def _build_extend_plan_data(
         hmr_mass = float(hmr_raw) if hmr_raw is not None else (2.5 if ts == "3fs" else (3.024 if ts == "4fs" else 0.0))
     except (TypeError, ValueError):
         hmr_mass = 2.5 if ts == "3fs" else (3.024 if ts == "4fs" else 0.0)
+    hmr_q_raw = (fields.get("hmr_qatoms") or {}).get("value")
+    hmr_qatoms = bool(hmr_q_raw) if hmr_q_raw is not None else (ts == "4fs")
     fast_nb = (fields.get("fast_nonbond") or {}).get("value")
     if fast_nb is None:
         fast_nb = True
@@ -1851,7 +1893,8 @@ def _build_extend_plan_data(
         "timestep": ts,
         "sphere_radius": rad,
         "hmr_mass": hmr_mass,
-        "fast_nonbond": bool(fast_nb),
+        "hmr_qatoms": hmr_qatoms,
+        "fast_nonbond": None if fast_nb is None else bool(fast_nb),
         "compact_outputs": compact,
         "scratch_dir": scratch,
         "minimize": minimize,
@@ -2049,7 +2092,7 @@ def _render_mode_a_extend(
     """Build QligFEP Extend Map mode on the shared Setup shell (§2.4)."""
     env_info = env or detect_execution_environment(None)
     fields = dict((provenance or {}).get("fields") or {})
-    default_cluster = "ILF_SERIAL" if "ILF_SERIAL" in CLUSTER_DICT else next(iter(CLUSTER_DICT))
+    default_cluster = "ILF" if "ILF" in CLUSTER_DICT else next(iter(CLUSTER_DICT))
 
     annotated_net, states = _annotate_extend_network(project_dir, network)
     plan_data = _build_extend_plan_data(project_dir, annotated_net, states, provenance, default_cluster=default_cluster)
@@ -2398,7 +2441,7 @@ def _render_mode_a(
     env_info = env or detect_execution_environment(None)
     node_opts = [{"label": n, "value": n} for n in _node_ids(net)]
     cluster_opts = [{"label": c, "value": c} for c in CLUSTER_DICT]
-    default_cluster = "ILF_SERIAL" if "ILF_SERIAL" in CLUSTER_DICT else next(iter(CLUSTER_DICT))
+    default_cluster = "ILF" if "ILF" in CLUSTER_DICT else next(iter(CLUSTER_DICT))
     pf = prefill or {}
     pf_ff = str(_prov_scalar(pf, "force_field", QLIGFEP_FORCE_FIELD))
     if pf_ff not in QLIGFEP_FORCE_FIELDS:
@@ -2422,6 +2465,9 @@ def _render_mode_a(
     pf_rad = float(_prov_scalar(pf, "sphere_radius", 25.0))
     pf_rec = str(_prov_scalar(pf, "receptor_pdb", "") or "")
     pf_hmr = bool(_prov_scalar(pf, "hmr_mass", 2.5 if pf_ts == "3fs" else (3.024 if pf_ts == "4fs" else 0.0)))
+    pf_hmr_q = bool(_prov_scalar(pf, "hmr_qatoms", pf_ts == "4fs"))
+    if pf_ts == "auto":
+        pf_ts = "3fs" if pf_hmr else "2fs"
     pf_fast = bool(_prov_scalar(pf, "fast_nonbond", True))
     pf_comp = bool(_prov_scalar(pf, "compact_outputs", True))
     pf_fire = bool(_prov_scalar(pf, "minimize", False))
@@ -2440,6 +2486,7 @@ def _render_mode_a(
         sampling=pf_samp,
         timestep=pf_ts,
         hmr=["on"] if pf_hmr else [],
+        hmr_qatoms=["on"] if pf_hmr_q else [],
         fast_nonbond=["on"] if pf_fast else [],
         compact=["on"] if pf_comp else [],
         fire=["on"] if pf_fire else [],
@@ -2457,6 +2504,7 @@ def _render_mode_a(
         html.Div(
             style={"display": "flex", "gap": "8px", "flexWrap": "wrap", "alignItems": "center"},
             children=[
+                html.Label("Ligands file (.sdf, .smi, or SMILES)", htmlFor="qlig-ligands-sdf", className="sr-only"),
                 dcc.Input(
                     id="qlig-ligands-sdf",
                     type="text",
@@ -2464,6 +2512,7 @@ def _render_mode_a(
                     className="md3-input",
                     style={"flex": "1 1 260px"},
                 ),
+                html.Label("Parameter folder (.lib/.prm)", htmlFor="qlig-param-dir", className="sr-only"),
                 dcc.Input(
                     id="qlig-param-dir",
                     type="text",
@@ -2471,6 +2520,7 @@ def _render_mode_a(
                     className="md3-input",
                     style={"width": "150px"},
                 ),
+                html.Label("Network mapping method", htmlFor="qlig-map-method", className="sr-only"),
                 dcc.Dropdown(
                     id="qlig-map-method",
                     options=[
@@ -2491,6 +2541,7 @@ def _render_mode_a(
         html.Div(
             style={"display": "flex", "gap": "8px", "flexWrap": "wrap", "alignItems": "center", "margin": "10px 0"},
             children=[
+                html.Label("Protein PDB", htmlFor="qlig-receptor-pdb", className="sr-only"),
                 dcc.Input(
                     id="qlig-receptor-pdb",
                     type="text",
@@ -2501,6 +2552,7 @@ def _render_mode_a(
                     style={"flex": "1 1 200px"},
                 ),
                 build_membrane_prep_button("qligfep"),
+                html.Label("Sphere center (X,Y,Z or ligand)", htmlFor="qlig-sphere-center", className="sr-only"),
                 dcc.Input(
                     id="qlig-sphere-center",
                     type="text",
@@ -2509,6 +2561,7 @@ def _render_mode_a(
                     className="md3-input",
                     style={"flex": "1 1 170px"},
                 ),
+                html.Label("Sphere radius (\u00c5)", htmlFor="qlig-sphere-radius", className="sr-only"),
                 with_hint(
                     dcc.Input(
                         id="qlig-sphere-radius",
@@ -2521,6 +2574,7 @@ def _render_mode_a(
                     ),
                     "qlig.setup.radius",
                 ),
+                html.Label("Cysbonds (-b)", htmlFor="qlig-cysbonds", className="sr-only"),
                 dcc.Input(
                     id="qlig-cysbonds",
                     type="text",
@@ -2528,6 +2582,7 @@ def _render_mode_a(
                     className="md3-input",
                     style={"width": "130px"},
                 ),
+                html.Label("Water probe radius (wath)", htmlFor="qlig-wath", className="sr-only"),
                 with_hint(
                     dcc.Input(
                         id="qlig-wath",
@@ -2745,10 +2800,15 @@ def _render_mode_a(
             hint_key=_SIM_TOGGLE_HINTS.get(tid),
         )
         for tid, label, help_text, default_on in SIM_TOGGLES
+        if tid != "qlig-hmr"
     ]
     perf_group = build_folded_group(
         "Performance & storage",
         [
+            html.Div(
+                style={"display": "none"},
+                children=[_toggle(dcc, "qlig-hmr", pf_hmr)],
+            ),
             html.Div(
                 className="md3-sim-grid",
                 children=toggles
@@ -2780,26 +2840,6 @@ def _render_mode_a(
             html.Div(
                 className="md3-sim-grid",
                 children=[
-                    _setting_row(
-                        html,
-                        "Timestep / HMR",
-                        "4.0 fs HMR auto-selects CSVR + 100 fs + skin 1.5 A.",
-                        dcc.Dropdown(
-                            id="qlig-timestep",
-                            options=[
-                                {"label": "Auto (from HMR)", "value": "auto"},
-                                {"label": "1.0 fs", "value": "1fs"},
-                                {"label": "2.0 fs (qualified default)", "value": "2fs"},
-                                {"label": "3.0 fs HMR (experimental / unqualified)", "value": "3fs"},
-                                {"label": "4.0 fs HMR (experimental / unqualified \u2014 CSVR)", "value": "4fs"},
-                            ],
-                            value=pf_ts,
-                            clearable=False,
-                            searchable=False,
-                            style={"width": "210px"},
-                        ),
-                        hint_key="qlig.setup.timestep",
-                    ),
                     _setting_row(
                         html,
                         "Thermostat",
@@ -2979,6 +3019,32 @@ def _render_mode_a(
                         style={"width": "85px"},
                     ),
                     hint_key="qlig.setup.temperature",
+                ),
+                _setting_row(
+                    html,
+                    "Timestep & HMR",
+                    "Unified timestep and HMR preset (4 fs auto-enables Q-atom HMR + CSVR).",
+                    dcc.Dropdown(
+                        id="qlig-timestep",
+                        options=[
+                            {"label": "1.0 fs", "value": "1fs"},
+                            {"label": "2.0 fs (qualified default)", "value": "2fs"},
+                            {"label": "3.0 fs HMR (experimental / unqualified)", "value": "3fs"},
+                            {"label": "4.0 fs HMR (experimental / unqualified \u2014 CSVR)", "value": "4fs"},
+                        ],
+                        value=pf_ts,
+                        clearable=False,
+                        searchable=False,
+                        style={"width": "230px"},
+                    ),
+                    hint_key="qlig.setup.timestep",
+                ),
+                _setting_row(
+                    html,
+                    "HMR on Q-atoms",
+                    "Also repartition perturbed ligand hydrogens (required for 4 fs).",
+                    _toggle(dcc, "qlig-hmr-qatoms", pf_hmr_q),
+                    hint_key="qlig.setup.hmr",
                 ),
             ],
         ),
@@ -3424,14 +3490,16 @@ def _render_mode_b(
     extra_controls = [
         with_hint(
             html.Div(
+                className="md3-strip-labeled-dropdown",
                 style={"minWidth": "140px"},
                 children=[
+                    html.Label("Edge estimator", htmlFor="qlig-modeb-estimator", className="md3-strip-dropdown-label"),
                     dcc.Dropdown(
                         id="qlig-modeb-estimator",
                         options=modeb_opts,
                         value=modeb_val,
                         clearable=False,
-                    )
+                    ),
                 ],
             ),
             "results.estimator",
@@ -3687,7 +3755,7 @@ def _render_mode_b(
             split_section,
             corr_section,
             build_folded_group(
-                "Replicate allocation advisor (WP-08)",
+                "Replicate allocation advisor",
                 [_render_allocation_advisor(project_payload, html=html)],
             ),
             html.Div(id="qlig-report-status", className="md3-caption"),
@@ -5538,6 +5606,7 @@ def register_qligfep_callbacks(app: Any) -> None:
             Input("qlig-cluster", "value"),
             Input("qlig-output-dir", "value"),
             Input("md3-project-store", "data"),
+            Input("qlig-hmr-qatoms", "value"),
         ],
     )
     def _sync_setup_review_and_steps(
@@ -5567,6 +5636,7 @@ def register_qligfep_callbacks(app: Any) -> None:
         cluster: Optional[str],
         output_dir: Optional[str],
         project_state_or_dir: Any,
+        hmr_qatoms: Any = None,
     ) -> Tuple[Any, ...]:
         proj_dir = (
             str(project_state_or_dir.get("resolved_root") or project_state_or_dir.get("path") or "")
@@ -5600,6 +5670,7 @@ def register_qligfep_callbacks(app: Any) -> None:
             cluster=cluster,
             output_dir=output_dir,
             project_dir=proj_dir,
+            hmr_qatoms=hmr_qatoms,
         )
         rows_el = [
             html.Div(
@@ -5641,6 +5712,15 @@ def register_qligfep_callbacks(app: Any) -> None:
         if ts_val == "4fs":
             return "csvr", 100.0
         return no_update, no_update
+
+    @app.callback(
+        Output("qlig-hmr-qatoms", "value"),
+        [Input("qlig-timestep", "value")],
+    )
+    def _sync_qligfep_4fs_hmr_qatoms(ts_val: Optional[str]) -> Any:
+        if ts_val == "4fs":
+            return ["on"]
+        return no_update
 
     @app.callback(
         Output("qlig-receptor-pdb", "value"),
@@ -5695,6 +5775,7 @@ def register_qligfep_callbacks(app: Any) -> None:
             State("qlig-map-method", "value"),
             State("qlig-cysbonds", "value"),
             State("qlig-wath", "value"),
+            State("qlig-hmr-qatoms", "value"),
         ],
     )
     def _export_bundle_callback(
@@ -5731,6 +5812,7 @@ def register_qligfep_callbacks(app: Any) -> None:
         map_method: Optional[str] = None,
         cysbonds: Optional[str] = None,
         wath: Optional[float] = None,
+        hmr_qatoms: Any = None,
     ) -> Tuple[Any, Any]:
         trig_id = _triggered_id(dash_mods["callback_context"])
         if trig_id not in ("qlig-write-bundle-btn", "qlig-submit-trigger-store") or not (n_write or n_submit_trig):
@@ -5757,7 +5839,7 @@ def register_qligfep_callbacks(app: Any) -> None:
             "windows": int(windows or 11),
             "temperature": float(temperature) if temperature not in (None, "") else 300.0,
             "sampling": sampling or "sigmoidal",
-            "cluster": cluster or "ILF_SERIAL",
+            "cluster": cluster or "ILF",
             "scratch_dir": (scratch_dir or "").strip() or None,
             "sphere_radius": float(sphere_radius) if sphere_radius else 25.0,
             "sphere_center": parsed_center,
@@ -5782,6 +5864,7 @@ def register_qligfep_callbacks(app: Any) -> None:
                 lambda_file=lambda_file,
                 softcore_method=softcore,
                 include_intermediates=include_intermediates,
+                hmr_qatoms=hmr_qatoms,
             )
         )
 
@@ -6219,7 +6302,7 @@ def register_qligfep_callbacks(app: Any) -> None:
             session_new_edges=net.get("session_new_edges") or (),
             new_ligands=net.get("new_ligands") or (),
         )
-        default_cluster = "ILF_SERIAL" if "ILF_SERIAL" in CLUSTER_DICT else next(iter(CLUSTER_DICT))
+        default_cluster = "ILF" if "ILF" in CLUSTER_DICT else next(iter(CLUSTER_DICT))
         plan_data = _build_extend_plan_data(proj_root, annotated, states, prov or {}, default_cluster=default_cluster)
         env_info = detect_execution_environment(backend)
         parts = _render_extend_plan_card_children(
@@ -6309,7 +6392,7 @@ def register_qligfep_callbacks(app: Any) -> None:
             session_new_edges=net.get("session_new_edges") or (),
             new_ligands=net.get("new_ligands") or (),
         )
-        default_cluster = "ILF_SERIAL" if "ILF_SERIAL" in CLUSTER_DICT else next(iter(CLUSTER_DICT))
+        default_cluster = "ILF" if "ILF" in CLUSTER_DICT else next(iter(CLUSTER_DICT))
         plan_data = _build_extend_plan_data(proj_root, annotated, states, prov or {}, default_cluster=default_cluster)
         if plan_data["needs_confirm"] and "ok" not in (confirm_vals or []):
             return ([html.P("\u26a0 Confirm inferred parameters or unparametrized ligands first.", className="md3-caption is-warning")],)

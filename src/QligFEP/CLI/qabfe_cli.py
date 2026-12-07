@@ -280,6 +280,12 @@ def _add_common_abfe_options(parser: argparse.ArgumentParser) -> None:
         help="Independent per-window duration in ns for complex/3.vdw (recommended >= 0.5-1.0 ns for POPC GPCRs)",
     )
     parser.add_argument("--eq-prod-steps", type=int, default=None, help="End-state equilibrium steps (--protocol neq)")
+    parser.add_argument(
+        "--energy-interval",
+        type=int,
+        default=None,
+        help="Explicit [intervals] energy step cadence (disables stage-length auto-scaling)",
+    )
     parser.add_argument("--n-restr-windows", type=int, default=None)
     parser.add_argument("--n-elec-windows", type=int, default=None)
     parser.add_argument("--n-vdw-windows", type=int, default=None)
@@ -438,6 +444,7 @@ def _run_batch_from_args(args: argparse.Namespace, ligand_source: Path) -> dict[
         eq_steps=args.eq_steps,
         eq_final_steps=args.eq_final_steps,
         prod_steps=args.prod_steps,
+        interval_energy=args.energy_interval,
         vdw_complex_ns=getattr(args, "vdw_complex_ns", None),
         eq_prod_steps=args.eq_prod_steps,
         n_restr_windows=args.n_restr_windows,
@@ -645,6 +652,9 @@ def main_setup(argv: list[str] | None = None) -> None:
         cfg.eq_final_steps = args.eq_final_steps
     if args.prod_steps is not None:
         cfg.prod_steps = args.prod_steps
+    if args.energy_interval is not None:
+        cfg.interval_energy = int(args.energy_interval)
+        cfg.auto_scale_energy_interval = False
     if args.n_restr_windows is not None:
         cfg.restr_lambdas = _default_windows(args.n_restr_windows)
     if args.n_elec_windows is not None:

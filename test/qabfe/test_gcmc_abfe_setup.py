@@ -480,3 +480,112 @@ def test_live_qdyn_gcmc_smoke(tmp_path: Path):
         gcmc_parsed = parse_gcmc_log(run_dir / "stdout.log")
     assert gcmc_parsed is not None
     assert gcmc_parsed["mean_n_in"] >= 0.0
+
+
+def test_b1_decouple_intra_charges_and_a4_gcmc_seed_per_replicate(tmp_path: Path):
+    """B1: vdw .fep emits decouple_intra_charges library; A4: run scripts rewrite gcmc_seed per replicate."""
+    sdf_p, pdb_p, lib_p, prm_p = _write_test_ligand(tmp_path / "lig_b1_a4")
+    out_dir = tmp_path / "b1_a4_proj"
+    QABFESetup(
+        QABFEConfig(
+            ligand_sdf=sdf_p,
+            ligand_pdb=pdb_p,
+            ligand_lib=lib_p,
+            ligand_prm=prm_p,
+            out_dir=out_dir,
+            mode="hydration",
+            charge_mode="none",
+            gcmc=True,
+            gcmc_stages=("water/2.vdw",),
+            gcmc_ghost_waters=4,
+            replicates=3,
+            elec_lambdas=[0.0, 1.0],
+            vdw_lambdas=[0.0, 1.0],
+            smoke=True,
+            dry_run=True,
+            run_pb=False,
+        )
+    ).run()
+    vdw_fep = (out_dir / "water" / "2.vdw" / "inputfiles" / "FEP1.fep").read_text()
+    elec_fep = (out_dir / "water" / "1.elec" / "inputfiles" / "FEP1.fep").read_text()
+    assert "decouple_intra_charges    library" in vdw_fep
+    assert "decouple_intra_charges" not in elec_fep
+
+    run_sh = next((out_dir / "water" / "2.vdw").glob("run*.sh")).read_text()
+    assert "gcmc_seed" in run_sh
+    assert "rep > 1" in run_sh
+
+
+def test_gcmc_tar_archive_fallback_and_energy_interval_autoscale(tmp_path: Path):
+    import tarfile
+    from QligFEP.qabfe.analysis import summarize_replicate_gcmc
+    from QligFEP.qabfe.setup import resolve_stage_energy_interval
+
+    rdir = tmp_path / "FEP1" / "298.15" / "1"
+    rdir.mkdir(parents=True)
+    log_file = tmp_path / "md_1000_0000.log"
+    log_file.write_text(
+        "GCMC step      100: N_in=     4 N_active_ghost=     2 ins=     3/    10 del=     1/    10\n"
+        "GCMC summary: <N_in>=    3.5000 final_active_ghost=     2 ins=     5/    20 del=     2/    20\n",
+        encoding="utf-8",
+    )
+    arch = rdir / "logs_rep1.tar.gz"
+    with tarfile.open(arch, "w:gz") as tf:
+        tf.add(log_file, arcname="md_1000_0000.log")
+
+    res = summarize_replicate_gcmc(rdir)
+    assert res is not None
+    assert res["source"] == "archive:logs_rep1.tar.gz"
+    assert res["mean_n_in"] == pytest.approx(3.5)
+
+    assert resolve_stage_energy_interval(25_000, 10) == 10
+    assert resolve_stage_energy_interval(125_000, 10) == 50
+    assert resolve_stage_energy_interval(250_000, 10) == 100
+    assert resolve_stage_energy_interval(500_000, 10) == 100
+    assert resolve_stage_energy_interval(125_000, 25, auto_scale=False) == 25
+
+    sdf_p, pdb_p, lib_p, prm_p = _write_test_ligand(tmp_path / "lig_autoscale")
+    out_auto = tmp_path / "auto_scale"
+    manifest = QABFESetup(
+        QABFEConfig(
+            mode="hydration",
+            ligand_sdf=sdf_p,
+            ligand_pdb=pdb_p,
+            ligand_lib=lib_p,
+            ligand_prm=prm_p,
+            out_dir=out_auto,
+            charge_mode="none",
+            elec_lambdas=[0.0, 1.0],
+            vdw_lambdas=[0.0, 1.0],
+            prod_steps=250_000,
+            dry_run=True,
+            run_pb=False,
+        )
+    ).run()
+    assert manifest["stages"]["water/1.elec"]["energy_interval"] == 100
+    w_inp = (out_auto / "water" / "1.elec" / "inputfiles" / "md_1000_0000.inp").read_text()
+    assert "energy                    100\n" in w_inp
+
+    out_exp = tmp_path / "explicit_override"
+    man_exp = QABFESetup(
+        QABFEConfig(
+            mode="hydration",
+            ligand_sdf=sdf_p,
+            ligand_pdb=pdb_p,
+            ligand_lib=lib_p,
+            ligand_prm=prm_p,
+            out_dir=out_exp,
+            charge_mode="none",
+            elec_lambdas=[0.0, 1.0],
+            vdw_lambdas=[0.0, 1.0],
+            prod_steps=250_000,
+            interval_energy=25,
+            auto_scale_energy_interval=False,
+            dry_run=True,
+            run_pb=False,
+        )
+    ).run()
+    assert man_exp["stages"]["water/1.elec"]["energy_interval"] == 25
+    assert "energy                    25\n" in (
+        out_exp / "water" / "1.elec" / "inputfiles" / "md_1000_0000.inp"
+    ).read_text()

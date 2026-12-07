@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import re
+import tarfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -94,12 +96,7 @@ _GCMC_STEP_RE = re.compile(
 )
 
 
-def parse_gcmc_log(log_path: str | Path) -> dict[str, Any] | None:
-    """Parse GCMC water occupancy and insertion/deletion acceptance from a Q6 ``.log`` file."""
-    lp = Path(log_path)
-    if not lp.is_file():
-        return None
-    text = lp.read_text(encoding="utf-8", errors="replace")
+def _parse_gcmc_text(text: str, label: str = "<text>") -> dict[str, Any] | None:
     sum_matches = _GCMC_SUMMARY_RE.findall(text)
     step_matches = _GCMC_STEP_RE.findall(text)
     if not sum_matches and not step_matches:
@@ -120,7 +117,7 @@ def parse_gcmc_log(log_path: str | Path) -> dict[str, Any] | None:
         del_acc, del_tries = int(da_s), int(dt_s)
 
     return {
-        "log": str(lp),
+        "log": label,
         "n_cycles": int(len(step_matches)),
         "mean_n_in": float(mean_n_in),
         "final_active_ghost": int(final_active_ghost),
@@ -133,18 +130,18 @@ def parse_gcmc_log(log_path: str | Path) -> dict[str, Any] | None:
     }
 
 
-def summarize_replicate_gcmc(rep_dir: str | Path) -> dict[str, Any] | None:
-    """Aggregate GCMC occupancy and MC move statistics across logs in ``rep_dir``."""
-    rdir = Path(rep_dir)
-    logs = sorted(rdir.glob("*.log"))
-    if not logs:
-        logs = sorted(rdir.glob("hrex_win_*/seg_*.log"))
-    else:
-        logs = sorted({*logs, *rdir.glob("hrex_win_*/seg_*.log")})
-    parsed = [entry for lp in logs if (entry := parse_gcmc_log(lp)) is not None]
-    if not parsed:
+def parse_gcmc_log(log_path: str | Path) -> dict[str, Any] | None:
+    """Parse GCMC water occupancy and insertion/deletion acceptance from a Q6 ``.log`` file or text."""
+    if isinstance(log_path, str) and ("\n" in log_path or "GCMC " in log_path):
+        return _parse_gcmc_text(log_path, label="<text>")
+    lp = Path(log_path)
+    if not lp.is_file():
         return None
+    text = lp.read_text(encoding="utf-8", errors="replace")
+    return _parse_gcmc_text(text, label=str(lp))
 
+
+def _aggregate_gcmc_entries(parsed: list[dict[str, Any]], source: str) -> dict[str, Any]:
     ins_acc = sum(int(e["ins_acc"]) for e in parsed)
     ins_tries = sum(int(e["ins_tries"]) for e in parsed)
     del_acc = sum(int(e["del_acc"]) for e in parsed)
@@ -152,6 +149,7 @@ def summarize_replicate_gcmc(rep_dir: str | Path) -> dict[str, Any] | None:
     mean_vals = [float(e["mean_n_in"]) for e in parsed]
     return {
         "n_logs": int(len(parsed)),
+        "source": source,
         "mean_n_in": float(np.mean(mean_vals)),
         "std_n_in": float(np.std(mean_vals, ddof=1)) if len(mean_vals) > 1 else 0.0,
         "final_active_ghost_mean": float(np.mean([e["final_active_ghost"] for e in parsed])),
@@ -163,6 +161,60 @@ def summarize_replicate_gcmc(rep_dir: str | Path) -> dict[str, Any] | None:
         "del_acceptance_rate": float(del_acc / del_tries) if del_tries > 0 else 0.0,
         "logs": parsed,
     }
+
+
+def _parse_gcmc_from_tar(archive_path: Path) -> list[dict[str, Any]]:
+    parsed_wins: list[dict[str, Any]] = []
+    try:
+        with tarfile.open(archive_path, "r:gz") as tf:
+            log_members = [
+                m for m in tf.getmembers()
+                if m.isfile() and Path(m.name).name.endswith(".log")
+            ]
+            non_eq = [m for m in log_members if not Path(m.name).name.startswith("eq")]
+            selected = sorted(non_eq or log_members, key=lambda m: Path(m.name).name)
+            for member in selected:
+                fobj = tf.extractfile(member)
+                if fobj is None:
+                    continue
+                text = fobj.read().decode("utf-8", errors="replace")
+                parsed = _parse_gcmc_text(text, label=Path(member.name).name)
+                if parsed is not None:
+                    parsed_wins.append(parsed)
+    except (tarfile.TarError, OSError):
+        return []
+    return parsed_wins
+
+
+def summarize_replicate_gcmc(rep_dir: str | Path) -> dict[str, Any] | None:
+    """Aggregate GCMC occupancy and MC move statistics across logs or ``.tar.gz`` archives in ``rep_dir``."""
+    rdir = Path(rep_dir)
+    logs = sorted(rdir.glob("*.log"))
+    if not logs:
+        logs = sorted(rdir.glob("hrex_win_*/seg_*.log"))
+    else:
+        logs = sorted({*logs, *rdir.glob("hrex_win_*/seg_*.log")})
+    parsed = [entry for lp in logs if (entry := parse_gcmc_log(lp)) is not None]
+    if parsed:
+        return _aggregate_gcmc_entries(parsed, "md_logs")
+
+    # Fall back to compacted log archives (e.g. logs_rep1.tar.gz)
+    archives: list[Path] = []
+    seen_arch: set[Path] = set()
+    cand_archives = [
+        *sorted(rdir.glob("logs_rep*.tar.gz")),
+        rdir.parent / f"logs_rep{rdir.name}.tar.gz",
+        *sorted(rdir.glob("*.tar.gz")),
+    ]
+    for cand in cand_archives:
+        if cand.is_file() and cand not in seen_arch:
+            seen_arch.add(cand)
+            archives.append(cand)
+    for arch in archives:
+        arch_parsed = _parse_gcmc_from_tar(arch)
+        if arch_parsed:
+            return _aggregate_gcmc_entries(arch_parsed, f"archive:{arch.name}")
+    return None
 
 
 def solve_bar(
@@ -568,91 +620,6 @@ def _list_temperature_dirs(stage_dir: Path) -> list[Path]:
         if any(p.is_dir() and p.name.isdigit() for p in td.iterdir()):
             out.append(td)
     return out
-
-
-_GCMC_SUMMARY_RE = re.compile(
-    r"GCMC summary:\s*<N_in>=\s*([-+0-9.eEdD]+)\s+"
-    r"final_active_ghost=\s*(\d+)\s+"
-    r"ins=\s*(\d+)\s*/\s*(\d+)\s+"
-    r"del=\s*(\d+)\s*/\s*(\d+)"
-)
-_GCMC_STEP_RE = re.compile(
-    r"GCMC step\s+(\d+):\s*N_in=\s*(\d+)\s+"
-    r"N_active_ghost=\s*(\d+)\s+"
-    r"ins=\s*(\d+)\s*/\s*(\d+)\s+"
-    r"del=\s*(\d+)\s*/\s*(\d+)"
-)
-
-
-def parse_gcmc_log(log_path: str | Path) -> dict[str, Any] | None:
-    """Parse GCMC water occupancy and insertion/deletion acceptance from a Q6 ``.log`` file."""
-    lp = Path(log_path)
-    if not lp.is_file():
-        return None
-    text = lp.read_text(encoding="utf-8", errors="replace")
-    sum_matches = _GCMC_SUMMARY_RE.findall(text)
-    step_matches = _GCMC_STEP_RE.findall(text)
-    if not sum_matches and not step_matches:
-        return None
-
-    if sum_matches:
-        mean_nin_s, final_act_s, ia_s, it_s, da_s, dt_s = sum_matches[-1]
-        mean_n_in = float(mean_nin_s.replace("D", "e").replace("d", "e"))
-        final_active_ghost = int(final_act_s)
-        ins_acc, ins_tries = int(ia_s), int(it_s)
-        del_acc, del_tries = int(da_s), int(dt_s)
-    else:
-        n_ins = [int(m[1]) for m in step_matches]
-        _, _, last_act, ia_s, it_s, da_s, dt_s = step_matches[-1]
-        mean_n_in = float(np.mean(n_ins))
-        final_active_ghost = int(last_act)
-        ins_acc, ins_tries = int(ia_s), int(it_s)
-        del_acc, del_tries = int(da_s), int(dt_s)
-
-    return {
-        "log": str(lp),
-        "n_cycles": int(len(step_matches)),
-        "mean_n_in": float(mean_n_in),
-        "final_active_ghost": int(final_active_ghost),
-        "ins_acc": int(ins_acc),
-        "ins_tries": int(ins_tries),
-        "ins_acceptance_rate": float(ins_acc / ins_tries) if ins_tries > 0 else 0.0,
-        "del_acc": int(del_acc),
-        "del_tries": int(del_tries),
-        "del_acceptance_rate": float(del_acc / del_tries) if del_tries > 0 else 0.0,
-    }
-
-
-def summarize_replicate_gcmc(rep_dir: str | Path) -> dict[str, Any] | None:
-    """Aggregate GCMC occupancy and MC move statistics across logs in ``rep_dir``."""
-    rdir = Path(rep_dir)
-    logs = sorted(rdir.glob("*.log"))
-    if not logs:
-        logs = sorted(rdir.glob("hrex_win_*/seg_*.log"))
-    else:
-        logs = sorted({*logs, *rdir.glob("hrex_win_*/seg_*.log")})
-    parsed = [entry for lp in logs if (entry := parse_gcmc_log(lp)) is not None]
-    if not parsed:
-        return None
-
-    ins_acc = sum(int(e["ins_acc"]) for e in parsed)
-    ins_tries = sum(int(e["ins_tries"]) for e in parsed)
-    del_acc = sum(int(e["del_acc"]) for e in parsed)
-    del_tries = sum(int(e["del_tries"]) for e in parsed)
-    mean_vals = [float(e["mean_n_in"]) for e in parsed]
-    return {
-        "n_logs": int(len(parsed)),
-        "mean_n_in": float(np.mean(mean_vals)),
-        "std_n_in": float(np.std(mean_vals, ddof=1)) if len(mean_vals) > 1 else 0.0,
-        "final_active_ghost_mean": float(np.mean([e["final_active_ghost"] for e in parsed])),
-        "ins_acc": int(ins_acc),
-        "ins_tries": int(ins_tries),
-        "ins_acceptance_rate": float(ins_acc / ins_tries) if ins_tries > 0 else 0.0,
-        "del_acc": int(del_acc),
-        "del_tries": int(del_tries),
-        "del_acceptance_rate": float(del_acc / del_tries) if del_tries > 0 else 0.0,
-        "logs": parsed,
-    }
 
 
 def _discover_replicate_dirs(stage_dir: Path, temperature: float | None = None) -> list[Path]:
@@ -1180,91 +1147,6 @@ def summarize_replicate_q_interactions(rep_dir: str | Path) -> dict[str, Any] | 
     return out
 
 
-_GCMC_SUMMARY_RE = re.compile(
-    r"GCMC summary:\s*<N_in>=\s*([-+0-9.eEdD]+)\s+"
-    r"final_active_ghost=\s*(\d+)\s+"
-    r"ins=\s*(\d+)\s*/\s*(\d+)\s+"
-    r"del=\s*(\d+)\s*/\s*(\d+)"
-)
-_GCMC_STEP_RE = re.compile(
-    r"GCMC step\s+(\d+):\s*N_in=\s*(\d+)\s+"
-    r"N_active_ghost=\s*(\d+)\s+"
-    r"ins=\s*(\d+)\s*/\s*(\d+)\s+"
-    r"del=\s*(\d+)\s*/\s*(\d+)"
-)
-
-
-def parse_gcmc_log(log_path: str | Path) -> dict[str, Any] | None:
-    """Parse GCMC water occupancy and insertion/deletion acceptance from a Q6 ``.log`` file."""
-    lp = Path(log_path)
-    if not lp.is_file():
-        return None
-    text = lp.read_text(encoding="utf-8", errors="replace")
-    sum_matches = _GCMC_SUMMARY_RE.findall(text)
-    step_matches = _GCMC_STEP_RE.findall(text)
-    if not sum_matches and not step_matches:
-        return None
-
-    if sum_matches:
-        mean_nin_s, final_act_s, ia_s, it_s, da_s, dt_s = sum_matches[-1]
-        mean_n_in = float(mean_nin_s.replace("D", "e").replace("d", "e"))
-        final_active_ghost = int(final_act_s)
-        ins_acc, ins_tries = int(ia_s), int(it_s)
-        del_acc, del_tries = int(da_s), int(dt_s)
-    else:
-        n_ins = [int(m[1]) for m in step_matches]
-        _, _, last_act, ia_s, it_s, da_s, dt_s = step_matches[-1]
-        mean_n_in = float(np.mean(n_ins))
-        final_active_ghost = int(last_act)
-        ins_acc, ins_tries = int(ia_s), int(it_s)
-        del_acc, del_tries = int(da_s), int(dt_s)
-
-    return {
-        "log": str(lp),
-        "n_cycles": int(len(step_matches)),
-        "mean_n_in": float(mean_n_in),
-        "final_active_ghost": int(final_active_ghost),
-        "ins_acc": int(ins_acc),
-        "ins_tries": int(ins_tries),
-        "ins_acceptance_rate": float(ins_acc / ins_tries) if ins_tries > 0 else 0.0,
-        "del_acc": int(del_acc),
-        "del_tries": int(del_tries),
-        "del_acceptance_rate": float(del_acc / del_tries) if del_tries > 0 else 0.0,
-    }
-
-
-def summarize_replicate_gcmc(rep_dir: str | Path) -> dict[str, Any] | None:
-    """Aggregate GCMC occupancy and MC move statistics across logs in ``rep_dir``."""
-    rdir = Path(rep_dir)
-    logs = sorted(rdir.glob("*.log"))
-    if not logs:
-        logs = sorted(rdir.glob("hrex_win_*/seg_*.log"))
-    else:
-        logs = sorted({*logs, *rdir.glob("hrex_win_*/seg_*.log")})
-    parsed = [entry for lp in logs if (entry := parse_gcmc_log(lp)) is not None]
-    if not parsed:
-        return None
-
-    ins_acc = sum(int(e["ins_acc"]) for e in parsed)
-    ins_tries = sum(int(e["ins_tries"]) for e in parsed)
-    del_acc = sum(int(e["del_acc"]) for e in parsed)
-    del_tries = sum(int(e["del_tries"]) for e in parsed)
-    mean_vals = [float(e["mean_n_in"]) for e in parsed]
-    return {
-        "n_logs": int(len(parsed)),
-        "mean_n_in": float(np.mean(mean_vals)),
-        "std_n_in": float(np.std(mean_vals, ddof=1)) if len(mean_vals) > 1 else 0.0,
-        "final_active_ghost_mean": float(np.mean([e["final_active_ghost"] for e in parsed])),
-        "ins_acc": int(ins_acc),
-        "ins_tries": int(ins_tries),
-        "ins_acceptance_rate": float(ins_acc / ins_tries) if ins_tries > 0 else 0.0,
-        "del_acc": int(del_acc),
-        "del_tries": int(del_tries),
-        "del_acceptance_rate": float(del_acc / del_tries) if del_tries > 0 else 0.0,
-        "logs": parsed,
-    }
-
-
 def compute_pocket_hydration_diagnostic(
     stage_dir: str | Path,
     *,
@@ -1426,6 +1308,164 @@ def _analyze_boresch_restraint_replicate(
     }
 
 
+def _find_missing_expected_windows(
+    expected: Sequence[float],
+    observed: Sequence[float],
+) -> list[float]:
+    """Return expected lambdas missing from ``observed`` using one-to-one matching.
+
+    Exact matches within ``LAMBDA_ATOL`` are paired first; remaining unmatched
+    interior windows may match ``round(ew, 3)`` when unambiguous (to tolerate legacy
+    4-decimal manifests paired with ``:.3f``-formatted ``.inp`` schedules).
+    """
+    exp_list = [float(w) for w in expected]
+    obs_list = [float(w) for w in observed]
+    if not exp_list:
+        return []
+
+    unique_sorted: list[float] = []
+    for val in sorted(exp_list):
+        if not unique_sorted or (val - unique_sorted[-1]) > LAMBDA_ATOL:
+            unique_sorted.append(val)
+    min_gap = float(np.min(np.diff(unique_sorted))) if len(unique_sorted) >= 2 else float("inf")
+
+    matched_exp: set[int] = set()
+    used_obs: set[int] = set()
+    for i, ew in enumerate(exp_list):
+        for j, ow in enumerate(obs_list):
+            if j in used_obs:
+                continue
+            if abs(ow - ew) <= LAMBDA_ATOL:
+                matched_exp.add(i)
+                used_obs.add(j)
+                break
+
+    for i, ew in enumerate(exp_list):
+        if i in matched_exp:
+            continue
+        if abs(ew) <= LAMBDA_ATOL or abs(ew - 1.0) <= LAMBDA_ATOL:
+            continue
+        ew_3 = round(ew, 3)
+        if abs(ew_3 - ew) >= 0.49 * min_gap:
+            continue
+        for j, ow in enumerate(obs_list):
+            if j in used_obs:
+                continue
+            if abs(ow - ew_3) <= LAMBDA_ATOL:
+                matched_exp.add(i)
+                used_obs.add(j)
+                break
+
+    return [exp_list[i] for i in range(len(exp_list)) if i not in matched_exp]
+
+
+def _load_precomputed_foreign_bar_replicate(
+    rdir: Path,
+    temperature: float,
+    skip: int,
+    stride: int,
+) -> dict[str, Any] | None:
+    """Return a replicate BAR summary from fresh ``foreign_bar.json`` if valid, else ``None``."""
+    fb_path = rdir / "foreign_bar.json"
+    if not fb_path.is_file():
+        return None
+    try:
+        fb_mtime = fb_path.stat().st_mtime
+        table_path = rdir / "energy_table.csv"
+        if table_path.is_file() and table_path.stat().st_mtime > fb_mtime + 1.0:
+            return None
+        for fhe_p in rdir.glob("*.fhe"):
+            if fhe_p.is_file() and fhe_p.stat().st_mtime > fb_mtime + 1.0:
+                return None
+        data = json.loads(fb_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, Mapping):
+        return None
+    raw_temp = data.get("temperature_K")
+    if raw_temp is not None:
+        try:
+            if abs(float(raw_temp) - float(temperature)) > TEMPERATURE_ATOL_K:
+                return None
+        except (TypeError, ValueError):
+            return None
+    fs = data.get("frame_selection")
+    if isinstance(fs, Mapping):
+        try:
+            if int(fs.get("skip", 0)) != int(skip) or int(fs.get("stride", 1)) != int(stride):
+                return None
+        except (TypeError, ValueError):
+            return None
+    elif int(skip) != 0 or int(stride) != 1:
+        return None
+
+    windows_raw = data.get("windows")
+    total_dg_raw = data.get("total_delta_g_kcal")
+    if not isinstance(windows_raw, list) or len(windows_raw) < 2 or total_dg_raw is None:
+        return None
+    try:
+        windows = [float(w) for w in windows_raw]
+        total_dg = float(total_dg_raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(total_dg):
+        return None
+
+    raw_sem = data.get("total_delta_g_sem_kcal")
+    try:
+        total_sem = float(raw_sem) if raw_sem is not None else float("inf")
+    except (TypeError, ValueError):
+        total_sem = float("inf")
+
+    adjacent_raw = data.get("adjacent") or []
+    adjacent_rows: list[dict[str, Any]] = []
+    min_ov = 1.0
+    unresolved_pairs: list[list[float]] = []
+    for pair in adjacent_raw:
+        if not isinstance(pair, Mapping):
+            continue
+        li = float(pair.get("lambda2_i", pair.get("lambda_i", 0.0)))
+        lj = float(pair.get("lambda2_j", pair.get("lambda_j", 0.0)))
+        pair_dg = float(pair.get("delta_g_kcal", 0.0))
+        pair_sem_raw = pair.get("delta_g_sem_kcal")
+        pair_sem = float(pair_sem_raw) if pair_sem_raw is not None else float("inf")
+        fwd_acc = pair.get("fermi_acceptance_forward")
+        rev_acc = pair.get("fermi_acceptance_reverse")
+        pair_ov = 1.0
+        if fwd_acc is not None and rev_acc is not None:
+            pair_ov = float(min(float(fwd_acc), float(rev_acc)))
+            min_ov = min(min_ov, pair_ov)
+        if not math.isfinite(pair_sem):
+            unresolved_pairs.append([li, lj])
+        adjacent_rows.append(
+            {
+                "lambda_i": li,
+                "lambda_j": lj,
+                "dg_bar_kcal": pair_dg,
+                "err_bar_kcal": pair_sem,
+                "overlap_2state": pair_ov,
+                "gap_kT": float(pair.get("overlap_gap_kT", 0.0)),
+                "half_split_hysteresis_kcal": 0.0,
+            }
+        )
+
+    unresolved = (not math.isfinite(total_sem)) or bool(unresolved_pairs)
+    return {
+        "estimator": "BAR_PRECOMPUTED",
+        "source": "foreign_bar.json",
+        "windows": windows,
+        "dg_kcal": total_dg,
+        "dg_bar_kcal": total_dg,
+        "err_kcal": float("inf") if unresolved else total_sem,
+        "err_bar_kcal": float("inf") if unresolved else total_sem,
+        "min_adjacent_overlap": float(min_ov),
+        "max_half_split_hysteresis_kcal": 0.0,
+        "adjacent": adjacent_rows,
+        "no_overlap_pairs": unresolved_pairs,
+        "uncertainty_status": "unresolved" if unresolved else "resolved",
+    }
+
+
 def analyze_stage(
     stage_dir: str | Path,
     temperature: float | None = 298.15,
@@ -1434,6 +1474,7 @@ def analyze_stage(
     expected_windows: Sequence[float] | None = None,
     expected_replicates: int | None = None,
     charge_mode: str | None = None,
+    prefer_precomputed: bool = False,
 ) -> dict[str, Any]:
     """Analyze a single ABFE stage directory across replicates with BAR/MBAR and QC flags.
 
@@ -1482,7 +1523,14 @@ def analyze_stage(
 
         try:
             npz_path = rdir / "energies.npz"
-            if fhe_paths:
+            precomp = (
+                _load_precomputed_foreign_bar_replicate(rdir, temperature=temperature, skip=skip, stride=stride)
+                if (prefer_precomputed and not boresch_paths)
+                else None
+            )
+            if precomp is not None:
+                res = precomp
+            elif fhe_paths:
                 res = _analyze_fhe_replicate(fhe_paths, temperature=temperature, skip=skip, stride=stride)
             elif boresch_paths:
                 res = _analyze_boresch_restraint_replicate(
@@ -1498,13 +1546,14 @@ def analyze_stage(
             incomplete_reasons.append(f"replicate {rdir.name}: {exc}")
             continue
 
-        q_stats = summarize_replicate_q_interactions(rdir)
-        if q_stats is not None:
-            res["q_interactions"] = q_stats
-            if "Q-prot_2" in q_stats:
-                res["q_prot_2_mean_kcal"] = float(q_stats["Q-prot_2"]["mean_total_kcal"])
-            if "Q-wat_2" in q_stats:
-                res["q_wat_2_mean_kcal"] = float(q_stats["Q-wat_2"]["mean_total_kcal"])
+        if res.get("source") != "foreign_bar.json":
+            q_stats = summarize_replicate_q_interactions(rdir)
+            if q_stats is not None:
+                res["q_interactions"] = q_stats
+                if "Q-prot_2" in q_stats:
+                    res["q_prot_2_mean_kcal"] = float(q_stats["Q-prot_2"]["mean_total_kcal"])
+                if "Q-wat_2" in q_stats:
+                    res["q_wat_2_mean_kcal"] = float(q_stats["Q-wat_2"]["mean_total_kcal"])
 
         gcmc_stats = summarize_replicate_gcmc(rdir)
         if gcmc_stats is not None:
@@ -1527,14 +1576,17 @@ def analyze_stage(
             qc_flags.add("HIGH_HYSTERESIS")
         if exp_win_list is not None:
             obs_wins = [float(w) for w in res.get("windows", [])]
-            missing_w = [
-                ew for ew in exp_win_list if not any(np.isclose(ow, ew, atol=LAMBDA_ATOL, rtol=0.0) for ow in obs_wins)
-            ]
+            missing_w = _find_missing_expected_windows(exp_win_list, obs_wins)
             if len(obs_wins) < len(exp_win_list) or missing_w:
                 qc_flags.add("INCOMPLETE_WINDOWS")
-                incomplete_reasons.append(
-                    f"replicate {rdir.name}: missing lambda windows {', '.join(f'{w:g}' for w in missing_w)}"
-                )
+                if missing_w:
+                    incomplete_reasons.append(
+                        f"replicate {rdir.name}: missing lambda windows {', '.join(f'{w:g}' for w in missing_w)}"
+                    )
+                else:
+                    incomplete_reasons.append(
+                        f"replicate {rdir.name}: observed {len(obs_wins)}/{len(exp_win_list)} lambda windows"
+                    )
         else:
             # Without a manifest schedule, still require both alchemical endpoints.
             obs_wins = [float(w) for w in res.get("windows", [])]
@@ -1657,6 +1709,7 @@ def analyze_abfe(
     symmetry_correction: str | None = None,
     ligand_sigma: int | None = None,
     mode: str | None = None,
+    prefer_precomputed: bool = False,
 ) -> dict[str, Any]:
     """Aggregate all equilibrium ABFE (or hydration) stages, standard-state/symmetry/charge terms, and QC.
 
@@ -1721,6 +1774,7 @@ def analyze_abfe(
                     expected_windows=exp_win,
                     expected_replicates=expected_replicates,
                     charge_mode=manifest.get("charge_mode"),
+                    prefer_precomputed=prefer_precomputed,
                 )
             except QABFEAnalysisContextError:
                 raise

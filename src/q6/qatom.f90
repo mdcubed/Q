@@ -60,6 +60,7 @@ module qatom
   logical                                 :: qvdw_flag
   logical                                 :: qq_use_library_charges
   logical, public                         :: decouple_only = .false.
+  logical, public                         :: decouple_intra_library_charges = .false.
   integer, allocatable, public            :: q_decouple_group(:)
   integer(AI), allocatable                :: iqseq(:)
   integer, allocatable                    :: qiac(:,:)
@@ -309,6 +310,7 @@ logical function qatom_load_atoms(fep_file)
     softcore_use_max_potential = .false.    !default
     softcore_qsolute_atom_type = .false.    !default
     decouple_only = .false.                 !default
+    decouple_intra_library_charges = .false.!default
 
     call centered_heading('Reading Q atom list','-')
 
@@ -334,8 +336,26 @@ logical function qatom_load_atoms(fep_file)
        yes = prm_get_logical_by_key('qq_use_library_charges', qq_use_library_charges, .false.)
        yes = prm_get_logical_by_key('softcore_use_max_potential', softcore_use_max_potential, .false.)
        yes = prm_get_logical_by_key('decouple_only', decouple_only, .false.)
+       if (prm_get_string_by_key('decouple_intra_charges', word)) then
+          call upcase(word)
+          select case(trim(word))
+          case('STATE1')
+             decouple_intra_library_charges = .false.
+          case('LIBRARY')
+             decouple_intra_library_charges = .true.
+          case default
+             write(*,'(a,a)') '>>>>> ERROR: Unknown decouple_intra_charges: ', trim(word)
+             qatom_load_atoms = .false.
+             call prm_close
+             return
+          end select
+       end if
        if (decouple_only) then
-          write(*,'(a)') 'Q-atom decoupling mode: ON (intramolecular Q-Q pairs fixed at state 1)'
+          if (decouple_intra_library_charges) then
+             write(*,'(a)') 'Q-atom decoupling mode: ON (intramolecular Q-Q charges from library, LJ/bonded at state 1)'
+          else
+             write(*,'(a)') 'Q-atom decoupling mode: ON (intramolecular Q-Q pairs fixed at state 1)'
+          end if
        end if
 
        ! Parse soft-core method selection

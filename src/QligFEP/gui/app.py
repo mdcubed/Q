@@ -257,10 +257,30 @@ _SHELL_CLIENT_SCRIPT = """
   };
 
   function _patchCytoscapeLifecycle(cyInstance) {
+    if (typeof window._qfepPatchCytoscapeLifecycle === "function") {
+      window._qfepPatchCytoscapeLifecycle(cyInstance);
+      return;
+    }
     if (!cyInstance || typeof cyInstance !== "object") { return; }
     var proto = Object.getPrototypeOf(cyInstance);
     if (!proto || proto._qfepNotifyGuarded) { return; }
     proto._qfepNotifyGuarded = true;
+    var origHeadless = proto.headless;
+    if (typeof origHeadless === "function") {
+      proto.headless = function () {
+        if (!this || !this._private || !this._private.renderer) { return true; }
+        try { return origHeadless.apply(this, arguments); } catch (_err) { return true; }
+      };
+    }
+    var origGetFitViewport = proto.getFitViewport;
+    if (typeof origGetFitViewport === "function") {
+      proto.getFitViewport = function () {
+        if (!this || this._qfepDestroyed || !this._private || !this._private.renderer) {
+          return { zoom: 1, pan: { x: 0, y: 0 } };
+        }
+        try { return origGetFitViewport.apply(this, arguments); } catch (_err) { return { zoom: 1, pan: { x: 0, y: 0 } }; }
+      };
+    }
     var origEndBatch = proto.endBatch;
     if (typeof origEndBatch === "function") {
       proto.endBatch = function () {
@@ -301,6 +321,16 @@ _SHELL_CLIENT_SCRIPT = """
           return noop;
         }
         return origLayout.apply(this, arguments);
+      };
+    }
+    var origDestroy = proto.destroy;
+    if (typeof origDestroy === "function") {
+      proto.destroy = function () {
+        if (typeof window._qfepCancelCytoscapePending === "function") {
+          window._qfepCancelCytoscapePending(this);
+        }
+        if (this) { this._qfepDestroyed = true; }
+        try { return origDestroy.apply(this, arguments); } catch (_err) { return this; }
       };
     }
   }

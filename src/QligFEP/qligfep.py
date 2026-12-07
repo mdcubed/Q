@@ -2509,6 +2509,10 @@ class QligFEP:
                     self.timestep,
                     int(round(float(self.sphereradius))),
                     self.dr_force,
+                    hmr_mass=self.hmr_mass,
+                    hmr_qatoms=getattr(self, "hmr_qatoms", False),
+                    thermostat=self.thermostat,
+                    tau_t=self.tau_t,
                 )
                 validate_ligand_shell_clearance(
                     lig_heavy,

@@ -1878,6 +1878,33 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.md3-strip-labeled-dropdown {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.md3-strip-dropdown-label {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+  line-height: 1.1;
+  margin: 0;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .md3-stat-readout {
   display: inline-flex;
   align-items: baseline;
