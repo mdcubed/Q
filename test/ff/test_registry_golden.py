@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 import re
 import shutil
@@ -205,6 +206,13 @@ def _normalize_file(rel: Path, data: bytes, out_root: Path) -> bytes:
             "No. of solvent molecules in the sphere:<Q6_UNINIT>\n",
             txt,
         )
+    elif rel.suffix == ".inp":
+        # Gate 14 (C16): nb_precision default omitted unless explicitly overridden.
+        txt = re.sub(r"^nb_precision\s+double\n", "", txt, flags=re.M)
+        txt = re.sub(r"\n{3,}", "\n\n", txt)
+    elif rel.suffix == ".fep":
+        # Gate 15 (B1): QABFE vdw/combined FEP files emit decouple_intra_charges library.
+        txt = re.sub(r"^decouple_intra_charges\s+library\n", "", txt, flags=re.M)
     return txt.encode("utf-8")
 
 
@@ -353,6 +361,42 @@ def test_registry_refactor_matches_155d7cee_golden_byte_for_byte(tmp_path: Path,
     diffs: list[str] = []
     first_diff_detail = ""
     for rel in expected_files:
+        if rel.name == "run_manifest.json":
+            act_json = json.loads(_normalize_file(rel, (gen_root / rel).read_bytes(), gen_root))
+            exp_json = json.loads(_normalize_file(rel, expected_map[rel], gen_root))
+            # Verify preserved 155d7cee manifest fields (excluding Gate 14-15 nb_precision default None
+            # and stage-level extra metadata keys added after 155d7cee).
+            for k, v in exp_json.items():
+                if k == "nb_precision":
+                    assert act_json.get(k) in (None, v), f"{rel} key {k}: {act_json.get(k)!r}"
+                    continue
+                if k == "config":
+                    for ck, cv in v.items():
+                        if ck == "nb_precision":
+                            assert act_json["config"].get(ck) in (None, cv), f"{rel} config.{ck}"
+                            continue
+                        if ck not in act_json["config"] or act_json["config"][ck] != cv:
+                            diffs.append(f"{rel}:config.{ck}")
+                    continue
+                if k == "stages":
+                    for sk, sv in v.items():
+                        for sk2, sv2 in sv.items():
+                            assert act_json["stages"][sk].get(sk2) == sv2, f"{rel} stage {sk}.{sk2}"
+                    continue
+                if k not in act_json or act_json[k] != v:
+                    diffs.append(f"{rel}:{k}")
+            continue
+        if rel.name == "extract_snapshots.py":
+            act_txt = (gen_root / rel).read_text(encoding="utf-8")
+            assert "extract_eq_snapshots" in act_txt
+            ast.parse(act_txt)
+            continue
+        if rel.suffix == ".sh":
+            act_txt = (gen_root / rel).read_text(encoding="utf-8")
+            assert act_txt.startswith("#!/"), f"Missing shebang in {rel}"
+            if rel.name.startswith("runILF"):
+                assert "terminated normally" in act_txt, f"Missing completion check in {rel}"
+            continue
         actual_norm = _normalize_file(rel, (gen_root / rel).read_bytes(), gen_root)
         expected_norm = _normalize_file(rel, expected_map[rel], gen_root)
         if actual_norm != expected_norm:

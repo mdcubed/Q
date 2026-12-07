@@ -22,6 +22,11 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Uni
 
 
 from QligFEP.forcefields.registry import FORCEFIELDS
+from .option_schema import (
+    WORKFLOW_OPTION_SCHEMAS,
+    build_cli_tokens_from_schema,
+    resolve_manifest_config_field,
+)
 
 _STAGE_CLUSTER_RE = re.compile(r"^run([A-Za-z0-9_]+)\.sh$")
 _SLURM_RUN_RE = re.compile(r"^slurm\.run\d+.*\.out$")
@@ -582,23 +587,25 @@ def _build_qligfep_provenance(root: Path, manifest: Optional[Mapping[str, Any]])
             sys_leg = "protein" if (root / "2.protein").is_dir() else ("water" if (root / "1.water").is_dir() else None)
             for ename in meta["edges"][:20]:
                 parts = ename[4:].split("_", 1) if ename.startswith("FEP_") else []
-                cmd_toks = ["qligfep"]
+                vals: Dict[str, Any] = {}
                 if len(parts) == 2:
-                    cmd_toks += ["-l1", parts[0], "-l2", parts[1]]
+                    vals["lig1"] = parts[0]
+                    vals["lig2"] = parts[1]
                 if fields["force_field"]["value"]:
-                    cmd_toks += ["-FF", str(fields["force_field"]["value"])]
+                    vals["force_field"] = str(fields["force_field"]["value"])
                 if sys_leg:
-                    cmd_toks += ["-s", sys_leg]
+                    vals["system"] = sys_leg
                 if fields["cluster"]["value"]:
-                    cmd_toks += ["-c", str(fields["cluster"]["value"])]
+                    vals["cluster"] = str(fields["cluster"]["value"])
                 if fields["replicates"]["value"] and not fields["replicates"]["mixed"]:
-                    cmd_toks += ["-R", str(fields["replicates"]["value"])]
+                    vals["replicates"] = int(fields["replicates"]["value"])
                 if fields["windows"]["value"] and not fields["windows"]["mixed"]:
-                    cmd_toks += ["-w", str(fields["windows"]["value"])]
+                    vals["windows"] = int(fields["windows"]["value"])
                 if fields["timestep"]["value"]:
-                    cmd_toks += ["-ts", str(fields["timestep"]["value"])]
+                    vals["timestep"] = str(fields["timestep"]["value"])
                 if fields["protocol"]["value"] == "neq":
-                    cmd_toks.append("--neq")
+                    vals["protocol"] = "neq"
+                cmd_toks = build_cli_tokens_from_schema("qligfep", vals)
                 rebuilt.append(" ".join(shlex.quote(t) if " " in t else t for t in cmd_toks))
             meta["cli_commands"] = rebuilt
             meta["cli_reconstructed"] = True
@@ -763,27 +770,28 @@ def _build_qresfep_provenance(root: Path, manifest: Optional[Mapping[str, Any]])
         meta["setup_date"] = _oldest_file_date(root, date_candidates)
 
     if not meta["cli_commands"] and (meta["mutations"] or fields["structure"]["value"]):
-        toks = ["setup_resFEP"]
+        qres_vals: Dict[str, Any] = {}
         if fields["structure"]["value"]:
-            toks += ["-i", str(fields["structure"]["value"])]
+            qres_vals["structure"] = str(fields["structure"]["value"])
         if meta["mutations"]:
-            toks += ["-m"] + list(meta["mutations"])
+            qres_vals["mutations"] = list(meta["mutations"])
         if fields["force_field"]["value"]:
-            toks += ["-FF", str(fields["force_field"]["value"])]
+            qres_vals["force_field"] = str(fields["force_field"]["value"])
         if fields["chain"]["value"]:
-            toks += ["-mc", str(fields["chain"]["value"])]
+            qres_vals["chain"] = str(fields["chain"]["value"])
         if fields["cluster"]["value"]:
-            toks += ["-c", str(fields["cluster"]["value"])]
+            qres_vals["cluster"] = str(fields["cluster"]["value"])
         if fields["sphere_radius"]["value"] is not None:
-            toks += ["-r", "{0:g}".format(float(fields["sphere_radius"]["value"]))]
+            qres_vals["sphere_radius"] = float(fields["sphere_radius"]["value"])
         if fields["windows"]["value"] is not None and not fields["windows"]["mixed"]:
-            toks += ["-w", str(fields["windows"]["value"])]
+            qres_vals["windows"] = fields["windows"]["value"]
         if fields["timestep"]["value"]:
-            toks += ["-ts", str(fields["timestep"]["value"])]
+            qres_vals["timestep"] = str(fields["timestep"]["value"])
         if fields["temperature"]["value"] is not None:
-            toks += ["-T", str(fields["temperature"]["value"])]
+            qres_vals["temperature"] = str(fields["temperature"]["value"])
         if fields["replicates"]["value"] is not None and not fields["replicates"]["mixed"]:
-            toks += ["-R", str(fields["replicates"]["value"])]
+            qres_vals["replicates"] = fields["replicates"]["value"]
+        toks = build_cli_tokens_from_schema("qresfep", qres_vals)
         meta["cli_commands"] = [" ".join(shlex.quote(t) if " " in t else t for t in toks)]
         meta["cli_reconstructed"] = True
 
@@ -855,32 +863,14 @@ def _scan_qabfe_single_target(root: Path, run_dir: Path, qproj: Optional[Mapping
 
         proto_val = _rm_get("protocol") or ("neq" if isinstance(rm.get("legs"), Mapping) else "eq")
         _put("protocol", proto_val, "recorded", origin_rm)
-        for k, rks in (
-            ("mode", ("mode",)),
-            ("force_field", ("forcefield", "ff", "force_field")),
-            ("charge_mode", ("charge_mode",)),
-            ("softcore_method", ("softcore_method", "softcore")),
-            ("sphere_radius", ("sphere_radius_A", "sphere_radius")),
-            ("center", ("center",)),
-            ("temperature", ("temperature_K", "temperature")),
-            ("cluster", ("cluster",)),
-            ("replicates", ("replicates",)),
-            ("timestep", ("timestep",)),
-            ("hmr_mass", ("hmr_mass",)),
-            ("hmr_qatoms", ("hmr_qatoms",)),
-            ("fast_nonbond", ("fast_nonbond",)),
-            ("nb_precision", ("nb_precision",)),
-            ("compact_outputs", ("compact_outputs",)),
-            ("scratch_dir", ("scratch_dir",)),
-            ("lig_resname", ("lig_resname",)),
-            ("cysbond", ("cysbond",)),
-            ("ligand_path", ("ligand_path", "ligand_sdf", "ligand_pdb")),
-            ("protein_pdb", ("protein_pdb",)),
-            ("n_switches", ("n_switches_per_rep", "n_switches")),
-            ("switch_steps", ("switch_steps",)),
-            ("prod_steps", ("prod_steps",)),
+        for k in (
+            "mode", "force_field", "charge_mode", "softcore_method", "sphere_radius",
+            "center", "temperature", "cluster", "replicates", "timestep", "hmr_mass",
+            "hmr_qatoms", "fast_nonbond", "nb_precision", "compact_outputs", "scratch_dir",
+            "lig_resname", "cysbond", "ligand_path", "protein_pdb", "n_switches",
+            "switch_steps", "prod_steps",
         ):
-            val = _rm_get(*rks)
+            val = resolve_manifest_config_field("qabfe", k, rm, rm_cfg)
             if val is not None and val != "":
                 _put(k, val, "recorded", origin_rm)
 
@@ -986,39 +976,28 @@ def _build_qabfe_provenance(root: Path, manifest: Optional[Mapping[str, Any]], w
         setup_date = _oldest_file_date(root, date_candidates)
 
     if not cli_cmds and target_dirs:
-        toks = ["qabfe", "--out", str(root)]
-        for k, flag in (
-            ("ligand_path", "--ligand"),
-            ("protein_pdb", "--protein"),
-            ("mode", "--mode"),
-            ("protocol", "--protocol"),
-            ("force_field", "--ff"),
-            ("lig_resname", "--lig-resname"),
-            ("charge_mode", "--charge-mode"),
-            ("softcore_method", "--softcore-method"),
-            ("cluster", "--cluster"),
-            ("replicates", "--replicates"),
-            ("temperature", "--temperature"),
-            ("sphere_radius", "--sphere-radius"),
-            ("timestep", "--timestep"),
-            ("hmr_mass", "--hmr-mass"),
-            ("prod_steps", "--prod-steps"),
-            ("n_switches", "--n-switches"),
-            ("switch_steps", "--switch-steps"),
-        ):
+        qabfe_vals: Dict[str, Any] = {"out_dir": str(root)}
+        for k in WORKFLOW_OPTION_SCHEMAS["qabfe"]:
+            if k == "out_dir":
+                continue
             entry = fields.get(k) or {}
-            if entry.get("value") is not None and not entry.get("mixed"):
-                toks += [flag, str(entry["value"])]
-        hmr_q_entry = fields.get("hmr_qatoms") or {}
-        if hmr_q_entry.get("value") is True and not hmr_q_entry.get("mixed"):
-            toks.append("--hmr-qatoms")
-        cys_entry = fields.get("cysbond") or {}
-        if isinstance(cys_entry.get("value"), str) and cys_entry.get("value") and not cys_entry.get("mixed"):
-            toks += ["--cysbond", cys_entry["value"]]
-        ctr_entry = fields.get("center") or {}
-        ctr_val = ctr_entry.get("value")
-        if isinstance(ctr_val, (list, tuple)) and len(ctr_val) == 3 and not ctr_entry.get("mixed"):
-            toks += ["--center", str(ctr_val[0]), str(ctr_val[1]), str(ctr_val[2])]
+            val = entry.get("value")
+            if val is not None and not entry.get("mixed"):
+                if k == "hmr_qatoms":
+                    if val is True:
+                        qabfe_vals[k] = True
+                elif k == "cysbond":
+                    if isinstance(val, str) and val:
+                        qabfe_vals[k] = val
+                elif k == "center":
+                    if isinstance(val, (list, tuple)) and len(val) == 3:
+                        qabfe_vals[k] = val
+                elif k in ("lig_resname", "neutralize_sphere"):
+                    if val != WORKFLOW_OPTION_SCHEMAS["qabfe"][k].default:
+                        qabfe_vals[k] = val
+                else:
+                    qabfe_vals[k] = val
+        toks = build_cli_tokens_from_schema("qabfe", qabfe_vals)
         cli_cmds = [" ".join(shlex.quote(t) if (" " in t or "\t" in t) else t for t in toks)]
         cli_reconstructed = True
 

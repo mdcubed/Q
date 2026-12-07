@@ -291,6 +291,39 @@ def test_qabfe_and_cli_gcmc_setup_and_batch_forwarding(tmp_path: Path, monkeypat
     assert captured["gcmc_interval"] == 80
     assert captured["gcmc_trials"] == 6
 
+    # Invalid or empty gcmc_stages when gcmc=True fail fast; multi-stage --gcmc-stages wires cleanly
+    with pytest.raises(ValueError, match="gcmc_stages"):
+        QABFEConfig(gcmc=True, gcmc_stages=["invalid/stage"])
+    with pytest.raises(ValueError, match="gcmc_stages"):
+        QABFEConfig(gcmc=True, gcmc_stages=())
+    with pytest.raises(ValueError, match="gcmc_stages"):
+        QNEQABFEConfig(gcmc=True, gcmc_stages=["invalid/stage"])
+    neq_custom = QNEQABFEConfig(gcmc=True, gcmc_stages=("complex/decoupled_eq",))
+    assert neq_custom.gcmc_stages == ("complex/decoupled_eq",)
+
+    out_multi = tmp_path / "proj_gcmc_multi"
+    qabfe_cli.main_setup(
+        [
+            "--ligand", str(sdf_p),
+            "--protein", str(prot_p),
+            "--gcmc",
+            "--gcmc-stages", "complex/2.elec", "complex/3.vdw",
+            "--smoke",
+            "--dry-run",
+            "--skip-pb",
+            "-o", str(out_multi),
+        ]
+    )
+    man_multi = json.loads((out_multi / "run_manifest.json").read_text())
+    assert man_multi["gcmc_stages"] == ["complex/2.elec", "complex/3.vdw"]
+    assert "gcmc" not in man_multi["stages"]["complex/1.restr"]
+    assert man_multi["stages"]["complex/2.elec"]["gcmc"] is True
+    assert man_multi["stages"]["complex/3.vdw"]["gcmc"] is True
+    assert "gcmc" not in man_multi["stages"]["water/2.vdw"]
+    assert "[GCMC]" not in sorted((out_multi / "complex" / "1.restr" / "inputfiles").glob("md_*.inp"))[0].read_text()
+    assert "[GCMC]" in sorted((out_multi / "complex" / "2.elec" / "inputfiles").glob("md_*.inp"))[0].read_text()
+    assert "[GCMC]" in sorted((out_multi / "complex" / "3.vdw" / "inputfiles").glob("md_*.inp"))[0].read_text()
+
 
 def test_qneq_setup_gcmc_and_wp_parity(tmp_path: Path):
     sdf_p, pdb_p, lib_p, prm_p = _write_test_ligand(tmp_path / "lig_neq", charge=1.0)

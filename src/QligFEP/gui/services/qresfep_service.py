@@ -39,6 +39,7 @@ def _import_plotly():
 from QligFEP.forcefields.registry import default_forcefield, get_forcefield, list_forcefields
 from QligFEP.gui.cache import ProjectCache
 from QligFEP.gui.components.mol_viewer import build_mol_viewer_spec
+from QligFEP.gui.services.option_schema import build_cli_tokens_from_schema, validate_schema_options
 from QligFEP.gui.tabs.cluster_tab import get_all_profiles
 from QligFEP.resfep_protocols import DEFAULT_PRODUCTION_STEPS
 
@@ -901,64 +902,61 @@ def validate_qresfep_setup_plan(
 
         per_mutation_checks.append(check_row)
 
-    # Assemble setup_resFEP CLI command
+    # Assemble setup_resFEP CLI command via shared option_schema
     out_dir = Path(workdir)
-    cli_tokens = [
-        "setup_resFEP",
-        "-i", str(structure_path),
-        "-m", *[m.name for m in parsed_mutations],
-        "-mc", str(chain),
-        "-c", str(cluster),
-        "-FF", str(force_field),
-        "-r", f"{radius_val:.1f}",
-        "-nbo", f"{nbo_val:.1f}",
-        "-t", str(tripeptide_flanks),
-        "-w", str(int(windows)),
-        "-s", str(sampling),
-        "-l", str(start),
-        "-ts", str(timestep),
-        "-T", str(temperature),
-        "-R", str(int(replicates)),
-        "-ps", str(int(production_steps)),
-        "-sc", str(softcore_method),
-        "-o", str(out_dir),
-    ]
-    if shared_center is not None:
-        cli_tokens += ["-cog", *(f"{v:.3f}" for v in shared_center)]
-    if eq5_steps is not None and int(eq5_steps) > 0:
-        cli_tokens += ["-eqs", str(int(eq5_steps))]
     effective_hmr_qatoms = bool(hmr_qatoms_flag and float(hmr_mass) > 0.0)
-    if float(hmr_mass) > 0.0:
-        cli_tokens += ["--hmr-mass", f"{float(hmr_mass):g}"]
-        if effective_hmr_qatoms:
-            cli_tokens.append("--hmr-qatoms")
-    if fast_nonbond in {"on", "off"}:
-        cli_tokens += ["--fast-nonbond", fast_nonbond]
-    if nb_precision in {"double", "mixed"}:
-        cli_tokens += ["--nb-precision", nb_precision]
-    if thermostat in {"berendsen", "csvr"}:
-        cli_tokens += ["--thermostat", thermostat]
-    if tau_t is not None:
-        cli_tokens += ["--tau-t", f"{float(tau_t):g}"]
-    if mp_dir is not None:
-        cli_tokens += ["-mp", str(mp_dir)]
-    if cofactors:
-        cli_tokens += ["-cof", *(str(c) for c in cofactors)]
-    if preset != "custom":
-        cli_tokens += ["--protocol", preset]
-
     cleaned_scratch = (
         str(scratch_dir).strip()
         if scratch_dir is not None and str(scratch_dir).strip()
         else None
     )
     compact_opt = None if compact_outputs is None else bool(compact_outputs)
-    if compact_opt is True:
-        cli_tokens.append("--compact-outputs")
-    elif compact_opt is False:
-        cli_tokens.append("--no-compact-outputs")
+    qres_schema_vals: Dict[str, Any] = {
+        "structure": str(structure_path),
+        "mutations": [m.name for m in parsed_mutations],
+        "chain": str(chain),
+        "cluster": str(cluster),
+        "force_field": str(force_field),
+        "sphere_radius": radius_val,
+        "neutralization_offset": nbo_val,
+        "tripeptide_flanks": str(tripeptide_flanks),
+        "windows": int(windows),
+        "sampling": str(sampling),
+        "start": str(start),
+        "timestep": str(timestep),
+        "temperature": str(temperature),
+        "replicates": int(replicates),
+        "production_steps": int(production_steps),
+        "softcore_method": str(softcore_method),
+        "workdir": str(out_dir),
+        "hmr_mass": float(hmr_mass),
+        "hmr_qatoms": effective_hmr_qatoms,
+        "protocol_preset": preset,
+    }
+    if shared_center is not None:
+        qres_schema_vals["center"] = [round(float(v), 3) for v in shared_center]
+    if eq5_steps is not None and int(eq5_steps) > 0:
+        qres_schema_vals["eq5_steps"] = int(eq5_steps)
+    if fast_nonbond in {"on", "off"}:
+        qres_schema_vals["fast_nonbond"] = fast_nonbond
+    if nb_precision in {"double", "mixed"}:
+        qres_schema_vals["nb_precision"] = nb_precision
+    if thermostat in {"berendsen", "csvr"}:
+        qres_schema_vals["thermostat"] = thermostat
+    if tau_t is not None:
+        qres_schema_vals["tau_t"] = float(tau_t)
+    if mp_dir is not None:
+        qres_schema_vals["mp_dir"] = str(mp_dir)
+    if cofactors:
+        qres_schema_vals["cofactors"] = [str(c) for c in cofactors]
+    if compact_opt is not None:
+        qres_schema_vals["compact_outputs"] = compact_opt
     if cleaned_scratch is not None:
-        cli_tokens += ["--scratch-dir", cleaned_scratch]
+        qres_schema_vals["scratch_dir"] = cleaned_scratch
+    schema_errs, _schema_warns = validate_schema_options("qresfep", qres_schema_vals)
+    if schema_errs:
+        errors.extend(err for err in schema_errs if err not in errors)
+    cli_tokens = build_cli_tokens_from_schema("qresfep", qres_schema_vals)
 
     # Build qresfep_options list matching setup_resfep_cli._qresfep_options
     qresfep_options = [

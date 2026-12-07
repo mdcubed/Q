@@ -69,14 +69,15 @@ from .charge_correction import (
 )
 from .setup import (
     TIMESTEP_FS,
+    VALID_GCMC_STAGES,
     default_polarization_window_steps,
-    normalize_gcmc_stages,
     pad_ghost_waters_pdb,
     render_scratch_enter,
     render_scratch_preamble,
     render_scratch_sync,
     resolve_eq_stage_md_params,
     resolve_gcmc_water_model,
+    validate_gcmc_options,
     validate_polarization_window_steps,
     validate_thermostat_options,
     validate_timestep_and_perf,
@@ -678,24 +679,34 @@ class QNEQABFEConfig:
                 f"coion_env_restraint_k must be >= 0, got {self.coion_env_restraint_k!r}"
             )
 
+        valid_neq_gcmc_stages = VALID_GCMC_STAGES | {
+            "complex/holo_eq",
+            "complex/decoupled_eq",
+            "complex/forward",
+            "complex/reverse",
+            "water/water_coupled_eq",
+            "water/water_decoupled_eq",
+            "water/forward",
+            "water/reverse",
+        }
         self.gcmc = bool(self.gcmc)
-        self.gcmc_stages = normalize_gcmc_stages(self.gcmc_stages, gcmc_enabled=self.gcmc)
-        self.gcmc_radius_A = float(self.gcmc_radius_A)
-        if not np.isfinite(self.gcmc_radius_A) or self.gcmc_radius_A <= 0.0:
-            raise ValueError(f"gcmc_radius_A must be > 0, got {self.gcmc_radius_A!r}")
-        self.gcmc_ghost_waters = int(self.gcmc_ghost_waters)
-        if self.gcmc_ghost_waters < 1:
-            raise ValueError(f"gcmc_ghost_waters must be >= 1, got {self.gcmc_ghost_waters!r}")
-        self.gcmc_interval = int(self.gcmc_interval)
-        if self.gcmc_interval < 1:
-            raise ValueError(f"gcmc_interval must be >= 1, got {self.gcmc_interval!r}")
-        self.gcmc_trials = int(self.gcmc_trials)
-        if self.gcmc_trials < 0:
-            raise ValueError(f"gcmc_trials must be >= 0, got {self.gcmc_trials!r}")
-        if self.gcmc_adams_b is not None:
-            self.gcmc_adams_b = float(self.gcmc_adams_b)
-            if not np.isfinite(self.gcmc_adams_b):
-                raise ValueError(f"gcmc_adams_b must be finite, got {self.gcmc_adams_b!r}")
+        (
+            self.gcmc_stages,
+            self.gcmc_radius_A,
+            self.gcmc_ghost_waters,
+            self.gcmc_interval,
+            self.gcmc_trials,
+            self.gcmc_adams_b,
+        ) = validate_gcmc_options(
+            gcmc=self.gcmc,
+            gcmc_stages=self.gcmc_stages,
+            gcmc_radius_A=self.gcmc_radius_A,
+            gcmc_ghost_waters=self.gcmc_ghost_waters,
+            gcmc_interval=self.gcmc_interval,
+            gcmc_trials=self.gcmc_trials,
+            gcmc_adams_b=self.gcmc_adams_b,
+            valid_stages=valid_neq_gcmc_stages,
+        )
         if self.gcmc_center is not None:
             if len(self.gcmc_center) != 3:
                 raise ValueError(f"gcmc_center must have 3 coordinates, got {self.gcmc_center!r}")

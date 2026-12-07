@@ -23961,7 +23961,7 @@ subroutine format_group_value(val, out_str)
   character(len=*), intent(out) :: out_str
   character(len=32) :: buf
   if (.not. ieee_is_finite(val)) then
-    out_str = 'NaN'
+    out_str = 'N/A'
   else
     write(buf, '(f16.2)') val
     out_str = adjustl(buf)

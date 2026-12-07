@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
@@ -105,7 +106,8 @@ def _parse_group_line(line: str) -> dict[str, float]:
     for key in ("Q-H", "Q-heavy", "solute-H", "solute-heavy", "solvent"):
         m = re.search(rf"{re.escape(key)}=([^\s]+)", line)
         assert m, f"Missing {key} in line: {line}"
-        vals[key] = float(m.group(1))
+        tok = m.group(1)
+        vals[key] = math.nan if tok == "N/A" else float(tok)
     return vals
 
 
@@ -155,6 +157,9 @@ def test_group_temperatures_constrained_dof_conservation(tmp_path: Path):
         assert dofs["solute-H"] == pytest.approx(0.0, abs=1e-6)
         assert dofs["solute-heavy"] == pytest.approx(0.0, abs=1e-6)
         assert dofs["Q-H"] > 0.0 and dofs["Q-heavy"] > 0.0 and dofs["solvent"] > 0.0
+        mean_line = next(l for l in out.splitlines() if l.strip().startswith("Mean group temperatures (K):"))
+        assert "solute-H=N/A" in mean_line and "solute-heavy=N/A" in mean_line
+        assert "NaN" not in out
 
     # Alanine-in-water (no Q-atoms: solute-H and solute-heavy are populated)
     d_ala = tmp_path / "ala"

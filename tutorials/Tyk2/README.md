@@ -20,7 +20,7 @@ The workflow consists of the following steps:
 
 Before starting this tutorial, ensure that:
 
-**Q6 is compiled**: Navigate to `src/q6` directory and run `make all && make mpi` to compile the Q6 binaries before proceeding.
+**Q6 is compiled**: Navigate to `src/q6` directory and run `./compile.sh` (or `make all COMP=gcc_native && make mpi COMP=gcc_native`) to compile the Q6 binaries before proceeding.
 
 We start this tutorial preparing the ligands for the simulations. Navigate to the directory with the ligand files:
 ```bash
@@ -339,7 +339,7 @@ step, then continue here.
 ## Prerequisites
 
 Fast-switching runs as a mode of the serial `qdyn` engine, which is built together with the
-other binaries by `make all` (run in `src/q6`), so no extra build step is needed beyond the
+other binaries by `./compile.sh` (`make all COMP=gcc_native` in `src/q6`), so no extra build step is needed beyond the
 [Prerequisites](#prerequisites) above.
 
 ## Setup NEQ FEP

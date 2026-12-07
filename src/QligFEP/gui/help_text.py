@@ -253,6 +253,14 @@ HINTS = {
     "qabfe.setup.batch_workers": "Parallel qparams workers for multi-ligand preparation. CLI --workers.",
     "qabfe.results.compare": "Compare implied ddG (dG_B - dG_A) against a companion QligFEP RBFE project.",
     "results.export_csv": "Export per-item predictions and 1,000-bootstrap benchmark statistics as CSV.",
+    # GUI Package 10 presets, 5-stage views, sampling & buried water
+    "qabfe.setup.preset": "Apply a named validated or experimental protocol preset across timestep, HMR, and sphere settings.",
+    "qabfe.setup.timestep": "MD integration stepsize (1fs, 2fs qualified default, 3fs/4fs HMR experimental).",
+    "qlig.setup.preset": "Apply a named validated or experimental protocol preset across timestep, HMR, and thermostat settings.",
+    "setup.prepare_checklist": "Automated readiness checks for ligand/receptor inputs, geometry, and cluster configuration.",
+    "drawer.tab.sampling": "Inspect HREX replica-exchange acceptance and round trips plus GCMC water occupancy.",
+    "drawer.tab.buried_water": "Inspect buried active-site water occupancy N_wat(r < cutoff) at lambda=0 vs lambda=1 and cavitation alerts.",
+    "drawer.tab.run": "Track stage/leg x replicate status, throughput (ns/day), failures, and prepare resubmissions.",
 }  # type: Dict[str, str]
 
 

@@ -26,6 +26,7 @@ from QligFEP.settings.settings import CLUSTER_DICT
 
 from ..cache import ProjectCache
 from ..components.mol_viewer import build_mol_viewer_spec
+from .option_schema import build_cli_tokens_from_schema, validate_schema_options
 
 KB_KCAL = 0.0019872041
 DEFAULT_TEMPERATURE_K = 298.15
@@ -3084,15 +3085,7 @@ def build_qligfep_setup_plan(
 
     resources = scheduler_resources(cluster)
 
-    common = ["-T", _fmt_num(temp_val), "-r", _fmt_num(sphere_radius), "-R", str(int(replicates))]
     if parsed_center is not None:
-        ctr_csv = "{0},{1},{2}".format(
-            _fmt_num(parsed_center[0]), _fmt_num(parsed_center[1]), _fmt_num(parsed_center[2])
-        )
-        if ctr_csv.startswith("-"):
-            common.append(f"--sphere-center={ctr_csv}")
-        else:
-            common += ["--sphere-center", ctr_csv]
         center_arr = np.asarray(parsed_center, dtype=float)
         proj_root = Path(project_dir)
         ligand_pdb_map = {}  # type: Dict[str, Path]
@@ -3119,43 +3112,39 @@ def build_qligfep_setup_plan(
                         f"Ligand {nm!r} atoms reach {max_dist:.2f} A from sphere_center {list(parsed_center)}, "
                         f"exceeding R - 3 A ({max_r:.2f} A)."
                     )
+
+    schema_keys_base = [
+        "lig1",
+        "lig2",
+        "force_field",
+        "system",
+        "cluster",
+        "temperature",
+        "sphere_radius",
+        "replicates",
+        "sphere_center",
+    ]
     if protocol == "neq":
-        common += ["-w", str(int(windows)), "-ts", ts_clean, "--neq"]
-        if softcore_method != "standard":
-            common += ["-sc", softcore_method]
+        schema_keys_base += ["windows", "timestep", "protocol", "softcore_method"]
     else:
-        common += [
-            "-S", sampling, "-l", start, "-w", str(int(windows)), "-ts", ts_clean,
-            "-sc", softcore_method, "-cm", charge_method,
-        ]
-    if eff_hmr > 0.0:
-        common += ["--hmr-mass", _fmt_num(eff_hmr)]
-        if effective_hmr_qatoms:
-            common.append("--hmr-qatoms")
-    if fast_nonbond is not None:
-        common += ["--fast-nonbond", "on" if fast_nonbond else "off"]
-        if fast_nonbond and nb_precision == "mixed":
-            common += ["--nb-precision", "mixed"]
-    if eff_thermostat is not None:
-        common += ["--thermostat", eff_thermostat]
-    if eff_tau_t is not None:
-        common += ["--tau-t", _fmt_num(eff_tau_t)]
-    if parallel_chains:
-        common.append("--parallel-chains")
-    if cleaned_lambda_file is not None:
-        common += ["--lambda-file", cleaned_lambda_file]
-    if minimize:
-        common.append("--minimize")
-    if production:
-        common.append("--production")
-    if compact_opt is True:
-        common.append("--compact-outputs")
-    elif compact_opt is False:
-        common.append("--no-compact-outputs")
-    if cleaned_scratch is not None:
-        common += ["--scratch-dir", cleaned_scratch]
-    if wath_val is not None:
-        common += ["-wath", _fmt_num(wath_val)]
+        schema_keys_base += ["sampling", "start", "windows", "timestep", "softcore_method", "charge_method"]
+    schema_keys_base += [
+        "hmr_mass",
+        "hmr_qatoms",
+        "fast_nonbond",
+        "nb_precision",
+        "thermostat",
+        "tau_t",
+        "parallel_chains",
+        "lambda_file",
+        "minimize",
+        "production",
+        "compact_outputs",
+        "scratch_dir",
+        "wath",
+        "water_radius",
+        "cysbonds",
+    ]
 
     launcher = "inputfiles/run{0}.sh".format(cluster)
     edges = list(network.get("edges", []))
@@ -3165,12 +3154,59 @@ def build_qligfep_setup_plan(
         lig1, lig2 = str(edge["from"]), str(edge["to"])
         fep_dir = "FEP_{0}_{1}".format(lig1, lig2)
         for leg_dir, system in QLIGFEP_LEGS:
-            argv = ["qligfep", "-l1", lig1, "-l2", lig2, "-FF", str(force_field), "-s", system, "-c", str(cluster)]
-            argv += common
+            leg_vals: Dict[str, Any] = {
+                "lig1": lig1,
+                "lig2": lig2,
+                "force_field": str(force_field),
+                "system": system,
+                "cluster": str(cluster),
+                "temperature": temp_val,
+                "sphere_radius": float(sphere_radius),
+                "replicates": int(replicates),
+                "windows": int(windows),
+                "timestep": ts_clean,
+                "protocol": protocol,
+                "hmr_mass": eff_hmr,
+                "hmr_qatoms": effective_hmr_qatoms,
+                "parallel_chains": bool(parallel_chains),
+                "minimize": bool(minimize),
+                "production": bool(production),
+            }
+            if parsed_center is not None:
+                leg_vals["sphere_center"] = parsed_center
+            if protocol == "neq":
+                if softcore_method != "standard":
+                    leg_vals["softcore_method"] = softcore_method
+            else:
+                leg_vals["sampling"] = sampling
+                leg_vals["start"] = start
+                leg_vals["softcore_method"] = softcore_method
+                leg_vals["charge_method"] = charge_method
+            if fast_nonbond is not None:
+                leg_vals["fast_nonbond"] = "on" if fast_nonbond else "off"
+                if fast_nonbond and nb_precision == "mixed":
+                    leg_vals["nb_precision"] = "mixed"
+            if eff_thermostat is not None:
+                leg_vals["thermostat"] = eff_thermostat
+            if eff_tau_t is not None:
+                leg_vals["tau_t"] = eff_tau_t
+            if cleaned_lambda_file is not None:
+                leg_vals["lambda_file"] = cleaned_lambda_file
+            if compact_opt is not None:
+                leg_vals["compact_outputs"] = compact_opt
+            if cleaned_scratch is not None:
+                leg_vals["scratch_dir"] = cleaned_scratch
+            if wath_val is not None:
+                leg_vals["wath"] = wath_val
             if system == "water" and water_rad_val is not None:
-                argv += ["--water-radius", _fmt_num(water_rad_val)]
+                leg_vals["water_radius"] = water_rad_val
             if system == "protein" and cysbond_clean is not None:
-                argv += ["-b", cysbond_clean]
+                leg_vals["cysbonds"] = cysbond_clean
+
+            schema_errs, _schema_warns = validate_schema_options("qligfep", leg_vals)
+            if schema_errs:
+                raise ValueError(schema_errs[0])
+            argv = build_cli_tokens_from_schema("qligfep", leg_vals, keys=schema_keys_base)
             command = " ".join(shlex.quote(tok) for tok in argv)
             charge_from = None
             if system == "water" and edge.get("same_charge") is False and charge_method == "ion_match":

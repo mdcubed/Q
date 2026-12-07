@@ -12,7 +12,7 @@ The switch advances $\lambda$ on a sigmoidal schedule of the progress fraction $
 
 ## Prerequisites
 
-- A working QligFEP install with the Q binaries built (`make all` in `src/q6`); fast-switching runs as a mode of the serial `qdyn`, so no separate NEQ binary is built.
+- A working QligFEP install with the Q binaries built (`./compile.sh` or `make all COMP=gcc_native` in `src/q6`); fast-switching runs as a mode of the serial `qdyn`, so no separate NEQ binary is built.
 - The analysis CLI `qligfep_neq_analyze` (installed with the package).
 
 ## 1. Preparation (reuse the Tyk2 inputs)

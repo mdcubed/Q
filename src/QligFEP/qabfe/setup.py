@@ -289,7 +289,13 @@ VALID_HREX_STAGES: frozenset[str] = frozenset(
 VALID_GCMC_STAGES: frozenset[str] = VALID_HREX_STAGES
 
 
-def normalize_gcmc_stages(raw_stages: Any, *, gcmc_enabled: bool = True) -> tuple[str, ...]:
+def normalize_gcmc_stages(
+    raw_stages: Any,
+    *,
+    gcmc_enabled: bool = True,
+    valid_stages: frozenset[str] = VALID_GCMC_STAGES,
+    allow_empty_when_enabled: bool = False,
+) -> tuple[str, ...]:
     """Validate and normalize stage selectors for GCMC solvent sampling."""
     if raw_stages is None:
         return ("complex/3.vdw",) if gcmc_enabled else ()
@@ -303,13 +309,58 @@ def normalize_gcmc_stages(raw_stages: Any, *, gcmc_enabled: bool = True) -> tupl
                 if tok_s:
                     tokens.append(tok_s)
     if not tokens and gcmc_enabled:
-        tokens = ["complex/3.vdw"]
-    bad = [s for s in tokens if s not in VALID_GCMC_STAGES]
+        if allow_empty_when_enabled:
+            tokens = ["complex/3.vdw"]
+        else:
+            raise ValueError("gcmc_stages must be non-empty when gcmc=True")
+    bad = [s for s in tokens if s not in valid_stages]
     if bad:
         raise ValueError(
-            f"Unsupported gcmc_stages {bad!r}; expected subset of {sorted(VALID_GCMC_STAGES)}"
+            f"Unsupported gcmc_stages {bad!r}; expected subset of {sorted(valid_stages)}"
         )
     return tuple(dict.fromkeys(tokens))
+
+
+def validate_gcmc_options(
+    *,
+    gcmc: bool,
+    gcmc_stages: Any,
+    gcmc_radius_A: float,
+    gcmc_ghost_waters: int,
+    gcmc_interval: int,
+    gcmc_trials: int,
+    gcmc_adams_b: float | None = None,
+    valid_stages: frozenset[str] = VALID_GCMC_STAGES,
+) -> tuple[tuple[str, ...], float, int, int, int, float | None]:
+    """Validate and normalize GCMC configuration options."""
+    stages = normalize_gcmc_stages(
+        gcmc_stages,
+        gcmc_enabled=bool(gcmc),
+        valid_stages=valid_stages,
+        allow_empty_when_enabled=False,
+    )
+    radius_val = float(gcmc_radius_A)
+    if not np.isfinite(radius_val) or radius_val <= 0.0:
+        raise ValueError(f"gcmc_radius_A must be > 0, got {gcmc_radius_A!r}")
+    if isinstance(gcmc_ghost_waters, bool) or int(gcmc_ghost_waters) < 1:
+        raise ValueError(f"gcmc_ghost_waters must be >= 1, got {gcmc_ghost_waters!r}")
+    if isinstance(gcmc_interval, bool) or int(gcmc_interval) < 1:
+        raise ValueError(f"gcmc_interval must be >= 1, got {gcmc_interval!r}")
+    if isinstance(gcmc_trials, bool) or int(gcmc_trials) < 0:
+        raise ValueError(f"gcmc_trials must be >= 0, got {gcmc_trials!r}")
+    b_val: float | None = None
+    if gcmc_adams_b is not None:
+        b_val = float(gcmc_adams_b)
+        if not np.isfinite(b_val):
+            raise ValueError(f"gcmc_adams_b must be finite, got {gcmc_adams_b!r}")
+    return (
+        stages,
+        radius_val,
+        int(gcmc_ghost_waters),
+        int(gcmc_interval),
+        int(gcmc_trials),
+        b_val,
+    )
 
 
 def resolve_gcmc_water_model(forcefield: str, water_model_name: str | None = None) -> str:
@@ -576,23 +627,22 @@ class QABFEConfig:
                 raise ValueError(f"hrex_workers must be >= 1, got {self.hrex_workers!r}")
 
         self.gcmc = bool(self.gcmc)
-        self.gcmc_stages = normalize_gcmc_stages(self.gcmc_stages, gcmc_enabled=self.gcmc)
-        self.gcmc_radius_A = float(self.gcmc_radius_A)
-        if not np.isfinite(self.gcmc_radius_A) or self.gcmc_radius_A <= 0.0:
-            raise ValueError(f"gcmc_radius_A must be > 0, got {self.gcmc_radius_A!r}")
-        self.gcmc_ghost_waters = int(self.gcmc_ghost_waters)
-        if self.gcmc_ghost_waters < 1:
-            raise ValueError(f"gcmc_ghost_waters must be >= 1, got {self.gcmc_ghost_waters!r}")
-        self.gcmc_interval = int(self.gcmc_interval)
-        if self.gcmc_interval < 1:
-            raise ValueError(f"gcmc_interval must be >= 1, got {self.gcmc_interval!r}")
-        self.gcmc_trials = int(self.gcmc_trials)
-        if self.gcmc_trials < 0:
-            raise ValueError(f"gcmc_trials must be >= 0, got {self.gcmc_trials!r}")
-        if self.gcmc_adams_b is not None:
-            self.gcmc_adams_b = float(self.gcmc_adams_b)
-            if not np.isfinite(self.gcmc_adams_b):
-                raise ValueError(f"gcmc_adams_b must be finite, got {self.gcmc_adams_b!r}")
+        (
+            self.gcmc_stages,
+            self.gcmc_radius_A,
+            self.gcmc_ghost_waters,
+            self.gcmc_interval,
+            self.gcmc_trials,
+            self.gcmc_adams_b,
+        ) = validate_gcmc_options(
+            gcmc=self.gcmc,
+            gcmc_stages=self.gcmc_stages,
+            gcmc_radius_A=self.gcmc_radius_A,
+            gcmc_ghost_waters=self.gcmc_ghost_waters,
+            gcmc_interval=self.gcmc_interval,
+            gcmc_trials=self.gcmc_trials,
+            gcmc_adams_b=self.gcmc_adams_b,
+        )
         if self.gcmc_center is not None:
             if len(self.gcmc_center) != 3:
                 raise ValueError(f"gcmc_center must have 3 coordinates, got {self.gcmc_center!r}")
@@ -1207,67 +1257,80 @@ class QABFESetup:
 
         bins = self._q_binaries()
         if not self.cfg.dry_run:
-            qprep_exe = Path(bins["QPREP"])
-            if not qprep_exe.exists():
-                raise FileNotFoundError(f"qprep binary not found: {qprep_exe}")
-            if int(pad_gcmc_ghost_waters) > 0:
-                pass1_lines = [
-                    f"rl {self.ff_lib}",
-                    *([f"rl cwt.lib"] if cwt_info is not None else []),
-                    f"rl {self.cfg.ligand_lib.name}",
-                    "rprm abfe_merged.prm",
-                    "rp system_abfe.pdb",
-                    "set solvent_pack 2.3",
-                    f"set solute_density {solute_density:.5f}",
-                    f"boundary 1 {center[0]:.3f} {center[1]:.3f} {center[2]:.3f} {self.cfg.sphere_radius:.1f}",
-                    f"solvate {center[0]:.3f} {center[1]:.3f} {center[2]:.3f} {self.cfg.sphere_radius:.1f} {solvate_cmd}",
-                ]
-                if cysbonds:
-                    pass1_lines.append(cysbonds.rstrip())
-                pass1_lines.extend(["maketop ABFE_p", "wp _solvated_base.pdb y", "q"])
-                (inputdir / "_qprep_pass1.inp").write_text("\n".join(pass1_lines) + "\n")
-                with (inputdir / "_qprep_pass1.inp").open() as fin, (inputdir / "_qprep_pass1.out").open("w") as fout:
-                    proc1 = subprocess.run(
-                        [str(qprep_exe)], stdin=fin, stdout=fout, stderr=subprocess.STDOUT, cwd=str(inputdir)
-                    )
-                if proc1.returncode != 0 or not (inputdir / "_solvated_base.pdb").exists():
-                    raise RuntimeError(
-                        f"qprep pass 1 failed while building GCMC reservoir in {inputdir} (rc={proc1.returncode})"
-                    )
-                pad_ghost_waters_pdb(
-                    inputdir / "_solvated_base.pdb",
-                    inputdir / "system_abfe.pdb",
-                    n_ghost=int(pad_gcmc_ghost_waters),
-                    center=center,
-                    sphere_radius=self.cfg.sphere_radius,
-                )
-                pass2_lines = [
-                    f"rl {self.ff_lib}",
-                    *([f"rl cwt.lib"] if cwt_info is not None else []),
-                    f"rl {self.cfg.ligand_lib.name}",
-                    "rprm abfe_merged.prm",
-                    "rp system_abfe.pdb",
-                    f"boundary 1 {center[0]:.3f} {center[1]:.3f} {center[2]:.3f} {self.cfg.sphere_radius:.1f}",
-                ]
-                if cysbonds:
-                    pass2_lines.append(cysbonds.rstrip())
-                pass2_lines.extend(
-                    [
-                        "maketop ABFE_p",
-                        "writetop dualtop.top",
-                        "wp top_p.pdb y",
-                        "rt dualtop.top",
-                        "mask none",
-                        "mask not excluded",
-                        "wp complexnotexcluded.pdb y",
-                        "q",
+            prev_inp_dir = prev_stage_dir / "inputfiles" if prev_stage_dir is not None else None
+            if (
+                prev_inp_dir is not None
+                and (prev_inp_dir / "dualtop.top").is_file()
+                and (prev_inp_dir / "top_p.pdb").is_file()
+            ):
+                for fname in ("dualtop.top", "top_p.pdb", "complexnotexcluded.pdb", "qprep.out"):
+                    src_f = prev_inp_dir / fname
+                    if src_f.is_file():
+                        shutil.copy2(src_f, inputdir / fname)
+                if (prev_inp_dir / "system_abfe.pdb").is_file() and int(pad_gcmc_ghost_waters) > 0:
+                    shutil.copy2(prev_inp_dir / "system_abfe.pdb", inputdir / "system_abfe.pdb")
+            else:
+                qprep_exe = Path(bins["QPREP"])
+                if not qprep_exe.exists():
+                    raise FileNotFoundError(f"qprep binary not found: {qprep_exe}")
+                if int(pad_gcmc_ghost_waters) > 0:
+                    pass1_lines = [
+                        f"rl {self.ff_lib}",
+                        *([f"rl cwt.lib"] if cwt_info is not None else []),
+                        f"rl {self.cfg.ligand_lib.name}",
+                        "rprm abfe_merged.prm",
+                        "rp system_abfe.pdb",
+                        "set solvent_pack 2.3",
+                        f"set solute_density {solute_density:.5f}",
+                        f"boundary 1 {center[0]:.3f} {center[1]:.3f} {center[2]:.3f} {self.cfg.sphere_radius:.1f}",
+                        f"solvate {center[0]:.3f} {center[1]:.3f} {center[2]:.3f} {self.cfg.sphere_radius:.1f} {solvate_cmd}",
                     ]
-                )
-                (inputdir / "qprep.inp").write_text("\n".join(pass2_lines) + "\n")
-            with (inputdir / "qprep.inp").open() as fin, (inputdir / "qprep.out").open("w") as fout:
-                proc = subprocess.run([str(qprep_exe)], stdin=fin, stdout=fout, stderr=subprocess.STDOUT, cwd=str(inputdir))
-            if proc.returncode != 0:
-                raise RuntimeError(f"qprep failed in {inputdir} (rc={proc.returncode}); check qprep.out")
+                    if cysbonds:
+                        pass1_lines.append(cysbonds.rstrip())
+                    pass1_lines.extend(["maketop ABFE_p", "wp _solvated_base.pdb y", "q"])
+                    (inputdir / "_qprep_pass1.inp").write_text("\n".join(pass1_lines) + "\n")
+                    with (inputdir / "_qprep_pass1.inp").open() as fin, (inputdir / "_qprep_pass1.out").open("w") as fout:
+                        proc1 = subprocess.run(
+                            [str(qprep_exe)], stdin=fin, stdout=fout, stderr=subprocess.STDOUT, cwd=str(inputdir)
+                        )
+                    if proc1.returncode != 0 or not (inputdir / "_solvated_base.pdb").exists():
+                        raise RuntimeError(
+                            f"qprep pass 1 failed while building GCMC reservoir in {inputdir} (rc={proc1.returncode})"
+                        )
+                    pad_ghost_waters_pdb(
+                        inputdir / "_solvated_base.pdb",
+                        inputdir / "system_abfe.pdb",
+                        n_ghost=int(pad_gcmc_ghost_waters),
+                        center=center,
+                        sphere_radius=self.cfg.sphere_radius,
+                    )
+                    pass2_lines = [
+                        f"rl {self.ff_lib}",
+                        *([f"rl cwt.lib"] if cwt_info is not None else []),
+                        f"rl {self.cfg.ligand_lib.name}",
+                        "rprm abfe_merged.prm",
+                        "rp system_abfe.pdb",
+                        f"boundary 1 {center[0]:.3f} {center[1]:.3f} {center[2]:.3f} {self.cfg.sphere_radius:.1f}",
+                    ]
+                    if cysbonds:
+                        pass2_lines.append(cysbonds.rstrip())
+                    pass2_lines.extend(
+                        [
+                            "maketop ABFE_p",
+                            "writetop dualtop.top",
+                            "wp top_p.pdb y",
+                            "rt dualtop.top",
+                            "mask none",
+                            "mask not excluded",
+                            "wp complexnotexcluded.pdb y",
+                            "q",
+                        ]
+                    )
+                    (inputdir / "qprep.inp").write_text("\n".join(pass2_lines) + "\n")
+                with (inputdir / "qprep.inp").open() as fin, (inputdir / "qprep.out").open("w") as fout:
+                    proc = subprocess.run([str(qprep_exe)], stdin=fin, stdout=fout, stderr=subprocess.STDOUT, cwd=str(inputdir))
+                if proc.returncode != 0:
+                    raise RuntimeError(f"qprep failed in {inputdir} (rc={proc.returncode}); check qprep.out")
             # Refresh serials from top_p.pdb if present
             top_p = inputdir / "top_p.pdb"
             if top_p.exists():
@@ -1538,6 +1601,7 @@ class QABFESetup:
             "lambdas": list(effective_lambdas),
             "md_files": md_files,
             "final_re": f"{md_files[-1]}.re" if md_files else "eq5.re",
+            "prev_stage_dir": str(prev_stage_dir) if prev_stage_dir is not None else None,
         }
         if is_hrex:
             stage_res["hrex"] = True

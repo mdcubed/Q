@@ -35,8 +35,13 @@ from QligFEP.forcefields.registry import default_forcefield, get_forcefield, lis
 from QligFEP.settings.settings import CLUSTER_DICT
 
 from ..cache import ProjectCache
+from ..components.convergence_plots import (
+    build_eq_windowed_convergence_figure,
+    build_neq_switching_work_figure,
+)
 from ..components.mol_viewer import build_mol_viewer_spec
 from ..tabs.cluster_tab import get_all_profiles
+from .option_schema import build_cli_tokens_from_schema, validate_schema_options
 
 LOW_OVERLAP_THRESHOLD = 0.03
 COLLINEAR_MIN_ANGLE_DEG = 20.0
@@ -625,6 +630,27 @@ def build_qabfe_config(
 
     raw_radius = params.get("sphere_radius")
     phys = _resolve_optional_physics_params(params)
+    schema_errors, _schema_warnings = validate_schema_options(
+        "qabfe",
+        {
+            "out_dir": str(out_dir),
+            "mode": mode,
+            "protocol": protocol,
+            "force_field": str(params.get("forcefield") or QABFE_FORCE_FIELD),
+            "charge_mode": str(params.get("charge_mode") or "auto"),
+            "softcore_method": str(params.get("softcore_method") or "beutler"),
+            "timestep": timestep,
+            "hmr_mass": hmr_mass,
+            "hmr_qatoms": hmr_qatoms,
+            "fast_nonbond": fast_nonbond,
+            "nb_precision": nb_precision,
+            "thermostat": thermostat,
+            "tau_t": tau_t,
+            "gcmc": phys["gcmc"],
+        },
+    )
+    if schema_errors:
+        raise ValueError(schema_errors[0])
 
     common: Dict[str, Any] = {
         "ligand_sdf": lig_sdf,
@@ -1310,6 +1336,180 @@ def _inspect_raw_energy_tables(root: Path) -> Tuple[int, int, int]:
     return total_bytes, len(rep_dirs_with_raw), len(rep_dirs_with_fb)
 
 
+def _parse_ns_per_day_from_dir(stage_dir: Path) -> Optional[float]:
+    import re as _re
+
+    pattern = _re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*ns\s*/\s*day", _re.IGNORECASE)
+    for log_name in ("qdyn.log", "md.log"):
+        for cand in sorted(stage_dir.glob(f"**/{log_name}"))[:6]:
+            try:
+                text = cand.read_text(encoding="utf-8", errors="ignore")[-8192:]
+            except OSError:
+                continue
+            matches = pattern.findall(text)
+            if matches:
+                try:
+                    return float(matches[-1])
+                except ValueError:
+                    pass
+    return None
+
+
+def _load_qabfe_sampling_diagnostics(root: Path, stages_dict: Mapping[str, Any]) -> Dict[str, Any]:
+    """Collect HREX (acceptance & round trips) and GCMC water occupancy diagnostics."""
+    hrex_rows: List[Dict[str, Any]] = []
+    gcmc_windows: List[Dict[str, Any]] = []
+    ins_trials = 0
+    ins_accepts = 0
+    del_trials = 0
+    del_accepts = 0
+    active_means: List[float] = []
+
+    for hpath in sorted(root.glob("**/hrex_summary.json")):
+        payload = _safe_read_json(hpath)
+        if not isinstance(payload, Mapping):
+            continue
+        rel = hpath.parent.relative_to(root).as_posix()
+        pairs = payload.get("pair_acceptance") or payload.get("acceptance_rates") or []
+        mean_acc = payload.get("mean_acceptance")
+        if mean_acc is None and isinstance(pairs, list) and pairs:
+            mean_acc = float(sum(float(x) for x in pairs) / len(pairs))
+        hrex_rows.append(
+            {
+                "label": rel,
+                "stage": rel.split("/")[0] if "/" in rel else rel,
+                "mean_acceptance": float(mean_acc) if mean_acc is not None else None,
+                "round_trips": int(payload.get("round_trips") or payload.get("total_round_trips") or 0),
+                "path": str(hpath),
+            }
+        )
+        gblk = payload.get("gcmc_diagnostics")
+        if isinstance(gblk, Mapping):
+            ins_trials += int(gblk.get("insertion_trials") or 0)
+            ins_accepts += int(gblk.get("insertion_accepts") or 0)
+            del_trials += int(gblk.get("deletion_trials") or 0)
+            del_accepts += int(gblk.get("deletion_accepts") or 0)
+            if gblk.get("mean_active_waters") is not None:
+                active_means.append(float(gblk["mean_active_waters"]))
+            for win in gblk.get("windows") or []:
+                if isinstance(win, Mapping):
+                    gcmc_windows.append(dict(win))
+
+    for sname, sdata in (stages_dict or {}).items():
+        if not isinstance(sdata, Mapping):
+            continue
+        gblk = sdata.get("gcmc_diagnostics")
+        if isinstance(gblk, Mapping) and not gcmc_windows:
+            ins_trials += int(gblk.get("insertion_trials") or 0)
+            ins_accepts += int(gblk.get("insertion_accepts") or 0)
+            del_trials += int(gblk.get("deletion_trials") or 0)
+            del_accepts += int(gblk.get("deletion_accepts") or 0)
+            if gblk.get("mean_active_waters") is not None:
+                active_means.append(float(gblk["mean_active_waters"]))
+            for win in gblk.get("windows") or []:
+                if isinstance(win, Mapping):
+                    wcopy = dict(win)
+                    wcopy.setdefault("stage", str(sname))
+                    gcmc_windows.append(wcopy)
+
+    acc_vals = [r["mean_acceptance"] for r in hrex_rows if r.get("mean_acceptance") is not None]
+    rt_vals = [r["round_trips"] for r in hrex_rows if r.get("round_trips") is not None]
+    gcmc_summary: Dict[str, Any] = {
+        "insertion_trials": ins_trials,
+        "insertion_accepts": ins_accepts,
+        "insertion_acceptance_rate": (float(ins_accepts) / float(ins_trials)) if ins_trials > 0 else None,
+        "deletion_trials": del_trials,
+        "deletion_accepts": del_accepts,
+        "deletion_acceptance_rate": (float(del_accepts) / float(del_trials)) if del_trials > 0 else None,
+        "mean_active_waters": (float(sum(active_means) / len(active_means)) if active_means else None),
+    }
+    return {
+        "hrex_stages": hrex_rows,
+        "hrex_mean_acceptance": (float(sum(acc_vals) / len(acc_vals)) if acc_vals else None),
+        "hrex_min_round_trips": (int(min(rt_vals)) if rt_vals else None),
+        "gcmc": gcmc_summary,
+        "gcmc_windows": gcmc_windows,
+    }
+
+
+def _load_qabfe_buried_water(root: Path) -> Dict[str, Any]:
+    """Load all ``buried_water_diagnostics.json`` reports for a Q-ABFE project."""
+    entries: List[Dict[str, Any]] = []
+    for bw_path in sorted(root.glob("**/buried_water_diagnostics.json")):
+        payload = _safe_read_json(bw_path)
+        if not isinstance(payload, Mapping) or ("lambda_0" not in payload or "lambda_1" not in payload):
+            continue
+        item = dict(payload)
+        if not item.get("stage"):
+            rel = bw_path.parent.relative_to(root).as_posix()
+            item["stage"] = rel if rel != "." else root.name
+        item["json_path"] = str(bw_path)
+        entries.append(item)
+    return {
+        "entries": entries,
+        "cavitation_warning": any(bool(e.get("cavitation_warning")) for e in entries),
+    }
+
+
+def _summarize_qabfe_run_status(
+    root: Path,
+    mode: str,
+    protocol: str,
+    stages_dict: Mapping[str, Any],
+    legs_dict: Mapping[str, Any],
+) -> List[Dict[str, Any]]:
+    """Summarize per-stage or per-leg replicate status, throughput (ns/day), and failure notes."""
+    rows: List[Dict[str, Any]] = []
+    if protocol == "neq":
+        expected = ["water"] if mode == "hydration" else ["water", "complex"]
+        for leg in expected:
+            ldata = legs_dict.get(leg, {}) if isinstance(legs_dict, Mapping) else {}
+            reps = list(ldata.get("replicates") or [])
+            ok = sum(1 for r in reps if str(r.get("status") or "complete").lower() in ("complete", "ok", "success"))
+            tot = len(reps)
+            sdir = root / leg
+            ns_day = _parse_ns_per_day_from_dir(sdir) if sdir.is_dir() else None
+            st = "Complete" if (tot > 0 and ok == tot) else ("Partial" if ok > 0 else ("Set up" if sdir.is_dir() else "Missing"))
+            rows.append(
+                {
+                    "stage": leg,
+                    "reps": f"{ok}/{tot}",
+                    "status": st,
+                    "ns_per_day": ns_day,
+                    "failures": ", ".join(str(r.get("error") or "") for r in reps if r.get("error")) or "—",
+                }
+            )
+        return rows
+
+    expected_stages = list(_QABFE_HYD_STAGE_KEYS if mode == "hydration" else _QABFE_EQ_STAGE_KEYS)
+    for leg_dir, stage_sub in expected_stages:
+        skey = f"{leg_dir}/{stage_sub}"
+        sdata = stages_dict.get(skey, {}) if isinstance(stages_dict, Mapping) else {}
+        reps = list(sdata.get("replicates") or [])
+        ok = sum(1 for r in reps if r.get("dg_kcal") is not None)
+        tot = len(reps)
+        sdir = root / leg_dir / stage_sub
+        ns_day = _parse_ns_per_day_from_dir(sdir) if sdir.is_dir() else None
+        if tot > 0 and ok == tot:
+            st = "Complete"
+        elif ok > 0:
+            st = "Partial"
+        elif sdir.is_dir():
+            st = "Set up"
+        else:
+            st = "Missing"
+        rows.append(
+            {
+                "stage": skey,
+                "reps": f"{ok}/{tot}",
+                "status": st,
+                "ns_per_day": ns_day,
+                "failures": ", ".join(str(f) for f in (sdata.get("qc_flags") or [])) or "—",
+            }
+        )
+    return rows
+
+
 def load_qabfe_run(
     project_dir: Union[Path, str],
     *,
@@ -1340,11 +1540,14 @@ def load_qabfe_run(
             "warnings": [f"Directory does not exist: {root}"],
             "boresch_logs": {"n_files": 0, "n_loaded": 0, "collinear_risk": False, "logs": []},
             "neq_work_traces": {},
+            "sampling": {},
+            "buried_water": {"entries": [], "cavitation_warning": False},
+            "run_status": [],
         }
 
     _emit_progress(progress_cb, 1, 4, f"Scanning Q-ABFE directory ({root.name})")
     sources = _collect_cache_sources(root)
-    cache_key = f"qabfe_run_v3_{int(recompute)}_{temperature}_{skip}_{stride}_{float(auto_compute_max_mb):g}"
+    cache_key = f"qabfe_run_v4_{int(recompute)}_{temperature}_{skip}_{stride}_{float(auto_compute_max_mb):g}"
     if cache and not recompute and sources:
         pcache = ProjectCache(root)
         cached = pcache.get(cache_key, sources)
@@ -1608,6 +1811,9 @@ def load_qabfe_run(
         "boresch_params": boresch_params,
         "boresch_logs": boresch_logs,
         "neq_work_traces": neq_work_traces,
+        "sampling": _load_qabfe_sampling_diagnostics(root, stages_dict),
+        "buried_water": _load_qabfe_buried_water(root),
+        "run_status": _summarize_qabfe_run_status(root, mode, protocol, stages_dict, legs_dict),
         "recommendations": list(results.get("recommendations", [])),
         "formatted_summary": results.get("formatted_summary", ""),
         "discovered": discovered,
@@ -2315,8 +2521,6 @@ def build_stage_convergence_figure(
     show_title: bool = True,
 ) -> go.Figure:
     """Build Figure 3: Eq cumulative ``ΔG(λ)`` convergence OR NEQ switching work distributions."""
-    go, _, make_subplots = _import_plotly()
-    tok = _theme_tokens(theme)
     protocol = str(run_data.get("protocol", "eq"))
 
     if protocol == "neq":
@@ -2324,197 +2528,38 @@ def build_stage_convergence_figure(
         chosen_leg = leg if leg in legs else (next(iter(legs), leg))
         leg_res = legs.get(chosen_leg, {})
         work_traces = (run_data.get("neq_work_traces", {}) or {}).get(chosen_leg, {})
-        w_fwd = np.asarray(work_traces.get("w_fwd", []), dtype=float)
-        w_rev = np.asarray(work_traces.get("w_rev", []), dtype=float)
-
-        fig = go.Figure()
-        if w_fwd.size == 0 or w_rev.size == 0:
-            fig.add_annotation(
-                text=f"No NEQ switching work distributions available for leg '{chosen_leg}'",
-                xref="paper",
-                yref="paper",
-                x=0.5,
-                y=0.5,
-                showarrow=False,
-                font={"size": 13, "color": tok["muted_color"]},
-            )
-            return _apply_md3_layout(
-                fig,
-                title=f"NEQ Switching Work Distributions \u2014 {chosen_leg}" if show_title else "",
-                theme=theme,
-                height=410,
-            )
-
-        w_neg_rev = -w_rev
-        fig.add_trace(
-            go.Histogram(
-                x=w_fwd,
-                name="P_f(W) Forward",
-                histnorm="probability density",
-                opacity=0.45,
-                marker_color=GRADE_COLORS["good"],
-            )
-        )
-        fig.add_trace(
-            go.Histogram(
-                x=w_neg_rev,
-                name="P_r(\u2212W) Reverse",
-                histnorm="probability density",
-                opacity=0.45,
-                marker_color=GRADE_COLORS["fair"],
-            )
-        )
-        lo = float(min(w_fwd.min(), w_neg_rev.min()))
-        hi = float(max(w_fwd.max(), w_neg_rev.max()))
-        if hi > lo:
-            grid = np.linspace(lo - 0.1 * (hi - lo), hi + 0.1 * (hi - lo), 160)
-            if w_fwd.size >= 3 and np.std(w_fwd) > 1e-8:
-                fig.add_trace(
-                    go.Scatter(
-                        x=grid,
-                        y=gaussian_kde(w_fwd)(grid),
-                        mode="lines",
-                        name="KDE Forward",
-                        line={"color": GRADE_COLORS["good"], "width": 2.5},
-                    )
-                )
-            if w_neg_rev.size >= 3 and np.std(w_neg_rev) > 1e-8:
-                fig.add_trace(
-                    go.Scatter(
-                        x=grid,
-                        y=gaussian_kde(w_neg_rev)(grid),
-                        mode="lines",
-                        name="KDE Reverse",
-                        line={"color": GRADE_COLORS["fair"], "width": 2.5, "dash": "dash"},
-                    )
-                )
-
-        dg_bar = leg_res.get("dg_kcal")
-        if dg_bar is not None and np.isfinite(float(dg_bar)):
-            dg_x = float(dg_bar)
-            fig.add_shape(
-                type="line",
-                xref="x",
-                yref="paper",
-                x0=dg_x,
-                x1=dg_x,
-                y0=0.0,
-                y1=1.0,
-                line={"color": tok["heading_color"], "width": 2, "dash": "dot"},
-            )
-            fig.add_annotation(
-                x=dg_x,
-                y=0.98,
-                xref="x",
-                yref="paper",
-                text=f"\u0394G_BAR = {_fmt_minus_kcal(dg_x)}",
-                showarrow=False,
-                xanchor="left",
-                yanchor="top",
-                font={"size": 11, "color": tok["heading_color"]},
-            )
         ov = leg_res.get("pooled", {}).get("overlap", {})
         ov_txt = f"O={ov.get('overlap_O', 0.0):.3f}, A={ov.get('hahn_then_A', 0.0):.3f}" if ov else chosen_leg
-        fig.update_layout(barmode="overlay")
-        return _apply_md3_layout(
-            fig,
-            title=f"NEQ Switching Work Curves \u2014 {chosen_leg} ({ov_txt})" if show_title else "",
+        return build_neq_switching_work_figure(
+            work_traces.get("w_fwd", []),
+            work_traces.get("w_rev", []),
+            label=chosen_leg,
+            dg_bar=leg_res.get("dg_kcal"),
+            overlap_text=ov_txt,
+            empty_text=f"No NEQ switching work distributions available for leg '{chosen_leg}'",
+            shade_overlap=False,
             theme=theme,
-            xaxis_title="Work W / \u2212W (kcal/mol)",
-            yaxis_title="Probability Density",
-            height=410,
+            show_title=show_title,
         )
 
-    # Eq convergence ΔG(λ)
     stages = run_data.get("stages", {}) or {}
     chosen_key = stage_key if stage_key in stages else (next(iter(stages), stage_key or "stage"))
     st = stages.get(chosen_key, {}) if isinstance(stages, Mapping) else {}
     reps = st.get("replicates", []) if isinstance(st, Mapping) else []
-
-    fig = make_subplots(
-        rows=2,
-        cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.16,
-        row_heights=[0.62, 0.38],
-        subplot_titles=(f"Cumulative \u0394G(\u03bb) \u2014 {chosen_key}", "Adjacent Window \u03b4\u0394G(\u03bb_i \u2192 \u03bb_{i+1})"),
-    )
-
-    f_k_reps = [rep.get("f_k_kcal") for rep in reps if isinstance(rep.get("f_k_kcal"), list) and rep.get("windows")]
-    if not f_k_reps:
-        fig.add_annotation(
-            text=f"No cumulative \u0394G(\u03bb) profile available for {chosen_key}",
-            xref="paper",
-            yref="paper",
-            x=0.5,
-            y=0.5,
-            showarrow=False,
-            font={"size": 13, "color": tok["muted_color"]},
-        )
-        return _apply_md3_layout(fig, title=f"Stage Convergence \u2014 {chosen_key}", theme=theme, height=440)
-
-    windows = np.asarray(reps[0]["windows"], dtype=float)
-    f_arr = np.asarray([rep["f_k_kcal"] for rep in reps if len(rep.get("f_k_kcal", [])) == windows.size], dtype=float)
-    for idx, rep_fk in enumerate(f_arr, start=1):
-        fig.add_trace(
-            go.Scatter(
-                x=windows,
-                y=rep_fk,
-                mode="lines+markers",
-                name="Replicates" if idx == 1 else f"Rep {idx}",
-                legendgroup="replicates",
-                showlegend=(idx == 1),
-                opacity=0.45,
-                line={"width": 1.2},
-                marker={"size": 4},
-            ),
-            row=1,
-            col=1,
-        )
-
-    mean_fk = np.mean(f_arr, axis=0)
-    sem_fk = (
-        np.std(f_arr, axis=0, ddof=1) / np.sqrt(f_arr.shape[0])
-        if f_arr.shape[0] > 1
-        else np.asarray(reps[0].get("df_k_kcal", np.zeros_like(mean_fk)), dtype=float)
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=windows,
-            y=mean_fk,
-            error_y={"type": "data", "array": sem_fk.tolist(), "visible": True},
-            mode="lines+markers",
-            name="Mean \u0394G(\u03bb) \u00b1 SEM",
-            line={"color": tok["accent_color"], "width": 3},
-            marker={"size": 7, "color": tok["accent_color"]},
-        ),
-        row=1,
-        col=1,
-    )
-
-    if windows.size >= 2:
-        step_dgs = np.diff(mean_fk)
-        mid_lams = 0.5 * (windows[:-1] + windows[1:])
-        fig.add_trace(
-            go.Bar(
-                x=mid_lams,
-                y=step_dgs,
-                name="Mean \u03b4\u0394G",
-                marker_color=GRADE_COLORS["good"],
-                opacity=0.80,
-            ),
-            row=2,
-            col=1,
-        )
-
-    fig.update_yaxes(title_text="\u0394G(\u03bb) (kcal/mol)", row=1, col=1)
-    fig.update_yaxes(title_text="\u03b4\u0394G (kcal/mol)", row=2, col=1)
-    fig.update_xaxes(title_text="\u03bb", row=2, col=1)
-    return _apply_md3_layout(
-        fig,
-        title=f"Stage Convergence \u0394G(\u03bb) \u2014 {chosen_key}" if show_title else "",
+    windows = reps[0]["windows"] if reps and reps[0].get("windows") else []
+    rep_profiles = [
+        rep["f_k_kcal"]
+        for rep in reps
+        if isinstance(rep.get("f_k_kcal"), list) and len(rep.get("f_k_kcal", [])) == len(windows)
+    ]
+    rep_df_k = reps[0].get("df_k_kcal") if reps else None
+    return build_eq_windowed_convergence_figure(
+        windows,
+        rep_profiles,
+        stage_label=chosen_key,
+        rep_df_k=rep_df_k,
         theme=theme,
-        height=490,
+        show_title=show_title,
     )
 
 
@@ -3338,76 +3383,62 @@ def export_qabfe_batch_bundle(
     phys = _resolve_optional_physics_params(params)
     resources = scheduler_resources(cluster)
 
-    cli_tokens = [
-        "qabfe_batch",
-        "--sdf-batch",
-        str(sdf_path),
-        "--out",
-        str(out_dir),
-        "--exp-key",
-        exp_key,
-        "--workers",
-        str(workers),
-        "--ff",
-        forcefield,
-        "--protocol",
-        protocol,
-        "--mode",
-        mode,
-        "--cluster",
-        cluster,
-        "--replicates",
-        str(replicates),
-        "--temperature",
-        f"{temperature:g}",
-        "--sphere-radius",
-        f"{sphere_radius:g}",
-        "--charge-mode",
-        charge_mode,
-        "--timestep",
-        timestep,
-    ]
+    batch_schema_values: Dict[str, Any] = {
+        "batch_sdf": str(sdf_path),
+        "out_dir": str(out_dir),
+        "exp_key": exp_key,
+        "workers": workers,
+        "force_field": forcefield,
+        "protocol": protocol,
+        "mode": mode,
+        "cluster": cluster,
+        "replicates": replicates,
+        "temperature": temperature,
+        "sphere_radius": sphere_radius,
+        "charge_mode": charge_mode,
+        "timestep": timestep,
+        "hmr_mass": hmr_mass,
+        "hmr_qatoms": effective_hmr_qatoms,
+        "dry_run": dry_run,
+    }
     if softcore_method in ("beutler", "gapsys"):
-        cli_tokens += ["--softcore-method", str(softcore_method)]
+        batch_schema_values["softcore_method"] = str(softcore_method)
     if prot_raw:
-        cli_tokens += ["--protein", prot_raw]
+        batch_schema_values["protein_pdb"] = prot_raw
     if water_raw:
-        cli_tokens += ["--water", water_raw]
+        batch_schema_values["water_pdb"] = water_raw
     if batch_center is not None:
-        cli_tokens += [
-            "--sphere-center",
-            f"{batch_center[0]:g},{batch_center[1]:g},{batch_center[2]:g}",
-        ]
+        batch_schema_values["sphere_center"] = batch_center
     if prod_steps_val is not None:
-        cli_tokens += ["--prod-steps", str(prod_steps_val)]
-    if hmr_mass > 0.0:
-        cli_tokens += ["--hmr-mass", f"{hmr_mass:g}"]
-        if effective_hmr_qatoms:
-            cli_tokens.append("--hmr-qatoms")
+        batch_schema_values["prod_steps"] = prod_steps_val
     if thermostat:
-        cli_tokens += ["--thermostat", str(thermostat)]
+        batch_schema_values["thermostat"] = str(thermostat)
     if tau_t not in (None, ""):
-        cli_tokens += ["--tau-t", f"{float(tau_t):g}"]
+        batch_schema_values["tau_t"] = float(tau_t)
     if phys["neutralize_sphere"]:
-        cli_tokens += ["--neutralize-sphere", phys["neutralize_sphere"]]
+        batch_schema_values["neutralize_sphere"] = phys["neutralize_sphere"]
     if phys["membrane_preset"] != "off":
-        cli_tokens += ["--membrane", phys["membrane_preset"]]
+        batch_schema_values["membrane"] = phys["membrane_preset"]
     if phys["coion_env_restraint_k"] > 0.0:
-        cli_tokens += ["--coion-env-restraint-k", f"{phys['coion_env_restraint_k']:g}"]
+        batch_schema_values["coion_env_restraint_k"] = phys["coion_env_restraint_k"]
     if phys["vdw_complex_ns"] is not None:
-        cli_tokens += ["--vdw-complex-ns", f"{phys['vdw_complex_ns']:g}"]
+        batch_schema_values["vdw_complex_ns"] = phys["vdw_complex_ns"]
     if phys["hrex"]:
-        cli_tokens.append("--hrex")
+        batch_schema_values["hrex"] = True
         if phys["hrex_stages"]:
-            cli_tokens += ["--hrex-stages", *phys["hrex_stages"]]
+            batch_schema_values["hrex_stages"] = phys["hrex_stages"]
     if phys["gcmc"]:
-        cli_tokens.append("--gcmc")
+        batch_schema_values["gcmc"] = True
         if phys["gcmc_radius_A"] is not None:
-            cli_tokens += ["--gcmc-radius", f"{phys['gcmc_radius_A']:g}"]
+            batch_schema_values["gcmc_radius"] = phys["gcmc_radius_A"]
         if phys["gcmc_ghost_waters"] is not None:
-            cli_tokens += ["--gcmc-ghost-waters", str(phys["gcmc_ghost_waters"])]
-    if dry_run:
-        cli_tokens.append("--dry-run")
+            batch_schema_values["gcmc_ghost_waters"] = phys["gcmc_ghost_waters"]
+
+    schema_errors, _schema_warnings = validate_schema_options("qabfe_batch", batch_schema_values)
+    if schema_errors:
+        raise ValueError(schema_errors[0])
+
+    cli_tokens = build_cli_tokens_from_schema("qabfe_batch", batch_schema_values)
 
     cli_cmd = " ".join(shlex.quote(tok) for tok in cli_tokens)
 

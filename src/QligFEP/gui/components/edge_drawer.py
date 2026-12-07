@@ -483,96 +483,29 @@ def build_neq_work_kde_figure(
     theme: str = "light",
 ) -> go.Figure:
     """Plot NEQ switching work distributions ``P_f(W)`` vs ``P_r(−W)`` with KDE overlap."""
-    go, _ = _import_plotly()
+    from .convergence_plots import build_neq_switching_work_figure
+
     leg_data = edge_bundle.get(leg, {})
     neq = leg_data.get("neq_works") or {}
-    fwd = np.asarray(neq.get("forward") or [], dtype=float)
-    rev_neg = -np.asarray(neq.get("reverse") or [], dtype=float)
-    tok = get_md3_plot_tokens(theme)
-
-    fig = go.Figure()
-    if fwd.size == 0 and rev_neg.size == 0:
-        fig.add_annotation(
-            x=0.5,
-            y=0.5,
-            xref="paper",
-            yref="paper",
-            text="No NEQ switching work logs (neq_1_*.log / neq_0_*.log) in " + leg,
-            showarrow=False,
-            font={"color": tok["in_plot_text"]},
-        )
-        apply_md3_figure_theme(fig, theme=theme)
-        fig.update_layout(height=340, title="NEQ Switching Work Overlap (" + leg + ")")
-        return fig
-
-    if fwd.size > 0:
-        fig.add_trace(
-            go.Histogram(
-                x=fwd,
-                histnorm="probability density",
-                name="Forward W (1→0)",
-                marker_color=FORWARD_COLOR,
-                opacity=0.45,
-                nbinsx=25,
-            )
-        )
-    if rev_neg.size > 0:
-        fig.add_trace(
-            go.Histogram(
-                x=rev_neg,
-                histnorm="probability density",
-                name="Reverse −W (0→1)",
-                marker_color=REVERSE_COLOR,
-                opacity=0.45,
-                nbinsx=25,
-            )
-        )
-
-    combined = np.concatenate([a for a in (fwd, rev_neg) if a.size > 0])
-    x_grid = np.linspace(float(combined.min()) - 2.0, float(combined.max()) + 2.0, 200)
-    y_kde_f = None
-    y_kde_r = None
-    if fwd.size >= 3 and np.std(fwd) > 1e-8:
-        y_kde_f = gaussian_kde(fwd)(x_grid)
-        fig.add_trace(
-            go.Scatter(
-                x=x_grid, y=y_kde_f, mode="lines", line={"color": FORWARD_COLOR, "width": 2.5}, name="KDE P_f(W)"
-            )
-        )
-    if rev_neg.size >= 3 and np.std(rev_neg) > 1e-8:
-        y_kde_r = gaussian_kde(rev_neg)(x_grid)
-        fig.add_trace(
-            go.Scatter(
-                x=x_grid,
-                y=y_kde_r,
-                mode="lines",
-                line={"color": REVERSE_COLOR, "width": 2.5, "dash": "dash"},
-                name="KDE P_r(−W)",
-            )
-        )
-    if y_kde_f is not None and y_kde_r is not None:
-        overlap = np.minimum(y_kde_f, y_kde_r)
-        fig.add_trace(
-            go.Scatter(
-                x=x_grid,
-                y=overlap,
-                fill="tozeroy",
-                fillcolor=_rgba(OVERLAP_COLOR, 0.22),
-                line={"width": 0},
-                name="Work overlap",
-            )
-        )
-
-    apply_md3_figure_theme(fig, theme=theme)
-    fig.update_layout(
+    fig = build_neq_switching_work_figure(
+        neq.get("forward") or [],
+        neq.get("reverse") or [],
+        label=leg,
+        empty_text="No NEQ switching work logs (neq_1_*.log / neq_0_*.log) in " + leg,
+        fwd_name="Forward W (1→0)",
+        rev_name="Reverse −W (0→1)",
+        fwd_color=FORWARD_COLOR,
+        rev_color=REVERSE_COLOR,
+        shade_overlap=True,
+        nbinsx=25,
+        theme=theme,
         title="{0} ({1}) — NEQ Switching Work Distributions".format(
             edge_bundle.get("edge_id", "Edge"), leg
         ),
-        barmode="overlay",
-        xaxis_title="Work W / −W (kcal/mol)",
-        yaxis_title="Probability density",
         height=350,
-        legend=_legend_outside_right(tok),
+    )
+    fig.update_layout(
+        legend=_legend_outside_right(get_md3_plot_tokens(theme)),
         margin={"l": 64, "r": 24, "t": 56, "b": 56},
     )
     return fig
@@ -881,6 +814,8 @@ QLIG_DRAWER_TABS = [
     {"id": "windows", "label": "Windows"},
     {"id": "replicates", "label": "Replicates"},
     {"id": "structure", "label": "Structure"},
+    {"id": "sampling", "label": "Sampling"},
+    {"id": "run", "label": "Run Status"},
 ]
 
 
@@ -1269,4 +1204,68 @@ def build_qlig_drawer_tab_body(
         )
     if tab == "structure":
         return build_qlig_structure_tab(edge_bundle, nodes_lookup, receptor_path=receptor_path, theme=theme)
+    if tab == "sampling":
+        from .convergence_plots import render_sampling_view
+
+        mods = get_dash_modules()
+        hrex_rows = []
+        gcmc_windows = []
+        for lname in ("1.water", "2.protein"):
+            ldata = edge_bundle.get(lname) or {}
+            if isinstance(ldata.get("hrex_summary"), dict):
+                hs = ldata["hrex_summary"]
+                hrex_rows.append(
+                    {
+                        "label": lname,
+                        "stage": lname,
+                        "mean_acceptance": hs.get("mean_acceptance"),
+                        "round_trips": hs.get("round_trips") or 0,
+                    }
+                )
+            if isinstance(ldata.get("gcmc_diagnostics"), dict):
+                for win in ldata["gcmc_diagnostics"].get("windows") or []:
+                    if isinstance(win, dict):
+                        gcmc_windows.append(dict(win))
+        sampling_payload = {
+            "hrex_stages": hrex_rows,
+            "gcmc_windows": gcmc_windows,
+            "gcmc": (edge_bundle.get(leg) or {}).get("gcmc_diagnostics") or {},
+        }
+        return [
+            render_sampling_view(
+                sampling_payload,
+                theme=theme,
+                graph_id="qlig-drawer-sampling-graph",
+                html=mods["html"],
+                dcc=mods["dcc"],
+            )
+        ]
+    if tab == "run":
+        from .convergence_plots import render_run_status_table
+
+        mods = get_dash_modules()
+        run_rows = []
+        for lname in ("1.water", "2.protein"):
+            ldata = edge_bundle.get(lname) or {}
+            reps = list(ldata.get("replicates") or [])
+            ok = sum(1 for r in reps if str(r.get("status") or "").upper() == "SUCCESS")
+            tot = len(reps)
+            fail_errs = [str(r.get("error") or r.get("status")) for r in reps if str(r.get("status") or "").upper() != "SUCCESS"]
+            st = "Complete" if (tot > 0 and ok == tot) else ("Partial" if ok > 0 else ("Set up" if tot > 0 else "Missing"))
+            run_rows.append(
+                {
+                    "stage": f"{edge_bundle.get('edge_id', 'edge')}/{lname}",
+                    "reps": f"{ok}/{tot}",
+                    "status": st,
+                    "ns_per_day": ldata.get("ns_per_day"),
+                    "failures": ", ".join(fail_errs[:3]) or "—",
+                }
+            )
+        return [
+            render_run_status_table(
+                run_rows,
+                table_id="qlig-drawer-run-status-table",
+                html=mods["html"],
+            )
+        ]
     return build_qlig_convergence_tab(edge_bundle, theme=theme)
