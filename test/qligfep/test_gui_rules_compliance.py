@@ -3,8 +3,9 @@
 import re
 from pathlib import Path
 
-import plotly.graph_objects as go
 import pytest
+
+go = pytest.importorskip("plotly.graph_objects")
 
 from QligFEP.gui.app import create_app
 from QligFEP.gui.components.home_views import (

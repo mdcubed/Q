@@ -3,8 +3,9 @@
 import json
 import re
 
-import plotly.io as pio
 import pytest
+
+pio = pytest.importorskip("plotly.io")
 
 from QligFEP.gui.components.corr_plot import (
     build_correlation_figure,

@@ -42,7 +42,7 @@ jobs:
       - name: Install QligFEP with test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[test]"
+          pip install -e ".[test,gui]"
       - name: Run Q6 confidentiality, GCMC, and invariant tests
         run: |
           pytest -q \
@@ -62,14 +62,14 @@ jobs:
       - name: Install QligFEP with test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[test]"
+          pip install -e ".[test,gui]"
       - name: Verify pytest collection
         run: pytest --collect-only test/
       - name: Run core offline Python tests
         run: |
           pytest -q \
             test/q6/test_confidentiality.py \
-            test/pipeline/test_phase5_hpc_slurm_smoke.py \
+            test/pipeline/test_tutorials_smoke.py \
             test/test_wp06_estimators.py \
             test/test_wp06b_lambda_schedule.py \
             test/test_wp07_csvr_pipeline.py \
