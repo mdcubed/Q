@@ -15,6 +15,7 @@ Implements the Q6 ``[neq_abfe]`` fast-switching ABFE workflow:
 from __future__ import annotations
 
 import json
+import math
 import os
 import stat
 import struct
@@ -524,7 +525,11 @@ def extract_eq_snapshots(
         ValueError: If fewer post-burnin frames than ``n_switches`` are available,
             preventing silent duplication of starting coordinates across switches.
     """
-    import mdtraj as md
+    try:
+        import mdtraj as md  # type: ignore
+    except ImportError:
+        md = None
+        import MDAnalysis as mda  # type: ignore
 
     top_pdb = eq_dir / "inputfiles" / "top_p.pdb"
     if not top_pdb.exists():
@@ -537,8 +542,12 @@ def extract_eq_snapshots(
         dcd_path = rep_dir / "eq_prod.dcd"
         if not dcd_path.exists():
             raise FileNotFoundError(f"Missing equilibrium trajectory: {dcd_path}")
-        traj = md.load_dcd(str(dcd_path), top=str(top_pdb))
-        n_frames = int(traj.n_frames)
+        if md is not None:
+            traj = md.load_dcd(str(dcd_path), top=str(top_pdb))
+            n_frames = int(traj.n_frames)
+        else:
+            u = mda.Universe(str(top_pdb), str(dcd_path))
+            n_frames = int(len(u.trajectory))
         if n_frames < 1:
             raise RuntimeError(f"Trajectory {dcd_path} contains 0 frames")
         start_idx = min(int(n_frames * burnin_frac), max(0, n_frames - 1))
@@ -554,7 +563,12 @@ def extract_eq_snapshots(
         snap_dir = rep_dir / "snapshots"
         snap_dir.mkdir(parents=True, exist_ok=True)
         for sw_idx, frame_idx in enumerate(indices, start=1):
-            coords_A = np.asarray(traj.xyz[int(frame_idx)], dtype=np.float64) * 10.0
+            if md is not None:
+                coords_A = np.asarray(traj.xyz[int(frame_idx)], dtype=np.float64) * 10.0
+            else:
+                u.trajectory[int(frame_idx)]
+                # MDAnalysis coordinates are already in Angstroms.
+                coords_A = np.asarray(u.atoms.positions, dtype=np.float64)
             write_q6_restart(snap_dir / f"snap_{sw_idx}.re", coords_A)
             written += 1
     return written
@@ -619,7 +633,7 @@ class QNEQABFEConfig:
     eq_prod_steps: int = 250000
     interval_output: int = 50
     interval_energy: int = 50
-    interval_trajectory: int = 2500
+    interval_trajectory: int = 2000
     interval_non_bond: int | None = None
 
     # NEQ switching parameters (default: 100 switches x 0.5 ns at 2 fs)
@@ -763,9 +777,15 @@ class QNEQABFEConfig:
             self.work_interval = 10
             self.interval_output = 10
             self.interval_energy = 5
-            self.interval_trajectory = 100
+            self.interval_trajectory = 50
             self.replicates = min(self.replicates, 2)
             self.restr_lambdas = [0.0, 0.5, 1.0]
+        if self.interval_trajectory > 0 and self.eq_prod_steps >= self.n_switches:
+            n_frames = self.eq_prod_steps // self.interval_trajectory
+            avail = n_frames - int(n_frames * 0.2)
+            if avail < self.n_switches:
+                target_frames = math.ceil(self.n_switches / 0.8) + 1
+                self.interval_trajectory = max(1, self.eq_prod_steps // target_frames)
 
 
 class QNEQABFESetup:
