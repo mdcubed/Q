@@ -355,14 +355,20 @@ def disulfide_search(npdb, min_dist=1.8, max_dist_cyx=4.0, max_dist_cys=2.5):
         except ValueError:
             continue
         sg_idx = np.where(np.char.find(npdb[i], "SG") != -1)[0][0]
-        res_info = npdb[i][sg_idx][17:27].strip()
-        atom_number = npdb[i][sg_idx][6:11].strip()
+        sg_line = npdb[i][sg_idx]
+        res_info = sg_line[17:27].strip()
+        resseq = sg_line[22:26].strip()
+        if not resseq:
+            m = re.search(r"(\d+)$", res_info)
+            resseq = m.group(1) if m else res_info.split()[-1]
+        atom_number = sg_line[6:11].strip()
         cys_residues.append(
             {
                 "idx": i,
                 "resname": resname,
                 "coords": (x, y, z),
                 "res_info": res_info,
+                "resseq": resseq,
                 "atom_number": atom_number,
             }
         )
@@ -387,7 +393,7 @@ def disulfide_search(npdb, min_dist=1.8, max_dist_cyx=4.0, max_dist_cys=2.5):
                 )
                 logger.debug(f"Bond between residues `{res_i['res_info']}` and `{res_j['res_info']}`.")
                 cysbonds.append(
-                    (f"{res_i['res_info'].split()[-1]}:SG", f"{res_j['res_info'].split()[-1]}:SG")
+                    (f"{res_i['resseq']}:SG", f"{res_j['resseq']}:SG")
                 )
 
     renamed = bool(residues_to_rename)

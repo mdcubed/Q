@@ -310,6 +310,15 @@ def cleanup_command(suffixes) -> str:
     patterns = " ".join("*" + x for x in suffixes)
     return f'for f in {patterns}; do [ -e "$f" ] && rm -r -- "$f"; done; true\n'
 
+def _parse_cysbond_endpoint(token: str) -> tuple[int, str]:
+    """Parse a ``[chain]resseq:atom`` disulfide endpoint into ``(int(resseq), atom)``."""
+    res_part, at_part = token.split(":", 1)
+    m = re.fullmatch(r"[A-Za-z]?(\d+)", res_part.strip())
+    if m is None:
+        raise ValueError(f"Invalid disulfide residue descriptor: {token!r}")
+    return int(m.group(1)), at_part.strip()
+
+
 class QligFEP:
     """
     Create dual topology FEP files based on two ligands.
@@ -2545,10 +2554,12 @@ class QligFEP:
             new_cysbond_str = ""
             for line in cysbond_str.strip().split("\n"):
                 parts = line.split()
-                resn1, at1 = parts[1].split(":")
-                resn1 = int(resn1)
-                resn2, at2 = parts[2].split(":")
-                resn2 = int(resn2)
+                resn1, at1 = _parse_cysbond_endpoint(parts[1])
+                resn2, at2 = _parse_cysbond_endpoint(parts[2])
+                norm_tail = " ".join(parts[3:])
+                norm_line = f"{parts[0]} {resn1}:{at1} {resn2}:{at2}" + (
+                    f" {norm_tail}" if norm_tail else ""
+                )
 
                 atom1 = pdb_df.query("residue_seq_number == @resn1 & atom_name == @at1")
                 atom2 = pdb_df.query("residue_seq_number == @resn2 & atom_name == @at2")
@@ -2560,13 +2571,13 @@ class QligFEP:
                     dist2 = calculate_distance(atom2_coords, self.cog)
                     logger.debug(f"{resn1}:{at1} and {resn2}:{at2} within {dist1} and {dist2} of the COG.")
                     if dist1 <= int(self.sphereradius) and dist2 <= int(self.sphereradius):
-                        new_cysbond_str += line + "\n"
+                        new_cysbond_str += norm_line + "\n"
                     else:
                         logger.info(
-                            f"Excluding cysbond {line}; one or both atoms are outside the sphere radius."
+                            f"Excluding cysbond {norm_line}; one or both atoms are outside the sphere radius."
                         )
                 else:
-                    logger.warning(f"Atom information not found for bond {line}.")
+                    logger.warning(f"Atom information not found for bond {norm_line}.")
             cysbond_str = new_cysbond_str
 
         params = QprepFEPParameters(
