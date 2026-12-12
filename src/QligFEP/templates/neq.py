@@ -117,6 +117,9 @@ def get_neq_endpoint_config(
         base_params["polarization_window_steps"] = polarization_window_steps
     if float(base_params["stepsize"]) > 2.0:
         base_params["excluded_thermostat"] = "separate" if thermostat == "csvr" else "none"
+    if float(base_params["stepsize"]) >= 4.0:
+        base_params.setdefault("freeze_exterior_excluded", True)
+        base_params.setdefault("excluded_force", 50.0)
     return MDParameters(
         **base_params,
         steps=steps,

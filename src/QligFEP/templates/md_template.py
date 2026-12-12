@@ -71,6 +71,8 @@ class MDParameters:
     # Sphere
     shell_force: float = 10.0  # kcal/mol/A^2; harmonic restraint of boundary-shell solute atoms
     shell_radius: int = 25  # A; inner radius of the restrained shell (rexcl_i)
+    freeze_exterior_excluded: bool | None = None  # freeze strictly exterior excluded atoms
+    excluded_force: float | None = None  # kcal/mol/A^2; harmonic restraint on unfrozen excluded atoms
 
     # Solvent
     radial_force: float = 60.0  # kcal/mol/A^2; radial restraint keeping surface waters in
@@ -159,6 +161,17 @@ class MDParameters:
             raise ValueError(
                 f"polarization_window_steps must be a positive integer, got {self.polarization_window_steps!r}"
             )
+        if self.excluded_force is not None:
+            if isinstance(self.excluded_force, bool):
+                raise ValueError(
+                    f"excluded_force must be finite and >= 0.0, got {self.excluded_force!r}"
+                )
+            eff_fk = float(self.excluded_force)
+            if not math.isfinite(eff_fk) or eff_fk < 0.0:
+                raise ValueError(
+                    f"excluded_force must be finite and >= 0.0, got {self.excluded_force!r}"
+                )
+            self.excluded_force = eff_fk
         self.lincs_tol, self.verlet_skin = validate_lincs_and_verlet(
             lincs_order=self.lincs_order,
             lincs_iter=self.lincs_iter,
@@ -409,6 +422,16 @@ def render_md_input(
         if params.polarization_window_steps is not None
         else ""
     )
+    freeze_exterior_excluded_setting = (
+        f"freeze_exterior_excluded  {onoff(params.freeze_exterior_excluded)}\n"
+        if params.freeze_exterior_excluded is not None
+        else ""
+    )
+    excluded_force_setting = (
+        f"excluded_force            {params.excluded_force}\n"
+        if params.excluded_force is not None
+        else ""
+    )
     resolved_gcmc_section = gcmc_section
     if resolved_gcmc_section is None and params.gcmc:
         resolved_gcmc_section = format_gcmc_section(
@@ -457,6 +480,8 @@ lrf                       {params.cutoff_lrf}
 [sphere]
 shell_force               {params.shell_force}
 shell_radius              {params.shell_radius}
+{freeze_exterior_excluded_setting}\
+{excluded_force_setting}\
 
 [solvent]
 radial_force              {params.radial_force}

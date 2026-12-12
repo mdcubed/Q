@@ -34,12 +34,13 @@ contains
     end do
   end function is_redefined_qbond
 
-  subroutine apply_hmr(natom, iqatom, winv, include_qatoms, stepsize_fs)
+  subroutine apply_hmr(natom, iqatom, winv, include_qatoms, stepsize_fs, frozen_excl)
     integer, intent(in)       :: natom
     integer(tiny), intent(in) :: iqatom(:)
     real, intent(inout)       :: winv(:)
     logical, intent(in), optional :: include_qatoms
     real(8), intent(in), optional :: stepsize_fs
+    logical, intent(in), optional :: frozen_excl(:)
 
     logical, allocatable :: h_assigned(:), heavy_capped(:)
     integer, allocatable :: heavy_nh(:), elig_h(:), elig_heavy(:)
@@ -100,6 +101,9 @@ contains
 
       ! Skip solvent waters (atoms beyond nat_solute)
       if (ia > nat_solute .or. ja > nat_solute) cycle
+      if (present(frozen_excl)) then
+        if (frozen_excl(ia) .or. frozen_excl(ja)) cycle
+      end if
 
       involves_q = .false.
       if (nqat > 0) then

@@ -202,7 +202,12 @@ module md
   ! --- Protein boundary
   logical                   :: exclude_bonded
   real(8)                   :: fk_pshell
-  real(8), parameter        :: fk_fix = 200.0
+  real(8), parameter        :: fk_fix_default = 200.0_8
+  real(8)                   :: fk_fix = fk_fix_default
+  logical                   :: fk_fix_explicit = .false.
+  logical                   :: freeze_exterior_excluded = .false.
+  logical, allocatable      :: frozen_excl(:)
+  integer                   :: n_frozen_excl = 0
 
   ! --- Water sphere
   real(8)                   :: Dwmz, awmz, rwat_in
@@ -805,6 +810,8 @@ subroutine md_deallocate
   deallocate (d, stat=alloc_status)
   deallocate (winv, stat=alloc_status)
   call hmr_cleanup()
+  if (allocated(frozen_excl)) deallocate(frozen_excl, stat=alloc_status)
+  n_frozen_excl = 0
   call gcmc_shutdown()
   deallocate (iqatom, stat=alloc_status)
   if (allocated(group_temp_id)) deallocate(group_temp_id, stat=alloc_status)
@@ -1944,6 +1951,9 @@ subroutine fix_shell
     !  E, nat_pro, excl, shell, heavy, fk_fix, fk_pshell, x, xtop, d
 
     do i = 1, nat_pro
+      if (n_frozen_excl > 0 .and. i <= nat_solute) then
+        if (frozen_excl(i)) cycle
+      end if
       if (excl(i) .or. shell(i)) then
         ! decide which fk to use
         if ( excl(i) ) then
@@ -3203,6 +3213,9 @@ subroutine init_shake
     end do
     ! Skip redefined bonds and bonds claimed by another constraint solver.
     if(bnd(b)%cod <= 0) cycle
+    if (n_frozen_excl > 0 .and. ia <= nat_solute .and. ja <= nat_solute) then
+      if (frozen_excl(ia) .and. frozen_excl(ja)) cycle
+    end if
     if((ia <= nat_solute .and. solute_constraint_algorithm == CONSTRAINT_SHAKE .and. &
         ((constrain_hydrogens .and. (.not. heavy(ia) .or. .not. heavy(ja))) .or. constrain_solute)) .or. &
        (ia > nat_solute .and. solvent_constraint_algorithm == CONSTRAINT_SHAKE .and. &
@@ -3253,6 +3266,9 @@ subroutine init_shake
     end do
     ! Skip redefined bonds and bonds claimed by another constraint solver.
     if(bnd(b)%cod <= 0) cycle
+    if (n_frozen_excl > 0 .and. ia <= nat_solute .and. ja <= nat_solute) then
+      if (frozen_excl(ia) .and. frozen_excl(ja)) cycle
+    end if
     if((ia <= nat_solute .and. solute_constraint_algorithm == CONSTRAINT_SHAKE .and. &
         ((constrain_hydrogens .and. (.not. heavy(ia) .or. .not. heavy(ja))) .or. constrain_solute)) .or. &
        (ia > nat_solute .and. solvent_constraint_algorithm == CONSTRAINT_SHAKE .and. &
@@ -3332,10 +3348,10 @@ subroutine init_shake
   else
     nexats_solvent = 0
   end if
-  Ndegf=3*natom-shake_constraints    !changed from Ndegf=3*natom-3-shake_constraints, center of mass position is NOT CONstrained in the simulation, but IS constrained for initial temperatures....
-  Ndegfree=Ndegf-3*nexats+exclshk
+  Ndegf=3*natom-3*n_frozen_excl-shake_constraints    !changed from Ndegf=3*natom-3-shake_constraints, center of mass position is NOT CONstrained in the simulation, but IS constrained for initial temperatures....
+  Ndegfree=(3*natom-shake_constraints)-3*nexats+exclshk
 
-  Ndegf_solvent = Ndegf - 3*nat_solute + solute_shake_constraints
+  Ndegf_solvent = 3*(natom - nat_solute) - shake_solvent_constraints
   Ndegf_solute = Ndegf - Ndegf_solvent
 
   Ndegfree_solvent = 3*(natom - nat_solute) - (shake_constraints - solute_shake_constraints) &
@@ -3477,6 +3493,9 @@ subroutine init_lincs(excluded_constraints, excluded_solvent_constraints)
     if (bnd(b)%cod <= 0) cycle
     ia = bnd(b)%i
     ja = bnd(b)%j
+    if (n_frozen_excl > 0 .and. ia <= nat_solute .and. ja <= nat_solute) then
+      if (frozen_excl(ia) .and. frozen_excl(ja)) cycle
+    end if
     selected = .false.
     if (ia <= nat_solute .and. ja <= nat_solute .and. &
         solute_constraint_algorithm == CONSTRAINT_LINCS) then
@@ -3765,6 +3784,7 @@ subroutine apply_dynamics_constraints(iterations)
   if (nodeid == 0 .and. constraint_count > 0) then
     call apply_constraints(xx, x, iterations, already_applied)
     v(:) = (x(:)-xx(:))/dt
+    call zero_frozen_excl_velocities
   end if
 end subroutine apply_dynamics_constraints
 
@@ -3787,6 +3807,7 @@ subroutine initial_shaking
     write(*,100) 'v', niter
 
     v(:) = (x(:)-xx(:))/dt
+    call zero_frozen_excl_velocities
   end if
 end subroutine initial_shaking
 
@@ -4446,6 +4467,9 @@ logical function initialize()
     ! --- simulation sphere
 
     if( .not. box ) then
+      fk_fix = fk_fix_default
+      fk_fix_explicit = .false.
+      freeze_exterior_excluded = .false.
       if(.not. prm_open_section('sphere')) then
         fk_pshell = fk_pshell_default
         print*,'Radius of inner restrained shell set to 85% of exclusion shell radius.'
@@ -4484,6 +4508,18 @@ logical function initialize()
           write(*,'(a)') &
             'Bonded interactions outside the sphere will be eliminated'
         end if
+        if (prm_get_string_by_key('excluded_force', instring)) then
+          if (.not. prm_get_real8_by_key('excluded_force', fk_fix)) then
+            write(*,'(a)') '>>> ERROR: excluded_force must be finite and >= 0.0.'
+            initialize = .false.
+          else if (.not. ieee_is_finite(fk_fix) .or. fk_fix < 0.0_8) then
+            write(*,'(a)') '>>> ERROR: excluded_force must be finite and >= 0.0.'
+            initialize = .false.
+          else
+            fk_fix_explicit = .true.
+          end if
+        end if
+        yes = prm_get_logical_by_key('freeze_exterior_excluded', freeze_exterior_excluded, .false.)
       end if
 
       ! --- solvent
@@ -5055,6 +5091,9 @@ logical function old_initialize(fu)
     !use default values for new features not in old kind of input.
     RcLRF = 999.
     exclude_bonded = .false.
+    fk_fix = fk_fix_default
+    fk_fix_explicit = .false.
+    freeze_exterior_excluded = .false.
     force_rms = .false.
     constrain_hydrogens = .false.
     itemp_cycle = iout_cycle_default
@@ -5845,6 +5884,12 @@ subroutine maxwell
     kT = boltz*Tmaxw
 
     do i=1,natom
+      if (n_frozen_excl > 0 .and. i <= nat_solute) then
+        if (frozen_excl(i)) then
+          v(3*i-2:3*i) = 0.0_8
+          cycle
+        end if
+      end if
       if (hmr_active) then
         sd = sqrt (kT/hmr_atom_mass(i))
       else
@@ -5887,6 +5932,9 @@ subroutine temperature(Temp,Tscale_solute,Tscale_solvent,Ekinmax)
 
     !get kinetic energies for solute atoms
     do i=1,nat_solute
+      if (n_frozen_excl > 0) then
+        if (frozen_excl(i)) cycle
+      end if
       i3=i*3-3
       if (hmr_active) then
         Ekin = 0.5*hmr_atom_mass(i)*(v(i3+1)**2+v(i3+2)**2+v(i3+3)**2)
@@ -6407,6 +6455,9 @@ subroutine fire_constrain_hydrogens
     if (bnd(b)%cod .le. 0) cycle
     ia = bnd(b)%i
     ja = bnd(b)%j
+    if (n_frozen_excl > 0 .and. ia <= nat_solute .and. ja <= nat_solute) then
+      if (frozen_excl(ia) .and. frozen_excl(ja)) cycle
+    end if
     ! Leave the alchemical region alone: q-atom bond lengths are lambda-dependent
     ! and owned by the FEP machinery, and ligand hydrogens have a real LJ core.
     if (iqatom(ia) .ne. 0 .or. iqatom(ja) .ne. 0) cycle
@@ -6435,6 +6486,9 @@ subroutine fire_constrain_hydrogens
     if (bnd(b)%cod .le. 0) cycle
     ia = bnd(b)%i
     ja = bnd(b)%j
+    if (n_frozen_excl > 0 .and. ia <= nat_solute .and. ja <= nat_solute) then
+      if (frozen_excl(ia) .and. frozen_excl(ja)) cycle
+    end if
     if (iqatom(ia) .ne. 0 .or. iqatom(ja) .ne. 0) cycle
     if (heavy(ia) .and. heavy(ja)) cycle
     shake_mol(k)%nconstraints = shake_mol(k)%nconstraints + 1
@@ -6692,6 +6746,11 @@ subroutine fire_descend
 
     if (nodeid .eq. 0) then
       call fire_project_gradient(niter)
+      if (n_frozen_excl > 0) then
+        do i = 1, nat_solute
+          if (frozen_excl(i)) d(3*i-2:3*i) = 0.0d0
+        end do
+      end if
 
       ! d holds the constraint-projected gradient dE/dx, so the force is F = -d.
       fsq  = 0.0d0
@@ -6769,6 +6828,13 @@ subroutine fire_descend
         ! ligand settle local strain against its own pocket. But freezing them is
         ! offered for callers who want the ligand poses left exactly as prepared
         ! and only the environment relaxed -- the behaviour of the old minimiser.
+        if (n_frozen_excl > 0 .and. i <= nat_solute) then
+          if (frozen_excl(i)) then
+            v(i3+1:i3+3)  = 0.0d0
+            xx(i3+1:i3+3) = x(i3+1:i3+3)
+            cycle
+          end if
+        end if
         if (min_freeze_qatoms .and. iqatom(i) .ne. 0) then
           v(i3+1:i3+3) = 0.0d0
           cycle
@@ -6793,6 +6859,7 @@ subroutine fire_descend
       if (shake_constraints+lincs_constraints+settle_constraints .gt. 0) then
         call apply_constraints(xx, x, niter)
         v(1:nat3) = (x(1:nat3) - xx(1:nat3))/dt_fire
+        call zero_frozen_excl_velocities
       end if
     end if
 
@@ -7887,6 +7954,7 @@ subroutine md_run
   ! calculate maximum temperature
   !**Martin Nervall-> Only master calc. temp for now.
   if (nodeid .eq. 0) then
+    call zero_frozen_excl_velocities
     Ekinmax = 1000.0*Ndegf*boltz*Temp0/2.0/real(natom)
 
     call temperature(Temp,Tscale_solute,Tscale_solvent,Ekinmax)
@@ -8006,6 +8074,9 @@ subroutine md_run
         ! Steepest descent step with displacement cap
         ! Only move solute non-Q atoms; solvent is frozen (SHAKE-constrained)
         do i = 1, nat_solute
+          if (n_frozen_excl > 0) then
+            if (frozen_excl(i)) cycle
+          end if
           if (iqatom(i) .eq. 0) then
             i3 = 3*(i-1)
             dx = -min_alpha * d(i3+1) * winv(i)
@@ -8097,6 +8168,9 @@ subroutine md_run
         ! Steepest descent step with displacement cap
         ! Only move solute non-Q atoms; solvent is frozen (SHAKE-constrained)
         do i = 1, nat_solute
+          if (n_frozen_excl > 0) then
+            if (frozen_excl(i)) cycle
+          end if
           if (iqatom(i) .eq. 0) then
             i3 = 3*(i-1)
             dx = -min_alpha * d(i3+1) * winv(i)
@@ -8389,6 +8463,14 @@ subroutine md_run
         ! and position drift. This avoids 1-step-lagged parametric resonance
         ! and yields exact canonical sampling.
         do i=1,nat_solute
+          if (n_frozen_excl > 0) then
+            if (frozen_excl(i)) then
+              i3 = i*3 - 3
+              v(i3+1:i3+3)  = 0.0_8
+              xx(i3+1:i3+3) = x(i3+1:i3+3)
+              cycle
+            end if
+          end if
           i3=i*3-3
           scale_i = Tscale_solute
           if (split_excl) then
@@ -8431,6 +8513,14 @@ subroutine md_run
       else
         !solute atoms first
         do i=1,nat_solute
+          if (n_frozen_excl > 0) then
+            if (frozen_excl(i)) then
+              i3 = i*3 - 3
+              v(i3+1:i3+3)  = 0.0_8
+              xx(i3+1:i3+3) = x(i3+1:i3+3)
+              cycle
+            end if
+          end if
           i3=i*3-3
           scale_i = Tscale_solute
           if (split_excl) then
@@ -20459,10 +20549,24 @@ subroutine prep_sim
   call build_cross_mol_flags
   call build_exclusion_csr
 
+  call compute_frozen_excl
+  if (.not. use_PBC .and. (n_frozen_excl > 0 .or. fk_fix_explicit)) then
+    write(*,'(a,i0,a,i0,a,f8.2,a)') 'Sphere excluded atoms: ', nexats, &
+      ' total, ', n_frozen_excl, ' strictly-exterior frozen, excluded_force = ', &
+      fk_fix, ' kcal/(mol*A^2)'
+  end if
+  if (stepsize_fs >= 4.0_8 .and. (.not. use_PBC) .and. nexats > 0 .and. &
+      (.not. freeze_exterior_excluded) .and. fk_fix > 100.0_8) then
+    write(*,'(a,f5.2,a,i0,a,f6.1,a)') 'WARNING: stepsize >= 4.0 fs (', stepsize_fs, &
+      ' fs) in sphere boundary with ', nexats, &
+      ' excluded atoms, freeze_exterior_excluded off, and excluded_force = ', &
+      fk_fix, ' > 100 kcal/(mol*A^2); stiff excluded boundary bonds may fail LINCS at >= 4 fs.'
+  end if
+
   !       Prepare an array of inverse masses
   winv(:) = 1./iaclib(iac(:))%mass
   if (hmr_mass > 0.0_8) then
-    call apply_hmr(natom, iqatom, winv, hmr_qatoms, stepsize_fs)
+    call apply_hmr(natom, iqatom, winv, hmr_qatoms, stepsize_fs, frozen_excl)
   end if
 
 
@@ -21254,6 +21358,7 @@ subroutine shrink_topology
 
    !locals
   integer                                         ::      i, removed
+  logical                                         ::      drop_term
 
   if(exclude_bonded) then
     call centered_heading &
@@ -21266,10 +21371,16 @@ subroutine shrink_topology
   i = 1
   removed = 0
   do while(i <= nbonds)
-    !if all atoms excluded
-    if(bnd(i)%cod <= 0) then
+    drop_term = (bnd(i)%cod <= 0)
+    if (.not. drop_term .and. n_frozen_excl > 0) then
+      if (bnd(i)%i <= nat_solute .and. bnd(i)%j <= nat_solute) then
+        if (frozen_excl(bnd(i)%i) .and. frozen_excl(bnd(i)%j)) drop_term = .true.
+      end if
+    end if
+    !if all atoms excluded or strictly-exterior frozen
+    if(drop_term) then
       !bond code either 0 (bond redefined in FEP file)
-      !or -1 (bond removed by shake)
+      !or -1 (bond removed by shake) or all-frozen
       if(i <= nbonds_solute) then
         bnd(i) = bnd(nbonds_solute)
         bnd(nbonds_solute) = bnd(nbonds)
@@ -21285,8 +21396,14 @@ subroutine shrink_topology
 
   i = 1
   do while(i <= nangles)
-    !if all atoms excluded
-    if(ang(i)%cod == 0) then
+    drop_term = (ang(i)%cod == 0)
+    if (.not. drop_term .and. n_frozen_excl > 0) then
+      if (ang(i)%i <= nat_solute .and. ang(i)%j <= nat_solute .and. ang(i)%k <= nat_solute) then
+        if (frozen_excl(ang(i)%i) .and. frozen_excl(ang(i)%j) .and. frozen_excl(ang(i)%k)) drop_term = .true.
+      end if
+    end if
+    !if all atoms frozen/removed
+    if(drop_term) then
       !move last angle to current position
       if(i <= nangles_solute) then
         ang(i) = ang(nangles_solute)
@@ -21304,10 +21421,19 @@ subroutine shrink_topology
   if(exclude_bonded) write(*,10, advance='no') 'torsions', ntors
   i = 1
   do while(i <= ntors)
-    !if all atoms excluded
-    if((exclude_bonded .and. excl(tor(i)%i) .and. excl(tor(i)%j) &
-      .and. excl(tor(i)%k) .and. excl(tor(i)%l)) &
-      .or. tor(i)%cod == 0) then
+    drop_term = (tor(i)%cod == 0)
+    if (.not. drop_term .and. exclude_bonded) then
+      if (excl(tor(i)%i) .and. excl(tor(i)%j) .and. excl(tor(i)%k) .and. excl(tor(i)%l)) drop_term = .true.
+    end if
+    if (.not. drop_term .and. n_frozen_excl > 0) then
+      if (tor(i)%i <= nat_solute .and. tor(i)%j <= nat_solute .and. &
+          tor(i)%k <= nat_solute .and. tor(i)%l <= nat_solute) then
+        if (frozen_excl(tor(i)%i) .and. frozen_excl(tor(i)%j) .and. &
+            frozen_excl(tor(i)%k) .and. frozen_excl(tor(i)%l)) drop_term = .true.
+      end if
+    end if
+    !if all atoms excluded or strictly-exterior frozen
+    if(drop_term) then
       !move last bond to current position
       if(i <= ntors_solute) then
         tor(i) = tor(ntors_solute)
@@ -21326,10 +21452,18 @@ subroutine shrink_topology
   if(exclude_bonded) write(*,10, advance='no') 'impropers', nimps
   i = 1
   do while(i <= nimps)
-    !if all atoms excluded
-    if(exclude_bonded .and. excl(imp(i)%i) .and. excl(imp(i)%j) &
-      .and. excl(imp(i)%k) .and. excl(imp(i)%l) &
-      .or. imp(i)%cod == 0) then
+    drop_term = (imp(i)%cod == 0)
+    if (.not. drop_term .and. exclude_bonded) then
+      if (excl(imp(i)%i) .and. excl(imp(i)%j) .and. excl(imp(i)%k) .and. excl(imp(i)%l)) drop_term = .true.
+    end if
+    if (.not. drop_term .and. n_frozen_excl > 0) then
+      if (imp(i)%i <= nat_solute .and. imp(i)%j <= nat_solute .and. &
+          imp(i)%k <= nat_solute .and. imp(i)%l <= nat_solute) then
+        if (frozen_excl(imp(i)%i) .and. frozen_excl(imp(i)%j) .and. &
+            frozen_excl(imp(i)%k) .and. frozen_excl(imp(i)%l)) drop_term = .true.
+      end if
+    end if
+    if(drop_term) then
       if(i <= nimps_solute) then
         imp(i) = imp(nimps_solute)
         imp(nimps_solute) = imp(nimps)
@@ -21349,6 +21483,196 @@ end subroutine shrink_topology
 !--------------------------------------------------------------------
 
 
+subroutine zero_frozen_excl_velocities
+  integer :: i, i3
+  if (n_frozen_excl <= 0) return
+  do i = 1, nat_solute
+    if (frozen_excl(i)) then
+      i3 = 3*(i-1)
+      v(i3+1:i3+3) = 0.0_8
+    end if
+  end do
+end subroutine zero_frozen_excl_velocities
+
+!--------------------------------------------------------------------
+
+
+subroutine compute_frozen_excl
+  integer :: i, ir, b, ia, ja, ka, la
+  logical :: changed, constrained
+  logical, allocatable :: unfrozen(:)
+
+  if (allocated(frozen_excl)) deallocate(frozen_excl)
+  allocate(frozen_excl(max(1, natom)), stat=alloc_status)
+  call check_alloc('frozen_excl mask')
+  frozen_excl(:) = .false.
+  n_frozen_excl = 0
+
+  if (.not. freeze_exterior_excluded .or. use_PBC .or. nat_solute <= 0) return
+  if (.not. any(excl(1:nat_solute))) return
+
+  allocate(unfrozen(natom), stat=alloc_status)
+  call check_alloc('unfrozen excluded workspace')
+  unfrozen(:) = .false.
+
+  do i = 1, natom
+    if (i > nat_solute .or. (.not. excl(i))) then
+      unfrozen(i) = .true.
+    else if (nqat > 0) then
+      if (iqatom(i) /= 0) unfrozen(i) = .true.
+    end if
+  end do
+
+  do ir = 1, nrstr_seq
+    do i = max(1, int(rstseq(ir)%i)), min(natom, int(rstseq(ir)%j))
+      unfrozen(i) = .true.
+    end do
+  end do
+  do ir = 1, nrstr_pos
+    i = int(rstpos(ir)%i)
+    if (i >= 1 .and. i <= natom) unfrozen(i) = .true.
+  end do
+  do ir = 1, nrstr_dist
+    i = int(rstdis(ir)%i)
+    ja = int(rstdis(ir)%j)
+    if (i >= 1 .and. i <= natom) unfrozen(i) = .true.
+    if (ja >= 1 .and. ja <= natom) unfrozen(ja) = .true.
+  end do
+  do ir = 1, nrstr_angl
+    i = int(rstang(ir)%i)
+    ja = int(rstang(ir)%j)
+    ka = int(rstang(ir)%k)
+    if (i >= 1 .and. i <= natom) unfrozen(i) = .true.
+    if (ja >= 1 .and. ja <= natom) unfrozen(ja) = .true.
+    if (ka >= 1 .and. ka <= natom) unfrozen(ka) = .true.
+  end do
+  do ir = 1, nrstr_wall
+    do i = max(1, int(rstwal(ir)%i)), min(natom, int(rstwal(ir)%j))
+      unfrozen(i) = .true.
+    end do
+  end do
+  do ir = 1, nrstr_boresch
+    ia = rstboresch(ir)%iA; ja = rstboresch(ir)%iB; ka = rstboresch(ir)%iC
+    if (ia >= 1 .and. ia <= natom) unfrozen(ia) = .true.
+    if (ja >= 1 .and. ja <= natom) unfrozen(ja) = .true.
+    if (ka >= 1 .and. ka <= natom) unfrozen(ka) = .true.
+    ia = rstboresch(ir)%ja; ja = rstboresch(ir)%jb; ka = rstboresch(ir)%jc
+    if (ia >= 1 .and. ia <= natom) unfrozen(ia) = .true.
+    if (ja >= 1 .and. ja <= natom) unfrozen(ja) = .true.
+    if (ka >= 1 .and. ka <= natom) unfrozen(ka) = .true.
+  end do
+
+  if (nstates > 0) then
+    if (allocated(qbnd)) then
+      do b = 1, nqbond
+        ia = int(qbnd(b)%i); ja = int(qbnd(b)%j)
+        if (ia >= 1 .and. ia <= natom) unfrozen(ia) = .true.
+        if (ja >= 1 .and. ja <= natom) unfrozen(ja) = .true.
+      end do
+    end if
+    if (allocated(qang)) then
+      do b = 1, nqangle
+        ia = int(qang(b)%i); ja = int(qang(b)%j); ka = int(qang(b)%k)
+        if (ia >= 1 .and. ia <= natom) unfrozen(ia) = .true.
+        if (ja >= 1 .and. ja <= natom) unfrozen(ja) = .true.
+        if (ka >= 1 .and. ka <= natom) unfrozen(ka) = .true.
+      end do
+    end if
+    if (allocated(iqtor)) then
+      do b = 1, nqtor
+        ia = int(iqtor(b)); ja = int(jqtor(b)); ka = int(kqtor(b)); la = int(lqtor(b))
+        if (ia >= 1 .and. ia <= natom) unfrozen(ia) = .true.
+        if (ja >= 1 .and. ja <= natom) unfrozen(ja) = .true.
+        if (ka >= 1 .and. ka <= natom) unfrozen(ka) = .true.
+        if (la >= 1 .and. la <= natom) unfrozen(la) = .true.
+      end do
+    end if
+    if (allocated(iqimp)) then
+      do b = 1, nqimp
+        ia = int(iqimp(b)); ja = int(jqimp(b)); ka = int(kqimp(b)); la = int(lqimp(b))
+        if (ia >= 1 .and. ia <= natom) unfrozen(ia) = .true.
+        if (ja >= 1 .and. ja <= natom) unfrozen(ja) = .true.
+        if (ka >= 1 .and. ka <= natom) unfrozen(ka) = .true.
+        if (la >= 1 .and. la <= natom) unfrozen(la) = .true.
+      end do
+    end if
+    do b = 1, nqshake
+      ia = int(iqshake(b)); ja = int(jqshake(b))
+      if (ia >= 1 .and. ia <= natom) unfrozen(ia) = .true.
+      if (ja >= 1 .and. ja <= natom) unfrozen(ja) = .true.
+    end do
+  end if
+
+  do b = 1, nbonds
+    ia = int(bnd(b)%i); ja = int(bnd(b)%j)
+    if (ia >= 1 .and. ia <= natom .and. ja >= 1 .and. ja <= natom) then
+      if (.not. excl(ia) .or. .not. excl(ja)) then
+        unfrozen(ia) = .true.
+        unfrozen(ja) = .true.
+      end if
+    end if
+  end do
+  do b = 1, nangles
+    ia = int(ang(b)%i); ja = int(ang(b)%j); ka = int(ang(b)%k)
+    if (ia >= 1 .and. ia <= natom .and. ja >= 1 .and. ja <= natom .and. ka >= 1 .and. ka <= natom) then
+      if (.not. excl(ia) .or. .not. excl(ja) .or. .not. excl(ka)) then
+        unfrozen(ia) = .true.
+        unfrozen(ja) = .true.
+        unfrozen(ka) = .true.
+      end if
+    end if
+  end do
+  do b = 1, ntors
+    ia = int(tor(b)%i); ja = int(tor(b)%j); ka = int(tor(b)%k); la = int(tor(b)%l)
+    if (ia >= 1 .and. ia <= natom .and. ja >= 1 .and. ja <= natom .and. &
+        ka >= 1 .and. ka <= natom .and. la >= 1 .and. la <= natom) then
+      if (.not. excl(ia) .or. .not. excl(ja) .or. .not. excl(ka) .or. .not. excl(la)) then
+        unfrozen(ia) = .true.
+        unfrozen(ja) = .true.
+        unfrozen(ka) = .true.
+        unfrozen(la) = .true.
+      end if
+    end if
+  end do
+  do b = 1, nimps
+    ia = int(imp(b)%i); ja = int(imp(b)%j); ka = int(imp(b)%k); la = int(imp(b)%l)
+    if (ia >= 1 .and. ia <= natom .and. ja >= 1 .and. ja <= natom .and. &
+        ka >= 1 .and. ka <= natom .and. la >= 1 .and. la <= natom) then
+      if (.not. excl(ia) .or. .not. excl(ja) .or. .not. excl(ka) .or. .not. excl(la)) then
+        unfrozen(ia) = .true.
+        unfrozen(ja) = .true.
+        unfrozen(ka) = .true.
+        unfrozen(la) = .true.
+      end if
+    end if
+  end do
+
+  changed = .true.
+  do while (changed)
+    changed = .false.
+    do b = 1, nbonds
+      if (bnd(b)%cod <= 0) cycle
+      ia = int(bnd(b)%i); ja = int(bnd(b)%j)
+      if (ia < 1 .or. ia > nat_solute .or. ja < 1 .or. ja > nat_solute) cycle
+      constrained = constrain_solute .or. (constrain_hydrogens .and. (.not. heavy(ia) .or. .not. heavy(ja)))
+      if (constrained .and. (unfrozen(ia) .neqv. unfrozen(ja))) then
+        unfrozen(ia) = .true.
+        unfrozen(ja) = .true.
+        changed = .true.
+      end if
+    end do
+  end do
+
+  do i = 1, nat_solute
+    frozen_excl(i) = excl(i) .and. (.not. unfrozen(i))
+  end do
+  n_frozen_excl = count(frozen_excl(1:nat_solute))
+  deallocate(unfrozen)
+end subroutine compute_frozen_excl
+
+!--------------------------------------------------------------------
+
+
 subroutine stop_cm_translation
    ! local variables
   integer                                         ::      i,j,k
@@ -21363,6 +21687,9 @@ subroutine stop_cm_translation
   do i=1,natom
     if (gcmc_enabled) then
       if (.not. gcmc_atom_active(i)) cycle
+    end if
+    if (n_frozen_excl > 0 .and. i <= nat_solute) then
+      if (frozen_excl(i)) cycle
     end if
     if (hmr_active) then
       rmass = hmr_atom_mass(i)
@@ -21387,6 +21714,9 @@ subroutine stop_cm_translation
   do i=1,natom
     if (gcmc_enabled) then
       if (.not. gcmc_atom_active(i)) cycle
+    end if
+    if (n_frozen_excl > 0 .and. i <= nat_solute) then
+      if (frozen_excl(i)) cycle
     end if
     do j=1,3
       k=(i-1)*3+j

@@ -150,6 +150,9 @@ def get_production_config(
         merged_params["excluded_thermostat"] = (
             "separate" if merged_params.get("thermostat") == "csvr" else "none"
         )
+    if float(merged_params["stepsize"]) >= 4.0:
+        merged_params.setdefault("freeze_exterior_excluded", True)
+        merged_params.setdefault("excluded_force", 50.0)
     merged_params["shell_radius"] = shell_radius
 
     return ProductionConfig(

@@ -1126,6 +1126,13 @@ class QABFESetup:
                 + pol_win_line
             )
 
+        sphere_4fs_extra = (
+            "freeze_exterior_excluded  on\n"
+            "excluded_force            50.0\n"
+            if float(stepsize) >= 4.0
+            else ""
+        )
+
         return (
             f"[MD]\n"
             f"steps                     {steps}\n"
@@ -1148,7 +1155,8 @@ class QABFESetup:
             f"lrf                       99\n\n"
             f"[sphere]\n"
             f"shell_force               10.0\n"
-            f"shell_radius              {0.85 * self.cfg.sphere_radius:.2f}\n\n"
+            f"shell_radius              {0.85 * self.cfg.sphere_radius:.2f}\n"
+            f"{sphere_4fs_extra}\n"
             f"[solvent]\n"
             f"radial_force              60.0\n"
             f"polarization              on\n"
