@@ -1,0 +1,15 @@
+<svg role="img" aria-label="QresFEP" xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="-10 -8.5 208 208">
+<title>QresFEP</title>
+<desc>MODSIM residue motif in the MD³ palette.</desc>
+<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+<g id="q">
+<path d="M145.4065 161.298 A83.5 83.5 0 1 1 159.798 146.9065" stroke="#F3EEDF" stroke-width="10.806"/>
+<path d="M142.626 144.126 L177.3526 178.8526" stroke="#F3EEDF" stroke-width="10.806"/>
+</g>
+<g id="symbol">
+<path d="M15 69 C31 76 48 81.5 65.2 84 M13.5 115 Q39 106.3 64.5 106.1 M118 84.9 C139 84 156 76 172 67 M129 107 Q153 109 174.5 116" stroke="#F3EEDF" stroke-width="5.35"/>
+<path d="M76.8 48.8 C77 37 84 33.6 102 33.6 C118 33.6 132.4 35.5 132.4 46.5 C132.4 54.3 117.3 63.8 117.3 82.4 C117.3 98.5 130.7 109.9 130.7 117.1 C130.7 124.3 123.8 126.6 111.2 126.6" stroke="#D4AF5A" stroke-width="5.35"/>
+<path d="M85.2 49.2 C66.3 49.2 57.4 52.3 57.4 61.2 C57.4 69 66.7 80.4 66.7 96.6 C66.7 113 55.2 124.7 55.2 133.6 C55.2 142.5 64.3 143.1 81.7 143.1 C101 143.1 111.6 141.8 111.6 133 C111.6 124.7 99.3 114.2 99.3 96.8 C99.3 80.5 113.8 69.8 113.8 61.5 C113.8 52.1 101.9 49.2 85.2 49.2 Z" stroke="#F3EEDF" stroke-width="5.35"/>
+</g>
+</g>
+</svg>

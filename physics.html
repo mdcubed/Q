@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Q-FEP Methods</title>
-<meta name="description" content="Physics, numerical architecture and validation of the Q engine and the QligFEP, QresFEP and Q-ABFE free energy workflows.">
+<meta name="description" content="Physics, numerical architecture and validation of the Q engine and the QligFEP, QresFEP and QABFE free energy workflows.">
 <link rel="icon" href="assets/img/qfep-overlap-small.svg" type="image/svg+xml">
 <script>try{var t=localStorage.getItem('qfep-theme');if(t)document.documentElement.setAttribute('data-theme',t)}catch(e){}</script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
@@ -46,7 +46,7 @@
       <li><a href="#estimators">5. Free energy estimators</a></li>
       <li><a href="#qligfep">6. QligFEP</a></li>
       <li><a href="#qresfep">7. QresFEP</a></li>
-      <li><a href="#qabfe">8. Q-ABFE</a>
+      <li><a href="#qabfe">8. QABFE</a>
         <ol><li><a href="#boresch">Boresch restraints</a></li><li><a href="#softcore">Soft-core</a></li><li><a href="#charge">Charged ligands</a></li><li><a href="#sampling">GCMC and nonlinear HREX</a></li><li><a href="#neqti">NEQ-TI</a></li></ol></li>
       <li><a href="#parity">9. Parity and validation</a></li>
       <li><a href="#limits">10. Known limitations</a></li>
@@ -64,7 +64,7 @@
     <p>Q simulates a sphere centred on the binding site or the mutated residue instead of a periodic box. A typical sphere has a radius of 25 Å.</p>
     <ul>
       <li><strong>Mobile interior and solvent boundary.</strong> Water inside the sphere is held by radial half-harmonic restraints and dipole polarisation restraints (SCAAS). Together they mimic the bulk dielectric at the surface without periodic images.</li>
-      <li><strong>Restrained outer shell.</strong> Atoms beyond the exclusion radius are held by strong positional restraints and left out of the nonbonded cut-off around the mobile region.</li>
+      <li><strong>Restrained outer shell.</strong> Atoms beyond the exclusion radius are held by positional restraints and left out of the nonbonded cut-off around the mobile region; optional <code>[sphere] freeze_exterior_excluded</code> and configurable <code>excluded_force</code> prevent outer-shell restraint stiffening at larger time steps.</li>
       <li><strong>Active-sphere neutralisation.</strong> By default, boundary titratable residues far from the binding site can be neutralised (or paired with outer counter-ions) to avoid an unscreened net environment charge across a congeneric ligand series.</li>
       <li><strong>Canonical CSVR &amp; separate outer-shell thermostat.</strong> Production and switching windows default to the canonical velocity-rescaling thermostat (CSVR, saving its RNG state across restarts), while <code>excluded_thermostat = separate</code> (default) couples restrained outer atoms independently from mobile atoms.</li>
     </ul>
@@ -114,12 +114,12 @@
       <li><strong>Q-atom HMR is opt-in</strong> (<code>hmr_qatoms</code> defaults to <code>off</code> to avoid perturbed-atom shifts at 3 fs; opt-in via <code>--hmr-qatoms</code>, with a startup warning at ≥ 4 fs if Q-atom bonds remain un-repartitioned). Bonds whose connectivity changes between alchemical states are never repartitioned.</li>
       <li><strong>Repartitioned masses are used consistently</strong> in velocity generation, temperature and centre-of-mass removal.</li>
     </ol>
-    <h3>Time-step presets (2 fs, 3 fs and 4 fs)</h3>
-    <p>The qualified CLI/GUI default is <strong>2 fs</strong>, while the validated HMR preset is <strong>3 fs</strong> (<code>hmr_mass = 2.5</code>, CSVR thermostat, <code>hmr_qatoms off</code>). Configurable LINCS tolerance (<code>lincs_tol</code>) and canonical CSVR coupling now make <strong>4 fs</strong> HMR (<code>hmr_mass = 3.024</code>) stable in dynamics; formal ΔΔG / ΔG equivalence across 2 fs, 3 fs and 4 fs with and without <code>--hmr-qatoms</code> is part of the current re-validation pass:</p>
+    <h3>Time-step presets (2 fs, 3 fs and experimental 4 fs)</h3>
+    <p>The qualified CLI/GUI default is <strong>2 fs</strong>, while the validated HMR preset is <strong>3 fs</strong> (<code>hmr_mass = 2.5</code>, CSVR thermostat, <code>hmr_qatoms off</code>), tested across water, soluble-protein and membrane systems. Configurable LINCS tolerance (<code>lincs_tol</code>) and optional outer-shell controls (<code>freeze_exterior_excluded</code> / <code>excluded_force</code>) also support an <strong>experimental 4 fs</strong> HMR preset (<code>hmr_mass = 3.024</code>), which remains under validation ahead of the Beta tag:</p>
 <pre>--timestep 3fs   # stepsize 3.0 fs, hmr_mass 2.5, hmr_qatoms off
                  # thermostat csvr, fast_nonbond on, nb_precision double
                  # equilibration ramps 0.1 → 1.0 → 2.0 → 2.0 → 3.0 fs</pre>
-    <p>Earlier 4 fs crashes traced back to tight 10⁻⁶ LINCS tolerance combined with aggressive equilibration bath coupling under Berendsen; keeping equilibration ≤ 2 fs, using CSVR (τ<sub>T</sub> = 100 fs) in production, and setting configurable LINCS tolerances resolved the instability.</p>
+    <p>Keeping equilibration steps at ≤ 2 fs, defaulting production to CSVR (τ<sub>T</sub> = 100 fs), and exposing configurable LINCS and exterior-shell parameters eliminate the earlier Berendsen/LINCS instability at larger time steps.</p>
 
     <h2 id="estimators">5. Free energy estimators</h2>
     <p>For neighbouring λ windows with energy difference \(\Delta U = U_{\lambda_{i+1}}-U_{\lambda_i}\), Zwanzig's exponential average gives</p>
@@ -142,7 +142,7 @@
     $$\Delta\Delta G_{\text{fold}} = \Delta G_{\text{protein}} - \Delta G_{\text{tripeptide}},\qquad \Delta\Delta G_{\text{bind}} = \Delta G_{\text{holo}} - \Delta G_{\text{apo}}.$$
     <p>Supported reference peptides are AXA, GXG, single-residue and native-neighbour. For charge-changing mutations, the reference sphere is charge-matched. Cofactors and bound ligands keep their charge groups.</p>
 
-    <h2 id="qabfe">8. Q-ABFE: absolute binding free energies</h2>
+    <h2 id="qabfe">8. QABFE: absolute binding free energies</h2>
     <p>The ligand is decoupled in water and, under Boresch restraints, in the complex. The standard binding free energy is</p>
     $$\Delta G^\circ_{\text{bind}} = \Delta G_{\text{decouple,solv}} - \Delta G_{\text{decouple,complex}} - \Delta G_{\text{restr,bound}} + \Delta G_{\text{restr,on,bulk}} + \Delta G_{\text{sym}} + \Delta G_{\text{charge}}$$
     <p>where \(\Delta G_{\text{hyd}} = -\Delta G_{\text{decouple,solv}}\) and \(\Delta G_{\text{sym}} = -k_BT\ln(\sigma_{\text{lig}}/\sigma_{\text{bound}})\le 0\). Each stage uses its own λ schedule: 7 restraint windows, 11 linear electrostatic windows and 21 van der Waals windows that are denser near the decoupled end (…, 0.85, 0.88, 0.91, 0.94, 0.96, 0.98, 0.99, 1.0). Each stage starts from the final coordinates of the previous one.</p>

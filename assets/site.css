@@ -231,9 +231,9 @@ footer a { color: var(--ink-2); }
 .logo-tile:hover { transform: translateY(-2px); box-shadow: var(--shadow); }
 .logo-tile img { width: 100%; height: auto; }
 @media (prefers-reduced-motion: reduce) { .logo-tile { transition: none; } .logo-tile:hover { transform: none; } }
-/* small marks on dark surfaces */
-:root[data-theme="dark"] .card h3 img { background: #F3EEDF; border-radius: 50%; padding: 2px; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .card h3 img { background: #F3EEDF; border-radius: 50%; padding: 2px; } }
+/* small marks on dark surfaces (only needed for non-themed light-only icons) */
+:root[data-theme="dark"] .card h3 img:not(.logo-light):not(.logo-dark) { background: #F3EEDF; border-radius: 50%; padding: 2px; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .card h3 img:not(.logo-light):not(.logo-dark) { background: #F3EEDF; border-radius: 50%; padding: 2px; } }
 
 /* beta progress strip on the home page */
 .beta-strip { padding: 0 0 56px; border-top: 0; }

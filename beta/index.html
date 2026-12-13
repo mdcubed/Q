@@ -156,7 +156,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 12px 24px; fl
       <div class="kpis">
         <div class="kpi ok"><b id="k-license">GPL-3.0</b><span>open-source code on <code>ucph</code> today</span></div>
         <div class="kpi hold"><b>Postponed</b><span>tagged Beta (awaiting re-validation)</span></div>
-        <div class="kpi"><b id="k-ahead">210</b><span>commits ahead of upstream <code>dev</code></span></div>
+        <div class="kpi"><b id="k-ahead">218</b><span>commits ahead of upstream <code>dev</code></span></div>
         <div class="kpi ok"><b id="k-behind">0</b><span>commits behind upstream <code>dev</code></span></div>
         <div class="kpi"><b id="k-prior">1,479</b><span>baseline jobs analysed for upgrades</span></div>
       </div>
@@ -193,11 +193,11 @@ footer .wrap { display: flex; justify-content: space-between; gap: 12px 24px; fl
 {
   "project": "Q-FEP Beta Status",
   "subtitle": "MD³ Group · Open-Source Code Live on GitHub · Engine & Physics Re-Validation",
-  "snapshot_iso": "2026-12-05T00:35:00+01:00",
+  "snapshot_iso": "2026-12-13T12:35:00+01:00",
   "release_status": "postponed",
   "open_source_url": "https://github.com/mdcubed/Q/tree/ucph",
   "summary_metrics": {
-    "commits_ahead": 210,
+    "commits_ahead": 218,
     "commits_behind": 0,
     "prior_campaign_tasks": 1479,
     "license": "GPL-3.0"
@@ -209,7 +209,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 12px 24px; fl
       "points": [
         "Vectorised SIMD nonbonded kernels for both geometric (OPLS) and arithmetic (AMBER14sb, Lipid21, OpenFF) combining rules with linked-cell pair lists and fast LRF",
         "FP64 topology and Q-atom charges across alchemical evaluations with strict non-finite energy fail-fast guards",
-        "Uniform 4.0 amu heavy-atom HMR floor preserving solute mass, paired with configurable LINCS order, iterations and tolerance"
+        "Uniform 4.0 amu heavy-atom HMR floor preserving solute mass, paired with configurable LINCS order/iterations/tolerance and optional [sphere] freeze_exterior_excluded / excluded_force"
       ]
     },
     {
@@ -227,7 +227,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 12px 24px; fl
       "points": [
         "True nonlinear foreign-energy (.fhe) Hamiltonian Replica Exchange (HREX) for Beutler and Gapsys soft-core stages without linear fallback",
         "Exact discrete Crooks non-equilibrium switching work evaluation and correlated BAR/MBAR uncertainty estimators",
-        "Unified qabfe_setup, qabfe_batch, qalascan and qfep_resubmit CLIs paired with the updated Q-FEP GUI"
+        "Unified qabfe_setup, qabfe_batch, qalascan and qfep_resubmit CLIs paired with the updated Q-FEP GUI and QligFEP/QresFEP/QABFE visual identity"
       ]
     }
   ],
@@ -249,14 +249,14 @@ footer .wrap { display: flex; justify-content: space-between; gap: 12px 24px; fl
     {
       "id": "upgrades",
       "name": "Engine, Sampling & Electrostatics Upgrades",
-      "description": "Implemented and locally verified in mdcubed/Q (branch ucph): active-site GCMC, true nonlinear .fhe HREX, canonical CSVR thermostat, active-sphere neutralisation, CG-intact distributed membrane APBS, 4.0 amu HMR floor, configurable LINCS, neutral POPC charge groups, divalent ions, and full CLI/GUI wiring",
+      "description": "Implemented and locally verified in mdcubed/Q (branch ucph): active-site GCMC, true nonlinear .fhe HREX, canonical CSVR thermostat, active-sphere neutralisation, CG-intact distributed membrane APBS, 4.0 amu HMR floor, configurable LINCS, exterior-shell freeze/force controls, neutral POPC charge groups, divalent ions, and full CLI/GUI + visual identity wiring",
       "status": "done",
-      "date_label": "Merged into ucph · 4 Dec 2026"
+      "date_label": "Merged into ucph · Dec 2026"
     },
     {
       "id": "revalidation",
       "name": "Updated Validation Pass → Official Q-FEP Beta Tag",
-      "description": "Re-validating the upgraded Q6 engine and protocols on HPC clusters (GCMC hydration, nonlinear HREX, membrane PB corrections, and 2 fs / 3 fs / 4 fs HMR) before cutting the tagged Beta release",
+      "description": "Re-validating the upgraded Q6 engine and protocols on HPC clusters (GCMC hydration, nonlinear HREX, membrane PB corrections, and 3 fs HMR) before cutting the tagged Beta release",
       "status": "in_progress",
       "date_label": "In progress"
     }
@@ -264,15 +264,15 @@ footer .wrap { display: flex; justify-content: space-between; gap: 12px 24px; fl
   "scope": [
     "Portable x86-64-v3 Q6",
     "Geometric & Arithmetic SIMD",
-    "CSVR + 3/4 fs HMR",
+    "CSVR + 3 fs HMR",
     "Active-Site GCMC",
     "Nonlinear .fhe HREX",
     "Membrane PB + Neutralisation",
     "OpenFF 3.0 + OPC3",
-    "Q-ABFE / QligFEP / QresFEP",
+    "QABFE / QligFEP / QresFEP",
     "Q-FEP GUI"
   ],
-  "disclaimer": "Status as of 5 December 2026. The full source code is already open under GPL-3.0 on GitHub (mdcubed/Q, branch ucph); the tagged Beta release will be announced once the updated validation pass completes."
+  "disclaimer": "Status as of 13 December 2026. The full source code is already open under GPL-3.0 on GitHub (mdcubed/Q, branch ucph); the tagged Beta release will be announced once the updated validation pass completes."
 }
 </script>
 <script>
