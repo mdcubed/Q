@@ -1,0 +1,20 @@
+<svg role="img" aria-label="QABFE" xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="-10 -8.5 208 208">
+<title>QABFE</title>
+<desc>A stylised serotonin molecule fading within a protein pocket.</desc>
+<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+<g id="q">
+<path d="M145.4065 161.298 A83.5 83.5 0 1 1 159.798 146.9065" stroke="#F3EEDF" stroke-width="10.806"/>
+<path d="M142.626 144.126 L177.3526 178.8526" stroke="#F3EEDF" stroke-width="10.806"/>
+</g>
+<g id="symbol">
+<path d="M10.84 88 C30 88 34 107 40 122 Q48 144 68 144 C83 144 89 150 102 150 C125 150 141 138 141 110 C141 91 161 89 164 72 Q166 58 161 46 M14.17 71 C31 51 59 68 80 68 Q100 68 105 45 Q109 27 133 21.66" stroke="#F3EEDF" stroke-width="5.5"/>
+<style>@keyframes qDecouple {0%,15%,100% {opacity:1} 60%,74% {opacity:0}} .q-decoupling {animation:qDecouple 4s ease-in-out infinite} @media (prefers-reduced-motion: reduce) {.q-decoupling {animation:none}}</style>
+<g class="q-decoupling" transform="translate(91 106) rotate(9) scale(.8)">
+<path d="M0 -12 L-20.785 -24 L-41.57 -12 V12 L-20.785 24 L0 12 Z M0 -12 L22.825 -19.416 L36.932 0 L22.825 19.416 L0 12 M-41.57 -12 L-62.354 -24 M22.825 -19.416 L27.815 -42.892 L50.64 -50.308 L55.63 -73.784" stroke="#D4AF5A" stroke-width="5.75"/>
+<circle cx="-62.354" cy="-24" r="6.1" fill="#D4AF5A"/>
+<circle cx="22.825" cy="19.416" r="6.1" fill="#D4AF5A"/>
+<circle cx="55.63" cy="-73.784" r="6.1" fill="#D4AF5A"/>
+</g>
+</g>
+</g>
+</svg>

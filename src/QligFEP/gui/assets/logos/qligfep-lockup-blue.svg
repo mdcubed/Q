@@ -1,1 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 300" width="1000" height="300"><g transform="translate(14 14) scale(0.52)"><path d="M355.0,347.0 L425.7,417.7" stroke="#0B1A33" stroke-width="22" stroke-linecap="round"/><path d="M360.66,381.96 A170,170 0 1 1 389.96,352.66" fill="none" stroke="#0B1A33" stroke-width="22" stroke-linecap="round"/><path d="M150.6,217.4 L232.2,258.2" stroke="#D4AF5A" stroke-width="10" stroke-linecap="round"/><path d="M218.6,180.0 L232.2,258.2" stroke="#D4AF5A" stroke-width="10" stroke-linecap="round"/><path d="M232.2,258.2 L307.0,241.2" stroke="#D4AF5A" stroke-width="10" stroke-linecap="round"/><path d="M296.8,169.8 L307.0,241.2" stroke="#D4AF5A" stroke-width="10" stroke-linecap="round"/><path d="M232.2,258.2 L181.2,305.8" stroke="#D4AF5A" stroke-width="10" stroke-linecap="round"/><path d="M232.2,258.2 L266.2,329.6" stroke="#D4AF5A" stroke-width="10" stroke-linecap="round"/><path d="M266.2,329.6 L337.6,299.0" stroke="#D4AF5A" stroke-width="10" stroke-linecap="round"/><path d="M307.0,241.2 L337.6,299.0" stroke="#D4AF5A" stroke-width="10" stroke-linecap="round"/><path d="M150.6,217.4 L218.6,180.0" stroke="#D4AF5A" stroke-width="10" stroke-linecap="round"/><path d="M337.6,299.0 L376.2,368.2" stroke="#D4AF5A" stroke-width="10" stroke-linecap="round"/><circle cx="150.6" cy="217.4" r="19" fill="#FFFFFF" stroke="#0B1A33" stroke-width="10"/><circle cx="218.6" cy="180.0" r="19" fill="#FFFFFF" stroke="#0B1A33" stroke-width="10"/><circle cx="232.2" cy="258.2" r="19" fill="#FFFFFF" stroke="#0B1A33" stroke-width="10"/><circle cx="296.8" cy="169.8" r="19" fill="#FFFFFF" stroke="#0B1A33" stroke-width="10"/><circle cx="307.0" cy="241.2" r="19" fill="#FFFFFF" stroke="#0B1A33" stroke-width="10"/><circle cx="181.2" cy="305.8" r="19" fill="#FFFFFF" stroke="#0B1A33" stroke-width="10"/><circle cx="266.2" cy="329.6" r="19" fill="#FFFFFF" stroke="#0B1A33" stroke-width="10"/><circle cx="337.6" cy="299.0" r="19" fill="#FFFFFF" stroke="#0B1A33" stroke-width="10"/><circle cx="376.2" cy="368.2" r="22" fill="#FFFFFF" stroke="#0B1A33" stroke-width="10"/></g><rect x="318" y="62" width="3" height="176" fill="#2A5A99"/><text x="352" y="150" font-family="'Trebuchet MS', 'Lucida Grande', Arial, sans-serif" font-weight="700" font-size="100" fill="#0B1A33">QligFEP</text><text x="355" y="210" font-family="Arial, Helvetica, sans-serif" font-size="34" fill="#3A4A66">Relative binding free energies</text></svg>
+<svg role="img" aria-label="QligFEP" xmlns="http://www.w3.org/2000/svg" width="1000" height="300" viewBox="0 0 1000 300">
+<title>QligFEP</title>
+<desc>MODSIM ligand network in the MD³ palette.</desc>
+<g transform="translate(147.12 147.12) scale(1.1) translate(-94 -95.5)">
+<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+<g id="q">
+<path d="M145.4065 161.298 A83.5 83.5 0 1 1 152.2245 35.6489 M169.1790 59.1632 A83.5 83.5 0 0 1 159.798 146.9065" stroke="#0B1A33" stroke-width="10.806"/>
+<path d="M142.626 144.126 L177.3526 178.8526" stroke="#0B1A33" stroke-width="10.806"/>
+</g>
+<g id="symbol">
+<path d="M42.39 85.68 L65.80 97.99 M76.53 84.90 L75.19 93.29 M116.04 69.66 L119.56 77.54 M155.41 53.08 L129.55 79.34 M82.31 99.35 L114.69 88.59 M66.13 106.93 L50.51 116.64 M76.55 110.74 L82.96 130.46 M127.07 93.89 L134.33 109.26 M94.06 135.59 L129.85 120.83 " stroke="#2A5A99" stroke-width="5.3"/>
+<circle cx="34.422399999999996" cy="81.4872" r="9.1" stroke="#0B1A33" stroke-width="5.35" fill="none"/>
+<circle cx="77.9456" cy="76.012" r="9.1" stroke="#0B1A33" stroke-width="5.35" fill="none"/>
+<circle cx="112.3744" cy="61.44239999999999" r="9.1" stroke="#0B1A33" stroke-width="5.35" fill="none"/>
+<circle cx="161.73002061446863" cy="46.664620329481856" r="9.1" stroke="#0B1A33" stroke-width="5.35" fill="none"/>
+<circle cx="73.7696" cy="102.1816" r="9.1" stroke="#0B1A33" stroke-width="5.35" fill="none"/>
+<circle cx="123.232" cy="85.756" r="9.1" stroke="#0B1A33" stroke-width="5.35" fill="none"/>
+<circle cx="42.8672" cy="121.3912" r="9.1" stroke="#0B1A33" stroke-width="5.35" fill="none"/>
+<circle cx="85.7408" cy="139.0232" r="9.1" stroke="#0B1A33" stroke-width="5.35" fill="none"/>
+<circle cx="138.1728" cy="117.4008" r="9.1" stroke="#0B1A33" stroke-width="5.35" fill="none"/>
+</g>
+</g>
+</g>
+<rect x="318" y="62" width="3" height="176" fill="#2A5A99"/>
+<text x="352" y="150" font-family="'Trebuchet MS', 'Lucida Grande', Arial, sans-serif" font-weight="700" font-size="100" fill="#0B1A33">QligFEP</text>
+<text x="355" y="210" font-family="Arial, Helvetica, sans-serif" font-size="34" fill="#3A4A66">Relative binding free energies</text>
+</svg>
