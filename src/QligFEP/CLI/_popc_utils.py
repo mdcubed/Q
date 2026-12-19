@@ -1,3 +1,5 @@
+import numpy as np
+
 from ..logger import logger
 from ..pdb_utils import write_dataframe_to_pdb
 
@@ -326,6 +328,139 @@ def correct_popc_elements(df):
 
     df_corrected.loc[pop_mask, "element_symbol"] = corrected_elements
     return df_corrected
+
+
+def validate_and_fix_pop_glycerol_naming(
+    df,
+    *,
+    auto_fix: bool = True,
+    max_bond_A: float = 1.9,
+    max_h_bond_A: float = 1.5,
+):
+    """Validate (and optionally repair) Q/Lipid21 ``POP`` glycerol naming.
+
+    In Q's ``{POP}`` library convention, ``O11`` is bonded to ``C1`` (carrying
+    ``HR``/``HS``) and ``O31`` is bonded to ``C3`` (carrying ``HA``/``HB``).
+    Some membrane builders swap ``C1 <-> C3`` (and ``HR/HS <-> HA/HB``), which
+    produces unphysical ~3.8 A bonds if passed straight to ``qprep``.
+
+    Returns:
+        tuple: ``(df_out, n_fixed)`` where ``n_fixed`` is the number of ``POP``
+        residues whose atom names were repaired.
+    """
+    if df.empty:
+        return df, 0
+
+    res_series = df["residue_name"].astype(str).str.strip()
+    pop_mask = res_series == "POP"
+    if not pop_mask.any():
+        return df, 0
+
+    df_out = df.copy()
+    pop_df = df_out.loc[pop_mask]
+    n_fixed = 0
+
+    def _dist(coords: dict[str, np.ndarray], a: str, b: str) -> float:
+        return float(np.linalg.norm(coords[a] - coords[b]))
+
+    def _h_pair_ok(coords: dict[str, np.ndarray], c_name: str, h_names: tuple[str, ...]) -> bool:
+        present = [h for h in h_names if h in coords]
+        if not present:
+            return True
+        return all(_dist(coords, c_name, h) <= max_h_bond_A for h in present)
+
+    def _apply_swaps(idx_map: dict[str, object], coords: dict[str, np.ndarray], pairs: tuple[tuple[str, str], ...]) -> None:
+        for a, b in pairs:
+            if a in idx_map and b in idx_map:
+                df_out.loc[idx_map[a], "atom_name"] = b
+                df_out.loc[idx_map[b], "atom_name"] = a
+                idx_map[a], idx_map[b] = idx_map[b], idx_map[a]
+                coords[a], coords[b] = coords[b], coords[a]
+            elif a in idx_map:
+                df_out.loc[idx_map[a], "atom_name"] = b
+                idx_map[b] = idx_map.pop(a)
+                coords[b] = coords.pop(a)
+            elif b in idx_map:
+                df_out.loc[idx_map[b], "atom_name"] = a
+                idx_map[a] = idx_map.pop(b)
+                coords[a] = coords.pop(b)
+
+    for (chain_id, resseq), grp in pop_df.groupby(["chain_id", "residue_seq_number"], sort=False):
+        coords: dict[str, np.ndarray] = {}
+        idx_map: dict[str, object] = {}
+        for idx, row in grp.iterrows():
+            aname = str(row["atom_name"]).strip()
+            if aname in {"C1", "C3", "O11", "O31", "HR", "HS", "HA", "HB"}:
+                if aname in coords:
+                    raise ValueError(
+                        f"Duplicate atom {aname!r} in POP residue {chain_id}:{resseq}"
+                    )
+                coords[aname] = np.array(
+                    [float(row["x"]), float(row["y"]), float(row["z"])], dtype=float
+                )
+                idx_map[aname] = idx
+
+        if not {"O11", "O31", "C1", "C3"}.issubset(coords):
+            continue
+
+        d_o11_c1 = _dist(coords, "O11", "C1")
+        d_o31_c3 = _dist(coords, "O31", "C3")
+        d_o11_c3 = _dist(coords, "O11", "C3")
+        d_o31_c1 = _dist(coords, "O31", "C1")
+
+        direct_ok = d_o11_c1 <= max_bond_A and d_o31_c3 <= max_bond_A
+        swapped_ok = d_o11_c3 <= max_bond_A and d_o31_c1 <= max_bond_A
+
+        if swapped_ok and not direct_ok:
+            if not auto_fix:
+                raise ValueError(
+                    f"POP residue {chain_id}:{resseq} has swapped glycerol naming (C1<->C3): "
+                    f"O11-C1={d_o11_c1:.2f} A, O31-C3={d_o31_c3:.2f} A, "
+                    f"O11-C3={d_o11_c3:.2f} A, O31-C1={d_o31_c1:.2f} A"
+                )
+            _apply_swaps(idx_map, coords, (("C1", "C3"), ("HR", "HA"), ("HS", "HB")))
+            n_fixed += 1
+            d_o11_c1 = _dist(coords, "O11", "C1")
+            d_o31_c3 = _dist(coords, "O31", "C3")
+            if d_o11_c1 > max_bond_A or d_o31_c3 > max_bond_A:
+                raise ValueError(
+                    f"POP residue {chain_id}:{resseq} failed glycerol bond check after C1<->C3 swap: "
+                    f"O11-C1={d_o11_c1:.2f} A, O31-C3={d_o31_c3:.2f} A (max {max_bond_A:.2f} A)"
+                )
+            if not (_h_pair_ok(coords, "C1", ("HR", "HS")) and _h_pair_ok(coords, "C3", ("HA", "HB"))):
+                raise ValueError(
+                    f"POP residue {chain_id}:{resseq} has glycerol hydrogen bond > {max_h_bond_A:.2f} A "
+                    f"after C1<->C3 / HR,HS<->HA,HB swap"
+                )
+        elif direct_ok:
+            h_direct = _h_pair_ok(coords, "C1", ("HR", "HS")) and _h_pair_ok(coords, "C3", ("HA", "HB"))
+            if not h_direct:
+                h_swapped = _h_pair_ok(coords, "C1", ("HA", "HB")) and _h_pair_ok(coords, "C3", ("HR", "HS"))
+                if h_swapped:
+                    if not auto_fix:
+                        raise ValueError(
+                            f"POP residue {chain_id}:{resseq} has swapped glycerol hydrogens "
+                            f"(HR,HS<->HA,HB)"
+                        )
+                    _apply_swaps(idx_map, coords, (("HR", "HA"), ("HS", "HB")))
+                    n_fixed += 1
+                else:
+                    raise ValueError(
+                        f"POP residue {chain_id}:{resseq} has glycerol hydrogen bond > {max_h_bond_A:.2f} A"
+                    )
+        else:
+            raise ValueError(
+                f"POP residue {chain_id}:{resseq} violates glycerol bond length guard "
+                f"(<= {max_bond_A:.2f} A): O11-C1={d_o11_c1:.2f} A, O31-C3={d_o31_c3:.2f} A, "
+                f"O11-C3={d_o11_c3:.2f} A, O31-C1={d_o31_c1:.2f} A"
+            )
+
+    if n_fixed > 0:
+        logger.warning(
+            f"Repaired swapped POPC glycerol atom naming (C1<->C3 / HR,HS<->HA,HB) "
+            f"in {n_fixed} POP residue(s)"
+        )
+    return df_out, n_fixed
 
 
 def df_to_pdb_corrected_element(df, output_file, header=None):

@@ -32,6 +32,7 @@ from ._popc_utils import (
     convert_pymemdyn_to_unified_dataframe,
     df_to_pdb_corrected_element,
     has_pop_residues,
+    validate_and_fix_pop_glycerol_naming,
 )
 from .utils import handle_cysbonds
 
@@ -1223,10 +1224,17 @@ def main(
                 logger.info(
                     "POP atoms already in Q/Lipid21 convention (e.g., from memprep -oqc) — skipping conversion"
                 )
+                pdb_data, n_glycerol_fixed = validate_and_fix_pop_glycerol_naming(pdb_data, auto_fix=True)
+                if n_glycerol_fixed > 0:
+                    processing_steps.append("repaired POPC glycerol C1/C3 atom naming")
+                    lipid_conversion_performed = True
             elif pymemdyn_markers & pop_atoms:
                 logger.info(f"Converting pymemdyn POPC atom names to unified format compatible with {args.FF}")
                 pdb_data = convert_pymemdyn_to_unified_dataframe(pdb_data)
+                pdb_data, n_glycerol_fixed = validate_and_fix_pop_glycerol_naming(pdb_data, auto_fix=True)
                 processing_steps.append("renamed lipid atoms to match Amber14sb convention")
+                if n_glycerol_fixed > 0:
+                    processing_steps.append("repaired POPC glycerol C1/C3 atom naming")
                 lipid_conversion_performed = True
             else:
                 logger.warning(

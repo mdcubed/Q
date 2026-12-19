@@ -564,3 +564,62 @@ def test_openmm_live_smoke_embed_only(tmp_path: Path):
         )
     )
     assert Path(meta["ready_pdb"]).is_file()
+
+
+def _write_pop_glycerol_pdb(path: Path, *, swapped: bool = False, distorted: bool = False) -> None:
+    """Create a minimal POP glycerol PDB fixture (sn-1 O11-C1, sn-3 O31-C3)."""
+    c1_name, c3_name = ("C3", "C1") if swapped else ("C1", "C3")
+    hr_name, hs_name = ("HA", "HB") if swapped else ("HR", "HS")
+    ha_name, hb_name = ("HR", "HS") if swapped else ("HA", "HB")
+    c3_x = 8.000 if distorted else 3.800
+    lines = [
+        f"ATOM      1  O11 POP L   1       0.000   0.000   0.000  1.00  0.00           O",
+        f"ATOM      2  {c1_name:<3s} POP L   1       1.430   0.000   0.000  1.00  0.00           C",
+        f"ATOM      3  {hr_name:<3s} POP L   1       1.430   1.090   0.000  1.00  0.00           H",
+        f"ATOM      4  {hs_name:<3s} POP L   1       1.430  -1.090   0.000  1.00  0.00           H",
+        f"ATOM      5  C2  POP L   1       2.600   0.000   0.000  1.00  0.00           C",
+        f"ATOM      6  {c3_name:<3s} POP L   1       {c3_x:5.3f}   0.000   0.000  1.00  0.00           C",
+        f"ATOM      7  {ha_name:<3s} POP L   1       {c3_x:5.3f}   1.090   0.000  1.00  0.00           H",
+        f"ATOM      8  {hb_name:<3s} POP L   1       {c3_x:5.3f}  -1.090   0.000  1.00  0.00           H",
+        f"ATOM      9  O31 POP L   1       5.230   0.000   0.000  1.00  0.00           O",
+        "END",
+    ]
+    path.write_text("\n".join(lines) + "\n")
+
+
+def test_validate_and_fix_pop_glycerol_naming(tmp_path: Path):
+    from QligFEP.CLI._popc_utils import validate_and_fix_pop_glycerol_naming
+
+    # (a) Valid Q POP stays untouched
+    ok_pdb = tmp_path / "pop_ok.pdb"
+    _write_pop_glycerol_pdb(ok_pdb, swapped=False)
+    stats_ok = normalize_membrane_pdb_for_q(ok_pdb, tmp_path / "pop_ok_out.pdb")
+    assert stats_ok["n_pop_glycerol_fixed"] == 0
+
+    # (b) Swapped memprep -oqc POP auto-repaired in normalize_membrane_pdb_for_q
+    sw_pdb = tmp_path / "pop_swap.pdb"
+    _write_pop_glycerol_pdb(sw_pdb, swapped=True)
+    out_sw = tmp_path / "pop_swap_out.pdb"
+    stats_sw = normalize_membrane_pdb_for_q(sw_pdb, out_sw)
+    assert stats_sw["n_pop_glycerol_fixed"] == 1
+    df_sw = read_pdb_to_dataframe(str(out_sw))
+    by_name = {
+        str(r["atom_name"]).strip(): np.array([float(r["x"]), float(r["y"]), float(r["z"])])
+        for _, r in df_sw.iterrows()
+    }
+    assert np.linalg.norm(by_name["O11"] - by_name["C1"]) <= 1.9
+    assert np.linalg.norm(by_name["O31"] - by_name["C3"]) <= 1.9
+    assert np.linalg.norm(by_name["C1"] - by_name["HR"]) <= 1.5
+    assert np.linalg.norm(by_name["C1"] - by_name["HS"]) <= 1.5
+    assert np.linalg.norm(by_name["C3"] - by_name["HA"]) <= 1.5
+    assert np.linalg.norm(by_name["C3"] - by_name["HB"]) <= 1.5
+
+    # (c) auto_fix=False raises ValueError on swapped naming
+    with pytest.raises(ValueError, match="swapped glycerol naming"):
+        validate_and_fix_pop_glycerol_naming(read_pdb_to_dataframe(str(sw_pdb)), auto_fix=False)
+
+    # (d) Distorted 3.8 A POP geometry raises ValueError regardless of auto_fix
+    bad_pdb = tmp_path / "pop_bad.pdb"
+    _write_pop_glycerol_pdb(bad_pdb, swapped=False, distorted=True)
+    with pytest.raises(ValueError, match="glycerol bond length guard"):
+        validate_and_fix_pop_glycerol_naming(read_pdb_to_dataframe(str(bad_pdb)), auto_fix=True)

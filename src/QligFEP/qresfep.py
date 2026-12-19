@@ -27,6 +27,7 @@ import json
 import math
 import os
 import re
+import shutil
 import stat
 import subprocess
 from dataclasses import replace as dc_replace
@@ -236,6 +237,157 @@ def parse_mutation(mutation: str) -> tuple[str, int, str]:
     return residues[0], int(parts[1]), residues[1]
 
 
+_WILDCARDS = ("?", "X")
+
+
+def _index_prm_bonded(parameters: dict[str, list[str]]) -> dict[str, object]:
+    """Index bonded parameter rules from merged Q ``.prm`` sections."""
+    bonds: dict[tuple[str, str], list[str]] = {}
+    angles: dict[tuple[str, str, str], list[str]] = {}
+    torsions: list[tuple[tuple[str, str, str, str], list[str]]] = []
+    impropers: list[tuple[tuple[str, str, str, str], list[str]]] = []
+
+    for line in parameters.get("[bonds]", []):
+        code = line.split("!", 1)[0].strip()
+        if not code or code.startswith("*"):
+            continue
+        toks = code.split()
+        if len(toks) >= 4:
+            bonds.setdefault(tuple(sorted((toks[0], toks[1]))), toks[2:])
+
+    for line in parameters.get("[angles]", []):
+        code = line.split("!", 1)[0].strip()
+        if not code or code.startswith("*"):
+            continue
+        toks = code.split()
+        if len(toks) >= 5:
+            angles.setdefault((min(toks[0], toks[2]), toks[1], max(toks[0], toks[2])), toks[3:])
+
+    for line in parameters.get("[torsions]", []):
+        code = line.split("!", 1)[0].strip()
+        if not code or code.startswith("*"):
+            continue
+        toks = code.split()
+        if len(toks) >= 8:
+            torsions.append(((toks[0], toks[1], toks[2], toks[3]), toks[4:]))
+
+    for line in parameters.get("[impropers]", []):
+        code = line.split("!", 1)[0].strip()
+        if not code or code.startswith("*"):
+            continue
+        toks = code.split()
+        if len(toks) >= 6:
+            impropers.append(((toks[0], toks[1], toks[2], toks[3]), toks[4:]))
+
+    return {
+        "[bonds]": bonds,
+        "[angles]": angles,
+        "[torsions]": torsions,
+        "[impropers]": impropers,
+    }
+
+
+def _lookup_bonded_params(
+    index: dict[str, object], section: str, types: tuple[str, ...]
+) -> list[list[str]] | None:
+    """Look up bonded parameter tail tokens using Q's precedence rules."""
+    if section == "[bonds]":
+        tail = index["[bonds]"].get(tuple(sorted((types[0], types[1]))))
+        return [tail] if tail is not None else None
+
+    if section == "[angles]":
+        tail = index["[angles]"].get((min(types[0], types[2]), types[1], max(types[0], types[2])))
+        return [tail] if tail is not None else None
+
+    if section == "[torsions]":
+        ti, tj, tk, tl = types
+        tiers: tuple[list[list[str]], list[list[str]], list[list[str]], list[list[str]]] = (
+            [],
+            [],
+            [],
+            [],
+        )
+        for (r0, r1, r2, r3), tail in index["[torsions]"]:
+            if (ti, tj, tk, tl) == (r0, r1, r2, r3) or (tl, tk, tj, ti) == (r0, r1, r2, r3):
+                tiers[0].append(tail)
+            elif r0 in _WILDCARDS and r3 not in _WILDCARDS and (
+                (tj, tk, tl) == (r1, r2, r3) or (ti, tj, tk) == (r3, r2, r1)
+            ):
+                tiers[1].append(tail)
+            elif r3 in _WILDCARDS and r0 not in _WILDCARDS and (
+                (ti, tj, tk) == (r0, r1, r2) or (tj, tk, tl) == (r2, r1, r0)
+            ):
+                tiers[2].append(tail)
+            elif r0 in _WILDCARDS and r3 in _WILDCARDS and (
+                (tj, tk) == (r1, r2) or (tj, tk) == (r2, r1)
+            ):
+                tiers[3].append(tail)
+        for matches in tiers:
+            if matches:
+                seen: set[tuple[str, ...]] = set()
+                ordered: list[list[str]] = []
+                for tail in matches:
+                    key = tuple(tail)
+                    if key not in seen:
+                        seen.add(key)
+                        ordered.append(tail)
+                return ordered
+        return None
+
+    if section == "[impropers]":
+        t0, t1, t2, t3 = types
+        wildcard_match: list[str] | None = None
+        for (r0, r1, r2, r3), tail in index["[impropers]"]:
+            if (t0, t1, t2, t3) == (r0, r1, r2, r3):
+                return [tail]
+            if (
+                wildcard_match is None
+                and r1 == t1
+                and (r0 == t0 or r0 in _WILDCARDS)
+                and (r2 == t2 or r2 in _WILDCARDS)
+                and (r3 == t3 or r3 in _WILDCARDS)
+            ):
+                wildcard_match = tail
+        return [wildcard_match] if wildcard_match is not None else None
+
+    return None
+
+
+def _resolve_with_backbone_map(
+    index: dict[str, object],
+    section: str,
+    types: tuple[str, ...],
+    bb_map: dict[str, str],
+) -> list[list[str]] | None:
+    """Resolve missing dual-topology bonded terms by aliasing backbone atom types."""
+    if not bb_map:
+        return None
+
+    candidates: list[tuple[str, ...]] = []
+    if section == "[bonds]":
+        candidates.append((bb_map.get(types[0], types[0]), bb_map.get(types[1], types[1])))
+    elif section == "[angles]":
+        candidates.append((types[0], bb_map.get(types[1], types[1]), types[2]))
+        candidates.append(tuple(bb_map.get(t, t) for t in types))
+    elif section == "[torsions]":
+        candidates.append(
+            (types[0], bb_map.get(types[1], types[1]), bb_map.get(types[2], types[2]), types[3])
+        )
+        candidates.append(tuple(bb_map.get(t, t) for t in types))
+    elif section == "[impropers]":
+        candidates.append(tuple(bb_map.get(t, t) for t in types))
+
+    seen: set[tuple[str, ...]] = set()
+    for cand in candidates:
+        if cand == types or cand in seen:
+            continue
+        seen.add(cand)
+        tails = _lookup_bonded_params(index, section, cand)
+        if tails is not None:
+            return tails
+    return None
+
+
 class QresFEP:
     """Generate the input files for one amino-acid mutation FEP."""
 
@@ -389,6 +541,10 @@ class QresFEP:
         self.merged_lib: dict[str, list[str]] = {}
         #: Backbone atom -> (wild-type charge, mutant charge), from the library.
         self.backbone_charges: dict[str, tuple[str, str]] = {}
+        #: Backbone atom -> (wild-type atom type, mutant atom type), from the library.
+        self.backbone_types: dict[str, tuple[str, str]] = {}
+        #: Physical bonded parameters aliased across residue-class backbone types.
+        self.resolved_bonded: dict[str, list[str]] = {}
         self.zero_force: dict[str, list[str]] = {}
         self.anchor_atom: int | None = None
         self.counter_ions = 0
@@ -667,14 +823,29 @@ class QresFEP:
             for name in self.backbone
             if name in atoms[self.wild_type] and name in atoms[self.mutant]
         }
-        # Glycine's alpha carbon may carry its own type (OPLS-AA/M); the hybrid always
-        # has a side chain, so it takes the mutant's.
-        ca_type = atoms[self.mutant]["CA"][0] if self.from_gly else None
+        self.backbone_types = {
+            name: (atoms[self.wild_type][name][0], atoms[self.mutant][name][0])
+            for name in self.backbone
+            if name in atoms[self.wild_type] and name in atoms[self.mutant]
+        }
+        # Glycine carries its own backbone atom types (CA/N/H/C/O); when mutating out of
+        # glycine the hybrid takes the mutant's backbone types so side-chain attachments match.
+        from_gly_bb_types = (
+            {name: types[1] for name, types in self.backbone_types.items()}
+            if self.from_gly
+            else {}
+        )
 
         header = None
         for line in entries[self.wild_type]:
-            if ca_type is not None and header == "[atoms]":
-                line = re.sub(r"^(\s*\d+\s+CA\s+)\S+", lambda match: match.group(1) + ca_type, line)
+            if from_gly_bb_types and header == "[atoms]":
+                toks = line.split()
+                if len(toks) >= 4 and toks[0].isdigit() and toks[1] in from_gly_bb_types:
+                    line = re.sub(
+                        rf"^(\s*\d+\s+{re.escape(toks[1])}\s+)\S+",
+                        lambda match, rep=from_gly_bb_types[toks[1]]: match.group(1) + rep,
+                        line,
+                    )
             if any(line.lstrip().startswith(candidate) for candidate in headers):
                 header = line.strip().split()[0]
                 self.merged_lib[header] = []
@@ -759,31 +930,41 @@ class QresFEP:
         return entries
 
     def find_missing_bonded(self) -> None:
-        """Give a zero force constant to the bonded terms that span the topologies.
+        """Resolve or zero-out missing bonded terms that span the dual topologies.
 
-        Bonds, angles and torsions connecting the wild-type side chain to the
-        mutant one have no physical parameters and must not exert force. Rather
-        than enumerate them by hand, ``qprep`` is run once on a throwaway topology
-        and asked what it is missing; each term it reports is then defined with a
-        zero force constant.
+        Terms missing solely because a multi-class force field (such as OpenFF
+        Rosemary) assigns a distinct backbone atom type to the wild-type vs.
+        mutant residue class are aliased to their physical parameters rather
+        than zeroed. Only genuine cross-topology couplings (wild-type side chain
+        to mutant side chain, with no physical parameters) receive a zero force
+        constant.
+
+        Uses ``complex.pdb`` when available (required for ``tripeptide`` legs
+        so synthetic ``ACE``/``ALA``/``GLY``/``NME`` flanks are probed), and runs
+        a second probe pass whenever the first pass resolves a physical bond so
+        incident angles/torsions skipped during pass 1 are also discovered.
         """
         parameters = read_prm([str(path) for path in self._parameter_files()])
+        prm_index = _index_prm_bonded(parameters)
 
-        with open(self.inputfiles / "tmp.pdb", "w") as out:
-            for atoms in self.pdb.values():
-                for atom in atoms:
-                    out.write(f"{pdb_parse_out(atom)}\n")
+        complex_pdb = self.inputfiles / "complex.pdb"
+        if complex_pdb.exists():
+            shutil.copy(complex_pdb, self.inputfiles / "tmp.pdb")
+        elif self.system != "protein":
+            self.write_complex()
+            shutil.copy(complex_pdb, self.inputfiles / "tmp.pdb")
+        else:
+            with open(self.inputfiles / "tmp.pdb", "w") as out:
+                for atoms in self.pdb.values():
+                    for atom in atoms:
+                        out.write(f"{pdb_parse_out(atom)}\n")
 
-        with open(self.inputfiles / "tmp.prm", "w") as out:
-            out.write(
-                provenance_header(
-                    "QligFEP.qresfep.QresFEP.find_missing_bonded",
-                    details={"Purpose": f"temporary parameters to probe missing terms for {self.name}"},
-                )
-            )
-            for section in _PARAMETER_SECTIONS:
-                out.write(f"{section}\n")
-                out.writelines(parameters[section])
+        src_idx, dst_idx = (1, 0) if self.from_gly else (0, 1)
+        bb_map = {
+            pair[src_idx]: pair[dst_idx]
+            for pair in self.backbone_types.values()
+            if pair[src_idx] != pair[dst_idx]
+        }
 
         (self.inputfiles / "tmp.inp").write_text(
             "\n".join(
@@ -803,32 +984,94 @@ class QresFEP:
             + "\n"
         )
 
-        self._run_qprep("tmp.inp", "tmp.out", check=False)
-
+        self.resolved_bonded = {"[bonds]": [], "[angles]": [], "[torsions]": [], "[impropers]": []}
         self.zero_force = {"[bonds]": [], "[angles]": [], "[torsions]": [], "[impropers]": []}
-        for line in (self.inputfiles / "tmp.out").read_text().splitlines():
-            tokens = line.split()
-            if len(tokens) < 3 or tokens[1] != "Missing":
-                continue
-            if tokens[2] == "bond":
-                target = "[bonds]"
-                entry = f"{tokens[-2]:11}{tokens[-1]:11}{0.0: 8.2f}{0.0:>12.7}\n"
-            elif tokens[2] == "angle":
-                target = "[angles]"
-                entry = f"{tokens[-3]:11}{tokens[-2]:11}{tokens[-1]:11}{0.0: 8.2f}{110.0:>12.7}\n"
-            elif tokens[2] == "torsion":
-                target = "[torsions]"
-                entry = (
-                    f"{tokens[-4]:11}{tokens[-3]:11}{tokens[-2]:11}{tokens[-1]:11}"
-                    f"{0.0:<10.3f}{1:2d}.000{'0.000':>10}{'1':>10}\n"
-                )
-            else:
-                continue
-            if entry not in self.zero_force[target]:
-                self.zero_force[target].append(entry)
+        seen_keys: dict[str, set[tuple[str, ...]]] = {section: set() for section in self.zero_force}
 
-        counts = {key: len(value) for key, value in self.zero_force.items() if value}
-        logger.info(f"Zero-force terms added for the hybrid residue: {counts or 'none'}")
+        for pass_idx in range(2):
+            with open(self.inputfiles / "tmp.prm", "w") as out:
+                out.write(
+                    provenance_header(
+                        "QligFEP.qresfep.QresFEP.find_missing_bonded",
+                        details={"Purpose": f"temporary parameters to probe missing terms for {self.name}"},
+                    )
+                )
+                for section in _PARAMETER_SECTIONS:
+                    out.write(f"{section}\n")
+                    out.writelines(parameters[section])
+                    if self.resolved_bonded.get(section):
+                        out.writelines(self.resolved_bonded[section])
+                    if self.zero_force.get(section):
+                        out.writelines(self.zero_force[section])
+
+            self._run_qprep("tmp.inp", "tmp.out", check=False)
+
+            resolved_new_bond = False
+            for line in (self.inputfiles / "tmp.out").read_text().splitlines():
+                tokens = line.split()
+                if len(tokens) < 3 or tokens[1] != "Missing":
+                    continue
+                kind = tokens[2]
+                if kind == "bond" and len(tokens) >= 5:
+                    section = "[bonds]"
+                    types: tuple[str, ...] = (tokens[-2], tokens[-1])
+                    canon_key: tuple[str, ...] = tuple(sorted(types))
+                elif kind == "angle" and len(tokens) >= 6:
+                    section = "[angles]"
+                    types = (tokens[-3], tokens[-2], tokens[-1])
+                    canon_key = (min(types[0], types[2]), types[1], max(types[0], types[2]))
+                elif kind == "torsion" and len(tokens) >= 7:
+                    section = "[torsions]"
+                    types = tuple(tokens[-4:])
+                    canon_key = min(types, tuple(reversed(types)))
+                elif kind == "improper" and len(tokens) >= 7:
+                    section = "[impropers]"
+                    types = tuple(tokens[-4:])
+                    canon_key = types
+                else:
+                    continue
+
+                if canon_key in seen_keys[section]:
+                    continue
+                seen_keys[section].add(canon_key)
+
+                tails = _resolve_with_backbone_map(prm_index, section, types, bb_map)
+                if tails is not None:
+                    prefix = "".join(f"{atom_type:<11}" for atom_type in types)
+                    for tail in tails:
+                        self.resolved_bonded[section].append(f"{prefix} {' '.join(tail)}\n")
+                    if section == "[bonds]":
+                        resolved_new_bond = True
+                    continue
+
+                if section == "[bonds]":
+                    raise MutationError(
+                        f"Missing physical bond parameter for atom types {types[0]}-{types[1]} "
+                        f"in {self.name} ({self.force_field}); refusing to assign a zero force constant."
+                    )
+                if section == "[angles]":
+                    entry = f"{types[0]:11}{types[1]:11}{types[2]:11}{0.0: 8.2f}{110.0:>12.7}\n"
+                elif section == "[torsions]":
+                    entry = (
+                        f"{types[0]:11}{types[1]:11}{types[2]:11}{types[3]:11}"
+                        f"{0.0:<10.3f}{1:2d}.000{'0.000':>10}{'1':>10}\n"
+                    )
+                else:
+                    entry = (
+                        f"{types[0]:11}{types[1]:11}{types[2]:11}{types[3]:11}"
+                        f"{0.0: 8.2f}{0.0:>12.7}\n"
+                    )
+                self.zero_force[section].append(entry)
+
+            if pass_idx == 0 and not resolved_new_bond:
+                break
+
+        resolved_counts = {key: len(value) for key, value in self.resolved_bonded.items() if value}
+        zero_counts = {key: len(value) for key, value in self.zero_force.items() if value}
+        logger.info(
+            f"Resolved backbone-aliased terms: {resolved_counts or 'none'}; "
+            f"zero-force cross-topology terms: {zero_counts or 'none'}"
+        )
 
         for leftover in glob.glob(str(self.inputfiles / "tmp*")):
             os.remove(leftover)
@@ -838,7 +1081,7 @@ class QresFEP:
         return [Path(self._ff_spec.prm)] + [self.workdir / f"{c}.prm" for c in self.cofactors]
 
     def write_merged_prm(self) -> None:
-        """Write the parameter file, including the hybrid residue's zero-force terms."""
+        """Write the parameter file, including backbone-aliased and zero-force terms."""
         parameters = read_prm([str(path) for path in self._parameter_files()])
 
         self.prm_name = f"{Path(self.force_field).name}_merged.prm"
@@ -854,6 +1097,10 @@ class QresFEP:
             for section in _PARAMETER_SECTIONS:
                 out.write(f"{section}\n")
                 out.writelines(parameters[section])
+                if self.resolved_bonded.get(section):
+                    out.write(f"! Backbone-aliased physical {section.strip('[]')} dual topology\n")
+                    out.writelines(self.resolved_bonded[section])
+                    out.write("\n")
                 if self.zero_force.get(section):
                     out.write(f"! Zero order {section.strip('[]')} dual topology\n")
                     out.writelines(self.zero_force[section])
@@ -1682,9 +1929,9 @@ class QresFEP:
         self.create_environment()
         self.read_pdb()
         self.write_hybrid_lib()
+        self.write_complex()
         self.find_missing_bonded()
         self.write_merged_prm()
-        self.write_complex()
         self.write_water()
         self.write_qprep()
         self.run_qprep()

@@ -106,6 +106,15 @@ def test_builtin_registry_specs_and_water_models():
     assert opls2005.ion_names["Na+"] == "Na+"
     assert opls2005.ion_names["Cl-"] == "Cl-"
 
+    if "OFF300rc1" in FORCEFIELDS:
+        off300 = get_forcefield("OFF300rc1")
+        assert off300.ion_names["Mg2+"] == "MAG"
+        assert off300.ion_names["Ca2+"] == "CAL"
+        assert off300.ion_names["Zn2+"] == "ZIN"
+        lib_text = off300.lib.read_text(encoding="utf-8", errors="replace")
+        for ion_res in off300.ion_names.values():
+            assert f"{{{ion_res}}}" in lib_text, f"Missing {{{ion_res}}} in {off300.lib}"
+
 
 def test_custom_forcefield_spec_reads_prm_options(tmp_path: Path):
     custom_lib = tmp_path / "my_custom.lib"

@@ -31,6 +31,7 @@ from ..CLI._popc_utils import (
     correct_popc_elements,
     df_to_pdb_corrected_element,
     has_pop_residues,
+    validate_and_fix_pop_glycerol_naming,
 )
 from ..logger import logger
 from ..pdb_utils import read_pdb_to_dataframe, write_dataframe_to_pdb
@@ -557,13 +558,16 @@ def normalize_membrane_pdb_for_q(
             lipid_style = "lipid17_to_unified"
 
         has_pop, popc_count = has_pop_residues(df)
+        n_glycerol_fixed = 0
         if has_pop:
             pop_atoms = set(df.loc[df["residue_name"] == "POP", "atom_name"].astype(str).str.strip())
             if {"N4", "P8"} & pop_atoms:
                 df = convert_pymemdyn_to_unified_dataframe(df)
+                df, n_glycerol_fixed = validate_and_fix_pop_glycerol_naming(df, auto_fix=True)
                 df_to_pdb_corrected_element(df, str(output_pdb))
                 lipid_style = "pymemdyn_to_unified"
             else:
+                df, n_glycerol_fixed = validate_and_fix_pop_glycerol_naming(df, auto_fix=True)
                 df = correct_popc_elements(df)
                 write_dataframe_to_pdb(df, str(output_pdb))
                 if lipid_style == "none":
@@ -571,6 +575,7 @@ def normalize_membrane_pdb_for_q(
         else:
             write_dataframe_to_pdb(df, str(output_pdb))
     else:
+        n_glycerol_fixed = 0
         write_dataframe_to_pdb(df, str(output_pdb))
         _, popc_count = has_pop_residues(df)
 
@@ -584,6 +589,7 @@ def normalize_membrane_pdb_for_q(
         "n_lipids": int(popc_count),
         "n_waters": n_waters,
         "lipid_normalization": lipid_style,
+        "n_pop_glycerol_fixed": int(n_glycerol_fixed),
     }
 
 

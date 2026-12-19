@@ -1852,3 +1852,165 @@ def _is_float(token: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+_PHE1 = _LEU1.replace("LEU", "PHE")
+_THR2 = (
+    "ATOM      6  N   THR A   2       3.200   1.400   0.000  1.00  0.00           N\n"
+    "ATOM      7  CA  THR A   2       4.000   2.600   0.000  1.00  0.00           C\n"
+    "ATOM      8  C   THR A   2       5.400   2.300   0.000  1.00  0.00           C\n"
+    "ATOM      9  O   THR A   2       5.800   1.200   0.000  1.00  0.00           O\n"
+    "ATOM     10  CB  THR A   2       3.600   3.500   1.200  1.00  0.00           C\n"
+)
+
+
+class TestFindMissingBondedAndBackboneAliasing:
+    def test_tripeptide_probe_uses_complex_pdb_with_caps(self, tmp_path, monkeypatch):
+        protein = tmp_path / "protein_processed.pdb"
+        protein.write_text(_PHE1 + _THR2)
+        (tmp_path / "ALA1.pdb").write_text(_LEU1.replace("LEU", "ALA"))
+        run = QresFEP(
+            mutation="PHE1ALA",
+            chain="A",
+            system="tripeptide",
+            force_field="OFF300rc1",
+            cluster="SNELLIUS",
+            tripeptide_flanks="A",
+            workdir=tmp_path,
+        )
+        run.protein_pdb = protein
+        run.q_position = 1
+        run.center = [1.0, 0.0, 0.0]
+        run.radius = 25.0
+        run.inputfiles.mkdir(parents=True)
+        run.ff_lib_name = "OFF300rc1.lib"
+        run.read_pdb()
+        run.write_hybrid_lib()
+
+        captured = {}
+
+        def fake_qprep(input_file, output_file, check=True):
+            captured["tmp.pdb"] = (run.inputfiles / "tmp.pdb").read_text()
+            (run.inputfiles / output_file).write_text("")
+
+        monkeypatch.setattr(run, "_run_qprep", fake_qprep)
+        run.find_missing_bonded()
+
+        assert "ACE" in captured["tmp.pdb"]
+        assert "NME" in captured["tmp.pdb"]
+        assert "THR" not in captured["tmp.pdb"]
+
+    def test_from_gly_write_hybrid_lib_replaces_all_shared_backbone_types(self, tmp_path):
+        run = QresFEP(
+            mutation="GLY1ALA",
+            chain="A",
+            system="protein",
+            force_field="OFF300rc1",
+            cluster="SNELLIUS",
+            workdir=tmp_path,
+        )
+        run.inputfiles.mkdir(parents=True)
+        run.write_hybrid_lib()
+
+        lib_atoms = run._library_atoms(
+            [line for line in (run.inputfiles / run.hybrid_lib_name).read_text().splitlines(keepends=True)]
+        )
+        assert lib_atoms["N"][0] == "R04M"
+        assert lib_atoms["H"][0] == "R042"
+        assert lib_atoms["CA"][0] == "R015"
+        assert lib_atoms["C"][0] == "R001"
+        assert lib_atoms["O"][0] == "R05G"
+
+    def test_two_pass_backbone_aliasing_and_zero_force_separation(self, tmp_path, monkeypatch):
+        protein = tmp_path / "protein_processed.pdb"
+        protein.write_text(_PHE1)
+        (tmp_path / "ALA1.pdb").write_text(_LEU1.replace("LEU", "ALA"))
+        run = QresFEP(
+            mutation="PHE1ALA",
+            chain="A",
+            system="protein",
+            force_field="OFF300rc1",
+            cluster="SNELLIUS",
+            workdir=tmp_path,
+        )
+        run.protein_pdb = protein
+        run.q_position = 1
+        run.center = [1.0, 0.0, 0.0]
+        run.radius = 25.0
+        run.inputfiles.mkdir(parents=True)
+        run.ff_lib_name = "OFF300rc1.lib"
+        run.read_pdb()
+        run.write_hybrid_lib()
+
+        calls = []
+
+        def fake_qprep(input_file, output_file, check=True):
+            tmp_prm = (run.inputfiles / "tmp.prm").read_text()
+            pass_num = len(calls) + 1
+            calls.append(tmp_prm)
+            if pass_num == 1:
+                (run.inputfiles / output_file).write_text(
+                    ">>> Missing bond type for atom types R021     R016\n"
+                    ">>> Missing torsion type for atom types R001     R04M     R021     R016\n"
+                    ">>> Missing torsion type for atom types R022     R021     R016     R03N\n"
+                )
+            else:
+                assert "R021       R016        432.3741 1.531958" in tmp_prm
+                (run.inputfiles / output_file).write_text(
+                    ">>> Missing angle type for atom types R04M     R021     R016\n"
+                    ">>> Missing angle type for atom types R022     R021     R016\n"
+                )
+
+        monkeypatch.setattr(run, "_run_qprep", fake_qprep)
+        run.find_missing_bonded()
+        run.write_merged_prm()
+
+        assert len(calls) == 2
+        assert run.zero_force["[bonds]"] == []
+        assert any("R021" in l and "R016" in l and "432.3741" in l for l in run.resolved_bonded["[bonds]"])
+        assert any("R04M" in l and "R021" in l and "R016" in l for l in run.resolved_bonded["[angles]"])
+        # Multi-term Fourier torsion (4 terms) for R001-R04M-R021-R016 must all be preserved.
+        r001_tors = [l for l in run.resolved_bonded["[torsions]"] if l.startswith("R001       R04M       R021       R016")]
+        assert len(r001_tors) == 4
+        assert len(run.zero_force["[angles]"]) == 1
+        assert "R022" in run.zero_force["[angles]"][0]
+        assert len(run.zero_force["[torsions]"]) == 1
+        assert "R022" in run.zero_force["[torsions]"][0]
+
+        merged = (run.inputfiles / run.prm_name).read_text()
+        assert "! Backbone-aliased physical bonds dual topology" in merged
+        assert "! Backbone-aliased physical angles dual topology" in merged
+        assert "! Backbone-aliased physical torsions dual topology" in merged
+        assert "! Zero order bonds dual topology" not in merged
+        assert "! Zero order angles dual topology" in merged
+        assert "! Zero order torsions dual topology" in merged
+
+    def test_unresolvable_missing_bond_raises_mutation_error(self, tmp_path, monkeypatch):
+        protein = tmp_path / "protein_processed.pdb"
+        protein.write_text(_PHE1)
+        (tmp_path / "ALA1.pdb").write_text(_LEU1.replace("LEU", "ALA"))
+        run = QresFEP(
+            mutation="PHE1ALA",
+            chain="A",
+            system="protein",
+            force_field="OFF300rc1",
+            cluster="SNELLIUS",
+            workdir=tmp_path,
+        )
+        run.protein_pdb = protein
+        run.q_position = 1
+        run.center = [1.0, 0.0, 0.0]
+        run.radius = 25.0
+        run.inputfiles.mkdir(parents=True)
+        run.ff_lib_name = "OFF300rc1.lib"
+        run.read_pdb()
+        run.write_hybrid_lib()
+
+        def fake_qprep(input_file, output_file, check=True):
+            (run.inputfiles / output_file).write_text(
+                ">>> Missing bond type for atom types X111     X222\n"
+            )
+
+        monkeypatch.setattr(run, "_run_qprep", fake_qprep)
+        with pytest.raises(MutationError, match="Missing physical bond parameter"):
+            run.find_missing_bonded()
