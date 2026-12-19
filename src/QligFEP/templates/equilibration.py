@@ -332,8 +332,7 @@ def get_resfep_equilibration_configs(
         nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None to omit).
         thermostat: Thermostat for eq5 ("berendsen"/"csvr", or None to omit); eq1-eq4
             heating always stays Berendsen.
-        tau_t: Thermostat relaxation time tau_T (fs) for eq5 (defaults to 100.0 for csvr,
-            10.0 for berendsen/None).
+        tau_t: Thermostat relaxation time tau_T (fs) for eq5 (defaults to 10.0 for csvr/berendsen/None).
         polarization_window_steps: Optional override for [solvent] dipole averaging window.
 
     Returns:
@@ -345,7 +344,7 @@ def get_resfep_equilibration_configs(
     steps, stepsize, constrain_hydrogens, eq5_non_bond = _RESFEP_EQ5_BY_TIMESTEP[timestep]
     if eq5_steps is not None:
         steps = int(eq5_steps)
-    eq5_bath_coupling = tau_t if tau_t is not None else (100.0 if thermostat == "csvr" else 10.0)
+    eq5_bath_coupling = tau_t if tau_t is not None else 10.0
     eq5_pol_window = (
         polarization_window_steps
         if polarization_window_steps is not None
@@ -433,8 +432,7 @@ def get_equilibration_configs(
         nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None to omit).
         thermostat: Thermostat for eq5 ("berendsen"/"csvr", or None to omit); eq1-eq4
             heating always stays Berendsen.
-        tau_t: Thermostat relaxation time tau_T (fs) for eq5 (defaults to 100.0 for csvr,
-            10.0 for berendsen/None).
+        tau_t: Thermostat relaxation time tau_T (fs) for eq5 (defaults to 10.0 for csvr/berendsen/None).
         polarization_window_steps: Optional override for [solvent] dipole averaging window.
 
     Returns:
@@ -457,7 +455,7 @@ def get_equilibration_configs(
             if tau_t is not None:
                 stage_params["bath_coupling"] = tau_t
             elif thermostat == "csvr":
-                stage_params["bath_coupling"] = 100.0
+                stage_params["bath_coupling"] = 10.0
             if polarization_window_steps is not None:
                 stage_params["polarization_window_steps"] = polarization_window_steps
         elif thermostat is not None:

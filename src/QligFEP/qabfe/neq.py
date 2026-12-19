@@ -601,11 +601,11 @@ class QNEQABFEConfig:
     neutralize_protect_radius_A: float = 16.0
     coion_env_restraint_k: float = 0.0
     gcmc: bool = False
-    gcmc_stages: tuple[str, ...] | list[str] = ("complex/3.vdw",)
+    gcmc_stages: tuple[str, ...] | list[str] = ("complex/1.restr", "complex/2.elec", "complex/3.vdw")
     gcmc_radius_A: float = 6.0
     gcmc_ghost_waters: int = 64
-    gcmc_interval: int = 100
-    gcmc_trials: int = 10
+    gcmc_interval: int = 250
+    gcmc_trials: int = 5
     gcmc_adams_b: float | None = None
     gcmc_center: tuple[float, float, float] | None = None
 

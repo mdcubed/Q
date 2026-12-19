@@ -101,8 +101,7 @@ def get_production_config(
         fast_nonbond: Q6 [MD] fast_nonbond ("on"/"off", or None to omit)
         nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None to omit)
         thermostat: Q6 [MD] thermostat ("berendsen"/"csvr", or None to omit)
-        tau_t: Thermostat relaxation time tau_T in fs (defaults to 100.0 for csvr,
-            10.0 for berendsen/None)
+        tau_t: Thermostat relaxation time tau_T in fs (defaults to 10.0 for csvr/berendsen/None)
         **overrides: Override any base parameter by name (e.g., steps=10000,
             bath_coupling=5.0, interval_energy=5)
 
@@ -142,7 +141,7 @@ def get_production_config(
     if tau_t is not None:
         merged_params["bath_coupling"] = tau_t
     elif thermostat == "csvr":
-        merged_params["bath_coupling"] = 100.0
+        merged_params["bath_coupling"] = 10.0
     elif thermostat == "berendsen":
         merged_params["bath_coupling"] = 10.0
     merged_params.update(overrides)

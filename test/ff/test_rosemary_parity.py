@@ -528,7 +528,8 @@ def test_off300rc1_registry_and_popc_charge_group_fix() -> None:
 
     wm = get_water_model(spec.water_model)
     assert wm.id == "OPC3"
-    assert set(spec.ion_names.keys()) == set(wm.ions.keys())
+    assert set(wm.ions.keys()).issubset(set(spec.ion_names.keys()))
+    assert {"Mg2+", "Ca2+", "Zn2+"}.issubset(set(spec.ion_names.keys()))
     for ion_sym, ion_param in wm.ions.items():
         assert spec.ion_names[ion_sym] == ion_param.q_name
 

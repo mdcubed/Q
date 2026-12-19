@@ -95,7 +95,7 @@ def test_qabfe_cli_eq_4fs_hmr_cpu_opt_and_15_elec_windows(tmp_path: Path, cli_mo
     kv = _kv_map(md_inps[0].read_text())
     assert kv["stepsize"] == "4.0"
     assert kv["thermostat"] == "csvr"
-    assert kv["bath_coupling"] == "100.0"
+    assert kv["bath_coupling"] == "10.0"
     assert kv["constrain_hydrogens"] == "on"
     assert kv["excluded_thermostat"] == "separate"
     assert "verlet_skin" not in kv
@@ -265,7 +265,7 @@ def test_qabfe_cli_eq_and_neq_3fs_hmr_defaults_nonbond_16(tmp_path: Path, cli_mo
     assert kv_prod["steps"] == "33333"
     assert kv_prod["stepsize"] == "3.0"
     assert kv_prod["thermostat"] == "csvr"
-    assert kv_prod["bath_coupling"] == "100.0"
+    assert kv_prod["bath_coupling"] == "10.0"
     assert kv_prod["non_bond"] == "16"
     assert kv_prod["hmr_mass"] == "2.5"
     assert "hmr_qatoms" not in kv_prod

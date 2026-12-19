@@ -74,12 +74,12 @@ def test_option_schema_workflows_and_argparse_parity(tmp_path: Path, monkeypatch
             "force_field": "OPLSAAM",
             "system": "protein",
             "cluster": DEFAULT_CLUSTER,
-            **apply_protocol_preset("fast_3fs_hmr", "qligfep"),
+            **apply_protocol_preset("fast_4fs_hmr", "qligfep"),
         },
     )
     ql_ns = parser_base.parse_arguments("QligFEP", ql_toks[1:])
-    assert ql_ns.timestep == "3fs"
-    assert ql_ns.hmr_mass == pytest.approx(2.5)
+    assert ql_ns.timestep == "4fs"
+    assert ql_ns.hmr_mass == pytest.approx(3.024)
 
     qr_toks = build_cli_tokens_from_schema(
         "qresfep",
@@ -89,13 +89,13 @@ def test_option_schema_workflows_and_argparse_parity(tmp_path: Path, monkeypatch
             "chain": "A",
             "cluster": DEFAULT_CLUSTER,
             "workdir": str(tmp_path / "qres"),
-            **apply_protocol_preset("fast_3fs_hmr", "qresfep"),
+            **apply_protocol_preset("fast_4fs_hmr", "qresfep"),
         },
     )
     monkeypatch.setattr(sys, "argv", qr_toks)
     qr_ns = setup_resfep_cli.parse_arguments()
-    assert qr_ns.timestep == "3fs"
-    assert qr_ns.hmr_mass == pytest.approx(2.5)
+    assert qr_ns.timestep == "4fs"
+    assert qr_ns.hmr_mass == pytest.approx(3.024)
 
     # Manifest config precedes top-level keys
     resolved = resolve_manifest_config_field(

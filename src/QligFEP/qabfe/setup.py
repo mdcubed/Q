@@ -155,7 +155,7 @@ def resolve_eq_stage_md_params(
 ) -> tuple[float, float, int | None]:
     """Return (stepsize_fs, bath_coupling_fs, interval_non_bond) for eq1..eq5."""
     stepsize = TIMESTEP_FS[timestep]
-    eq5_bc = tau_t if tau_t is not None else (100.0 if thermostat == "csvr" else 10.0)
+    eq5_bc = tau_t if tau_t is not None else 10.0
     if timestep in HMR_TIMESTEPS:
         eq5_dt = 2.0 if timestep == "4fs" else stepsize
         eq_dt = {1: 0.1, 2: 1.0, 3: 2.0, 4: 2.0, 5: eq5_dt}[idx_eq]
@@ -492,7 +492,7 @@ class QABFEConfig:
     forcefield: str = default_forcefield("qabfe")
     charge_mode: Literal["auto", "coion", "pb", "none"] = "auto"
     softcore_method: Literal["beutler", "gapsys"] = "beutler"
-    foreign_targets: Literal["all", "adjacent"] = "all"
+    foreign_targets: Literal["all", "adjacent"] = "adjacent"
     sphere_radius: float | None = None
     center: tuple[float, float, float] | None = None
     membrane_slab: tuple[float, float] | None = None
@@ -506,11 +506,11 @@ class QABFEConfig:
     hrex_swap_ps: float = 2.5
     hrex_workers: int | None = None
     gcmc: bool = False
-    gcmc_stages: tuple[str, ...] | list[str] = ("complex/3.vdw",)
+    gcmc_stages: tuple[str, ...] | list[str] = ("complex/1.restr", "complex/2.elec", "complex/3.vdw")
     gcmc_radius_A: float = 6.0
     gcmc_ghost_waters: int = 64
-    gcmc_interval: int = 100
-    gcmc_trials: int = 10
+    gcmc_interval: int = 250
+    gcmc_trials: int = 5
     gcmc_adams_b: float | None = None
     gcmc_center: tuple[float, float, float] | None = None
 
@@ -1526,7 +1526,7 @@ class QABFESetup:
             prod_bc = (
                 self.cfg.tau_t
                 if self.cfg.tau_t is not None
-                else (100.0 if prod_thermo == "csvr" else 10.0)
+                else 10.0
             )
             win_seed = (
                 derive_window_seed(1, idx_w + 1, self.cfg.random_seed)
@@ -1724,7 +1724,7 @@ class QABFESetup:
             prod_bc = (
                 self.cfg.tau_t
                 if self.cfg.tau_t is not None
-                else (100.0 if prod_thermo == "csvr" else 10.0)
+                else 10.0
             )
             last_win_dir = f"hrex_win_{max(0, len(md_files) - 1):02d}"
             lines.extend(

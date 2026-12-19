@@ -67,8 +67,8 @@ def _add_common_abfe_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--foreign-targets",
         choices=["all", "adjacent"],
-        default="all",
-        help="Foreign-lambda targets written per equilibrium window: 'all' (MBAR+BAR, default) or 'adjacent' (k+/-1 BAR-only)",
+        default="adjacent",
+        help="Foreign-lambda targets written per equilibrium window: 'adjacent' (k+/-1 BAR-only, default) or 'all' (MBAR+BAR)",
     )
     parser.add_argument(
         "--sphere-radius",
@@ -163,7 +163,7 @@ def _add_common_abfe_options(parser: argparse.ArgumentParser) -> None:
         "--gcmc-stages",
         nargs="+",
         default=None,
-        help="Stage keys for GCMC solvent sampling when --gcmc is enabled (default: complex/3.vdw)",
+        help="Stage keys for GCMC solvent sampling when --gcmc is enabled (default: complex/1.restr complex/2.elec complex/3.vdw)",
     )
     parser.add_argument(
         "--gcmc-radius",
@@ -180,14 +180,14 @@ def _add_common_abfe_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--gcmc-interval",
         type=int,
-        default=100,
-        help="MD steps between GCMC Monte Carlo cycles (default: 100)",
+        default=250,
+        help="MD steps between GCMC Monte Carlo cycles (default: 250)",
     )
     parser.add_argument(
         "--gcmc-trials",
         type=int,
-        default=10,
-        help="Number of GCMC insertion/deletion trials per cycle (default: 10)",
+        default=5,
+        help="Number of GCMC insertion/deletion trials per cycle (default: 5)",
     )
     parser.add_argument(
         "--gcmc-adams-b",
@@ -242,7 +242,7 @@ def _add_common_abfe_options(parser: argparse.ArgumentParser) -> None:
         "--tau-t",
         type=float,
         default=None,
-        help="Thermostat relaxation time tau_T in fs for eq5/production (defaults to 100.0 for csvr, 10.0 for berendsen)",
+        help="Thermostat relaxation time tau_T in fs for eq5/production (defaults to 10.0 for csvr/berendsen)",
     )
     parser.add_argument(
         "--compact-outputs",

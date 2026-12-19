@@ -81,8 +81,7 @@ def get_neq_endpoint_config(
         fast_nonbond: Q6 [MD] fast_nonbond ("on"/"off", or None to omit)
         nb_precision: Q6 [MD] nb_precision ("double"/"mixed", or None to omit)
         thermostat: Q6 [MD] thermostat ("berendsen"/"csvr", or None to omit)
-        tau_t: Thermostat relaxation time tau_T in fs (defaults to 100.0 for csvr,
-            10.0 for berendsen/None)
+        tau_t: Thermostat relaxation time tau_T in fs (defaults to 10.0 for csvr/berendsen/None)
         polarization_window_steps: Optional override for [solvent] dipole averaging window.
 
     Returns:
@@ -112,7 +111,7 @@ def get_neq_endpoint_config(
     if tau_t is not None:
         base_params["bath_coupling"] = tau_t
     elif thermostat == "csvr":
-        base_params["bath_coupling"] = 100.0
+        base_params["bath_coupling"] = 10.0
     if polarization_window_steps is not None:
         base_params["polarization_window_steps"] = polarization_window_steps
     if float(base_params["stepsize"]) > 2.0:

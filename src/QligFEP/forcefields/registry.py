@@ -269,7 +269,7 @@ def _build_builtin_specs() -> dict[str, ForceFieldSpec]:
             },
             dummy_type=_DEFAULT_DUMMY_TYPE,
             legacy=False,
-            status="candidate",
+            status="production",
             supports_dna=True,
             supports_popc=True,
             switch_atoms=False,

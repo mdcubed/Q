@@ -485,7 +485,7 @@ def test_gui_qabfe_ff_dropdown_uses_registry_status_and_no_dash_in_service():
     opts = qabfe_service.get_qabfe_forcefield_options()
     by_val = {o["value"]: o["label"] for o in opts}
     assert by_val["AMBER14sb"] == "AMBER14sb (production)"
-    assert by_val["OFF230_ff14SB"] == "OFF230_ff14SB (candidate)"
+    assert by_val["OFF230_ff14SB"] == "OFF230_ff14SB (production)"
     for ff_id, label in by_val.items():
         spec = get_forcefield(ff_id)
         assert spec.status in label

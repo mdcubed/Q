@@ -398,7 +398,7 @@ def test_gui_qligfep_dropdown_registry_status_and_clean_imports():
     assert options
     by_val = {opt["value"]: opt["label"] for opt in options}
     assert "AMBER14sb" in by_val and "(production)" in by_val["AMBER14sb"]
-    assert "OFF230_ff14SB" in by_val and "(candidate)" in by_val["OFF230_ff14SB"]
+    assert "OFF230_ff14SB" in by_val and "(production)" in by_val["OFF230_ff14SB"]
     for opt in options:
         spec = get_forcefield(opt["value"])
         assert opt["label"] == f"{spec.id} ({spec.status})"

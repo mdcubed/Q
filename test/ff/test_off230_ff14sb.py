@@ -178,7 +178,7 @@ def test_off230_ff14sb_registry_and_options():
 
     spec = get_forcefield("OFF230_ff14SB")
     assert isinstance(spec, ForceFieldSpec)
-    assert spec.status == "candidate"
+    assert spec.status == "production"
     assert spec.water_model == "TIP3P"
     assert spec.ligand_offxml == "openff_unconstrained-2.3.0.offxml"
     assert spec.supports == frozenset({"qligfep", "qresfep", "qabfe", "membrane"})
