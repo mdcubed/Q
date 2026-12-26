@@ -1500,7 +1500,7 @@ class QABFESetup:
             stem = f"md_{l1_s.replace('.', '')}_{l2_s.replace('.', '')}"
 
             if self.cfg.foreign_targets == "adjacent":
-                adj_indices = [i for i in (idx_w - 1, idx_w + 1) if 0 <= i < len(lam_strs)]
+                adj_indices = [i for i in (idx_w - 1, idx_w, idx_w + 1) if 0 <= i < len(lam_strs)]
                 window_foreign = [lam_strs[i] for i in adj_indices]
             else:
                 window_foreign = lam_strs
