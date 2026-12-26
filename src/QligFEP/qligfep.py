@@ -1318,21 +1318,22 @@ class QligFEP:
         """
         pdbfile = writedir + f"/inputfiles/{self.lig1}_{self.lig2}.pdb"
         if self.system == "protein":
-            pdb_df = read_pdb_to_dataframe(Path(pdbfile).parent / "top_p.pdb")
+            restraint_pdb = Path(pdbfile).parent / "top_p.pdb"
         elif self.system == "water":
-            pdb_df = read_pdb_to_dataframe(pdbfile)
+            restraint_pdb = Path(pdbfile)
         else:
             raise ValueError(
                 f"System {self.system} not supported by this distance "
                 "restraint method. Please use 'protein' or 'water'."
             )
+        pdb_df = read_pdb_to_dataframe(restraint_pdb)
         subset_lig1 = pdb_df.query("residue_name == 'LIG'").reset_index()
         subset_lig2 = pdb_df.query("residue_name == 'LID'").reset_index()
         logger.debug(f"Subset LIG shape: {subset_lig1.shape}")
         logger.debug(f"Subset LID shape: {subset_lig2.shape}")
         if restraint_method == "overlap":
             reslist = ["LIG", "LID"]
-            torestraint_list = overlapping_pairs(pdbfile, reslist)
+            torestraint_list = overlapping_pairs(str(restraint_pdb), reslist)
         else:
             # These preparation dependencies are distributed through conda-forge rather
             # than PyPI. Import them only for restraint methods that need them so the
@@ -1381,6 +1382,16 @@ class QligFEP:
                 pdb_atoms_lig1 = subset_lig1["atom_serial_number"].values
                 pdb_atoms_lig2 = subset_lig2["atom_serial_number"].values
                 torestraint_list = [[pdb_atoms_lig1[k], pdb_atoms_lig2[v]] for k, v in restraints.items()]
+        lig1_serials = {int(x) for x in subset_lig1["atom_serial_number"].values}
+        lig2_serials = {int(x) for x in subset_lig2["atom_serial_number"].values}
+        for a, b in torestraint_list:
+            if int(a) not in lig1_serials or int(b) not in lig2_serials:
+                lig1_range = f"{min(lig1_serials)}..{max(lig1_serials)}" if lig1_serials else "empty"
+                lig2_range = f"{min(lig2_serials)}..{max(lig2_serials)}" if lig2_serials else "empty"
+                raise ValueError(
+                    f"Distance restraint pair ({a}, {b}) falls outside "
+                    f"LIG ({lig1_range}) / LID ({lig2_range}) atom serials in {restraint_pdb}."
+                )
         rest_atom_count = len(torestraint_list)
         rest_pct_lig1 = rest_atom_count / subset_lig1.shape[0]
         rest_pct_lig2 = rest_atom_count / subset_lig2.shape[0]

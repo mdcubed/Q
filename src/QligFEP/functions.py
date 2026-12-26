@@ -51,35 +51,65 @@ def euclidian_overlap(coord1, coord2, distance):
     ) ** 2 < distance**2
 
 
+_TWO_LETTER_ELEMENTS = frozenset({"CL", "BR", "NA", "MG", "ZN", "CA", "FE", "SI"})
+
+
+def _infer_element(atom_name: str, element_col: str) -> str:
+    """Return an uppercase element symbol from the PDB element column or atom name."""
+    elem = (element_col or "").strip().upper()
+    if elem:
+        return elem
+    alpha = "".join(ch for ch in atom_name.upper() if ch.isalpha())
+    if len(alpha) >= 2 and alpha[:2] in _TWO_LETTER_ELEMENTS:
+        return alpha[:2]
+    return alpha[:1] if alpha else ""
+
+
 def overlapping_pairs(pdbfile, reslist, include=("ATOM", "HETATM")):
     """
     Calculates whether input pdb has overlaying atoms, based on provided residue names
     Returns:
-        dictionary of overlaying atoms based on atom number
+        list of [atom_serial_1, atom_serial_2] pairs for overlapping heavy atoms
     """
-    coordinates = []
-    overlapping_atoms = []
-    atomlist = []
+    atoms = []
     # Parse the input pdbfile
     with open(pdbfile) as infile:
         for line in infile:
             if line.startswith(include):
                 line_parse = pdb_parse_in(line)
                 if line_parse[4] in reslist:
-                    coordinates.append(
-                        [line_parse[1], line_parse[8], line_parse[9], line_parse[10], line_parse[13]]
+                    elem = _infer_element(line_parse[2], line_parse[13])
+                    atoms.append(
+                        (line_parse[1], line_parse[4], line_parse[8], line_parse[9], line_parse[10], elem)
                     )
-    for at1 in coordinates:
-        for at2 in coordinates:
-            condit1 = at1[0] != at2[0]  # don't restrain atoms that aren't the same
-            condit2 = ((at1[1] - at2[1]) ** 2 + (at1[2] - at2[2]) ** 2 + (at1[3] - at2[3]) ** 2) < 0.8  # dist
-            condit3 = at1[4] == at2[4] and at1[4].strip() != "H"  # don't restraint hydrogens
-            if all([condit1, condit2, condit3]):
-                overlapping_atoms.append([at1[0], at2[0]])
 
-    total = len(overlapping_atoms)
-    for i in range(0, (int(total / 2))):
-        atomlist.append(overlapping_atoms[i])
+    atomlist = []
+    if len(reslist) == 2:
+        atoms1 = [at for at in atoms if at[1] == reslist[0]]
+        atoms2 = [at for at in atoms if at[1] == reslist[1]]
+        for at1 in atoms1:
+            for at2 in atoms2:
+                condit1 = at1[0] != at2[0]  # don't restrain an atom to itself
+                condit2 = (
+                    (at1[2] - at2[2]) ** 2 + (at1[3] - at2[3]) ** 2 + (at1[4] - at2[4]) ** 2
+                ) < 0.8  # dist
+                condit3 = at1[5] == at2[5] and at1[5] != "H" and at1[5] != ""  # don't restrain hydrogens
+                if condit1 and condit2 and condit3:
+                    atomlist.append([at1[0], at2[0]])
+    else:
+        for i in range(len(atoms)):
+            at1 = atoms[i]
+            for j in range(i + 1, len(atoms)):
+                at2 = atoms[j]
+                if at1[1] == at2[1]:
+                    continue
+                condit1 = at1[0] != at2[0]  # don't restrain an atom to itself
+                condit2 = (
+                    (at1[2] - at2[2]) ** 2 + (at1[3] - at2[3]) ** 2 + (at1[4] - at2[4]) ** 2
+                ) < 0.8  # dist
+                condit3 = at1[5] == at2[5] and at1[5] != "H" and at1[5] != ""  # don't restrain hydrogens
+                if condit1 and condit2 and condit3:
+                    atomlist.append([at1[0], at2[0]])
 
     return atomlist
 
